@@ -18,6 +18,12 @@ pub struct StyleDials {
 
 impl Default for StyleDials {
     fn default() -> Self {
-        Self { pixel_size: 4, palette_size: 32, dither: 0.5, outline: 1, light_steps: 4 }
+        Self {
+            pixel_size: 4,
+            palette_size: 32,
+            dither: 0.5,
+            outline: 1,
+            light_steps: 4,
+        }
     }
 }

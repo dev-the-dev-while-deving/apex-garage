@@ -1,0 +1,118 @@
+{
+  "format": "apex-vehicle/0.1",
+  "id": "mazda-mx5-nd2-sport-6mt",
+  "name": "Mazda MX-5 (ND2) 2.0 Sport, 6-speed manual",
+  "kind": "car",
+  "description": "The standard car. US-spec 2020 MX-5 Miata Sport soft top with the 2.0 Skyactiv-G engine and 6-speed manual. Every value says where it comes from; estimated values explain their reasoning so they can be replaced with published or measured data.",
+  "components": [
+    {
+      "type": "engine",
+      "torque_curve": {
+        "points": [[750, 135], [1000, 145], [2000, 178], [3000, 195], [4000, 205], [5000, 200], [6000, 192], [7000, 184.6], [7500, 172]],
+        "est": "Shape estimated; anchored to the published peaks: 205 Nm at 4,000 rpm and 135 kW (184.6 Nm) at 7,000 rpm (source ultimatespecs-nd2-184)."
+      },
+      "idle_rpm": { "v": 750, "est": "Typical warm idle for this engine family." },
+      "redline_rpm": { "v": 7500, "est": "ND2 2.0 redline widely reported as 7,500 rpm; needs a primary source." },
+      "inertia_kgm2": { "v": 0.14, "est": "Typical crank, flywheel and clutch inertia for a 2.0 L four-cylinder." },
+      "peak_efficiency": { "v": 0.37, "est": "Naturally aspirated petrol with 13.0:1 compression (source ultimatespecs-nd2-184); comparable engines reach 0.36 to 0.40." },
+      "fuel_energy_mj_per_kg": { "v": 43.4, "est": "Typical lower heating value of petrol." }
+    },
+    {
+      "type": "transmission",
+      "gear_ratios": { "v": [5.087, 2.991, 2.035, 1.594, 1.286, 1.0], "est": "Commonly reported ND 6-speed manual ratios; needs a primary source." },
+      "reverse_ratio": { "v": 4.533, "est": "Commonly reported ND reverse ratio; needs a primary source." },
+      "efficiency": { "v": 0.93, "est": "Typical manual gearbox efficiency in a direct-drive-heavy layout." },
+      "shift_time_s": { "v": 0.25, "est": "Quick manual shift by a skilled driver." }
+    },
+    {
+      "type": "differential",
+      "final_drive": { "v": 2.866, "src": "bofi-final-drive" },
+      "kind": { "v": "open", "est": "Sport trim uses an open differential; the limited-slip unit comes on the Club trim. Needs a primary source." },
+      "driven_axle": "rear"
+    },
+    {
+      "type": "tyre",
+      "axle": "front",
+      "width_mm": { "v": 195, "src": "mazda-usa-2020" },
+      "aspect_pct": { "v": 50, "src": "mazda-usa-2020" },
+      "rim_in": { "v": 16, "src": "mazda-usa-2020" },
+      "peak_mu": { "v": 1.0, "est": "Typical dry-asphalt peak friction for a high-performance summer road tyre." },
+      "rolling_resistance": { "v": 0.011, "est": "Typical for a performance road tyre." },
+      "wheel_inertia_kgm2": { "v": 0.9, "est": "16-inch alloy wheel, 195/50 tyre and brake disc." },
+      "shape": { "long_bce": [10.0, 1.65, 0.97], "lat_bce": [9.0, 1.35, -0.5], "est": "Typical passenger-car magic-formula shape factors." }
+    },
+    {
+      "type": "tyre",
+      "axle": "rear",
+      "width_mm": { "v": 195, "src": "mazda-usa-2020" },
+      "aspect_pct": { "v": 50, "src": "mazda-usa-2020" },
+      "rim_in": { "v": 16, "src": "mazda-usa-2020" },
+      "peak_mu": { "v": 1.0, "est": "Typical dry-asphalt peak friction for a high-performance summer road tyre." },
+      "rolling_resistance": { "v": 0.011, "est": "Typical for a performance road tyre." },
+      "wheel_inertia_kgm2": { "v": 0.9, "est": "16-inch alloy wheel, 195/50 tyre and brake disc." },
+      "shape": { "long_bce": [10.0, 1.65, 0.97], "lat_bce": [9.0, 1.35, -0.5], "est": "Typical passenger-car magic-formula shape factors." }
+    },
+    {
+      "type": "suspension",
+      "axle": "front",
+      "design": { "v": "Double wishbone with aluminium control arms and monotube dampers", "src": "mazda-usa-2020" },
+      "roll_stiffness_share": { "v": 0.55, "est": "Mild front roll-stiffness bias, typical for a balanced rear-drive sports car." }
+    },
+    {
+      "type": "suspension",
+      "axle": "rear",
+      "design": { "v": "Multi-link with aluminium bearing support and monotube dampers", "src": "mazda-usa-2020" },
+      "roll_stiffness_share": { "v": 0.45, "est": "Complement of the front share." }
+    },
+    {
+      "type": "brakes",
+      "axle": "front",
+      "disc_diameter_mm": { "v": 280, "src": "mazda-usa-2020" },
+      "max_torque_nm": { "v": 1900, "est": "Enough to lock the front wheels on dry asphalt with this car's weight transfer." }
+    },
+    {
+      "type": "brakes",
+      "axle": "rear",
+      "disc_diameter_mm": { "v": 280, "src": "mazda-usa-2020" },
+      "max_torque_nm": { "v": 1000, "est": "Rear bias typical of a road car, so the fronts lock first." }
+    },
+    {
+      "type": "steering",
+      "ratio": { "v": 15.5, "src": "mazda-usa-2020" },
+      "lock_to_lock_turns": { "v": 2.7, "src": "mazda-usa-2020" }
+    },
+    {
+      "type": "body",
+      "mass_kg": { "v": 1062, "src": "mazda-usa-2020" },
+      "front_weight_share": { "v": 0.52, "src": "mazda-usa-2020" },
+      "cg_height_m": { "v": 0.46, "est": "Typical for a low front-engined roadster; needs measurement." },
+      "wheelbase_m": { "v": 2.31, "src": "ultimatespecs-nd2-184" },
+      "track_front_m": { "v": 1.495, "src": "ultimatespecs-nd2-184" },
+      "track_rear_m": { "v": 1.505, "src": "ultimatespecs-nd2-184" },
+      "length_m": { "v": 3.915, "src": "ultimatespecs-nd2-184" },
+      "width_m": { "v": 1.735, "src": "ultimatespecs-nd2-184" },
+      "height_m": { "v": 1.23, "src": "ultimatespecs-nd2-184" },
+      "yaw_inertia_kgm2": { "v": 1460, "est": "mass x (length^2 + width^2) / 12 x 0.9, mass concentrated between the axles." }
+    },
+    {
+      "type": "aero",
+      "drag_coefficient": { "v": 0.34, "est": "ND soft-top figures reported between 0.33 and 0.38; needs a primary source." },
+      "frontal_area_m2": { "v": 1.81, "est": "Width x height x 0.85." },
+      "lift_area_front_m2": { "v": 0.05, "est": "Small front lift, typical for a road car without aero aids." },
+      "lift_area_rear_m2": { "v": 0.08, "est": "Small rear lift, typical for a soft-top roadster." }
+    }
+  ],
+  "reference_performance": [
+    { "metric": "zero_to_100_kmh_s", "v": 6.5, "src": "ultimatespecs-nd2-184", "conditions": "Manufacturer figure, 2.0 184 PS manual (European spec)." },
+    { "metric": "top_speed_kmh", "v": 219, "src": "ultimatespecs-nd2-184", "conditions": "Manufacturer figure, 2.0 184 PS manual (European spec)." },
+    { "metric": "zero_to_60_mph_s", "v": 5.5, "src": "cd-rf-club-test", "conditions": "Car and Driver test of a 2024 MX-5 RF Club, 6-speed manual (heavier hardtop, limited-slip diff), as quoted by a Mazda dealer." },
+    { "metric": "quarter_mile_s", "v": 14.3, "src": "motormatchup-2023-sport", "conditions": "2023 MX-5 Miata Sport manual, 14.3 s at 96.5 mph." }
+  ],
+  "sources": [
+    { "id": "mazda-usa-2020", "title": "Mazda USA: 2020 MX-5 Miata features and specifications", "url": "https://www.mazdausa.com/siteassets/pdf/owners-optimized/2020/mx-5-miata/2020-mx-5-miata-features-specs.pdf", "note": "Sport trim, manual transmission figures." },
+    { "id": "ultimatespecs-nd2-184", "title": "Ultimate Specs: Mazda MX-5 Miata (ND) 2.0 SkyActiv-G 184", "url": "https://www.ultimatespecs.com/car-specs/Mazda/123949/Mazda-MX-5-Miata-(ND)-20-SkyActiv-G-184.html" },
+    { "id": "bofi-final-drive", "title": "BOFI Racing: MX-5 final drive ratios (ND 1.5 and 2.0 manual: 2.866:1)", "url": "https://bofiracing.com/blog/mx5-final-drive-ratio-calculator-guide/" },
+    { "id": "cd-rf-club-test", "title": "Sport Mazda North Orlando: MX-5 Miata 0-60 times (quoting Car and Driver)", "url": "https://www.sportmazdanorthorlando.com/mazda-research/mazda-mx-5-miata-0-60-times/" },
+    { "id": "motormatchup-2023-sport", "title": "MotorMatchup: 2023 Mazda MX-5 Miata Sport Manual", "url": "https://www.motormatchup.com/catalog/Mazda/MX_5-Miata/2023/Sport-Manual" }
+  ]
+}

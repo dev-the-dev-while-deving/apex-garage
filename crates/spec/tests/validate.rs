@@ -1,0 +1,175 @@
+use apex_spec::*;
+
+const MX5: &str = include_str!("../../../vehicles/mx5-nd2.json");
+const TYRES: &str = include_str!("../../../parts/example-sticky-tyres.json");
+
+fn mx5() -> Vehicle {
+    parse_vehicle(MX5).expect("standard car parses")
+}
+
+fn has_error(r: &Report, path: &str) -> bool {
+    r.errors().any(|i| i.path == path)
+}
+
+/// Mutate one numeric field of a component in a slot, via JSON so tests stay readable.
+fn with_field(slot: &str, field: &str, value: serde_json::Value) -> Vehicle {
+    let mut json: serde_json::Value = serde_json::from_str(MX5).unwrap();
+    let v = mx5();
+    let idx = v.components.iter().position(|c| c.slot() == slot).unwrap();
+    json["components"][idx][field] = value;
+    serde_json::from_value(json).unwrap()
+}
+
+#[test]
+fn standard_car_is_clean() {
+    let r = validate_vehicle(&mx5());
+    assert!(r.issues.is_empty(), "unexpected issues: {:#?}", r.issues);
+    assert!(
+        r.published >= 20,
+        "expected most measurable values to be sourced"
+    );
+}
+
+#[test]
+fn standard_car_round_trips() {
+    let v = mx5();
+    let again = parse_vehicle(&serde_json::to_string(&v).unwrap()).unwrap();
+    assert_eq!(v, again);
+}
+
+#[test]
+fn every_car_slot_is_filled_once() {
+    let v = mx5();
+    for slot in CAR_SLOTS {
+        assert_eq!(
+            v.components.iter().filter(|c| c.slot() == slot).count(),
+            1,
+            "{slot}"
+        );
+    }
+}
+
+#[test]
+fn missing_slot_is_an_error() {
+    let mut v = mx5();
+    v.components.retain(|c| c.slot() != "aero");
+    assert!(has_error(&validate_vehicle(&v), "components[aero]"));
+}
+
+#[test]
+fn duplicate_slot_is_an_error() {
+    let mut v = mx5();
+    let engine = v.component("engine").unwrap().clone();
+    v.components.push(engine);
+    assert!(has_error(&validate_vehicle(&v), "components[engine]"));
+}
+
+#[test]
+fn impossible_mass_is_an_error() {
+    let v = with_field(
+        "body",
+        "mass_kg",
+        serde_json::json!({"v": -5, "est": "typo"}),
+    );
+    assert!(has_error(&validate_vehicle(&v), "components[body].mass_kg"));
+}
+
+#[test]
+fn unusual_mass_is_only_a_warning() {
+    let v = with_field(
+        "body",
+        "mass_kg",
+        serde_json::json!({"v": 5000, "est": "armoured"}),
+    );
+    let r = validate_vehicle(&v);
+    assert!(r.is_ok());
+    assert!(r.warnings().any(|i| i.path == "components[body].mass_kg"));
+}
+
+#[test]
+fn unknown_source_is_an_error() {
+    let v = with_field(
+        "body",
+        "mass_kg",
+        serde_json::json!({"v": 1062, "src": "nowhere"}),
+    );
+    assert!(has_error(&validate_vehicle(&v), "components[body].mass_kg"));
+}
+
+#[test]
+fn estimate_without_reason_is_an_error() {
+    let v = with_field(
+        "body",
+        "cg_height_m",
+        serde_json::json!({"v": 0.46, "est": " "}),
+    );
+    assert!(has_error(
+        &validate_vehicle(&v),
+        "components[body].cg_height_m"
+    ));
+}
+
+#[test]
+fn gear_ratios_must_decrease() {
+    let v = with_field(
+        "transmission",
+        "gear_ratios",
+        serde_json::json!({"v": [3.0, 3.5], "est": "x"}),
+    );
+    assert!(has_error(
+        &validate_vehicle(&v),
+        "components[transmission].gear_ratios"
+    ));
+}
+
+#[test]
+fn torque_curve_rpm_must_increase() {
+    let v = with_field(
+        "engine",
+        "torque_curve",
+        serde_json::json!({"points": [[3000, 200], [2000, 180]], "est": "x"}),
+    );
+    assert!(has_error(
+        &validate_vehicle(&v),
+        "components[engine].torque_curve"
+    ));
+}
+
+#[test]
+fn wrong_format_tag_is_an_error() {
+    let mut v = mx5();
+    v.format = "apex-vehicle/9".into();
+    assert!(has_error(&validate_vehicle(&v), "format"));
+}
+
+#[test]
+fn malformed_json_is_rejected_before_validation() {
+    assert!(parse_vehicle("{\"format\": 1}").is_err());
+}
+
+#[test]
+fn example_part_is_valid_and_fits() {
+    let part = parse_part(TYRES).unwrap();
+    assert!(validate_part(&part).is_ok());
+    let mut v = mx5();
+    v.fit(&part);
+    let r = validate_vehicle(&v);
+    assert!(r.is_ok(), "{:#?}", r.issues);
+    match v.component("tyre.rear").unwrap() {
+        Component::Tyre { width_mm, .. } => assert_eq!(width_mm.v, 225.0),
+        _ => unreachable!(),
+    }
+    assert_eq!(v.components.len(), CAR_SLOTS.len());
+}
+
+#[test]
+fn torque_curve_hits_published_peaks() {
+    let Component::Engine { torque_curve, .. } = mx5().component("engine").unwrap().clone() else {
+        unreachable!()
+    };
+    assert!((torque_curve.sample(4000.0) - 205.0).abs() < 1e-9);
+    let kw = 7000.0 * torque_curve.sample(7000.0) * std::f64::consts::TAU / 60.0 / 1000.0;
+    assert!((kw - 135.3).abs() < 0.5, "power at 7000 rpm was {kw:.1} kW");
+    assert!((torque_curve.sample(3500.0) - 200.0).abs() < 1e-9);
+    assert_eq!(torque_curve.sample(100.0), 135.0);
+}

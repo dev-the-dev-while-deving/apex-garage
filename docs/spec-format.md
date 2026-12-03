@@ -1,0 +1,64 @@
+# Vehicle and part spec format
+
+Version: `apex-vehicle/0.1` for vehicles, `apex-part/0.1` for parts.
+
+## The idea
+
+A vehicle is a list of **components**. Each component fills one **slot** (`engine`, `tyre.rear`, ...).
+A **part** is one component on its own: the unit players design (with any AI tool), upload and swap in.
+Fitting a part replaces whatever is in its slot.
+
+## Every value says where it comes from
+
+Each physical value is an object with `v` (the value) and exactly one provenance key:
+
+| Key | Meaning | Holds |
+| --- | --- | --- |
+| `src` | Published by a manufacturer or reputable reference | A source id from `sources` |
+| `measured` | Measured on a rig, track or in telemetry | A source id from `sources` |
+| `est` | Estimated | The reasoning, so someone can check or improve it |
+
+```json
+"mass_kg": { "v": 1062, "src": "mazda-usa-2020" },
+"cg_height_m": { "v": 0.46, "est": "Typical for a low front-engined roadster; needs measurement." }
+```
+
+Units are in field names (`_kg`, `_m`, `_nm`, `_rpm`, `_mm`, `_in`, `_s`). Shares and coefficients have no unit.
+
+## Car slots
+
+Every car fills these slots exactly once:
+
+| Slot | Component `type` | Key values |
+| --- | --- | --- |
+| `engine` | `engine` | `torque_curve` points `[rpm, Nm]`, `idle_rpm`, `redline_rpm`, `inertia_kgm2`, `peak_efficiency`, `fuel_energy_mj_per_kg` |
+| `transmission` | `transmission` | `gear_ratios` (first gear up), `reverse_ratio`, `efficiency`, `shift_time_s` |
+| `differential` | `differential` | `final_drive`, `kind` (`open`, `limited_slip`, `locked`), `driven_axle`, `locking` (limited-slip only) |
+| `tyre.front`, `tyre.rear` | `tyre` | `width_mm`, `aspect_pct`, `rim_in`, `peak_mu`, `rolling_resistance`, `wheel_inertia_kgm2`, `shape` (magic-formula `[B, C, E]`) |
+| `suspension.front`, `suspension.rear` | `suspension` | `design`, `roll_stiffness_share` |
+| `brakes.front`, `brakes.rear` | `brakes` | `disc_diameter_mm`, `max_torque_nm` (whole axle) |
+| `steering` | `steering` | `ratio`, `lock_to_lock_turns` |
+| `body` | `body` | `mass_kg`, `front_weight_share`, `cg_height_m`, `wheelbase_m`, tracks, dimensions, `yaw_inertia_kgm2` |
+| `aero` | `aero` | `drag_coefficient`, `frontal_area_m2`, `lift_area_front_m2`, `lift_area_rear_m2` (negative = downforce) |
+
+The shape is not car-specific: other kinds of transport will add component types and slot lists.
+
+## Reference performance
+
+`reference_performance` lists real-world figures (0-60 mph, 0-100 km/h, quarter mile, top speed) with a source
+and conditions. The physics is tested against them.
+
+## Validation
+
+`cargo run -p apex-spec --bin apex-validate -- FILE...` checks files and prints:
+
+- **Errors**: the file cannot be simulated. Missing or duplicate slots, impossible values (negative mass,
+  efficiency above 65%), rpm or gear ratios out of order, unknown source ids, estimates without a reason,
+  wheelbase longer than the body, and similar.
+- **Warnings**: possible but unusual for a road car, worth a second look (a 5,000 kg car, a 1,500 kW engine).
+- **Provenance summary**: how many values are published, measured or estimated.
+
+## Files
+
+- `vehicles/mx5-nd2.json`: the standard car.
+- `parts/example-sticky-tyres.json`: an example upgrade part.

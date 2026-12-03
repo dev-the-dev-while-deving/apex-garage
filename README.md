@@ -13,6 +13,7 @@ Everything runs in the browser: a Rust core compiled to WebAssembly does the phy
 | `crates/spec` | The vehicle spec format: a vehicle is an assembly of components with physical data and provenance. |
 | `crates/sim` | Vehicle physics: tyres, drivetrain, load transfer, aero, energy accounting, game modes. |
 | `vehicles/` | Vehicle files. `mx5-nd2.json` is the standard car. |
+| `parts/` | Part files players can fit, e.g. upgrades. |
 | `crates/render` | Custom pixel-art renderer with live style dials. |
 | `crates/web` | WebAssembly entry point for the browser. |
 | `web/` | Browser app (TypeScript UI). |
@@ -22,4 +23,7 @@ Everything runs in the browser: a Rust core compiled to WebAssembly does the phy
 
 ```sh
 cargo test
+cargo run -p apex-spec --bin apex-validate -- vehicles/*.json parts/*.json
 ```
+
+The spec format is described in `docs/spec-format.md`.
