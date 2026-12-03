@@ -39,7 +39,7 @@ transport, and the goal is that someone discovers a novel design that brings rea
 - Next physics upgrades: relaxation-length tyres (removes low-speed creep), suspension geometry, primary sources for the estimated MX-5 values.
 - Custom pixel renderer with live style dials: pixel size, palette, dithering, outlines, lighting steps, sky and fog. Four presets. Done: see `docs/rendering.md`.
 - Track format and one test track, used by both the physics (asphalt, kerbs, grass) and the renderer. Done.
-- Done: browser integration. The game runs in a canvas with keyboard, gamepad and touch input, the physics in a Web Worker, the style-dial and telemetry panels, and lap results with the energy ledger. Hosted on Vercel (see `web/README.md`).
+- Done: browser integration. The game runs in a canvas with keyboard, gamepad and touch input, the physics in a Web Worker, the style-dial and telemetry panels, and lap results with the energy ledger. Live at https://apex-garage-five.vercel.app, hosted on Vercel (see `web/README.md`).
 
 ### Step 2: Garage and part upload
 - Upload a part file; the platform validates it and flags impossible or broken values.
@@ -54,6 +54,20 @@ transport, and the goal is that someone discovers a novel design that brings rea
 - Real-time multiplayer races with a server that keeps cars in sync and prevents cheating.
 - Leaderboards; sharing cars, parts and tracks.
 - Fairness rules and car classes decided here.
+
+## Future milestones
+
+Release milestones on top of the live game. They fill in Steps 2 to 4 above, in this order.
+
+- **v0.2 Feel and polish.** Relaxation-length tyres (fixes creep on hills), the MX-5's real body shape in pixel style, engine sound driven by RPM, and a ghost car of your best lap.
+- **v0.3 Garage and parts.** Swap bolt-on parts, upload a part file through the validator, and compare telemetry before and after.
+- **v0.4 Part kit.** A downloadable kit with the spec format, worked examples and instructions written for AI tools, so any AI can produce a valid part.
+- **v0.5 Sandbox tracks.** A track editor in the browser; save and share tracks.
+- **v0.6 Online racing.** Real-time multiplayer by link, a server running the same Rust physics as referee, and leaderboards.
+- **v0.7 Community.** A sharing hub for cars, parts and tracks, and the fairness rules and classes (an open question below).
+- **v0.8 Efficiency challenges.** Energy-per-km leaderboards and physics validated against more real cars, so a design gain can be proven.
+- **v1.0 Launch.** A performance pass for low-end devices, more standard cars, and a custom domain.
+- **Beyond.** New vehicle types (bikes, trucks, boats, aircraft) on the same generic part model.
 
 ## Open questions (decided later)
 - What players bring when importing a part (3D model + numbers, or description only).
