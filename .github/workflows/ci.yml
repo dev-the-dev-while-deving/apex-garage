@@ -11,6 +11,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      # A software Vulkan driver so the renderer's GPU tests run without a GPU.
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - run: cargo test --workspace
       - run: cargo run -p apex-spec --bin apex-validate -- vehicles/*.json parts/*.json
       - run: cargo build -p apex-web --target wasm32-unknown-unknown

@@ -3,12 +3,14 @@
 //! A vehicle is an assembly of components, each with physical data. Every physical value is a
 //! [`Q`]: the value plus its provenance, which says whether it is published (with a source id),
 //! measured (with a source id) or estimated (with a reason). A part is one component on its own,
-//! the unit players upload. See `docs/spec-format.md`.
+//! the unit players upload. Tracks have their own format (`apex-track/0.1`). See `docs/spec-format.md`.
 
 mod model;
+mod track;
 mod validate;
 
 pub use model::*;
+pub use track::*;
 pub use validate::{validate_part, validate_vehicle, Issue, Report, Severity};
 
 /// Version tag every vehicle file must carry.
@@ -35,6 +37,11 @@ impl std::error::Error for LoadError {}
 
 /// Parse a vehicle file. Shape errors are reported here; value checks are done by [`validate_vehicle`].
 pub fn parse_vehicle(json: &str) -> Result<Vehicle, LoadError> {
+    serde_json::from_str(json).map_err(LoadError::Parse)
+}
+
+/// Parse a track file.
+pub fn parse_track(json: &str) -> Result<Track, LoadError> {
     serde_json::from_str(json).map_err(LoadError::Parse)
 }
 

@@ -1,0 +1,30 @@
+// Pass 3: blow the low-resolution image up to the screen with crisp, square pixels.
+
+struct Up {
+    info: vec4f, // x = pixel size, y = 1 if the target stores linear colour (an sRGB format)
+};
+@group(0) @binding(0) var<uniform> u: Up;
+@group(0) @binding(1) var img: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn to_linear(c: vec3f) -> vec3f {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3f(2.4));
+    return select(hi, lo, c <= vec3f(0.04045));
+}
+
+@fragment
+fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
+    let dims = vec2i(textureDimensions(img));
+    let c = clamp(vec2i(floor(frag.xy / u.info.x)), vec2i(0), dims - 1);
+    var col = textureLoad(img, c, 0).rgb;
+    if (u.info.y > 0.5) {
+        col = to_linear(col);
+    }
+    return vec4f(col, 1.0);
+}

@@ -1,0 +1,20 @@
+{
+  "name": "Handheld",
+  "pixel_size": 5,
+  "palette": ["#0f380f", "#306230", "#8bac0f", "#c4d77a"],
+  "dither": 0.6,
+  "dither_size": 4,
+  "outline": 1,
+  "outline_strength": 0.9,
+  "light_steps": 3,
+  "ambient": 0.5,
+  "sun_elevation_deg": 45,
+  "sun_azimuth_deg": 210,
+  "sun_color": "#ffffff",
+  "sky_top": "#9fbf9f",
+  "sky_horizon": "#e0f0d0",
+  "fog_density": 0.003,
+  "saturation": 0.6,
+  "contrast": 1.2,
+  "fov_deg": 55
+}

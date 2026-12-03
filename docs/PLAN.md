@@ -37,8 +37,9 @@ transport, and the goal is that someone discovers a novel design that brings rea
 - Validation against real data (0-60 mph, quarter mile, top speed). Done: see `docs/validation.md`.
 - Modes: Realistic, Fun (assists, forgiving grip), Sandbox (tweak anything live). Done.
 - Next physics upgrades: relaxation-length tyres (removes low-speed creep), suspension geometry, primary sources for the estimated MX-5 values.
-- Custom pixel renderer with live style dials: pixel size, palette, dithering, outlines, lighting steps, effects.
-- One test track, drivable in the browser.
+- Custom pixel renderer with live style dials: pixel size, palette, dithering, outlines, lighting steps, sky and fog. Four presets. Done: see `docs/rendering.md`.
+- Track format and one test track, used by both the physics (asphalt, kerbs, grass) and the renderer. Done.
+- Next: browser integration. The game in a canvas, keyboard and gamepad input, physics in a Web Worker, a style-dial panel.
 
 ### Step 2: Garage and part upload
 - Upload a part file; the platform validates it and flags impossible or broken values.
