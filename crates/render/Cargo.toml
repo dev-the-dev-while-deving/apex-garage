@@ -1,0 +1,9 @@
+[package]
+name = "apex-render"
+description = "Custom pixel-art renderer on wgpu with live-tunable style dials."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
