@@ -1,0 +1,266 @@
+//! A driving session on a track: the physics world, lap timing and the numbers the HUD shows.
+//! Plain Rust so it can be tested natively; `lib.rs` wraps it for JavaScript.
+
+use apex_sim::{Controls, Environment, Mode, TrackGround, VehicleId, World};
+use apex_spec::{CentrePoint, Track, Vehicle};
+
+/// Number of floats in [`Session::state`]. The layout is documented on that method.
+pub const STATE_LEN: usize = 48;
+
+pub struct Session {
+    world: World,
+    car: VehicleId,
+    spec: Vehicle,
+    mode: Mode,
+    line: Vec<CentrePoint>,
+    half_width: f64,
+    index: usize,
+    spin: [f64; 4],
+    controls: Controls,
+    // Lap timing.
+    lap: u32,
+    lap_start: f64,
+    best: Option<f64>,
+    last: Option<f64>,
+    laps: Vec<f64>,
+    lap_valid: bool,
+    top_speed_kmh: f64,
+    fuel_before_reset_l: f64,
+}
+
+pub fn parse_mode(name: &str) -> Mode {
+    match name {
+        "realistic" => Mode::Realistic,
+        "sandbox" => Mode::Sandbox,
+        _ => Mode::Fun,
+    }
+}
+
+impl Session {
+    pub fn new(spec: Vehicle, track: &Track, mode: Mode) -> Result<Self, String> {
+        let line = track.centreline(2.0);
+        if line.is_empty() {
+            return Err("track has no centreline".into());
+        }
+        let mut world = World::new(Box::new(TrackGround::new(track)), Environment::default());
+        // Start a car length behind the line, so the first crossing starts lap 1.
+        let s = line[0];
+        let (x, y) = (s.pos[0] - s.dir[0] * 6.0, s.pos[1] - s.dir[1] * 6.0);
+        let car = world
+            .add_spec(&spec, mode, x, y, s.dir[1].atan2(s.dir[0]))
+            .map_err(|e| e.to_string())?;
+        let index = line.len() - 3;
+        Ok(Self {
+            world,
+            car,
+            spec,
+            mode,
+            line,
+            half_width: track.width_m / 2.0,
+            index,
+            spin: [0.0; 4],
+            controls: Controls::default(),
+            lap: 0,
+            lap_start: 0.0,
+            best: None,
+            last: None,
+            laps: Vec::new(),
+            lap_valid: true,
+            top_speed_kmh: 0.0,
+            fuel_before_reset_l: 0.0,
+        })
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn set_controls(&mut self, c: Controls) {
+        self.controls = c;
+    }
+
+    /// Advance the simulation by `dt` seconds of real time (run in fixed 1 ms substeps).
+    pub fn step(&mut self, dt: f64) {
+        let dt = dt.clamp(0.0, 0.1);
+        self.world.set_controls(self.car, self.controls);
+        self.world.step(dt);
+        // Gear requests are one-shot.
+        self.controls.shift_up = false;
+        self.controls.shift_down = false;
+        let v = self.world.vehicle(self.car);
+        for (i, w) in v.wheels.iter().enumerate() {
+            self.spin[i] = (self.spin[i] + w.omega * dt) % std::f64::consts::TAU;
+        }
+        self.top_speed_kmh = self.top_speed_kmh.max(v.speed() * 3.6);
+        self.track_progress();
+    }
+
+    /// Follow the car along the centreline and time laps at the start line.
+    fn track_progress(&mut self) {
+        let p = self.world.vehicle(self.car).body.pos;
+        let n = self.line.len();
+        let dist = |i: usize| {
+            let q = self.line[i % n].pos;
+            (q[0] - p.x).hypot(q[1] - p.y)
+        };
+        let before = self.index;
+        let mut best = before;
+        for k in 1..40 {
+            for i in [before + k, before + n - k] {
+                if dist(i) < dist(best) {
+                    best = i;
+                }
+            }
+        }
+        let best = best % n;
+        self.index = best;
+        if dist(best) > self.half_width + 4.0 {
+            self.lap_valid = false;
+        }
+        // Crossing the line forwards: the index wraps from the end of the lap to its start.
+        if before > n * 3 / 4 && best < n / 4 {
+            let now = self.world.time;
+            if self.lap > 0 {
+                let t = now - self.lap_start;
+                self.last = Some(t);
+                self.laps.push(if self.lap_valid { t } else { -t });
+                if self.lap_valid && self.best.is_none_or(|b| t < b) {
+                    self.best = Some(t);
+                }
+            }
+            self.lap += 1;
+            self.lap_start = now;
+            self.lap_valid = true;
+        } else if before < n / 4 && best > n * 3 / 4 && self.lap > 0 {
+            // Reversed over the line: that lap no longer counts.
+            self.lap_valid = false;
+        }
+    }
+
+    /// Put the car back on the centreline, facing the right way, at rest. The current lap stops counting.
+    pub fn reset_to_track(&mut self) {
+        let fuel = self.world.vehicle(self.car).energy.fuel_litres();
+        self.fuel_before_reset_l += fuel;
+        let c = self.line[self.index];
+        self.world
+            .place_vehicle(self.car, c.pos[0], c.pos[1], c.dir[1].atan2(c.dir[0]));
+        self.lap_valid = false;
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.world.vehicle_mut(self.car).set_mode(mode);
+    }
+
+    pub fn spec(&self) -> &Vehicle {
+        &self.spec
+    }
+
+    pub fn lap(&self) -> u32 {
+        self.lap
+    }
+
+    pub fn completed_laps(&self) -> &[f64] {
+        &self.laps
+    }
+
+    pub fn best_lap(&self) -> Option<f64> {
+        self.best
+    }
+
+    pub fn centreline(&self) -> &[CentrePoint] {
+        &self.line
+    }
+
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// Everything the renderer and HUD need each frame, as a flat array:
+    ///
+    /// | Index | Value |
+    /// |---|---|
+    /// | 0-2 | body position, m |
+    /// | 3-6 | body rotation, quaternion x y z w |
+    /// | 7-26 | per wheel FL FR RL RR: centre x y z in the body frame, spin angle, steer angle |
+    /// | 27 | speed, km/h |
+    /// | 28 | engine rpm |
+    /// | 29 | gear (0 neutral, -1 reverse) |
+    /// | 30 | current lap (0 before the first crossing) |
+    /// | 31 | current lap time, s |
+    /// | 32 | best lap, s (-1 none) |
+    /// | 33 | last lap, s (-1 none) |
+    /// | 34 | simulation time, s |
+    /// | 35 | fuel use, L/100 km since the start (-1 not yet) |
+    /// | 36 | fuel used, L |
+    /// | 37 | top speed, km/h |
+    /// | 38 | current lap valid (1/0) |
+    /// | 39-42 | grip used per tyre, 0-1+ |
+    /// | 43 | throttle reaching the engine, 0-1 |
+    /// | 44 | brake pedal, 0-1 |
+    /// | 45 | ABS active (1/0) |
+    /// | 46 | traction control cutting power (1/0) |
+    /// | 47 | redline rpm |
+    pub fn state(&self) -> [f32; STATE_LEN] {
+        let v = self.world.vehicle(self.car);
+        let t = v.telemetry();
+        let mut s = [0f32; STATE_LEN];
+        let b = &v.body;
+        s[0..3].copy_from_slice(&[b.pos.x as f32, b.pos.y as f32, b.pos.z as f32]);
+        s[3..7].copy_from_slice(&[
+            b.rot.x as f32,
+            b.rot.y as f32,
+            b.rot.z as f32,
+            b.rot.w as f32,
+        ]);
+        for i in 0..4 {
+            let c = &v.params.corners[i];
+            let w = &v.wheels[i];
+            let centre = c.mount - apex_sim::DVec3::Z * (c.suspension.travel - w.compression);
+            let o = 7 + i * 5;
+            s[o..o + 5].copy_from_slice(&[
+                centre.x as f32,
+                centre.y as f32,
+                centre.z as f32,
+                self.spin[i] as f32,
+                w.steer as f32,
+            ]);
+            let mu = c.tyre.peak_mu.max(c.tyre.peak_mu_long) * v.settings.grip_scale;
+            s[39 + i] = if w.load > 1.0 {
+                (w.fx.hypot(w.fy) / (mu * w.load)) as f32
+            } else {
+                0.0
+            };
+        }
+        s[27] = t.speed_kmh as f32;
+        s[28] = t.engine_rpm as f32;
+        s[29] = t.gear as f32;
+        s[30] = self.lap as f32;
+        s[31] = if self.lap > 0 {
+            (self.world.time - self.lap_start) as f32
+        } else {
+            0.0
+        };
+        s[32] = self.best.map_or(-1.0, |x| x as f32);
+        s[33] = self.last.map_or(-1.0, |x| x as f32);
+        s[34] = self.world.time as f32;
+        s[35] = v.energy.litres_per_100km().map_or(-1.0, |x| x as f32);
+        s[36] = (self.fuel_before_reset_l + v.energy.fuel_litres()) as f32;
+        s[37] = self.top_speed_kmh as f32;
+        s[38] = if self.lap_valid { 1.0 } else { 0.0 };
+        s[43] = v.powertrain.effective_throttle as f32;
+        s[44] = v.controls.brake as f32;
+        s[45] = if v.wheels.iter().any(|w| w.abs_scale < 0.99) {
+            1.0
+        } else {
+            0.0
+        };
+        s[46] = if v.traction_control_active() {
+            1.0
+        } else {
+            0.0
+        };
+        s[47] = v.params.engine.redline_rpm as f32;
+        s
+    }
+}

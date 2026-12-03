@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Apex Garage</title>
+<meta name="description" content="A pixel-art racing game with real physics, running entirely in your browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="pkg/apex_web.js">
+</head>
+<body>
+<canvas id="view" aria-label="The race track"></canvas>
+
+<!-- Loading and errors -->
+<section id="loading" class="screen center">
+  <div class="panel narrow">
+    <h1 class="logo">APEX<br>GARAGE</h1>
+    <p id="loading-text" class="body">Loading the engine…</p>
+  </div>
+</section>
+
+<!-- 1. Title and main menu -->
+<section id="title" class="screen" hidden>
+  <div class="side">
+    <div class="stack-8">
+      <p class="eyebrow accent">BUILD IT · DRIVE IT · PROVE IT</p>
+      <h1 class="logo">APEX<br>GARAGE</h1>
+    </div>
+    <nav class="menu" aria-label="Main menu">
+      <button class="btn primary big" data-go="setup"><span>DRIVE</span><span class="hint">ENTER</span></button>
+      <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
+      <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
+      <button class="btn" disabled><span>GARAGE</span><span class="hint">STEP 2</span></button>
+      <button class="btn" disabled><span>IMPORT PART</span><span class="hint">STEP 2</span></button>
+    </nav>
+    <div class="car-card">
+      <span class="label">YOUR CAR</span>
+      <span class="strong">MAZDA MX-5 (ND) 2.0</span>
+      <span class="body">184 PS · 205 Nm · 1,062 kg · 6-speed manual</span>
+    </div>
+  </div>
+  <p class="tag" id="backend-tag">PROTOTYPE</p>
+</section>
+
+<!-- 2. Mode, track and car -->
+<section id="setup" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">RACE SETUP</h1>
+      <span class="label right">1 PLAYER</span>
+    </header>
+    <section aria-label="Mode" class="stack-12">
+      <h2 class="label">MODE</h2>
+      <div class="grid-3" role="radiogroup" aria-label="Mode">
+        <button class="mode-card" role="radio" data-mode="realistic"><span class="h2">REALISTIC</span><span class="body">The car as specified. No assists. You change gear.</span></button>
+        <button class="mode-card" role="radio" data-mode="fun"><span class="h2">FUN</span><span class="body">+15% grip, ABS, traction and stability control, automatic gears.</span></button>
+        <button class="mode-card" role="radio" data-mode="sandbox"><span class="h2">SANDBOX</span><span class="body">Starts like Realistic. Watch live telemetry and the energy ledger.</span></button>
+      </div>
+    </section>
+    <div class="grid-2 grow">
+      <section class="card row" aria-label="Track">
+        <svg id="setup-map" viewBox="0 0 100 100" width="200" height="150" role="img" aria-label="Map of the Garage Test Loop"></svg>
+        <div class="stack-8">
+          <h2 class="label">TRACK</h2>
+          <span class="h2">GARAGE TEST LOOP</span>
+          <span class="body">About 1.1 km, 11 m wide, kerbs on every tight corner. Asphalt, kerbs and grass each grip differently.</span>
+        </div>
+      </section>
+      <section class="card stack-4" aria-label="Session">
+        <h2 class="label">SESSION</h2>
+        <div class="kv"><span>TYPE</span><span class="accent">TIME TRIAL</span></div>
+        <div class="kv"><span>LAPS</span><span>3</span></div>
+        <div class="kv"><span>CAR</span><span>MX-5 (ND) 2.0</span></div>
+        <div class="kv"><span>GEARBOX</span><span id="setup-gearbox">AUTOMATIC</span></div>
+      </section>
+    </div>
+    <footer class="bar end">
+      <button class="btn primary big" id="start">START</button>
+    </footer>
+  </div>
+</section>
+
+<!-- 3. Race HUD -->
+<section id="hud" class="screen hud" hidden>
+  <div class="hud-tl">
+    <div class="box"><span class="label">LAP</span><span class="num-l"><span id="hud-lap">-</span><span class="dim small-num">/3</span></span></div>
+    <div class="box stack-4"><span class="num-m" id="hud-time">0:00.00</span><span class="label" id="hud-best">BEST -</span><span class="good small" id="hud-delta"></span></div>
+  </div>
+  <div class="hud-tr">
+    <div class="box map"><svg id="hud-map" viewBox="0 0 100 100" width="140" height="100" role="img" aria-label="Minimap"></svg></div>
+    <button class="box icon-btn" id="pause-btn" aria-label="Pause"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="5" height="16" fill="currentColor"/><rect x="12" y="2" width="5" height="16" fill="currentColor"/></svg></button>
+  </div>
+  <div class="hud-bl box stack-8">
+    <span class="badge" id="hud-mode">FUN MODE</span>
+    <div class="row gap-6" id="hud-assists"><span class="chip" id="as-abs">ABS</span><span class="chip" id="as-tc">TC</span><span class="chip" id="as-esc">ESC</span></div>
+    <div class="kv tight"><span class="label">FUEL USE</span><span class="strong" id="hud-fuel">-</span></div>
+    <div class="kv tight"><span class="label">TYRES</span><span class="tyres" id="hud-tyres" role="img" aria-label="Grip used per tyre"><i></i><i></i><i></i><i></i></span></div>
+    <p class="warn" id="hud-offtrack" hidden>LAP WON'T COUNT</p>
+  </div>
+  <div class="hud-br box">
+    <div class="row end gap-14">
+      <div class="stack-0 end"><span class="num-xl" id="hud-speed">0</span><span class="label" id="hud-unit">KM/H</span></div>
+      <div class="gear"><span class="tiny">GEAR</span><span class="num-l" id="hud-gear">1</span></div>
+    </div>
+    <div class="rpm" id="hud-rpm" role="img" aria-label="Engine speed"></div>
+    <span class="label" id="hud-rpm-text">RPM</span>
+  </div>
+  <div class="hud-tm" id="hud-message" hidden></div>
+  <p class="fps" id="fps" hidden></p>
+  <div class="touch" id="touch" hidden>
+    <div class="row gap-6"><button class="tbtn" data-touch="left" aria-label="Steer left">◀</button><button class="tbtn" data-touch="right" aria-label="Steer right">▶</button></div>
+    <div class="row gap-6"><button class="tbtn" data-touch="brake" aria-label="Brake">BRK</button><button class="tbtn go" data-touch="throttle" aria-label="Throttle">GAS</button></div>
+  </div>
+</section>
+
+<!-- 5. Pause -->
+<section id="pause" class="screen center dim-bg" hidden>
+  <div class="panel two-col">
+    <nav class="stack-10 pad" aria-label="Pause menu">
+      <h1 class="h1">PAUSED</h1>
+      <button class="btn primary" data-action="resume">RESUME</button>
+      <button class="btn" data-action="restart">RESTART</button>
+      <button class="btn" data-action="look">LOOK</button>
+      <button class="btn" data-action="telemetry">TELEMETRY</button>
+      <button class="btn" data-go="controls">CONTROLS</button>
+      <button class="btn muted" data-action="quit">QUIT TO MENU</button>
+    </nav>
+    <div class="stack-12 pad alt">
+      <span class="label">THIS SESSION</span>
+      <div class="kv line"><span>LAP</span><span class="strong" id="p-lap">-</span></div>
+      <div class="kv line"><span>BEST LAP</span><span class="strong" id="p-best">-</span></div>
+      <div class="kv line"><span>TOP SPEED</span><span class="strong" id="p-top">-</span></div>
+      <div class="kv line"><span>FUEL USED</span><span class="strong" id="p-fuel">-</span></div>
+      <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>
+      <p class="body muted-text push">Esc or Start resumes. The physics stops while paused, so lap times stay fair.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 4. Look: style dials -->
+<aside id="look" class="drawer" hidden aria-label="Look">
+  <div class="bar">
+    <h1 class="h1">LOOK</h1>
+    <span class="label" id="look-res"></span>
+    <button class="btn small" id="look-close" aria-label="Close look panel">CLOSE</button>
+  </div>
+  <div class="grid-4" role="group" aria-label="Presets" id="look-presets"></div>
+  <div class="row gap-10 dial"><span class="label w112">PALETTE</span><span class="swatches" id="look-swatches"></span><span class="label w44" id="look-count"></span></div>
+  <div id="look-dials" class="stack-0 grow"></div>
+  <div class="grid-2">
+    <button class="btn" id="look-reset">RESET</button>
+    <button class="btn primary" id="look-save">SAVE PRESET</button>
+  </div>
+  <p class="body muted-text small">Changes show on the next frame, while you drive.</p>
+</aside>
+
+<!-- 6. Telemetry -->
+<aside id="telemetry" class="drawer wide" hidden aria-label="Telemetry">
+  <div class="bar">
+    <h1 class="h1">TELEMETRY</h1>
+    <button class="btn small" id="tele-close">CLOSE</button>
+  </div>
+  <h2 class="label" id="tele-g">WHEELS</h2>
+  <div class="grid-2" id="tele-wheels"></div>
+  <h2 class="label">ENERGY SINCE START (KJ)</h2>
+  <div id="tele-energy" class="stack-4"></div>
+  <div class="kv line"><span>BOOKS BALANCE</span><span class="good" id="tele-balance">-</span></div>
+</aside>
+
+<!-- 7. Results -->
+<section id="results" class="screen dim-bg" hidden>
+  <div class="page grid-2 results">
+    <section class="panel pad stack-14" aria-label="Lap times">
+      <p class="eyebrow accent" id="r-mode">TIME TRIAL COMPLETE</p>
+      <h1 class="h1">GARAGE TEST LOOP</h1>
+      <div id="r-laps" class="stack-0"></div>
+      <div class="kv total"><span>TOTAL</span><span class="num-l" id="r-total">-</span></div>
+    </section>
+    <section class="panel pad stack-14" aria-label="Energy">
+      <h2 class="label">WHERE THE FUEL WENT</h2>
+      <div class="grid-3">
+        <div class="stat"><span class="label">FUEL</span><span class="num-m" id="r-fuel">-</span></div>
+        <div class="stat"><span class="label">PER 100 KM</span><span class="num-m" id="r-l100">-</span></div>
+        <div class="stat"><span class="label">ENGINE EFF.</span><span class="num-m" id="r-eff">-</span></div>
+      </div>
+      <div class="split" id="r-split" role="img"></div>
+      <div class="legend" id="r-legend"></div>
+      <p class="body" id="r-hint"></p>
+      <nav class="grid-3 push" aria-label="Next">
+        <button class="btn primary" data-action="restart">RACE AGAIN</button>
+        <button class="btn" data-go="setup">SETUP</button>
+        <button class="btn" data-action="quit">MENU</button>
+      </nav>
+    </section>
+  </div>
+</section>
+
+<!-- 9. Controls and settings -->
+<section id="controls" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" id="controls-back">BACK</button>
+      <h1 class="h1">CONTROLS &amp; SETTINGS</h1>
+      <span class="w90"></span>
+    </header>
+    <div class="grid-2 grow">
+      <section class="card stack-12" aria-label="Controls">
+        <div class="row gap-8" role="group" aria-label="Device">
+          <button class="chip-btn" data-device="keyboard" aria-pressed="true">KEYBOARD</button>
+          <button class="chip-btn" data-device="gamepad" aria-pressed="false">GAMEPAD</button>
+        </div>
+        <div id="keymap" class="stack-0"></div>
+        <p class="body muted-text push">Throttle, brake and steering are analogue on a gamepad. R puts the car back on the track.</p>
+      </section>
+      <section class="card stack-14" aria-label="Settings">
+        <div class="stack-8">
+          <span class="label">CAMERA</span>
+          <div class="grid-3" role="group" aria-label="Camera">
+            <button class="chip-btn" data-view="0">CHASE</button>
+            <button class="chip-btn" data-view="1">FAR</button>
+            <button class="chip-btn" data-view="2">BONNET</button>
+          </div>
+        </div>
+        <div class="row gap-12 dial"><label for="set-steer" class="w160">STEERING SPEED</label><input id="set-steer" type="range" min="0.5" max="2" step="0.05"><span class="w48 right" id="set-steer-v"></span></div>
+        <label class="kv check"><span>SPEED IN MPH</span><input type="checkbox" id="set-mph"></label>
+        <label class="kv check"><span>SHOW FRAME RATE</span><input type="checkbox" id="set-fps"></label>
+        <label class="kv check"><span>TOUCH CONTROLS</span><input type="checkbox" id="set-touch"></label>
+        <p class="body muted-text push">Realistic and Sandbox use an automatic clutch unless you hold the clutch key. Fun mode always shifts for you.</p>
+      </section>
+    </div>
+  </div>
+</section>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>

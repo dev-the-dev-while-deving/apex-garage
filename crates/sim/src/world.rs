@@ -82,6 +82,11 @@ impl World {
         Ok(self.add_vehicle(Vehicle::from_spec(spec, mode)?, x, y, heading))
     }
 
+    /// Move a vehicle to `(x, y)` at rest on the ground, facing `heading`, as when it was added.
+    pub fn place_vehicle(&mut self, id: VehicleId, x: f64, y: f64, heading: f64) {
+        self.vehicles[id.0].place(self.ground.as_ref(), &self.env, x, y, heading);
+    }
+
     pub fn vehicle(&self, id: VehicleId) -> &Vehicle {
         &self.vehicles[id.0]
     }

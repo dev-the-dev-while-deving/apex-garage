@@ -1,6 +1,6 @@
 [package]
 name = "apex-web"
-description = "WebAssembly entry point that wires the simulation and renderer into the browser."
+description = "WebAssembly entry point for the browser: the renderer drawing into a canvas."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,5 +10,13 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-apex-sim.workspace = true
+apex-spec.workspace = true
 apex-render.workspace = true
+serde_json.workspace = true
+glam = "0.30"
+# WebGPU where the browser has it, WebGL2 everywhere else.
+wgpu = { version = "30", features = ["webgl"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+console_error_panic_hook = "0.1"

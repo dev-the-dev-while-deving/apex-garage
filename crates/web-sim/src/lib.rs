@@ -1,0 +1,105 @@
+//! The physics side of the browser game. It runs in a Web Worker, so rendering and the page never slow the
+//! simulation down. The page sends controls; the worker steps the physics and posts back [`Session::state`].
+
+pub mod session;
+
+use apex_sim::Controls;
+use wasm_bindgen::prelude::*;
+
+pub use session::{parse_mode, Session, STATE_LEN};
+
+/// The standard car and the test track, built in.
+pub const MX5: &str = include_str!("../../../vehicles/mx5-nd2.json");
+pub const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
+
+/// One driving session, for JavaScript.
+#[wasm_bindgen]
+pub struct SimCore {
+    session: Session,
+}
+
+#[wasm_bindgen]
+impl SimCore {
+    /// `mode` is "realistic", "fun" or "sandbox".
+    #[wasm_bindgen(constructor)]
+    pub fn new(mode: &str) -> Result<SimCore, JsError> {
+        let spec = apex_spec::parse_vehicle(MX5).map_err(|e| JsError::new(&e.to_string()))?;
+        let track = apex_spec::parse_track(TEST_LOOP).map_err(|e| JsError::new(&e.to_string()))?;
+        let session = Session::new(spec, &track, parse_mode(mode)).map_err(|e| JsError::new(&e))?;
+        Ok(SimCore { session })
+    }
+
+    /// Driver inputs. `clutch` below 0 leaves the clutch to the automatic clutch. Shift requests are one-shot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_controls(
+        &mut self,
+        throttle: f64,
+        brake: f64,
+        steer: f64,
+        handbrake: f64,
+        clutch: f64,
+        shift_up: bool,
+        shift_down: bool,
+    ) {
+        self.session.set_controls(Controls {
+            throttle: throttle.clamp(0.0, 1.0),
+            brake: brake.clamp(0.0, 1.0),
+            steer: steer.clamp(-1.0, 1.0),
+            handbrake: handbrake.clamp(0.0, 1.0),
+            clutch: (clutch >= 0.0).then(|| clutch.min(1.0)),
+            shift_up,
+            shift_down,
+        });
+    }
+
+    pub fn step(&mut self, dt: f64) {
+        self.session.step(dt);
+    }
+
+    /// See [`Session::state`] for the layout.
+    pub fn state(&self) -> Vec<f32> {
+        self.session.state().to_vec()
+    }
+
+    pub fn reset_to_track(&mut self) {
+        self.session.reset_to_track();
+    }
+
+    pub fn set_mode(&mut self, mode: &str) {
+        self.session.set_mode(parse_mode(mode));
+    }
+
+    /// Full telemetry (per-wheel loads and slip, the energy ledger) as JSON, for the telemetry screen.
+    pub fn telemetry_json(&self) -> String {
+        let world = self.session.world();
+        let v = &world.vehicles()[0];
+        let mut t = serde_json::to_value(v.telemetry()).unwrap_or_default();
+        if let Some(o) = t.as_object_mut() {
+            // How far the energy books are from closing, J. Should stay near zero.
+            o.insert(
+                "balance_error_j".into(),
+                v.energy_balance_error(&world.env).into(),
+            );
+            o.insert(
+                "engine_efficiency".into(),
+                v.energy.engine_efficiency().into(),
+            );
+        }
+        t.to_string()
+    }
+
+    /// The track centreline as `[x0, y0, x1, y1, ...]`, about every 8 m, for the minimap.
+    pub fn centreline(&self) -> Vec<f32> {
+        self.session
+            .centreline()
+            .iter()
+            .step_by(4)
+            .flat_map(|p| [p.pos[0] as f32, p.pos[1] as f32])
+            .collect()
+    }
+
+    /// Completed lap times in seconds; negative means the lap didn't count (left the track or reset).
+    pub fn laps(&self) -> Vec<f64> {
+        self.session.completed_laps().to_vec()
+    }
+}

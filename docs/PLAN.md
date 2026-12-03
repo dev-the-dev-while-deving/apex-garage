@@ -39,7 +39,7 @@ transport, and the goal is that someone discovers a novel design that brings rea
 - Next physics upgrades: relaxation-length tyres (removes low-speed creep), suspension geometry, primary sources for the estimated MX-5 values.
 - Custom pixel renderer with live style dials: pixel size, palette, dithering, outlines, lighting steps, sky and fog. Four presets. Done: see `docs/rendering.md`.
 - Track format and one test track, used by both the physics (asphalt, kerbs, grass) and the renderer. Done.
-- Next: browser integration. The game in a canvas, keyboard and gamepad input, physics in a Web Worker, a style-dial panel.
+- Done: browser integration. The game runs in a canvas with keyboard, gamepad and touch input, the physics in a Web Worker, the style-dial and telemetry panels, and lap results with the energy ledger. Hosted on Vercel (see `web/README.md`).
 
 ### Step 2: Garage and part upload
 - Upload a part file; the platform validates it and flags impossible or broken values.

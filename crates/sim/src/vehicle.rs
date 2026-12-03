@@ -193,6 +193,11 @@ impl Vehicle {
         omega_to_rpm(self.params.transmission.ratio(self.powertrain.gear) * avg)
     }
 
+    /// Whether traction control is cutting engine power right now.
+    pub fn traction_control_active(&self) -> bool {
+        self.tc_scale < 0.99
+    }
+
     pub fn forward(&self) -> DVec3 {
         self.body.rot * DVec3::X
     }

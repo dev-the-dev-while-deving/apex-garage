@@ -87,4 +87,4 @@ spin and steering angle. It is a stand-in until cars have their own models.
 - Per-car 3D models (the vehicle spec has no shape yet).
 - Effects: tyre smoke, skid marks, motion lines, rain.
 - Surface and texture detail on the track.
-- Browser integration (the next step): a canvas, input and the physics in a Web Worker.
+- Browser integration is done: see `web/README.md`.
