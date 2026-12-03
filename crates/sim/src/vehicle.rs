@@ -1,0 +1,732 @@
+//! A vehicle: a rigid body on four suspended wheels, driven by a powertrain.
+//!
+//! Each substep:
+//! 1. Steering, assists and the automatic gearbox read the controls.
+//! 2. Each wheel's suspension is ray-cast against the ground: springs, dampers, anti-roll bars and bump stops give its load.
+//! 3. The powertrain (engine, clutch, gearbox, differential) gives drive torque to the driven wheels.
+//! 4. Each wheel spins up or down under drive, brake, rolling resistance and tyre force, integrated
+//!    semi-implicitly so stiff tyres stay stable at a 1 ms step.
+//! 5. Tyre, suspension, aero and gravity forces move the body.
+//! 6. Every energy flow is booked in the [`EnergyLedger`].
+
+use apex_spec::{Axle, DiffKind, Vehicle as Spec};
+use glam::{DQuat, DVec3};
+
+use crate::controls::Controls;
+use crate::energy::EnergyLedger;
+use crate::ground::Ground;
+use crate::mode::{Mode, ModeSettings};
+use crate::params::{ParamsError, VehicleParams};
+use crate::powertrain::{omega_to_rpm, PowertrainState};
+use crate::rigid::RigidBody;
+use crate::telemetry::{Telemetry, WheelTelemetry};
+use crate::tyre::LOW_SPEED;
+use crate::world::Environment;
+
+/// Bump stops are this many times stiffer than the spring.
+const BUMP_STOP_FACTOR: f64 = 20.0;
+/// Fastest the automatic clutch engages or releases, per second.
+const AUTO_CLUTCH_RATE: f64 = 4.0;
+/// Steering wheel speed limit at the road wheels, rad/s.
+const STEER_RATE: f64 = 3.0;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WheelState {
+    /// Spin speed, rad/s.
+    pub omega: f64,
+    /// Suspension compression from full droop, m.
+    pub compression: f64,
+    pub compression_rate: f64,
+    pub contact: bool,
+    /// Load normal to the ground, N.
+    pub load: f64,
+    pub slip_ratio: f64,
+    pub slip_angle: f64,
+    pub fx: f64,
+    pub fy: f64,
+    /// Road-wheel steering angle, rad.
+    pub steer: f64,
+    /// Anti-lock brake modulation, 0 to 1.
+    pub abs_scale: f64,
+}
+
+pub struct Vehicle {
+    pub params: VehicleParams,
+    pub mode: Mode,
+    pub settings: ModeSettings,
+    pub body: RigidBody,
+    /// FL, FR, RL, RR.
+    pub wheels: [WheelState; 4],
+    pub powertrain: PowertrainState,
+    pub controls: Controls,
+    pub energy: EnergyLedger,
+    steer_angle: f64,
+    tc_scale: f64,
+    accel: DVec3,
+    time: f64,
+    energy_start: f64,
+    pending_shift: i32,
+}
+
+impl Vehicle {
+    pub fn new(params: VehicleParams, mode: Mode) -> Self {
+        let body = RigidBody::new(params.mass, params.inertia);
+        let powertrain = PowertrainState::new(params.engine.idle_rpm);
+        let wheels = std::array::from_fn(|_| WheelState {
+            abs_scale: 1.0,
+            ..Default::default()
+        });
+        Self {
+            params,
+            mode,
+            settings: mode.settings(),
+            body,
+            wheels,
+            powertrain,
+            controls: Controls::default(),
+            energy: EnergyLedger::default(),
+            steer_angle: 0.0,
+            tc_scale: 1.0,
+            accel: DVec3::ZERO,
+            time: 0.0,
+            energy_start: 0.0,
+            pending_shift: 0,
+        }
+    }
+
+    pub fn from_spec(spec: &Spec, mode: Mode) -> Result<Self, ParamsError> {
+        Ok(Self::new(VehicleParams::from_spec(spec)?, mode))
+    }
+
+    /// Switch mode. Sandbox keeps any settings already changed.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.settings = mode.settings();
+    }
+
+    /// Put the vehicle at rest on the ground at `(x, y)`, facing `heading` radians from the x axis.
+    pub fn place(&mut self, ground: &dyn Ground, env: &Environment, x: f64, y: f64, heading: f64) {
+        let h = ground.sample(x, y).height;
+        self.body.pos = DVec3::new(x, y, h + self.params.cg_height);
+        self.body.rot = DQuat::from_rotation_z(heading);
+        self.body.vel = DVec3::ZERO;
+        self.body.ang_vel = DVec3::ZERO;
+        for (w, c) in self.wheels.iter_mut().zip(&self.params.corners) {
+            // The mount sits `rest_length` above the wheel centre, so the spring is at static compression.
+            let rest_length = c.mount.z + self.params.cg_height - c.tyre.radius;
+            *w = WheelState {
+                compression: c.suspension.travel - rest_length,
+                contact: true,
+                abs_scale: 1.0,
+                ..Default::default()
+            };
+        }
+        self.powertrain = PowertrainState::new(self.params.engine.idle_rpm);
+        self.steer_angle = 0.0;
+        self.tc_scale = 1.0;
+        self.pending_shift = 0;
+        self.reset_energy(env);
+    }
+
+    /// Start the vehicle rolling straight ahead at `speed` m/s in `gear`, wheels turning freely and the clutch
+    /// locked if the engine would be above idle. Used by test runs that start at speed.
+    pub fn set_rolling(&mut self, env: &Environment, speed: f64, gear: i32) {
+        self.body.vel = self.forward() * speed;
+        self.body.ang_vel = DVec3::ZERO;
+        for (w, c) in self.wheels.iter_mut().zip(&self.params.corners) {
+            w.omega = speed / c.tyre.radius;
+        }
+        let tr = &self.params.transmission;
+        let pt = &mut self.powertrain;
+        pt.gear = gear;
+        pt.target_gear = gear;
+        pt.shift_timer = 0.0;
+        let driven_r = self
+            .params
+            .corners
+            .iter()
+            .find(|c| c.driven)
+            .map_or(0.3, |c| c.tyre.radius);
+        let omega_in = tr.ratio(gear) * speed / driven_r;
+        let idle = crate::powertrain::rpm_to_omega(self.params.engine.idle_rpm);
+        pt.clutch_locked = omega_in > idle;
+        pt.engine_omega = if pt.clutch_locked { omega_in } else { idle };
+        self.reset_energy(env);
+    }
+
+    /// Clear the ledger and take the current state as the energy reference.
+    pub fn reset_energy(&mut self, env: &Environment) {
+        self.energy = EnergyLedger::default();
+        self.energy_start = self.mechanical_energy(env);
+    }
+
+    /// Set the driver's controls. Shift requests are applied once.
+    pub fn set_controls(&mut self, c: Controls) {
+        let c = c.sanitized();
+        if c.shift_up {
+            self.pending_shift = 1;
+        } else if c.shift_down {
+            self.pending_shift = -1;
+        }
+        self.controls = Controls {
+            shift_up: false,
+            shift_down: false,
+            ..c
+        };
+    }
+
+    /// Gearbox input speed in rpm: what the engine would turn at with the clutch locked in the current gear.
+    pub fn gearbox_input_rpm(&self) -> f64 {
+        let driven: Vec<f64> = self
+            .params
+            .corners
+            .iter()
+            .zip(&self.wheels)
+            .filter(|(c, _)| c.driven)
+            .map(|(_, w)| w.omega)
+            .collect();
+        let avg = if driven.is_empty() {
+            0.0
+        } else {
+            driven.iter().sum::<f64>() / driven.len() as f64
+        };
+        omega_to_rpm(self.params.transmission.ratio(self.powertrain.gear) * avg)
+    }
+
+    pub fn forward(&self) -> DVec3 {
+        self.body.rot * DVec3::X
+    }
+
+    pub fn up(&self) -> DVec3 {
+        self.body.rot * DVec3::Z
+    }
+
+    /// Speed along the vehicle's forward axis, m/s.
+    pub fn forward_speed(&self) -> f64 {
+        self.body.vel.dot(self.forward())
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.body.vel.length()
+    }
+
+    /// Motion, height, spinning parts and stored spring energy, in joules.
+    pub fn mechanical_energy(&self, env: &Environment) -> f64 {
+        let p = &self.params;
+        let mut e = self.body.kinetic_energy() + p.mass * env.gravity * self.body.pos.z;
+        e += 0.5 * p.engine.inertia * self.powertrain.engine_omega.powi(2);
+        for (w, c) in self.wheels.iter().zip(&p.corners) {
+            e += 0.5 * c.wheel_inertia * w.omega.powi(2);
+            if w.contact {
+                let s = &c.suspension;
+                e += 0.5 * s.spring * w.compression.powi(2);
+                let over = (w.compression - s.travel).max(0.0);
+                e += 0.5 * BUMP_STOP_FACTOR * s.spring * over.powi(2);
+            }
+        }
+        for (l, r) in [(0, 1), (2, 3)] {
+            if self.wheels[l].contact && self.wheels[r].contact {
+                let d = self.wheels[l].compression - self.wheels[r].compression;
+                e += 0.5 * p.corners[l].suspension.anti_roll * d * d;
+            }
+        }
+        e
+    }
+
+    /// How far the books are from balancing: change in mechanical energy minus (crank work minus losses), in joules.
+    /// Close to zero means energy is neither created nor lost unaccounted.
+    pub fn energy_balance_error(&self, env: &Environment) -> f64 {
+        let delta = self.mechanical_energy(env) - self.energy_start;
+        delta - (self.energy.crank_work_j - self.energy.losses_j())
+    }
+
+    /// One fixed physics step.
+    pub fn substep(&mut self, dt: f64, ground: &dyn Ground, env: &Environment) {
+        let p = &self.params;
+        let s = self.settings;
+        let c = self.controls;
+        let up = self.up();
+        let fwd = self.forward();
+        let vx = self.body.vel.dot(fwd);
+        let vel_before = self.body.vel;
+
+        // --- Steering, with optional speed sensitivity and Ackermann geometry.
+        let mut steer_cmd = c.steer;
+        if s.speed_sensitive_steering {
+            steer_cmd /= 1.0 + (vx.abs() / 25.0).powi(2);
+        }
+        let target = steer_cmd * p.max_steer;
+        self.steer_angle += (target - self.steer_angle).clamp(-STEER_RATE * dt, STEER_RATE * dt);
+        let delta = self.steer_angle;
+        for (i, cp) in p.corners.iter().enumerate() {
+            self.wheels[i].steer = if !cp.steered || delta.abs() < 1e-6 {
+                if cp.steered {
+                    delta
+                } else {
+                    0.0
+                }
+            } else {
+                let radius = p.wheelbase / delta.tan();
+                (p.wheelbase / (radius - cp.side * cp.mount.y.abs())).atan()
+            };
+        }
+
+        // --- Gear changes: driver requests and the automatic gearbox.
+        let tr = &p.transmission;
+        if self.pending_shift != 0 {
+            let to = self.powertrain.gear + self.pending_shift;
+            self.powertrain
+                .request_shift(to, tr.top_gear(), tr.shift_time);
+            self.pending_shift = 0;
+        }
+        if s.auto_shift
+            && !self.powertrain.shifting()
+            && self.powertrain.gear >= 1
+            && self.powertrain.clutch_locked
+        {
+            let rpm = self.powertrain.rpm();
+            let g = self.powertrain.gear;
+            if rpm > p.engine.redline_rpm - 150.0 && g < tr.top_gear() {
+                self.powertrain
+                    .request_shift(g + 1, tr.top_gear(), tr.shift_time);
+            } else if g > 1 {
+                let lower_rpm = rpm * tr.ratio(g - 1) / tr.ratio(g);
+                if rpm < p.engine.idle_rpm + 1500.0 && lower_rpm < p.engine.redline_rpm - 800.0 {
+                    self.powertrain
+                        .request_shift(g - 1, tr.top_gear(), tr.shift_time);
+                }
+            }
+        }
+        if self.powertrain.shifting() {
+            self.powertrain.shift_timer -= dt;
+            if self.powertrain.shift_timer <= 0.0 {
+                self.powertrain.shift_timer = 0.0;
+                self.powertrain.gear = self.powertrain.target_gear;
+            }
+        }
+
+        // --- Suspension: ray-cast each corner.
+        struct Contact {
+            mount: DVec3,
+            point: DVec3,
+            normal: DVec3,
+            n_up: f64,
+            grip: f64,
+            rolling: f64,
+        }
+        let mut contacts: [Option<Contact>; 4] = [None, None, None, None];
+        let mut strut = [0.0f64; 4];
+        let mut damper_force = [0.0f64; 4];
+        for (i, cp) in p.corners.iter().enumerate() {
+            let w = &mut self.wheels[i];
+            let mount = self.body.to_world(cp.mount);
+            let hit = ground.sample(mount.x, mount.y);
+            let n = hit.normal;
+            let n_up = n.dot(up);
+            let r = cp.tyre.radius;
+            let length = if n_up > 0.2 {
+                (n.dot(mount - DVec3::new(mount.x, mount.y, hit.height)) - r) / n_up
+            } else {
+                f64::INFINITY
+            };
+            let sp = &cp.suspension;
+            if length < sp.travel {
+                let comp = sp.travel - length;
+                let rate = -n.dot(self.body.point_velocity(mount)) / n_up;
+                w.contact = true;
+                w.compression = comp;
+                w.compression_rate = rate;
+                let bump_stop = BUMP_STOP_FACTOR * sp.spring * (comp - sp.travel).max(0.0);
+                let damp = if rate > 0.0 {
+                    sp.bump * rate
+                } else {
+                    sp.rebound * rate
+                };
+                strut[i] = sp.spring * comp + bump_stop + damp;
+                damper_force[i] = damp;
+                let centre = mount - up * length;
+                contacts[i] = Some(Contact {
+                    mount,
+                    point: centre - n * r,
+                    normal: n,
+                    n_up,
+                    grip: hit.surface.grip,
+                    rolling: hit.surface.rolling,
+                });
+            } else {
+                w.contact = false;
+                w.compression = 0.0;
+                w.compression_rate = 0.0;
+            }
+        }
+        for (l, r) in [(0usize, 1usize), (2, 3)] {
+            if self.wheels[l].contact && self.wheels[r].contact {
+                let f = p.corners[l].suspension.anti_roll
+                    * (self.wheels[l].compression - self.wheels[r].compression);
+                strut[l] += f;
+                strut[r] -= f;
+            }
+        }
+        for i in 0..4 {
+            strut[i] = strut[i].max(0.0);
+            // The wheel is massless and held sideways by its linkage, so the ground's normal reaction is
+            // whatever balances the strut along its axis. Applying it along the ground normal (not the
+            // strut axis) keeps it from doing work when the body pitches or rolls at speed.
+            self.wheels[i].load = contacts[i].as_ref().map_or(0.0, |k| strut[i] / k.n_up);
+        }
+
+        // --- Assists that act on brakes and throttle.
+        let peak_slip: [f64; 4] = std::array::from_fn(|i| p.corners[i].tyre.peak_slip());
+        if s.abs {
+            for (w, ps) in self.wheels.iter_mut().zip(peak_slip) {
+                if c.brake > 0.0 && w.slip_ratio < -1.3 * ps {
+                    w.abs_scale = (w.abs_scale - 8.0 * dt).max(0.1);
+                } else if w.slip_ratio > -0.8 * ps {
+                    w.abs_scale = (w.abs_scale + 8.0 * dt).min(1.0);
+                }
+            }
+        } else {
+            self.wheels.iter_mut().for_each(|w| w.abs_scale = 1.0);
+        }
+        let drive_slip = (0..4)
+            .filter(|&i| p.corners[i].driven)
+            .map(|i| self.wheels[i].slip_ratio / peak_slip[i])
+            .fold(0.0, f64::max);
+        if s.traction_control {
+            let worst = drive_slip;
+            // Cut engine torque fast when the driven wheels slip past their peak, restore it more gently.
+            let rate = if worst > 1.0 { 25.0 } else { 3.0 };
+            self.tc_scale =
+                (self.tc_scale + dt * rate * (1.0 - worst).clamp(-1.0, 1.0)).clamp(0.05, 1.0);
+        } else {
+            self.tc_scale = 1.0;
+        }
+        let mut esc_brake = [0.0f64; 4];
+        if s.stability_control && vx > 5.0 {
+            let yaw_rate = self.body.ang_vel.dot(up);
+            let reference = vx * delta.tan() / (p.wheelbase * (1.0 + 0.002 * vx * vx));
+            let excess = yaw_rate.abs() - reference.abs();
+            if excess > 0.1 {
+                // Oversteer: brake the outside front wheel to pull the nose back.
+                let outer = if yaw_rate > 0.0 { 1 } else { 0 };
+                esc_brake[outer] =
+                    ((excess - 0.1) * 4.0).min(1.0) * p.corners[outer].brake_torque * 0.6;
+            }
+        }
+
+        // --- Powertrain: engine, clutch, gearbox, differential.
+        let eng = &p.engine;
+        let pt = &mut self.powertrain;
+        let idle_omega = crate::powertrain::rpm_to_omega(eng.idle_rpm);
+        let rpm = pt.rpm();
+        let mut throttle = c.throttle * self.tc_scale;
+        if pt.shifting() {
+            throttle = 0.0;
+        }
+        if rpm < eng.idle_rpm {
+            throttle = throttle.max(((eng.idle_rpm - rpm) / 300.0).clamp(0.0, 1.0) * 0.25);
+        }
+        if rpm > eng.redline_rpm {
+            throttle = 0.0;
+        }
+        let ratio = if pt.shifting() {
+            0.0
+        } else {
+            tr.ratio(pt.gear)
+        };
+        let driven: Vec<usize> = (0..4).filter(|&i| p.corners[i].driven).collect();
+        let wheel_avg =
+            driven.iter().map(|&i| self.wheels[i].omega).sum::<f64>() / driven.len() as f64;
+        let omega_in = ratio * wheel_avg;
+        let engagement = match c.clutch {
+            Some(pedal) => {
+                pt.auto_clutch = 1.0 - pedal;
+                1.0 - pedal
+            }
+            None => {
+                // Automatic clutch, as automated manuals work: hold the engine at a target speed (rising with
+                // throttle up to peak-torque rpm) by slipping, and engage fully once the gearbox side catches up.
+                let target =
+                    eng.idle_rpm + throttle * (eng.peak_torque_rpm() - eng.idle_rpm).max(0.0);
+                let in_rpm = omega_to_rpm(omega_in.abs());
+                if pt.shifting() {
+                    // Clutch held open while the gear changes.
+                    pt.auto_clutch = 0.0;
+                } else if pt.clutch_locked
+                    || (in_rpm >= eng.idle_rpm + 250.0 && (rpm - in_rpm).abs() < 150.0)
+                {
+                    pt.auto_clutch = 1.0;
+                } else if c.throttle > 0.02 || in_rpm > eng.idle_rpm + 250.0 {
+                    // Pulling away, or rolling in gear: engage, slipping as needed to hold the target speed.
+                    // Like a real actuator, it takes about a quarter of a second to go from open to closed.
+                    // With traction control on, it eases off while the driven wheels spin, as launch control does.
+                    let rate = if s.traction_control && drive_slip > 1.0 {
+                        -AUTO_CLUTCH_RATE
+                    } else {
+                        (6.0 * (rpm - target) / 1000.0).clamp(-AUTO_CLUTCH_RATE, AUTO_CLUTCH_RATE)
+                    };
+                    pt.auto_clutch = (pt.auto_clutch + dt * rate).clamp(0.0, 1.0);
+                } else {
+                    pt.auto_clutch = 0.0;
+                }
+                pt.auto_clutch
+            }
+        };
+        pt.engagement = engagement;
+        if c.clutch.is_none() && !pt.shifting() && ratio != 0.0 && engagement < 0.999 {
+            let in_rpm = omega_to_rpm(omega_in.abs());
+            if in_rpm > eng.idle_rpm + 250.0 && rpm > in_rpm + 500.0 {
+                // Rolling with the automatic clutch slipping: hold the revs near the gearbox, as automated manuals do,
+                // so the clutch closes without dumping the flywheel's energy into the tyres.
+                throttle = throttle.min(((in_rpm + 500.0 - rpm) / 300.0 + 1.0).clamp(0.0, 1.0));
+            }
+        }
+        let t_eng = eng.torque(rpm, throttle);
+        pt.effective_throttle = throttle;
+        pt.engine_torque = t_eng;
+        let capacity = engagement * tr.clutch_capacity;
+        let connected = ratio != 0.0 && capacity > 0.0;
+        if !connected || engagement < 0.999 || t_eng.abs() > capacity {
+            pt.clutch_locked = false;
+        }
+        let engine_omega_before = pt.engine_omega;
+        // Torque flowing into the gearbox, and the extra inertia the engine adds to each driven wheel when locked.
+        let (t_flow, extra_inertia) = if connected && pt.clutch_locked {
+            (t_eng, eng.inertia * ratio * ratio / driven.len() as f64)
+        } else if connected {
+            let slip = pt.engine_omega - omega_in;
+            (capacity * (slip / 0.5).tanh(), 0.0)
+        } else {
+            (0.0, 0.0)
+        };
+        let t_wheels = if t_flow * omega_in >= 0.0 {
+            ratio * t_flow * tr.efficiency
+        } else {
+            ratio * t_flow / tr.efficiency
+        };
+        let mut drive = [0.0f64; 4];
+        if !driven.is_empty() {
+            let (l, r) = (driven[0], driven[driven.len() - 1]);
+            let share = t_wheels / driven.len() as f64;
+            drive[l] = share;
+            drive[r] = share;
+            if driven.len() == 2 {
+                let dw = self.wheels[l].omega - self.wheels[r].omega;
+                let i_min = p.corners[l].wheel_inertia.min(p.corners[r].wheel_inertia);
+                let (coeff, limit) = match tr.diff {
+                    DiffKind::Open => (0.0, 0.0),
+                    DiffKind::LimitedSlip => (200.0, tr.diff_locking * t_wheels.abs() / 2.0 + 20.0),
+                    DiffKind::Locked => (0.4 * i_min / dt, f64::INFINITY),
+                };
+                let diff_bias = (coeff * dw).clamp(-limit, limit);
+                drive[l] -= diff_bias;
+                drive[r] += diff_bias;
+            }
+        }
+
+        // --- Wheels: spin dynamics and tyre forces.
+        let mut tyre_force = [(0.0f64, 0.0f64); 4];
+        let mut frames = [(DVec3::ZERO, DVec3::ZERO); 4];
+        let mut wheel_mid = [0.0f64; 4];
+        for i in 0..4 {
+            let cp = &p.corners[i];
+            let w = &mut self.wheels[i];
+            let r = cp.tyre.radius;
+            let i_eff = cp.wheel_inertia + if cp.driven { extra_inertia } else { 0.0 };
+            let a = dt / i_eff;
+            let mut brake = c.brake * cp.brake_torque * w.abs_scale + esc_brake[i];
+            if cp.axle == Axle::Rear {
+                brake += c.handbrake * cp.brake_torque * 2.0;
+            }
+            let Some(k) = contacts[i].as_ref() else {
+                // In the air: only drive and brake act.
+                let new = brake_step(w.omega, a * drive[i], a * brake);
+                wheel_mid[i] = 0.5 * (w.omega + new);
+                self.energy.brakes_j +=
+                    drive[i] * wheel_mid[i] * dt - 0.5 * i_eff * (new * new - w.omega * w.omega);
+                w.omega = new;
+                w.fx = 0.0;
+                w.fy = 0.0;
+                w.slip_ratio = 0.0;
+                w.slip_angle = 0.0;
+                continue;
+            };
+            let heading = self.body.rot * DVec3::new(w.steer.cos(), w.steer.sin(), 0.0);
+            let f = (heading - k.normal * k.normal.dot(heading)).normalize();
+            let lat = k.normal.cross(f);
+            frames[i] = (f, lat);
+            let vc = self.body.point_velocity(k.point);
+            let v_long = vc.dot(f);
+            let v_lat = vc.dot(lat);
+            let v_ref = v_long.abs().max(LOW_SPEED);
+            let grip = k.grip * s.grip_scale;
+            let load = w.load;
+            let kappa = (w.omega * r - v_long) / v_ref;
+            let tan_alpha = v_lat / v_ref;
+            let (fx0, fy) = cp.tyre.forces(load, kappa, tan_alpha, grip);
+            let roll =
+                cp.tyre.rolling_resistance * k.rolling * load * r * (w.omega * r / 0.3).tanh();
+            let fx_max = cp.tyre.fx_limit(load, fy, grip);
+            // Implicit in the tyre's slip stiffness: solve for the new spin with the tyre force linearised about
+            // now, with drive, rolling resistance and brake all included, so stiff tyres stay stable at 1 ms.
+            let c_kappa = cp.tyre.long_stiffness(load, grip) / v_ref;
+            let net = drive[i] - roll - fx0 * r;
+            let mut new = brake_step(
+                w.omega,
+                a * net / (1.0 + a * c_kappa * r * r),
+                a * brake / (1.0 + a * c_kappa * r * r),
+            );
+            let fx = (fx0 + c_kappa * (new - w.omega) * r).clamp(-fx_max, fx_max);
+            if fx != fx0 + c_kappa * (new - w.omega) * r {
+                // Past the friction limit: the force is fixed, so step the spin with it directly.
+                new = brake_step(w.omega, a * (drive[i] - roll - fx * r), a * brake);
+            }
+            // Work on the wheel over the step at the mid-point spin; the brake took whatever is left, which is
+            // exactly the brake's work for this integrator.
+            let omega_mid = 0.5 * (w.omega + new);
+            wheel_mid[i] = omega_mid;
+            self.energy.brakes_j += (drive[i] - roll - fx * r) * omega_mid * dt
+                - 0.5 * i_eff * (new * new - w.omega * w.omega);
+            self.energy.rolling_j += roll * omega_mid * dt;
+            self.energy.tyre_slip_j += (fx * (omega_mid * r - v_long) - fy * v_lat) * dt;
+            w.omega = new;
+            w.fx = fx;
+            w.fy = fy;
+            w.slip_ratio = kappa;
+            w.slip_angle = tan_alpha.atan();
+            tyre_force[i] = (fx, fy);
+        }
+
+        // --- Clutch and engine speed, now that the wheels have moved.
+        let wheel_avg_new =
+            driven.iter().map(|&i| self.wheels[i].omega).sum::<f64>() / driven.len() as f64;
+        let omega_in_new = ratio * wheel_avg_new;
+        let pt = &mut self.powertrain;
+        if connected && pt.clutch_locked {
+            pt.engine_omega = omega_in_new;
+        } else {
+            let slip_before = pt.engine_omega - omega_in;
+            let t_clutch = if connected { t_flow } else { 0.0 };
+            pt.engine_omega = (pt.engine_omega + dt * (t_eng - t_clutch) / eng.inertia).max(0.0);
+            let slip_mid = 0.5 * (slip_before + pt.engine_omega - omega_in_new);
+            self.energy.clutch_j += t_clutch * slip_mid * dt;
+            let slip_after = pt.engine_omega - omega_in_new;
+            let crossed = slip_before.signum() != slip_after.signum() || slip_after.abs() < 0.5;
+            if connected
+                && engagement >= 0.999
+                && crossed
+                && t_eng.abs() <= capacity
+                && omega_in_new.abs() > 0.5 * idle_omega
+            {
+                // Snap together; the tiny energy difference is clutch work.
+                self.energy.clutch_j +=
+                    0.5 * eng.inertia * (pt.engine_omega.powi(2) - omega_in_new.powi(2));
+                pt.engine_omega = omega_in_new;
+                pt.clutch_locked = true;
+            }
+        }
+        let engine_mid = 0.5 * (engine_omega_before + self.powertrain.engine_omega);
+        let crank = t_eng * engine_mid * dt;
+        self.energy.crank_work_j += crank;
+        if crank < 0.0 {
+            self.energy.engine_braking_j += -crank;
+        }
+        let fuel = eng.fuel_power(omega_to_rpm(engine_mid), throttle) * dt;
+        self.energy.fuel_j += fuel;
+        self.energy.fuel_kg += fuel / eng.fuel_energy_j_per_kg;
+        if connected {
+            let in_mid = 0.5 * (omega_in + omega_in_new);
+            let into_gearbox = t_flow * in_mid;
+            let out_of_axle: f64 = driven.iter().map(|&i| drive[i] * wheel_mid[i]).sum();
+            self.energy.drivetrain_j += (into_gearbox - out_of_axle) * dt;
+        }
+
+        // --- Forces on the body.
+        let body = &mut self.body;
+        body.apply_force(DVec3::new(0.0, 0.0, -p.mass * env.gravity));
+        for i in 0..4 {
+            if let Some(k) = contacts[i].as_ref() {
+                body.apply_force_at(k.normal * self.wheels[i].load, k.mount);
+                let (f, lat) = frames[i];
+                let (fx, fy) = tyre_force[i];
+                body.apply_force_at(f * fx + lat * fy, k.point);
+                self.energy.dampers_j += damper_force[i] * self.wheels[i].compression_rate * dt;
+            }
+        }
+        let v = body.vel;
+        let drag = -0.5 * env.air_density * p.aero.drag_area * v.length() * v;
+        body.apply_force(drag);
+        self.energy.aero_drag_j += -drag.dot(v) * dt;
+        let q = 0.5 * env.air_density * vx * vx;
+        let front = body.to_world(DVec3::new(p.cg_to_front, 0.0, 0.0));
+        let rear = body.to_world(DVec3::new(-p.cg_to_rear, 0.0, 0.0));
+        body.apply_force_at(up * q * p.aero.lift_area_front, front);
+        body.apply_force_at(up * q * p.aero.lift_area_rear, rear);
+
+        body.integrate(dt);
+        self.energy.distance_m += (body.vel - DVec3::Z * body.vel.z).length() * dt;
+        self.accel = (body.vel - vel_before) / dt;
+        self.time += dt;
+    }
+
+    pub fn telemetry(&self) -> Telemetry {
+        let fwd = self.forward();
+        let up = self.up();
+        let left = up.cross(fwd);
+        let g = 9.81;
+        let wheels = std::array::from_fn(|i| {
+            let w = &self.wheels[i];
+            WheelTelemetry {
+                load_n: w.load,
+                slip_ratio: w.slip_ratio,
+                slip_angle_deg: w.slip_angle.to_degrees(),
+                long_force_n: w.fx,
+                lat_force_n: w.fy,
+                compression_m: w.compression,
+                contact: w.contact,
+                rpm: omega_to_rpm(w.omega),
+            }
+        });
+        Telemetry {
+            time_s: self.time,
+            position: self.body.pos.to_array(),
+            orientation: self.body.rot.to_array(),
+            speed_kmh: self.speed() * 3.6,
+            forward_speed_ms: self.forward_speed(),
+            long_accel_g: self.accel.dot(fwd) / g,
+            lat_accel_g: self.accel.dot(left) / g,
+            yaw_rate_deg_s: self.body.ang_vel.dot(up).to_degrees(),
+            engine_rpm: self.powertrain.rpm(),
+            gear: self.powertrain.gear,
+            throttle: self.powertrain.effective_throttle,
+            clutch_engagement: self.powertrain.engagement,
+            steer_angle_deg: self.steer_angle.to_degrees(),
+            wheels,
+            energy: self.energy.clone(),
+            litres_per_100km: self.energy.litres_per_100km(),
+            kwh_per_100km: self.energy.kwh_per_100km(),
+        }
+    }
+}
+
+/// Advance a spin speed by `change` (from the other torques) with a friction brake that can remove up to
+/// `brake` of spin speed. The brake opposes motion and can hold the wheel still, but never reverses it.
+fn brake_step(omega: f64, change: f64, brake: f64) -> f64 {
+    if brake <= 0.0 {
+        return omega + change;
+    }
+    if omega.abs() < 1e-12 {
+        // Stopped: the brake holds unless the other torques overcome it.
+        return if change.abs() <= brake {
+            0.0
+        } else {
+            change - brake * change.signum()
+        };
+    }
+    let new = omega + change - brake * omega.signum();
+    if new * omega < 0.0 {
+        0.0
+    } else {
+        new
+    }
+}

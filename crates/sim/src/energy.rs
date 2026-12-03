@@ -1,0 +1,64 @@
+//! Where every joule goes.
+//!
+//! The ledger records energy put in (fuel, and the engine's crank work) and every loss. The vehicle's
+//! mechanical energy (motion, height, spinning parts, compressed springs) must change by exactly
+//! crank work minus losses; [`crate::Vehicle::energy_balance_error`] checks that it does.
+
+use serde::{Deserialize, Serialize};
+
+/// Petrol density, kg per litre.
+pub const PETROL_DENSITY: f64 = 0.745;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EnergyLedger {
+    /// Chemical energy of the fuel burned.
+    pub fuel_j: f64,
+    /// Fuel burned, kg.
+    pub fuel_kg: f64,
+    /// Net work done by the crankshaft (positive driving, negative when engine braking).
+    pub crank_work_j: f64,
+    /// Work absorbed by the engine while engine braking (included in `crank_work_j` as a negative).
+    pub engine_braking_j: f64,
+    pub clutch_j: f64,
+    /// Gearbox, final drive and differential losses.
+    pub drivetrain_j: f64,
+    /// Tyres sliding and deforming in slip.
+    pub tyre_slip_j: f64,
+    pub rolling_j: f64,
+    pub aero_drag_j: f64,
+    pub brakes_j: f64,
+    pub dampers_j: f64,
+    pub distance_m: f64,
+}
+
+impl EnergyLedger {
+    /// Sum of all losses outside the engine.
+    pub fn losses_j(&self) -> f64 {
+        self.clutch_j
+            + self.drivetrain_j
+            + self.tyre_slip_j
+            + self.rolling_j
+            + self.aero_drag_j
+            + self.brakes_j
+            + self.dampers_j
+    }
+
+    pub fn fuel_litres(&self) -> f64 {
+        self.fuel_kg / PETROL_DENSITY
+    }
+
+    /// Fuel energy per 100 km, in kWh. `None` before the vehicle has moved 10 m.
+    pub fn kwh_per_100km(&self) -> Option<f64> {
+        (self.distance_m > 10.0).then(|| self.fuel_j / 3.6e6 / (self.distance_m / 100_000.0))
+    }
+
+    /// Litres per 100 km. `None` before the vehicle has moved 10 m.
+    pub fn litres_per_100km(&self) -> Option<f64> {
+        (self.distance_m > 10.0).then(|| self.fuel_litres() / (self.distance_m / 100_000.0))
+    }
+
+    /// Share of fuel energy that became crank work.
+    pub fn engine_efficiency(&self) -> Option<f64> {
+        (self.fuel_j > 0.0).then(|| (self.crank_work_j + self.engine_braking_j) / self.fuel_j)
+    }
+}

@@ -229,15 +229,33 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             aspect_pct,
             rim_in,
             peak_mu,
+            peak_mu_long,
             rolling_resistance,
             wheel_inertia_kgm2,
+            nominal_load_n,
+            load_sensitivity,
             shape,
             ..
         } => {
+            c.num(
+                p("nominal_load_n"),
+                nominal_load_n,
+                (100.0, 100000.0),
+                (1500.0, 8000.0),
+            );
+            c.num(
+                p("load_sensitivity"),
+                load_sensitivity,
+                (0.0, 0.9),
+                (0.05, 0.35),
+            );
             c.num(p("width_mm"), width_mm, (50.0, 600.0), (145.0, 355.0));
             c.num(p("aspect_pct"), aspect_pct, (10.0, 120.0), (25.0, 80.0));
             c.num(p("rim_in"), rim_in, (8.0, 30.0), (13.0, 22.0));
             c.num(p("peak_mu"), peak_mu, (0.1, 3.0), (0.7, 1.6));
+            if let Some(m) = peak_mu_long {
+                c.num(p("peak_mu_long"), m, (0.1, 3.0), (0.7, 1.8));
+            }
             c.num(
                 p("rolling_resistance"),
                 rolling_resistance,
@@ -263,16 +281,39 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
         }
         Component::Suspension {
             design,
-            roll_stiffness_share,
+            spring_rate_n_per_m,
+            damper_bump_ns_per_m,
+            damper_rebound_ns_per_m,
+            anti_roll_bar_n_per_m,
+            travel_m,
             ..
         } => {
             c.prov(&p("design"), &design.prov);
             c.num(
-                p("roll_stiffness_share"),
-                roll_stiffness_share,
-                (0.0, 1.0),
-                (0.3, 0.75),
+                p("spring_rate_n_per_m"),
+                spring_rate_n_per_m,
+                (1000.0, 1.0e6),
+                (12000.0, 120000.0),
             );
+            c.num(
+                p("damper_bump_ns_per_m"),
+                damper_bump_ns_per_m,
+                (0.0, 1.0e5),
+                (500.0, 8000.0),
+            );
+            c.num(
+                p("damper_rebound_ns_per_m"),
+                damper_rebound_ns_per_m,
+                (0.0, 1.0e5),
+                (800.0, 12000.0),
+            );
+            c.num(
+                p("anti_roll_bar_n_per_m"),
+                anti_roll_bar_n_per_m,
+                (0.0, 1.0e6),
+                (0.0, 80000.0),
+            );
+            c.num(p("travel_m"), travel_m, (0.01, 1.0), (0.08, 0.3));
         }
         Component::Brakes {
             disc_diameter_mm,
@@ -322,7 +363,21 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             width_m,
             height_m,
             yaw_inertia_kgm2,
+            roll_inertia_kgm2,
+            pitch_inertia_kgm2,
         } => {
+            c.num(
+                p("roll_inertia_kgm2"),
+                roll_inertia_kgm2,
+                (1.0, 1.0e6),
+                (150.0, 2000.0),
+            );
+            c.num(
+                p("pitch_inertia_kgm2"),
+                pitch_inertia_kgm2,
+                (1.0, 1.0e6),
+                (500.0, 8000.0),
+            );
             c.num(p("mass_kg"), mass_kg, (10.0, 100000.0), (500.0, 3500.0));
             c.num(
                 p("front_weight_share"),
@@ -497,6 +552,34 @@ fn check_whole_vehicle(c: &mut Ctx, v: &Vehicle) {
             "components",
             format!("{w_per_kg:.0} W/kg power-to-weight is beyond any road car"),
         );
+    }
+    // The springs must hold the car up within their travel.
+    if let Some(Component::Body {
+        front_weight_share, ..
+    }) = v.component("body")
+    {
+        for (slot, share) in [
+            ("suspension.front", front_weight_share.v),
+            ("suspension.rear", 1.0 - front_weight_share.v),
+        ] {
+            if let Some(Component::Suspension {
+                spring_rate_n_per_m: k,
+                travel_m,
+                ..
+            }) = v.component(slot)
+            {
+                let sag = mass_kg.v * share / 2.0 * 9.81 / k.v;
+                let path = format!("components[{slot}].spring_rate_n_per_m");
+                if sag >= travel_m.v {
+                    c.err(path, format!("springs sag {sag:.3} m under the car's weight, more than the {:.3} m of travel", travel_m.v));
+                } else if sag > travel_m.v * 0.8 {
+                    c.warn(
+                        path,
+                        format!("springs sag {sag:.3} m at rest, leaving little bump travel"),
+                    );
+                }
+            }
+        }
     }
 }
 

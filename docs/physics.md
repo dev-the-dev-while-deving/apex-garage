@@ -1,0 +1,116 @@
+# Physics engine
+
+`crates/sim` (`apex-sim`) is the vehicle physics engine. It turns a vehicle spec (see `docs/spec-format.md`)
+into a simulated vehicle, steps it at a fixed rate, and accounts for every joule. It has no graphics and no
+browser code, so the same engine runs in the browser (WebAssembly, in a Web Worker), on a future multiplayer
+server, and in tests.
+
+How well it matches the real car: `docs/validation.md`.
+
+## Using it
+
+```rust
+use apex_sim::{Controls, Mode, World};
+
+let spec = apex_spec::parse_vehicle(&std::fs::read_to_string("vehicles/mx5-nd2.json")?)?;
+let mut world = World::default(); // flat asphalt, sea-level air
+let car = world.add_spec(&spec, Mode::Fun, 0.0, 0.0, 0.0)?;
+
+// Every frame:
+world.set_controls(car, Controls { throttle: 1.0, steer: 0.2, ..Default::default() });
+world.step(frame_seconds);                 // runs as many fixed 1 ms substeps as are due
+let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wheel loads and slip, energy
+```
+
+## Layers
+
+| Module | What it does | How later releases extend it |
+|---|---|---|
+| `world` | Owns the ground, air and vehicles. Fixed 1 ms substeps with an accumulator, so results are the same at any frame rate and on any machine. | Multiplayer runs the same `World` on the server; replays store only controls. |
+| `ground` | `trait Ground { fn sample(x, y) -> GroundHit }`: height, normal and surface (grip, rolling resistance). `FlatGround` and `HeightFnGround` included. | Track meshes and heightfields from the track editor implement `Ground`. Wet or dirty surfaces are new `Surface` values. |
+| `rigid` | 6-degree-of-freedom rigid body, semi-implicit Euler. | Shared by any vehicle kind. |
+| `params` | Converts a spec into the numbers the physics reads. Sandbox mode edits these live. | A new component type in the spec gets a params struct here. |
+| `vehicle` | The car: suspension, tyres, powertrain, brakes, steering, aero, assists. | See "Adding to the model" below. |
+| `tyre` | Magic-formula tyre with load sensitivity, a friction ellipse for combined slip, and separate cornering and braking/traction grip. | Swap in a richer model (relaxation length, temperature, wear) behind the same `forces` call. |
+| `powertrain` | Engine, clutch and gearbox state. | Electric motors and hybrids become another power source feeding the same clutch/gearbox interface. |
+| `energy` | The energy ledger. | New loss types are new fields; the balance check catches any that are missed. |
+| `mode` | Realistic, Fun and Sandbox, and the assists each turns on. | New modes are new `ModeSettings`. |
+| `validation` | Robot-driver test runs and the report. | New reference metrics in the spec get a test run here. |
+
+## The model, each substep
+
+1. **Steering.** The road-wheel angle follows the input at up to 3 rad/s. Ackermann geometry steers the inside wheel more. Fun mode reduces lock at speed.
+2. **Suspension.** Each corner is ray-cast down to the ground. The spring, separate bump and rebound damping, the anti-roll bar (on the left/right compression difference) and a bump stop at full travel give the strut force. The ground pushes back along its normal, which is what a massless wheel on a linkage passes to the body.
+3. **Assists.** ABS, traction control and stability control (Fun mode) adjust brake and throttle.
+4. **Powertrain.** Engine torque comes from the full-throttle curve and an engine-braking friction model. The clutch is either locked, where the engine's inertia joins the driven wheels, or slipping, where it transmits up to its capacity with the torque following the slip direction. The gearbox and final drive apply their efficiency. The differential is open, limited-slip or locked.
+5. **Wheels.** Each wheel's spin is solved implicitly against the tyre's slip stiffness, with drive, rolling resistance and the brake (a friction brake that can hold the wheel but never reverse it) all in the same solve. This keeps stiff tyres stable at 1 ms. The tyre force is limited by the friction ellipse.
+6. **Body.** Gravity, ground reactions, tyre forces at the contact patches, aero drag and per-axle lift move the body.
+7. **Energy.** Every flow is booked (below).
+
+Conventions: z up; the body frame has x forward, y left, origin at the centre of gravity; SI units; wheel order FL, FR, RL, RR; steering +1 is full left.
+
+## Energy accounting
+
+The ledger records fuel burned, crank work, and these losses: clutch slip, gearbox and differential, tyre slip,
+rolling resistance, aero drag, brakes and dampers. The vehicle's mechanical energy is motion (including the
+spinning wheels and engine), height, and energy stored in springs and anti-roll bars. It must change by exactly
+crank work minus losses. `Vehicle::energy_balance_error` reports the difference. The validation runs close
+within 0.15%, and the tests fail above 0.5%.
+
+The bookkeeping is written to be exact for the integrator: each wheel's work uses the same mid-step speed the
+integrator uses, and the brake's share is whatever remains, which is precisely the brake's work. This matters
+for the long-term goal. When a player claims a part saves energy, the books have to prove it.
+
+Fuel use comes from an indicated efficiency chosen so that brake efficiency at full load and peak torque equals
+the engine's `peak_efficiency`. Part throttle loses some efficiency to pumping, and fuel is cut on a closed
+throttle above idle.
+
+## Modes
+
+| Mode | Grip | Assists |
+|---|---|---|
+| Realistic | As specified | None. Automatic clutch only if the driver doesn't use the clutch pedal. |
+| Fun | +15% | ABS, traction control, stability control, automatic gears, speed-sensitive steering. |
+| Sandbox | As specified | Starts like Realistic. Any parameter (`Vehicle::params`) or assist (`Vehicle::settings`) can be changed live. |
+
+The automatic clutch works like an automated manual. It holds the engine near peak-torque rpm while pulling
+away and matches revs after a gear change. It takes about a quarter of a second to close, and with traction
+control on it eases off while the wheels spin.
+
+## Validation
+
+`cargo run --release -p apex-sim --bin apex-physics-report -- vehicles/*.json > docs/validation.md`
+
+A robot driver runs each test in Realistic mode:
+
+- **Acceleration.** Holds the engine above peak-torque rpm and feeds the clutch in as fast as the tyres allow, aiming for 90% of peak slip. It then holds throttle at 90% of peak slip, shifts 100 rpm below the redline and matches revs as the clutch closes. 0-60 mph and quarter-mile times use a 1-foot rollout, as US magazines do. 0-100 km/h is timed from first movement, as manufacturers quote it. Top speed is the highest speed reached.
+- **Braking.** From 100 km/h, threshold braking that holds the front tyres at 90% of peak slip.
+- **Cornering.** Holds 60 km/h in second gear while winding on steering slowly. It reports the highest one-second average lateral acceleration before the rear slides.
+
+## Model assumptions not yet in the spec
+
+These live in code and should become spec fields when a car needs different values:
+
+- Engine friction: 10 Nm plus 3.5 Nm per 1000 rpm, scaled by peak torque.
+- Clutch capacity: 1.6 times peak engine torque.
+- Bump stops: 20 times the spring rate.
+- Steering speed: 3 rad/s at the road wheels.
+- The handbrake acts on the rear wheels at twice the rear foot-brake torque.
+- Stability control model: a yaw-rate reference from the bicycle model with an understeer gradient.
+
+## Known limitations
+
+- **Low-speed creep.** Slip is measured against at least 1.5 m/s, so near standstill a slip-based tyre behaves like a very stiff damper rather than true static friction. A car held on a 10% hill creeps at under 2 cm/s. A relaxation-length (or bristle) tyre model fixes this and is the planned next tyre upgrade.
+- **Wheel and unsprung mass.** Wheels are massless apart from spin inertia, and their mass is part of the body. Wheel hop isn't modelled.
+- **Suspension geometry.** Each corner is a straight strut. Camber change, roll centres, anti-dive and anti-squat aren't modelled yet; tyre forces act at the contact patch, which behaves like a fixed roll and pitch centre at ground level.
+- **Tyres.** No temperature, wear, pressure, camber thrust or aligning torque yet.
+- **Rolling resistance** doesn't rise with speed. Aero is drag plus two lift areas, with no yaw or ride-height sensitivity.
+- **Engine.** No turbo lag or thermal model. Fuel use is a single efficiency map shape.
+
+## Adding to the model
+
+1. Add the component, or its new field, to `crates/spec` with provenance and validator ranges.
+2. Turn it into parameters in `params.rs`.
+3. Use it in `vehicle.rs` and book any energy it adds or removes in the ledger. The energy tests then prove nothing leaks.
+4. If the real world has a figure for it, add a reference metric and a robot-driver run in `validation.rs`.
+5. Regenerate `docs/validation.md`.

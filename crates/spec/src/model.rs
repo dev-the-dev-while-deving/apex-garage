@@ -150,19 +150,34 @@ pub enum Component {
         width_mm: Q,
         aspect_pct: Q,
         rim_in: Q,
-        /// Peak friction coefficient on dry asphalt.
+        /// Peak friction coefficient on dry asphalt, cornering (lateral).
         peak_mu: Q,
+        /// Peak friction coefficient under braking and acceleration. Road tyres usually grip 5-15% more this
+        /// way than in cornering. Defaults to `peak_mu`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peak_mu_long: Option<Q>,
         rolling_resistance: Q,
         /// Rotating inertia of one wheel, tyre and brake disc.
         wheel_inertia_kgm2: Q,
+        /// Load at which `peak_mu` applies, per tyre.
+        nominal_load_n: Q,
+        /// How fast grip per newton falls as load rises: mu = peak_mu x (1 - load_sensitivity x (load - nominal) / nominal).
+        load_sensitivity: Q,
         shape: TyreShape,
     },
-    /// Suspension for one axle.
+    /// Suspension for one axle. Rates are measured at the wheel (wheel rates), per side.
     Suspension {
         axle: Axle,
         design: Q<String>,
-        /// This axle's share of total roll stiffness, 0 to 1. Decides where lateral load transfer goes.
-        roll_stiffness_share: Q,
+        spring_rate_n_per_m: Q,
+        /// Damping when the wheel moves up into the body.
+        damper_bump_ns_per_m: Q,
+        /// Damping when the wheel moves down away from the body.
+        damper_rebound_ns_per_m: Q,
+        /// Anti-roll bar rate at the wheel: extra force per metre of left/right compression difference.
+        anti_roll_bar_n_per_m: Q,
+        /// Total wheel travel from full droop to the bump stop.
+        travel_m: Q,
     },
     /// Brakes for one axle (both sides).
     Brakes {
@@ -186,6 +201,8 @@ pub enum Component {
         width_m: Q,
         height_m: Q,
         yaw_inertia_kgm2: Q,
+        roll_inertia_kgm2: Q,
+        pitch_inertia_kgm2: Q,
     },
     /// Aerodynamics. Lift areas are lift coefficient times area; negative means downforce.
     Aero {

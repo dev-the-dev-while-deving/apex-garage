@@ -19,3 +19,10 @@ apex-render = { path = "crates/render" }
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# The physics needs optimising to run its validation tests in a reasonable time, even in debug builds.
+[profile.dev.package.apex-sim]
+opt-level = 3
+
+[profile.dev.package.glam]
+opt-level = 3

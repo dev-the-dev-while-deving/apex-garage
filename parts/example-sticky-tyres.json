@@ -1,18 +1,56 @@
 {
-  "format": "apex-part/0.1",
+  "format": "apex-part/0.2",
   "id": "example-sticky-rear-tyres",
   "name": "Example: wider, stickier rear tyres",
   "description": "An example upgrade part showing the part format. Wider 225/45 R17 rear tyres with a track-day compound. Values are illustrative estimates.",
   "component": {
     "type": "tyre",
     "axle": "rear",
-    "width_mm": { "v": 225, "est": "Common MX-5 upgrade size." },
-    "aspect_pct": { "v": 45, "est": "Common MX-5 upgrade size." },
-    "rim_in": { "v": 17, "est": "Common MX-5 upgrade size." },
-    "peak_mu": { "v": 1.2, "est": "Typical for a 200-treadwear track-day tyre." },
-    "rolling_resistance": { "v": 0.013, "est": "Softer compound rolls with more loss." },
-    "wheel_inertia_kgm2": { "v": 1.05, "est": "Larger wheel and wider tyre." },
-    "shape": { "long_bce": [11.0, 1.65, 0.97], "lat_bce": [10.0, 1.35, -0.5], "est": "Stiffer carcass gives a slightly sharper peak." }
+    "width_mm": {
+      "v": 225,
+      "est": "Common MX-5 upgrade size."
+    },
+    "aspect_pct": {
+      "v": 45,
+      "est": "Common MX-5 upgrade size."
+    },
+    "rim_in": {
+      "v": 17,
+      "est": "Common MX-5 upgrade size."
+    },
+    "peak_mu": {
+      "v": 1.2,
+      "est": "Typical for a 200-treadwear track-day tyre."
+    },
+    "rolling_resistance": {
+      "v": 0.013,
+      "est": "Softer compound rolls with more loss."
+    },
+    "wheel_inertia_kgm2": {
+      "v": 1.05,
+      "est": "Larger wheel and wider tyre."
+    },
+    "nominal_load_n": {
+      "v": 2700,
+      "est": "Same reference load as the stock tyre."
+    },
+    "load_sensitivity": {
+      "v": 0.12,
+      "est": "Wider tyre spreads load over a bigger patch, so grip falls off a little less with load."
+    },
+    "shape": {
+      "long_bce": [
+        15.0,
+        1.55,
+        0.2
+      ],
+      "lat_bce": [
+        12.0,
+        1.45,
+        -0.3
+      ],
+      "est": "Stiffer, sharper-peaked version of the standard road-tyre shape, typical of a softer, stickier compound."
+    }
   },
   "sources": []
 }

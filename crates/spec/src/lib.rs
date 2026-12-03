@@ -1,4 +1,4 @@
-//! Vehicle spec format (`apex-vehicle/0.1`) and part format (`apex-part/0.1`).
+//! Vehicle spec format (`apex-vehicle/0.2`) and part format (`apex-part/0.2`).
 //!
 //! A vehicle is an assembly of components, each with physical data. Every physical value is a
 //! [`Q`]: the value plus its provenance, which says whether it is published (with a source id),
@@ -12,9 +12,9 @@ pub use model::*;
 pub use validate::{validate_part, validate_vehicle, Issue, Report, Severity};
 
 /// Version tag every vehicle file must carry.
-pub const FORMAT: &str = "apex-vehicle/0.1";
+pub const FORMAT: &str = "apex-vehicle/0.2";
 /// Version tag every part file must carry.
-pub const PART_FORMAT: &str = "apex-part/0.1";
+pub const PART_FORMAT: &str = "apex-part/0.2";
 
 /// Errors from reading a spec file.
 #[derive(Debug)]
