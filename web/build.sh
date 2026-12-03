@@ -4,6 +4,7 @@
 # matching the wasm-bindgen version in Cargo.lock, and Node (for esbuild).
 set -euo pipefail
 cd "$(dirname "$0")"
+export PATH="$PWD/.tools:$HOME/.cargo/bin:$PATH"
 ROOT=..
 OUT=dist
 
