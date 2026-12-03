@@ -30,7 +30,7 @@ transport, and the goal is that someone discovers a novel design that brings rea
 ## Steps
 
 ### Step 1: Physics core and own renderer
-- Vehicle spec format: components with physical data and provenance (published / measured / estimated).
+- Vehicle spec format: components with physical data and provenance (published / measured / estimated). Done: see `docs/spec-format.md`.
 - Standard car: Mazda MX-5 (ND) 2.0, from published specs.
 - Vehicle physics: tyres, engine and drivetrain, load transfer, suspension, aero, brakes.
 - Energy ledger: fuel/energy in, losses per component, efficiency per km.

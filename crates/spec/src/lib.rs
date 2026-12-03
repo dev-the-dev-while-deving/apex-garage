@@ -1,15 +1,44 @@
-//! Vehicle spec format.
+//! Vehicle spec format (`apex-vehicle/0.1`) and part format (`apex-part/0.1`).
 //!
-//! A vehicle is an assembly of components, each with physical data. Every value records its
-//! provenance (published, measured or estimated). See `docs/PLAN.md`, Step 1.
+//! A vehicle is an assembly of components, each with physical data. Every physical value is a
+//! [`Q`]: the value plus its provenance, which says whether it is published (with a source id),
+//! measured (with a source id) or estimated (with a reason). A part is one component on its own,
+//! the unit players upload. See `docs/spec-format.md`.
+
+mod model;
+mod validate;
+
+pub use model::*;
+pub use validate::{validate_part, validate_vehicle, Issue, Report, Severity};
 
 /// Version tag every vehicle file must carry.
 pub const FORMAT: &str = "apex-vehicle/0.1";
+/// Version tag every part file must carry.
+pub const PART_FORMAT: &str = "apex-part/0.1";
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn format_tag_is_versioned() {
-        assert!(super::FORMAT.starts_with("apex-vehicle/"));
+/// Errors from reading a spec file.
+#[derive(Debug)]
+pub enum LoadError {
+    /// The text is not valid JSON or does not match the format's shape.
+    Parse(serde_json::Error),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoadError::Parse(e) => write!(f, "could not read file: {e}"),
+        }
     }
+}
+
+impl std::error::Error for LoadError {}
+
+/// Parse a vehicle file. Shape errors are reported here; value checks are done by [`validate_vehicle`].
+pub fn parse_vehicle(json: &str) -> Result<Vehicle, LoadError> {
+    serde_json::from_str(json).map_err(LoadError::Parse)
+}
+
+/// Parse a part file. Shape errors are reported here; value checks are done by [`validate_part`].
+pub fn parse_part(json: &str) -> Result<Part, LoadError> {
+    serde_json::from_str(json).map_err(LoadError::Parse)
 }
