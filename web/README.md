@@ -1,3 +1,29 @@
 # Browser app
 
-TypeScript menus and garage UI, loading the WebAssembly build of `crates/web`. Set up in Step 1.
+The playable game. Plain TypeScript and DOM for the screens, two WebAssembly modules for the work:
+
+- `apex_web` (`crates/web`): the renderer, on the main thread. WebGPU where the browser has it, WebGL2 otherwise.
+- `apex_web_sim` (`crates/web-sim`): the physics, in a Web Worker (`src/sim-worker.ts`), so drawing never slows it.
+
+`src/main.ts` runs the screens, input (keyboard, gamepad, touch), the HUD and the frame loop.
+
+## Build and run
+
+```sh
+bash web/vercel-install.sh   # once: Rust wasm target, wasm-bindgen CLI, npm packages
+bash web/build.sh            # builds into web/dist
+cd web/dist && python3 -m http.server 8000
+```
+
+## Hosting
+
+Vercel builds from the repo with `vercel.json`: `web/vercel-install.sh` installs Rust, then `web/build.sh`
+builds, and `web/dist` is served as static files. Every pull request gets a preview link.
+
+## How the pieces talk
+
+The worker steps the physics on its own clock and posts a 48-number state array (layout in
+`crates/web-sim/src/session.rs`) about every 4 ms. The page draws with the latest one each animation frame and
+sends the controls back. Telemetry and lap lists are fetched on request (the telemetry panel asks every 250 ms).
+
+Append `?test` to the URL to expose `window.apexTest.finishRace()` for browser tests.

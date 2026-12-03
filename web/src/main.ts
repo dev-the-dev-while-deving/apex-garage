@@ -1,0 +1,822 @@
+// The page: screens, input, the HUD, and the frame loop. The physics runs in sim-worker.ts; the renderer is
+// the apex-web wasm module. Everything here is plain DOM, so menus cost nothing while driving.
+import init, { Game } from './pkg/apex_web.js';
+
+// ---------- Small helpers ----------
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const all = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) =>
+  Array.from(root.querySelectorAll(sel)) as T[];
+const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+const SVG = 'http://www.w3.org/2000/svg';
+
+function fmtTime(s: number): string {
+  if (!(s >= 0)) return '-';
+  const m = Math.floor(s / 60);
+  const rest = s - m * 60;
+  return `${m}:${rest.toFixed(2).padStart(5, '0')}`;
+}
+
+function store<T>(key: string, fallback: T): T {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? { ...fallback, ...JSON.parse(v) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function save(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+  } catch {
+    /* private mode: settings just won't persist */
+  }
+}
+
+// ---------- Settings ----------
+
+interface Settings {
+  mph: boolean;
+  fps: boolean;
+  touch: boolean;
+  steer: number;
+  view: number;
+  mode: string;
+}
+
+const isTouch = matchMedia('(pointer: coarse)').matches;
+const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun' });
+const saveSettings = () => save('apex.settings', settings);
+
+// ---------- State layout from the worker (see crates/web-sim/src/session.rs) ----------
+
+const S = {
+  speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
+  top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47,
+} as const;
+const LAPS = 3;
+
+// ---------- Elements ----------
+
+const canvas = $<HTMLCanvasElement>('view');
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls'];
+let screen = 'loading';
+let controlsReturn = 'title';
+
+function show(name: string) {
+  screen = name;
+  for (const id of screens) $(id).hidden = id !== name && !(name === 'pause' && id === 'hud');
+  if (name !== 'hud' && name !== 'pause') closeDrawers();
+  const first = $(name).querySelector<HTMLElement>('.btn.primary, button:not([disabled])');
+  if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
+}
+
+// ---------- Engine start-up ----------
+
+let game: Game | null = null;
+let worker: Worker | null = null;
+let state: Float32Array | null = null;
+let centreline: number[] = [];
+let racing = false;
+let paused = false;
+let finished = false;
+
+async function boot() {
+  const text = $('loading-text');
+  try {
+    await init();
+    sizeCanvas();
+    game = await Game.create(canvas);
+    game.set_view(settings.view);
+    const saved = localStorage.getItem('apex.style');
+    if (saved) {
+      try { game.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
+    }
+    $('backend-tag').textContent = `PROTOTYPE · ${game.backend()}`;
+    worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = onWorker;
+    worker.onerror = (e) => fail(`The physics worker stopped: ${e.message}`);
+    // Start a quiet demo session so the title screen has a car on track behind it.
+    worker.postMessage({ type: 'start', mode: 'fun' });
+    show('title');
+    requestAnimationFrame(loop);
+  } catch (e) {
+    fail(e instanceof Error ? e.message : String(e));
+  }
+  text.textContent = '';
+}
+
+function fail(message: string) {
+  show('loading');
+  $('loading-text').textContent = `This browser couldn't start the game: ${message}. It needs WebGPU or WebGL2.`;
+}
+
+// ---------- Worker messages ----------
+
+let laps: number[] = [];
+
+function onWorker(e: MessageEvent) {
+  const m = e.data;
+  if (m.type === 'state') {
+    state = m.state as Float32Array;
+  } else if (m.type === 'ready') {
+    centreline = Array.from(m.centreline as Float32Array);
+    drawMaps();
+  } else if (m.type === 'telemetry') {
+    laps = m.laps;
+    const t = JSON.parse(m.json);
+    if (finished) fillResults(t);
+    else fillTelemetry(t);
+  }
+}
+
+// ---------- Input ----------
+
+const keys = new Set<string>();
+const touchHeld = new Set<string>();
+let steer = 0;
+let shiftUp = false;
+let shiftDown = false;
+let lastShiftPad = { up: false, down: false, view: false, pause: false, look: false };
+
+const isDriving = () => screen === 'hud' && racing && !paused;
+
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement && e.target.type === 'range') return;
+  const k = e.code;
+  if (k === 'Escape' && (!$('look').hidden || !$('telemetry').hidden)) { closeDrawers(); return; }
+  if (screen === 'hud' || screen === 'pause') {
+    if (k === 'Escape' || k === 'KeyP') { e.preventDefault(); togglePause(); return; }
+  }
+  if (isDriving()) {
+    if (!e.repeat) {
+      if (k === 'KeyE') shiftUp = true;
+      if (k === 'KeyQ') shiftDown = true;
+      if (k === 'KeyV') cycleView();
+      if (k === 'KeyR') resetCar();
+      if (k === 'KeyL') toggleDrawer('look');
+      if (k === 'KeyT') toggleDrawer('telemetry');
+    }
+    if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
+    keys.add(k);
+  } else if (screen === 'title' && k === 'Enter' && document.activeElement === document.body) {
+    show('setup');
+  } else if ((screen === 'setup' || screen === 'controls' || screen === 'results') && k === 'Escape') {
+    if (screen === 'controls') $('controls-back').click();
+    else show('title');
+  } else if (k === 'Escape') {
+    closeDrawers();
+  }
+});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => { keys.clear(); touchHeld.clear(); });
+
+for (const b of all('.tbtn')) {
+  const name = b.dataset.touch!;
+  const down = (e: Event) => { e.preventDefault(); touchHeld.add(name); b.classList.add('held'); };
+  const up = (e: Event) => { e.preventDefault(); touchHeld.delete(name); b.classList.remove('held'); };
+  b.addEventListener('pointerdown', down);
+  b.addEventListener('pointerup', up);
+  b.addEventListener('pointercancel', up);
+  b.addEventListener('pointerleave', up);
+  b.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+function pad(): Gamepad | null {
+  for (const p of navigator.getGamepads?.() ?? []) if (p && p.connected) return p;
+  return null;
+}
+
+function readControls(dt: number) {
+  const down = (...codes: string[]) => codes.some((c) => keys.has(c));
+  let throttle = down('KeyW', 'ArrowUp') || touchHeld.has('throttle') ? 1 : 0;
+  let brake = down('KeyS', 'ArrowDown') || touchHeld.has('brake') ? 1 : 0;
+  const left = down('KeyA', 'ArrowLeft') || touchHeld.has('left');
+  const right = down('KeyD', 'ArrowRight') || touchHeld.has('right');
+  let handbrake = down('Space') ? 1 : 0;
+  let clutch = down('KeyC') ? 1 : -1;
+
+  // Keyboard steering eases in and snaps back faster, like letting go of a wheel.
+  const target = (left ? 1 : 0) - (right ? 1 : 0);
+  const rate = (target === 0 || Math.sign(target) !== Math.sign(steer) ? 5 : 2.6) * settings.steer;
+  steer += clamp(target - steer, -rate * dt, rate * dt);
+
+  let steerOut = steer;
+  const p = pad();
+  if (p) {
+    const b = (i: number) => p.buttons[i]?.value ?? 0;
+    const pressed = (i: number) => !!p.buttons[i]?.pressed;
+    const stick = p.axes[0] ?? 0;
+    const dead = Math.abs(stick) < 0.08 ? 0 : (stick - Math.sign(stick) * 0.08) / 0.92;
+    if (Math.abs(dead) > 0) steerOut = -Math.sign(dead) * Math.pow(Math.abs(dead), 1.4);
+    throttle = Math.max(throttle, b(7));
+    brake = Math.max(brake, b(6));
+    if (pressed(0)) handbrake = 1;
+    if (pressed(2)) clutch = 1;
+    const edge = (now: boolean, key: keyof typeof lastShiftPad) => {
+      const hit = now && !lastShiftPad[key];
+      lastShiftPad[key] = now;
+      return hit;
+    };
+    if (edge(pressed(5), 'up')) shiftUp = true;
+    if (edge(pressed(4), 'down')) shiftDown = true;
+    if (edge(pressed(3), 'view')) cycleView();
+    if (edge(pressed(9), 'pause')) togglePause();
+    if (edge(pressed(8), 'look')) toggleDrawer('look');
+  }
+  const out = { type: 'controls', throttle, brake, steer: clamp(steerOut, -1, 1), handbrake, clutch, shiftUp, shiftDown };
+  shiftUp = shiftDown = false;
+  return out;
+}
+
+const idleControls = { type: 'controls', throttle: 0, brake: 1, steer: 0, handbrake: 1, clutch: -1, shiftUp: false, shiftDown: false };
+
+// Pause button on a gamepad also works from the pause menu.
+function pollPadMenus() {
+  const p = pad();
+  if (!p) return;
+  const now = !!p.buttons[9]?.pressed;
+  if (now && !lastShiftPad.pause && screen === 'pause') togglePause();
+  lastShiftPad.pause = now;
+}
+
+// ---------- Race flow ----------
+
+let mode = settings.mode;
+let lastLap = 0;
+let messageUntil = 0;
+
+function setMode(m: string) {
+  mode = m;
+  settings.mode = m;
+  saveSettings();
+  for (const c of all('.mode-card')) c.setAttribute('aria-checked', String(c.dataset.mode === m));
+  $('setup-gearbox').textContent = m === 'fun' ? 'AUTOMATIC' : 'MANUAL (E / Q)';
+}
+
+function startRace() {
+  if (!worker) return;
+  finished = false;
+  paused = false;
+  racing = true;
+  lastLap = 0;
+  laps = [];
+  steer = 0;
+  worker.postMessage({ type: 'start', mode });
+  const label = mode.toUpperCase();
+  $('hud-mode').textContent = `${label} MODE`;
+  $('p-mode').textContent = label;
+  $('hud-assists').hidden = mode !== 'fun';
+  $('hud-delta').textContent = '';
+  flash(mode === 'fun' ? 'GO! CROSS THE LINE TO START THE CLOCK' : 'GO! E SHIFTS UP, Q SHIFTS DOWN', 3500);
+  show('hud');
+}
+
+function togglePause() {
+  if (!racing || finished) return;
+  paused = !paused;
+  worker?.postMessage({ type: 'pause', paused });
+  if (paused) {
+    closeDrawers();
+    fillPause();
+    show('pause');
+  } else {
+    show('hud');
+  }
+}
+
+function quit() {
+  racing = false;
+  paused = false;
+  finished = false;
+  worker?.postMessage({ type: 'start', mode: 'fun' });
+  show('title');
+}
+
+function resetCar() {
+  worker?.postMessage({ type: 'reset' });
+  flash('BACK ON TRACK · THIS LAP WON\'T COUNT', 2000);
+}
+
+function cycleView() {
+  settings.view = (settings.view + 1) % 3;
+  game?.set_view(settings.view);
+  saveSettings();
+  syncSettings();
+  flash(['CHASE CAMERA', 'FAR CAMERA', 'BONNET CAMERA'][settings.view], 1000);
+}
+
+function flash(text: string, ms: number) {
+  const el = $('hud-message');
+  el.textContent = text;
+  el.hidden = false;
+  messageUntil = performance.now() + ms;
+}
+
+function finishRace() {
+  finished = true;
+  racing = false;
+  worker?.postMessage({ type: 'pause', paused: true });
+  worker?.postMessage({ type: 'telemetry' });
+  $('r-mode').textContent = `TIME TRIAL COMPLETE · ${mode.toUpperCase()}`;
+  show('results');
+}
+
+// ---------- HUD ----------
+
+const rpmBars: HTMLElement[] = [];
+{
+  const rpm = $('hud-rpm');
+  for (let i = 0; i < 24; i++) {
+    const b = document.createElement('i');
+    b.style.height = `${8 + i * 0.75}px`;
+    rpm.append(b);
+    rpmBars.push(b);
+  }
+}
+const tyreEls = all('#hud-tyres i');
+let carDot: SVGCircleElement | null = null;
+let mapTransform = (x: number, y: number) => [x, y];
+
+function drawMaps() {
+  if (centreline.length < 4) return;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < centreline.length; i += 2) {
+    minX = Math.min(minX, centreline[i]); maxX = Math.max(maxX, centreline[i]);
+    minY = Math.min(minY, centreline[i + 1]); maxY = Math.max(maxY, centreline[i + 1]);
+  }
+  const scale = 88 / Math.max(maxX - minX, maxY - minY);
+  const ox = 50 - ((minX + maxX) / 2) * scale;
+  const oy = 50 + ((minY + maxY) / 2) * scale;
+  mapTransform = (x, y) => [ox + x * scale, oy - y * scale];
+  const pts: string[] = [];
+  for (let i = 0; i < centreline.length; i += 2) {
+    const [x, y] = mapTransform(centreline[i], centreline[i + 1]);
+    pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+  }
+  for (const id of ['setup-map', 'hud-map']) {
+    const svg = $(id) as unknown as SVGSVGElement;
+    svg.replaceChildren();
+    const line = document.createElementNS(SVG, 'polygon');
+    line.setAttribute('points', pts.join(' '));
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke', id === 'hud-map' ? '#E8EAF0' : '#FF8A4C');
+    line.setAttribute('stroke-width', id === 'hud-map' ? '4' : '5');
+    line.setAttribute('stroke-linejoin', 'round');
+    svg.append(line);
+    const [sx, sy] = mapTransform(centreline[0], centreline[1]);
+    const start = document.createElementNS(SVG, 'rect');
+    start.setAttribute('x', String(sx - 3)); start.setAttribute('y', String(sy - 3));
+    start.setAttribute('width', '6'); start.setAttribute('height', '6');
+    start.setAttribute('fill', '#8FE0A8');
+    svg.append(start);
+    if (id === 'hud-map') {
+      carDot = document.createElementNS(SVG, 'circle');
+      carDot.setAttribute('r', '5');
+      carDot.setAttribute('fill', '#FF8A4C');
+      carDot.setAttribute('stroke', '#12142E');
+      carDot.setAttribute('stroke-width', '2');
+      svg.append(carDot);
+    }
+  }
+}
+
+let hudTick = 0;
+function updateHud(s: Float32Array, now: number) {
+  const lap = s[S.lap];
+  const speed = settings.mph ? s[S.speed] * 0.621371 : s[S.speed];
+  $('hud-speed').textContent = Math.round(Math.abs(speed)).toString();
+  const gear = s[S.gear];
+  $('hud-gear').textContent = gear === 0 ? 'N' : gear < 0 ? 'R' : String(gear);
+  const rpm = s[S.rpm];
+  const redline = s[S.redline] || 7500;
+  const lit = Math.round((rpm / redline) * rpmBars.length);
+  rpmBars.forEach((b, i) => {
+    const zone = i >= rpmBars.length - 3 ? 'red' : i >= rpmBars.length - 7 && i < lit ? 'hi' : '';
+    b.className = `${i < lit ? 'on' : ''} ${zone}`;
+  });
+  $('hud-rpm-text').textContent = `${Math.round(rpm / 50) * 50} RPM`;
+
+  // Lap and times.
+  $('hud-lap').textContent = lap > 0 ? String(Math.min(lap, LAPS)) : '-';
+  $('hud-time').textContent = lap > 0 ? fmtTime(s[S.lapTime]) : '0:00.00';
+  $('hud-best').textContent = `BEST ${s[S.best] > 0 ? fmtTime(s[S.best]) : '-'}`;
+  if (lap !== lastLap) {
+    if (lastLap > 0 && s[S.last] > 0) {
+      const best = s[S.best];
+      const last = s[S.last];
+      const d = $('hud-delta');
+      if (Math.abs(last - best) < 1e-3) {
+        d.textContent = lastLap === 1 ? `LAP ${fmtTime(last)}` : `NEW BEST ${fmtTime(last)}`;
+        d.className = 'good small';
+      } else {
+        d.textContent = `+${(last - best).toFixed(2)} VS BEST`;
+        d.className = 'warn small';
+      }
+    } else if (lastLap > 0) {
+      $('hud-delta').textContent = 'LAP NOT COUNTED';
+      $('hud-delta').className = 'warn small';
+    }
+    if (lastLap === 0 && lap === 1) flash('CLOCK RUNNING', 1200);
+    lastLap = lap;
+    if (racing && lap > LAPS) finishRace();
+  }
+  $('hud-offtrack').hidden = !(lap > 0 && s[S.valid] < 0.5);
+
+  // Every few frames is plenty for the rest.
+  if (++hudTick % 6) return;
+  const l100 = s[S.l100];
+  $('hud-fuel').textContent = l100 > 0 && l100 < 200 ? `${l100.toFixed(1)} L/100` : '-';
+  tyreEls.forEach((el, i) => {
+    const g = s[S.grip + i];
+    el.className = g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '';
+  });
+  if (mode === 'fun') {
+    $('as-abs').className = `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`;
+    $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;
+    $('as-esc').className = 'chip on';
+  }
+  if (carDot) {
+    const [x, y] = mapTransform(s[0], s[1]);
+    carDot.setAttribute('cx', x.toFixed(1));
+    carDot.setAttribute('cy', y.toFixed(1));
+  }
+  if (now > messageUntil) $('hud-message').hidden = true;
+}
+
+function fillPause() {
+  if (!state) return;
+  const s = state;
+  $('p-lap').textContent = s[S.lap] > 0 ? `${Math.min(s[S.lap], LAPS)} / ${LAPS}` : '-';
+  $('p-best').textContent = s[S.best] > 0 ? fmtTime(s[S.best]) : '-';
+  const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
+  $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
+  $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
+}
+
+// ---------- Telemetry drawer and results ----------
+
+interface Ledger {
+  fuel_j: number; crank_work_j: number; engine_braking_j: number; clutch_j: number; drivetrain_j: number;
+  tyre_slip_j: number; rolling_j: number; aero_drag_j: number; brakes_j: number; dampers_j: number; distance_m: number;
+}
+interface Telemetry {
+  long_accel_g: number; lat_accel_g: number; energy: Ledger; litres_per_100km: number | null;
+  wheels: { load_n: number; slip_ratio: number; slip_angle_deg: number; compression_m: number }[];
+  balance_error_j: number; engine_efficiency: number | null;
+}
+
+const LOSSES: [keyof Ledger, string, string][] = [
+  ['aero_drag_j', 'AIR DRAG', '#4CC2FF'],
+  ['brakes_j', 'BRAKES', '#D8412F'],
+  ['rolling_j', 'ROLLING', '#B6F04C'],
+  ['tyre_slip_j', 'TYRE SLIP', '#F2B45A'],
+  ['drivetrain_j', 'DRIVETRAIN', '#9E7BFF'],
+  ['clutch_j', 'CLUTCH', '#FFB088'],
+  ['dampers_j', 'DAMPERS', '#4FB3A5'],
+];
+
+function el(tag: string, cls = '', text = ''): HTMLElement {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+
+function fillTelemetry(t: Telemetry) {
+  $('tele-g').textContent = `WHEELS · ${t.long_accel_g.toFixed(2)} G LONG · ${t.lat_accel_g.toFixed(2)} G LAT`;
+  const names = ['FRONT LEFT', 'FRONT RIGHT', 'REAR LEFT', 'REAR RIGHT'];
+  const wheels = t.wheels.map((w, i) => {
+    const hi = Math.abs(w.slip_ratio) > 0.1 || Math.abs(w.slip_angle_deg) > 6;
+    const box = el('div', `wheel${hi ? ' hi' : ''}`);
+    box.append(
+      el('span', 'label', names[i]),
+      el('span', '', `LOAD ${(w.load_n / 1000).toFixed(2)} KN`),
+      el('span', '', `SLIP ${(w.slip_ratio * 100).toFixed(1)}% · ${w.slip_angle_deg.toFixed(1)}°`),
+      el('span', '', `TRAVEL ${(w.compression_m * 1000).toFixed(0)} MM`),
+    );
+    return box;
+  });
+  $('tele-wheels').replaceChildren(...wheels);
+  const e = t.energy;
+  const rows: [string, number, string][] = [['FUEL IN', e.fuel_j, '#E8EAF0'], ['CRANK WORK', e.crank_work_j, '#FF8A4C']];
+  for (const [k, label, colour] of LOSSES) rows.push([label, e[k], colour]);
+  const max = Math.max(1, ...rows.map((r) => Math.abs(r[1])));
+  $('tele-energy').replaceChildren(...rows.map(([label, j, colour]) => {
+    const row = el('div', 'energy-row');
+    const track = el('div', 'bar-track');
+    const fill = el('div', 'bar-fill');
+    fill.style.width = `${clamp((Math.abs(j) / max) * 100, 0, 100)}%`;
+    fill.style.background = colour;
+    track.append(fill);
+    row.append(el('span', '', label), track, el('span', 'right', (j / 1000).toFixed(1)));
+    return row;
+  }));
+  const err = t.balance_error_j;
+  const ok = Math.abs(err) < Math.max(50, e.fuel_j * 1e-4);
+  $('tele-balance').textContent = `${ok ? 'CLOSES' : 'OFF'} · ${err.toFixed(1)} J`;
+  $('tele-balance').className = ok ? 'good' : 'warn';
+}
+
+function fillResults(t: Telemetry) {
+  const counted = laps.filter((l) => l > 0);
+  const best = counted.length ? Math.min(...counted) : -1;
+  const rows = [el('div', 'lap-row head')];
+  rows[0].append(el('span', '', 'LAP'), el('span', '', 'TIME'), el('span', 'right', ''));
+  laps.slice(0, LAPS).forEach((l, i) => {
+    const r = el('div', `lap-row${l < 0 ? ' bad' : l === best ? ' best' : ''}`);
+    r.append(el('span', '', String(i + 1)), el('span', '', fmtTime(Math.abs(l))),
+      el('span', 'label right', l < 0 ? 'NOT COUNTED' : l === best ? 'BEST' : `+${(l - best).toFixed(2)}`));
+    rows.push(r);
+  });
+  $('r-laps').replaceChildren(...rows);
+  const total = laps.slice(0, LAPS).reduce((a, b) => a + Math.abs(b), 0);
+  $('r-total').textContent = fmtTime(total);
+
+  const e = t.energy;
+  $('r-fuel').textContent = state ? `${state[S.fuel].toFixed(2)} L` : '-';
+  $('r-l100').textContent = t.litres_per_100km ? `${t.litres_per_100km.toFixed(1)} L` : '-';
+  $('r-eff').textContent = t.engine_efficiency ? `${(t.engine_efficiency * 100).toFixed(0)}%` : '-';
+
+  // Where the fuel went: engine heat, then each loss downstream of the crank.
+  const parts: [string, number, string][] = [['ENGINE HEAT', Math.max(0, e.fuel_j - e.crank_work_j - e.engine_braking_j), '#4A5268']];
+  for (const [k, label, colour] of LOSSES) parts.push([label, Math.max(0, e[k]), colour]);
+  const sum = parts.reduce((a, p) => a + p[1], 0) || 1;
+  $('r-split').replaceChildren(...parts.filter((p) => p[1] / sum > 0.002).map(([label, j, colour]) => {
+    const seg = el('i');
+    seg.style.flex = String(j / sum);
+    seg.style.background = colour;
+    seg.title = `${label} ${((j / sum) * 100).toFixed(1)}%`;
+    return seg;
+  }));
+  $('r-split').setAttribute('aria-label', parts.map(([l, j]) => `${l} ${((j / sum) * 100).toFixed(0)}%`).join(', '));
+  $('r-legend').replaceChildren(...parts.map(([label, j, colour]) => {
+    const s = el('span');
+    const sw = el('i');
+    sw.style.background = colour;
+    s.append(sw, `${label} ${((j / sum) * 100).toFixed(1)}%`);
+    return s;
+  }));
+  const losses = LOSSES.map(([k, label]) => [label, e[k]] as [string, number]).sort((a, b) => b[1] - a[1]);
+  $('r-hint').textContent = `Most of the work at the wheels went to ${losses[0][0].toLowerCase()}, then ${losses[1][0].toLowerCase()}. ` +
+    'Smoother braking and less wheelspin keep more of the fuel moving the car.';
+}
+
+// ---------- Drawers: look and telemetry ----------
+
+let teleTimer = 0;
+function toggleDrawer(name: 'look' | 'telemetry') {
+  const d = $(name);
+  const open = d.hidden;
+  closeDrawers();
+  if (!open) return;
+  d.hidden = false;
+  if (name === 'look') fillLook();
+  if (name === 'telemetry') {
+    worker?.postMessage({ type: 'telemetry' });
+    teleTimer = window.setInterval(() => worker?.postMessage({ type: 'telemetry' }), 250);
+  }
+}
+
+function closeDrawers() {
+  $('look').hidden = true;
+  $('telemetry').hidden = true;
+  clearInterval(teleTimer);
+}
+
+$('look-close').onclick = closeDrawers;
+$('tele-close').onclick = closeDrawers;
+
+type Dial = [key: string, label: string, min: number, max: number, step: number];
+const DIALS: Dial[] = [
+  ['pixel_size', 'PIXEL SIZE', 1, 12, 1],
+  ['dither', 'DITHER', 0, 1, 0.05],
+  ['outline', 'OUTLINE', 0, 2, 1],
+  ['outline_strength', 'OUTLINE DARKNESS', 0, 1, 0.05],
+  ['light_steps', 'LIGHT STEPS', 0, 8, 1],
+  ['ambient', 'SHADOW LIGHT', 0, 1, 0.05],
+  ['sun_elevation_deg', 'SUN HEIGHT', 2, 89, 1],
+  ['sun_azimuth_deg', 'SUN DIRECTION', 0, 359, 1],
+  ['fog_density', 'FOG', 0, 0.01, 0.0005],
+  ['saturation', 'SATURATION', 0, 2, 0.05],
+  ['contrast', 'CONTRAST', 0.5, 1.5, 0.05],
+  ['fov_deg', 'FIELD OF VIEW', 35, 90, 1],
+];
+
+let style: Record<string, unknown> = {};
+
+function applyStyle() {
+  if (!game) return;
+  try {
+    game.set_style(JSON.stringify(style));
+    save('apex.style', game.style_json());
+  } catch (e) {
+    console.warn('style rejected', e);
+  }
+}
+
+function fillLook() {
+  if (!game) return;
+  style = JSON.parse(game.style_json());
+  const presets = Game.preset_names();
+  $('look-presets').replaceChildren(...presets.map((name) => {
+    const b = el('button', 'chip-btn', name.toUpperCase()) as HTMLButtonElement;
+    b.setAttribute('aria-pressed', String(String(style.name).toLowerCase() === name));
+    b.onclick = () => {
+      const json = Game.preset(name);
+      if (!json) return;
+      style = JSON.parse(json);
+      applyStyle();
+      fillLook();
+    };
+    return b;
+  }));
+  const palette = (style.palette as string[]) ?? [];
+  $('look-swatches').replaceChildren(...palette.map((c) => {
+    const i = el('i');
+    i.style.background = c;
+    return i;
+  }));
+  $('look-count').textContent = palette.length ? String(palette.length) : 'FULL';
+  $('look-dials').replaceChildren(...DIALS.map(([key, label, min, max, step]) => {
+    const row = el('div', 'row gap-10 dial');
+    const id = `dial-${key}`;
+    const lab = el('label', 'w112', label) as HTMLLabelElement;
+    lab.htmlFor = id;
+    const input = document.createElement('input');
+    Object.assign(input, { type: 'range', id, min: String(min), max: String(max), step: String(step), value: String(style[key] ?? min) });
+    input.style.flex = '1';
+    const out = el('span', 'w44 right', fmtDial(Number(style[key] ?? min), step));
+    input.oninput = () => {
+      style[key] = Number(input.value);
+      style.name = 'Custom';
+      out.textContent = fmtDial(Number(input.value), step);
+      applyStyle();
+      for (const b of all('#look-presets .chip-btn')) b.setAttribute('aria-pressed', 'false');
+    };
+    row.append(lab, input, out);
+    return row;
+  }));
+}
+
+function fmtDial(v: number, step: number) {
+  return step >= 1 ? String(Math.round(v)) : step < 0.001 ? v.toFixed(4) : v.toFixed(2);
+}
+
+$('look-reset').onclick = () => {
+  style = JSON.parse(Game.preset('arcade') ?? '{}');
+  applyStyle();
+  fillLook();
+};
+$('look-save').onclick = () => {
+  if (!game) return;
+  const blob = new Blob([JSON.stringify(JSON.parse(game.style_json()), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'apex-style.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+// ---------- Controls and settings screen ----------
+
+const KEYMAP: Record<string, [string, string][]> = {
+  keyboard: [['THROTTLE', 'W / UP'], ['BRAKE', 'S / DOWN'], ['STEER', 'A D / LEFT RIGHT'], ['HANDBRAKE', 'SPACE'],
+    ['SHIFT UP', 'E'], ['SHIFT DOWN', 'Q'], ['CLUTCH (HOLD)', 'C'], ['CAMERA', 'V'], ['BACK ON TRACK', 'R'],
+    ['LOOK PANEL', 'L'], ['TELEMETRY', 'T'], ['PAUSE', 'ESC']],
+  gamepad: [['THROTTLE', 'RIGHT TRIGGER'], ['BRAKE', 'LEFT TRIGGER'], ['STEER', 'LEFT STICK'], ['HANDBRAKE', 'A'],
+    ['SHIFT UP', 'RIGHT BUMPER'], ['SHIFT DOWN', 'LEFT BUMPER'], ['CLUTCH (HOLD)', 'X'], ['CAMERA', 'Y'],
+    ['LOOK PANEL', 'SELECT'], ['PAUSE', 'START']],
+};
+
+function showKeymap(device: string) {
+  for (const b of all('[data-device]')) b.setAttribute('aria-pressed', String(b.dataset.device === device));
+  $('keymap').replaceChildren(...KEYMAP[device].map(([action, key]) => {
+    const r = el('div', 'kv line');
+    r.append(el('span', '', action), el('span', 'keycap', key));
+    return r;
+  }));
+}
+
+function syncSettings() {
+  for (const b of all('[data-view]')) b.setAttribute('aria-pressed', String(Number(b.dataset.view) === settings.view));
+  $<HTMLInputElement>('set-steer').value = String(settings.steer);
+  $('set-steer-v').textContent = `${settings.steer.toFixed(2)}x`;
+  $<HTMLInputElement>('set-mph').checked = settings.mph;
+  $<HTMLInputElement>('set-fps').checked = settings.fps;
+  $<HTMLInputElement>('set-touch').checked = settings.touch;
+  $('hud-unit').textContent = settings.mph ? 'MPH' : 'KM/H';
+  $('fps').hidden = !settings.fps;
+  $('touch').hidden = !settings.touch;
+}
+
+for (const b of all('[data-device]')) b.onclick = () => showKeymap(b.dataset.device!);
+for (const b of all('[data-view]')) b.onclick = () => {
+  settings.view = Number(b.dataset.view);
+  game?.set_view(settings.view);
+  saveSettings();
+  syncSettings();
+};
+$<HTMLInputElement>('set-steer').oninput = (e) => {
+  settings.steer = Number((e.target as HTMLInputElement).value);
+  saveSettings();
+  syncSettings();
+};
+for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch']] as const) {
+  $<HTMLInputElement>(id).onchange = (e) => {
+    settings[key] = (e.target as HTMLInputElement).checked;
+    saveSettings();
+    syncSettings();
+  };
+}
+$('controls-back').onclick = () => show(controlsReturn);
+
+// ---------- Buttons ----------
+
+for (const b of all('[data-go]')) {
+  b.addEventListener('click', () => {
+    const to = b.dataset.go!;
+    if (to === 'look-menu') {
+      toggleDrawer('look');
+      return;
+    }
+    if (to === 'controls') controlsReturn = screen === 'pause' ? 'pause' : 'title';
+    if (to === 'setup' && finished) quit();
+    show(to);
+  });
+}
+for (const b of all('[data-action]')) {
+  b.addEventListener('click', () => {
+    switch (b.dataset.action) {
+      case 'resume': togglePause(); break;
+      case 'restart': startRace(); break;
+      case 'quit': quit(); break;
+      case 'look': toggleDrawer('look'); break;
+      case 'telemetry': toggleDrawer('telemetry'); break;
+    }
+  });
+}
+for (const c of all('.mode-card')) c.addEventListener('click', () => setMode(c.dataset.mode!));
+$('start').onclick = startRace;
+$('pause-btn').onclick = togglePause;
+
+// ---------- Frame loop ----------
+
+function sizeCanvas() {
+  const w = Math.max(1, Math.round(canvas.clientWidth));
+  const h = Math.max(1, Math.round(canvas.clientHeight));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  return [w, h];
+}
+
+let lastFrame = performance.now();
+let fpsCount = 0;
+let fpsSince = lastFrame;
+let controlsSent = 0;
+
+function loop(now: number) {
+  requestAnimationFrame(loop);
+  const dt = Math.min((now - lastFrame) / 1000, 0.1);
+  lastFrame = now;
+
+  if (worker) {
+    if (isDriving()) worker.postMessage(readControls(dt));
+    else if (!racing && now - controlsSent > 200) {
+      worker.postMessage(idleControls);
+      controlsSent = now;
+    }
+  }
+  pollPadMenus();
+
+  if (!game) return;
+  if (state) {
+    game.set_state(state);
+    if (screen === 'hud') updateHud(state, now);
+  }
+  const [w, h] = sizeCanvas();
+  const res = game.frame(w, h, paused ? 0 : dt);
+
+  fpsCount++;
+  if (now - fpsSince > 500) {
+    if (settings.fps) $('fps').textContent = `${Math.round((fpsCount * 1000) / (now - fpsSince))} FPS · ${res[0]}x${res[1]}`;
+    if (!$('look').hidden) $('look-res').textContent = `${res[0]} x ${res[1]}`;
+    fpsCount = 0;
+    fpsSince = now;
+  }
+}
+
+// ---------- Go ----------
+
+// For automated browser tests only: ?test exposes a way to end the race early.
+if (new URLSearchParams(location.search).has('test')) {
+  (window as unknown as { apexTest: object }).apexTest = { finishRace };
+}
+
+setMode(mode);
+showKeymap('keyboard');
+syncSettings();
+boot();

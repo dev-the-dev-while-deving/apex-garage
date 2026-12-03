@@ -16,3 +16,12 @@ jobs:
       - run: cargo test --workspace
       - run: cargo run -p apex-spec --bin apex-validate -- vehicles/*.json parts/*.json
       - run: cargo build -p apex-web --target wasm32-unknown-unknown
+      - run: cargo build -p apex-web-sim --target wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the browser game
+        run: |
+          bash web/vercel-install.sh
+          bash web/build.sh
+          cd web && npx tsc --noEmit -p .
