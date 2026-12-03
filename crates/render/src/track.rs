@@ -1,0 +1,248 @@
+//! Turns a track file into a static mesh (grass, asphalt, kerbs, start line) and scenery items (trees, stands).
+
+use apex_spec::Track;
+use glam::{Mat4, Quat, Vec3};
+
+use crate::mesh::MeshData;
+use crate::scene::{DrawItem, MeshId};
+
+/// Corners tighter than this radius get kerbs (matches the physics).
+pub const KERB_RADIUS: f64 = 160.0;
+
+const GRASS_A: [f32; 3] = [0.30, 0.55, 0.25];
+const GRASS_B: [f32; 3] = [0.27, 0.50, 0.22];
+const ASPHALT: [f32; 3] = [0.30, 0.31, 0.34];
+const LINE: [f32; 3] = [0.92, 0.92, 0.9];
+const KERB_RED: [f32; 3] = [0.82, 0.18, 0.15];
+
+/// The ground and track surface as one static mesh.
+pub fn track_mesh(track: &Track) -> MeshData {
+    let mut m = MeshData::default();
+    let pts = track.centreline(2.0);
+    let n = pts.len();
+    if n < 3 {
+        return m;
+    }
+    // Grass: mown stripes around the whole circuit.
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for p in &pts {
+        x0 = x0.min(p.pos[0]);
+        x1 = x1.max(p.pos[0]);
+        y0 = y0.min(p.pos[1]);
+        y1 = y1.max(p.pos[1]);
+    }
+    let margin = 1200.0;
+    let stripe = 8.0;
+    let (gx0, gx1) = (
+        ((x0 - margin) / stripe).floor() as i32,
+        ((x1 + margin) / stripe).ceil() as i32,
+    );
+    let (gy0, gy1) = ((y0 - margin) as f32, (y1 + margin) as f32);
+    for i in gx0..gx1 {
+        let (a, b) = (i as f32 * stripe as f32, (i + 1) as f32 * stripe as f32);
+        let col = if i % 2 == 0 { GRASS_A } else { GRASS_B };
+        m.quad(
+            [
+                Vec3::new(a, gy0, 0.0),
+                Vec3::new(b, gy0, 0.0),
+                Vec3::new(b, gy1, 0.0),
+                Vec3::new(a, gy1, 0.0),
+            ],
+            col,
+        );
+    }
+    let hw = (track.width_m / 2.0) as f32;
+    let kw = track.kerb_width_m as f32;
+    let at = |i: usize| {
+        let p = pts[i % n];
+        let pos = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0);
+        let left = Vec3::new(-p.dir[1] as f32, p.dir[0] as f32, 0.0);
+        (pos, left, p.curvature.abs() > 1.0 / KERB_RADIUS)
+    };
+    for i in 0..n {
+        let (p, l, kerb_a) = at(i);
+        let (q, lq, kerb_b) = at(i + 1);
+        let up = Vec3::Z * 0.02;
+        // Asphalt.
+        m.quad(
+            [
+                p - l * hw + up,
+                q - lq * hw + up,
+                q + lq * hw + up,
+                p + l * hw + up,
+            ],
+            ASPHALT,
+        );
+        // White edge lines, 0.25 m wide just inside the edge.
+        let e = Vec3::Z * 0.025;
+        for s in [-1.0f32, 1.0] {
+            let (a0, a1) = (p + l * s * (hw - 0.45), p + l * s * (hw - 0.2));
+            let (b0, b1) = (q + lq * s * (hw - 0.45), q + lq * s * (hw - 0.2));
+            if s > 0.0 {
+                m.quad([a0 + e, b0 + e, b1 + e, a1 + e], LINE);
+            } else {
+                m.quad([a1 + e, b1 + e, b0 + e, a0 + e], LINE);
+            }
+        }
+        // Kerbs on corners, alternating red and white every 2 m.
+        if kerb_a || kerb_b {
+            let col = if i % 2 == 0 { KERB_RED } else { LINE };
+            let k = Vec3::Z * 0.06;
+            for s in [-1.0f32, 1.0] {
+                let (a0, a1) = (p + l * s * hw, p + l * s * (hw + kw));
+                let (b0, b1) = (q + lq * s * hw, q + lq * s * (hw + kw));
+                if s > 0.0 {
+                    m.quad([a0 + k, b0 + k, b1 + k, a1 + k], col);
+                } else {
+                    m.quad([a1 + k, b1 + k, b0 + k, a0 + k], col);
+                }
+            }
+        }
+    }
+    // Chequered start line across the track at the first point.
+    let (p, l, _) = at(0);
+    let fwd = Vec3::new(l.y, -l.x, 0.0);
+    let cells = 12;
+    for c in 0..cells {
+        for r in 0..2 {
+            let a = -hw + c as f32 * (2.0 * hw / cells as f32);
+            let b = a + 2.0 * hw / cells as f32;
+            let (f0, f1) = (r as f32 * 0.9 - 0.9, r as f32 * 0.9);
+            let col = if (c + r) % 2 == 0 {
+                LINE
+            } else {
+                [0.08, 0.08, 0.09]
+            };
+            let z = Vec3::Z * 0.03;
+            m.quad(
+                [
+                    p + l * a + fwd * f0 + z,
+                    p + l * a + fwd * f1 + z,
+                    p + l * b + fwd * f1 + z,
+                    p + l * b + fwd * f0 + z,
+                ],
+                col,
+            );
+        }
+    }
+    m
+}
+
+/// Trees, a grandstand and a start gantry, placed from the track's scenery seed.
+pub fn scenery_items(track: &Track, boxes: MeshId, cones: MeshId) -> Vec<DrawItem> {
+    let pts = track.centreline(2.0);
+    let mut items = Vec::new();
+    if pts.len() < 3 {
+        return items;
+    }
+    let clearance = track.width_m / 2.0 + 14.0;
+    let near_track = |x: f64, y: f64| {
+        pts.iter()
+            .any(|p| (p.pos[0] - x).hypot(p.pos[1] - y) < clearance)
+    };
+    let mut rng = track.scenery.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = || {
+        // xorshift64*
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        (rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for p in &pts {
+        x0 = x0.min(p.pos[0]);
+        x1 = x1.max(p.pos[0]);
+        y0 = y0.min(p.pos[1]);
+        y1 = y1.max(p.pos[1]);
+    }
+    let pad = 120.0;
+    let mut placed = 0;
+    let mut tries = 0;
+    while placed < track.scenery.trees && tries < track.scenery.trees * 20 {
+        tries += 1;
+        let x = x0 - pad + next() * (x1 - x0 + 2.0 * pad);
+        let y = y0 - pad + next() * (y1 - y0 + 2.0 * pad);
+        if near_track(x, y) {
+            continue;
+        }
+        let h = 5.0 + next() as f32 * 6.0;
+        let r = h * (0.35 + next() as f32 * 0.15);
+        let shade = 0.8 + next() as f32 * 0.3;
+        let pos = Vec3::new(x as f32, y as f32, 0.0);
+        items.push(DrawItem {
+            mesh: boxes,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(0.5, 0.5, h * 0.3),
+                Quat::IDENTITY,
+                pos + Vec3::Z * h * 0.15,
+            ),
+            color: [0.4, 0.28, 0.18, 1.0],
+        });
+        items.push(DrawItem {
+            mesh: cones,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(r * 2.0, r * 2.0, h * 0.85),
+                Quat::IDENTITY,
+                pos + Vec3::Z * h * 0.2,
+            ),
+            color: [0.16 * shade, 0.42 * shade, 0.2 * shade, 1.0],
+        });
+        placed += 1;
+    }
+    // Grandstand beside the start, on the left, and a gantry over the line.
+    let p = pts[0];
+    let fwd = Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0);
+    let left = Vec3::new(-fwd.y, fwd.x, 0.0);
+    let yaw = fwd.y.atan2(fwd.x);
+    let rot = Quat::from_rotation_z(yaw);
+    let base = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0)
+        + left * (track.width_m as f32 / 2.0 + 12.0);
+    for step in 0..4 {
+        let s = step as f32;
+        items.push(DrawItem {
+            mesh: boxes,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(40.0, 2.0, 1.0 + s * 1.2),
+                rot,
+                base + left * (s * 2.0) + Vec3::Z * (0.5 + s * 0.6) - fwd * 25.0,
+            ),
+            color: if step % 2 == 0 {
+                [0.7, 0.72, 0.78, 1.0]
+            } else {
+                [0.24, 0.42, 0.7, 1.0]
+            },
+        });
+    }
+    items.push(DrawItem {
+        mesh: boxes,
+        model: Mat4::from_scale_rotation_translation(
+            Vec3::new(42.0, 1.0, 0.6),
+            rot,
+            base + left * 9.0 + Vec3::Z * 6.0 - fwd * 25.0,
+        ),
+        color: [0.85, 0.2, 0.15, 1.0],
+    });
+    let hw = track.width_m as f32 / 2.0 + 1.5;
+    let line = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0);
+    for s in [-1.0f32, 1.0] {
+        items.push(DrawItem {
+            mesh: boxes,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(0.5, 0.5, 6.0),
+                rot,
+                line + left * s * hw + Vec3::Z * 3.0,
+            ),
+            color: [0.2, 0.2, 0.22, 1.0],
+        });
+    }
+    items.push(DrawItem {
+        mesh: boxes,
+        model: Mat4::from_scale_rotation_translation(
+            Vec3::new(0.6, hw * 2.0 + 0.5, 1.2),
+            rot,
+            line + Vec3::Z * 6.2,
+        ),
+        color: [0.95, 0.95, 0.92, 1.0],
+    });
+    items
+}

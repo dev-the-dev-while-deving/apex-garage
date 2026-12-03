@@ -449,3 +449,40 @@ fn a_spec_missing_a_slot_is_refused() {
         ParamsError::Missing("engine")
     );
 }
+
+#[test]
+fn track_ground_has_asphalt_kerbs_and_grass() {
+    use apex_sim::{Ground, Surface, TrackGround};
+    let track = apex_spec::parse_track(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tracks/test-loop.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let ground = TrackGround::new(&track);
+    let line = track.centreline(2.0);
+    let half = track.width_m / 2.0;
+    let at = |p: &apex_spec::CentrePoint, off: f64| {
+        let n = [-p.dir[1], p.dir[0]];
+        ground
+            .sample(p.pos[0] + n[0] * off, p.pos[1] + n[1] * off)
+            .surface
+    };
+    // Everywhere on the centreline and just inside the edge is asphalt.
+    for p in &line {
+        assert_eq!(at(p, 0.0), Surface::ASPHALT);
+        assert_eq!(at(p, half - 0.3), Surface::ASPHALT);
+    }
+    // The tightest corner has kerbs just outside the edge; the start straight has grass there.
+    let corner = line
+        .iter()
+        .max_by(|a, b| a.curvature.abs().total_cmp(&b.curvature.abs()))
+        .unwrap();
+    assert!(corner.curvature.abs() > 1.0 / apex_sim::ground::KERB_RADIUS);
+    assert_eq!(at(corner, -(half + 0.4)), Surface::KERB);
+    assert_eq!(at(&line[5], half + 0.4), Surface::GRASS);
+    // Far away is grass.
+    assert_eq!(ground.sample(5000.0, 5000.0).surface, Surface::GRASS);
+}

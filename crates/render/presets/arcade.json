@@ -1,0 +1,28 @@
+{
+  "name": "Arcade",
+  "pixel_size": 4,
+  "palette": [
+    "#0e1116", "#1b1f2a", "#2e3445", "#4a5268", "#7a8299", "#b3b9c9", "#e8eaf0", "#ffffff",
+    "#1e3b24", "#2f5d34", "#4c8a3f", "#7cbf4d", "#b6f04c",
+    "#24477a", "#3a6fb0", "#5fa3e0", "#9fd0f5", "#d6eefc",
+    "#5a1a1a", "#9e2a2b", "#d8412f", "#ff8a4c", "#ffc07a",
+    "#4a3523", "#7a5a3a", "#b08850", "#e8c77a", "#fff1b8",
+    "#3b2a4f", "#6b4a8a", "#2a6f6a", "#4fb3a5",
+    "#262a33", "#3b3f4a", "#3d7339"
+  ],
+  "dither": 0.25,
+  "dither_size": 4,
+  "outline": 1,
+  "outline_strength": 0.75,
+  "light_steps": 4,
+  "ambient": 0.45,
+  "sun_elevation_deg": 40,
+  "sun_azimuth_deg": 210,
+  "sun_color": "#fff4dc",
+  "sky_top": "#3a6fb0",
+  "sky_horizon": "#d6eefc",
+  "fog_density": 0.0025,
+  "saturation": 1.15,
+  "contrast": 1.05,
+  "fov_deg": 55
+}

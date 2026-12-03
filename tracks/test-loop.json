@@ -1,0 +1,28 @@
+{
+  "format": "apex-track/0.1",
+  "id": "test-loop",
+  "name": "Garage Test Loop",
+  "description": "A short circuit for testing: a long straight, a fast sweeper, a hairpin and an S-bend.",
+  "width_m": 11.0,
+  "kerb_width_m": 0.9,
+  "control_points": [
+    [0, 0],
+    [120, 0],
+    [240, 0],
+    [300, 20],
+    [320, 80],
+    [290, 140],
+    [220, 160],
+    [170, 130],
+    [140, 170],
+    [100, 210],
+    [40, 200],
+    [10, 160],
+    [40, 110],
+    [20, 70],
+    [-40, 60],
+    [-70, 20],
+    [-50, 0]
+  ],
+  "scenery": { "trees": 260, "seed": 7 }
+}

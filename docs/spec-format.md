@@ -62,3 +62,18 @@ and conditions. The physics is tested against them.
 
 - `vehicles/mx5-nd2.json`: the standard car.
 - `parts/example-sticky-tyres.json`: an example upgrade part.
+- `tracks/test-loop.json`: the test track.
+
+## Tracks
+
+A track file (`apex-track/0.1`) describes a closed circuit:
+
+- `width_m`: asphalt width.
+- `kerb_width_m`: kerb width outside each edge on corners tighter than 160 m radius (default 0.9 m).
+- `control_points`: `[x, y]` points in metres, in driving order. The centreline is a smooth curve through
+  them; the start line is at the first point, facing the second.
+- `scenery`: how many trees to scatter, and the seed that places them, so the file stays small.
+
+The physics reads the same file for the ground under each wheel (asphalt, kerb or grass, each with its own
+grip and rolling resistance), and the renderer turns it into the track mesh. `Track::problems` lists anything
+that makes a track unusable, for player-made tracks later.
