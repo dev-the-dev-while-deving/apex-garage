@@ -31,11 +31,12 @@ transport, and the goal is that someone discovers a novel design that brings rea
 
 ### Step 1: Physics core and own renderer
 - Vehicle spec format: components with physical data and provenance (published / measured / estimated). Done: see `docs/spec-format.md`.
-- Standard car: Mazda MX-5 (ND) 2.0, from published specs.
-- Vehicle physics: tyres, engine and drivetrain, load transfer, suspension, aero, brakes.
-- Energy ledger: fuel/energy in, losses per component, efficiency per km.
-- Validation against real data (0-60 mph, quarter mile, top speed).
-- Modes: Realistic, Fun (assists, forgiving grip), Sandbox (tweak anything live).
+- Standard car: Mazda MX-5 (ND) 2.0, from published specs. Done.
+- Vehicle physics: tyres, engine and drivetrain, load transfer, suspension, aero, brakes. Done: see `docs/physics.md`.
+- Energy ledger: fuel/energy in, losses per component, efficiency per km. Done: the books close within 0.15%.
+- Validation against real data (0-60 mph, quarter mile, top speed). Done: see `docs/validation.md`.
+- Modes: Realistic, Fun (assists, forgiving grip), Sandbox (tweak anything live). Done.
+- Next physics upgrades: relaxation-length tyres (removes low-speed creep), suspension geometry, primary sources for the estimated MX-5 values.
 - Custom pixel renderer with live style dials: pixel size, palette, dithering, outlines, lighting steps, effects.
 - One test track, drivable in the browser.
 

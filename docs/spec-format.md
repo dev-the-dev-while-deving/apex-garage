@@ -1,6 +1,6 @@
 # Vehicle and part spec format
 
-Version: `apex-vehicle/0.1` for vehicles, `apex-part/0.1` for parts.
+Version: `apex-vehicle/0.2` for vehicles, `apex-part/0.2` for parts. (0.2 replaced the suspension roll-stiffness share with real spring, damper and anti-roll bar rates, and added tyre load sensitivity and body roll and pitch inertia.)
 
 ## The idea
 
@@ -34,11 +34,11 @@ Every car fills these slots exactly once:
 | `engine` | `engine` | `torque_curve` points `[rpm, Nm]`, `idle_rpm`, `redline_rpm`, `inertia_kgm2`, `peak_efficiency`, `fuel_energy_mj_per_kg` |
 | `transmission` | `transmission` | `gear_ratios` (first gear up), `reverse_ratio`, `efficiency`, `shift_time_s` |
 | `differential` | `differential` | `final_drive`, `kind` (`open`, `limited_slip`, `locked`), `driven_axle`, `locking` (limited-slip only) |
-| `tyre.front`, `tyre.rear` | `tyre` | `width_mm`, `aspect_pct`, `rim_in`, `peak_mu`, `rolling_resistance`, `wheel_inertia_kgm2`, `shape` (magic-formula `[B, C, E]`) |
-| `suspension.front`, `suspension.rear` | `suspension` | `design`, `roll_stiffness_share` |
+| `tyre.front`, `tyre.rear` | `tyre` | `width_mm`, `aspect_pct`, `rim_in`, `peak_mu` (cornering), optional `peak_mu_long` (braking and acceleration, defaults to `peak_mu`), `rolling_resistance`, `wheel_inertia_kgm2`, `nominal_load_n`, `load_sensitivity`, `shape` (magic-formula `[B, C, E]`) |
+| `suspension.front`, `suspension.rear` | `suspension` | `design`, `spring_rate_n_per_m`, `damper_bump_ns_per_m`, `damper_rebound_ns_per_m`, `anti_roll_bar_n_per_m`, `travel_m` (all wheel rates, per side) |
 | `brakes.front`, `brakes.rear` | `brakes` | `disc_diameter_mm`, `max_torque_nm` (whole axle) |
 | `steering` | `steering` | `ratio`, `lock_to_lock_turns` |
-| `body` | `body` | `mass_kg`, `front_weight_share`, `cg_height_m`, `wheelbase_m`, tracks, dimensions, `yaw_inertia_kgm2` |
+| `body` | `body` | `mass_kg`, `front_weight_share`, `cg_height_m`, `wheelbase_m`, tracks, dimensions, `yaw_inertia_kgm2`, `roll_inertia_kgm2`, `pitch_inertia_kgm2` |
 | `aero` | `aero` | `drag_coefficient`, `frontal_area_m2`, `lift_area_front_m2`, `lift_area_rear_m2` (negative = downforce) |
 
 The shape is not car-specific: other kinds of transport will add component types and slot lists.

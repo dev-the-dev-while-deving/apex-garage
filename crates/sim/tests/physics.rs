@@ -1,0 +1,451 @@
+//! Physics engine tests: statics, energy conservation, determinism, modes, parts, and real-world validation.
+
+use apex_sim::validation::{self, acceleration, braking, cornering};
+use apex_sim::*;
+
+fn mx5() -> apex_spec::Vehicle {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vehicles/mx5-nd2.json"
+    ))
+    .unwrap();
+    apex_spec::parse_vehicle(&text).unwrap()
+}
+
+fn sticky_tyres() -> apex_spec::Part {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../parts/example-sticky-tyres.json"
+    ))
+    .unwrap();
+    apex_spec::parse_part(&text).unwrap()
+}
+
+fn settled(mode: Mode) -> (World, VehicleId) {
+    let mut world = World::default();
+    let id = world.add_spec(&mx5(), mode, 0.0, 0.0, 0.0).unwrap();
+    for _ in 0..2000 {
+        world.substep_once();
+    }
+    (world, id)
+}
+
+#[test]
+fn wheel_loads_carry_the_weight_with_the_published_front_share() {
+    let (world, id) = settled(Mode::Realistic);
+    let v = world.vehicle(id);
+    let loads: Vec<f64> = v.wheels.iter().map(|w| w.load).collect();
+    let total: f64 = loads.iter().sum();
+    let weight = v.params.mass * world.env.gravity;
+    assert!(
+        (total - weight).abs() / weight < 0.005,
+        "loads {total:.0} N vs weight {weight:.0} N"
+    );
+    let front = (loads[0] + loads[1]) / total;
+    assert!((front - 0.52).abs() < 0.005, "front share {front:.3}");
+    assert!(
+        (loads[0] - loads[1]).abs() < 1.0 && (loads[2] - loads[3]).abs() < 1.0,
+        "left/right loads differ: {loads:?}"
+    );
+}
+
+#[test]
+fn a_parked_car_stays_put() {
+    let (mut world, id) = settled(Mode::Realistic);
+    let env = world.env;
+    world.vehicle_mut(id).reset_energy(&env);
+    let start = world.vehicle(id).body.pos;
+    for _ in 0..5000 {
+        world.substep_once();
+    }
+    let v = world.vehicle(id);
+    assert!(
+        (v.body.pos - start).length() < 1e-3,
+        "drifted {:?}",
+        v.body.pos - start
+    );
+    assert!(v.energy_balance_error(&env).abs() < 1.0);
+}
+
+#[test]
+fn energy_balance_closes_when_accelerating_braking_and_cornering() {
+    let spec = mx5();
+    let a = acceleration(&spec, Mode::Realistic, 30.0).unwrap();
+    let b = braking(&spec, Mode::Realistic).unwrap();
+    let c = cornering(&spec, Mode::Realistic, 60.0, 2).unwrap();
+    for (name, err) in [
+        ("acceleration", a.energy_balance_error),
+        ("braking", b.energy_balance_error),
+        ("cornering", c.energy_balance_error),
+    ] {
+        assert!(
+            err.abs() < 0.005,
+            "{name}: books off by {:.3}%",
+            err * 100.0
+        );
+    }
+    // Every flow is booked where it should be.
+    assert!(
+        a.energy.aero_drag_j > 0.0
+            && a.energy.rolling_j > 0.0
+            && a.energy.drivetrain_j > 0.0
+            && a.energy.fuel_j > a.energy.crank_work_j
+    );
+    assert!(
+        b.energy.brakes_j > 0.8 * 0.5 * 1062.0 * (100.0f64 / 3.6).powi(2),
+        "brakes should absorb most of the kinetic energy"
+    );
+    let eff = a.energy.engine_efficiency().unwrap();
+    assert!((0.2..0.4).contains(&eff), "engine efficiency {eff}");
+}
+
+#[test]
+fn energy_balance_closes_rolling_down_a_hill() {
+    // A 5% slope: gravity does the work, so the books must include height.
+    let ground = HeightFnGround {
+        height: |x: f64, _y: f64| -0.05 * x,
+        surface: |_x: f64, _y: f64| Surface::ASPHALT,
+    };
+    let mut world = World::new(Box::new(ground), Environment::default());
+    let id = world
+        .add_spec(&mx5(), Mode::Realistic, 0.0, 0.0, 0.0)
+        .unwrap();
+    for _ in 0..200 {
+        world.set_controls(
+            id,
+            Controls {
+                brake: 1.0,
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+    }
+    let env = world.env;
+    world.vehicle_mut(id).reset_energy(&env);
+    for _ in 0..8000 {
+        world.set_controls(
+            id,
+            Controls {
+                clutch: Some(1.0),
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+    }
+    let v = world.vehicle(id);
+    // 5% grade minus rolling resistance is about 0.38 m/s².
+    assert!(
+        v.forward_speed() > 2.5,
+        "should roll downhill, speed {}",
+        v.forward_speed()
+    );
+    let scale = v.params.mass * env.gravity * 0.05 * v.body.pos.x.abs();
+    assert!(
+        v.energy_balance_error(&env).abs() / scale < 0.005,
+        "error {} J of {scale} J",
+        v.energy_balance_error(&env)
+    );
+}
+
+#[test]
+fn the_handbrake_holds_the_car_on_a_hill() {
+    let ground = HeightFnGround {
+        height: |x: f64, _y: f64| -0.1 * x,
+        surface: |_x: f64, _y: f64| Surface::ASPHALT,
+    };
+    let mut world = World::new(Box::new(ground), Environment::default());
+    let id = world
+        .add_spec(&mx5(), Mode::Realistic, 0.0, 0.0, 0.0)
+        .unwrap();
+    let held = Controls {
+        handbrake: 1.0,
+        clutch: Some(1.0),
+        ..Default::default()
+    };
+    for _ in 0..1000 {
+        world.set_controls(id, held);
+        world.substep_once();
+    }
+    let start = world.vehicle(id).body.pos;
+    for _ in 0..2000 {
+        world.set_controls(id, held);
+        world.substep_once();
+    }
+    // Known limitation: slip-based tyres act as a very stiff damper near standstill rather than true static
+    // friction, so a held car creeps slowly on a 10% hill. A relaxation-length tyre model removes this.
+    let creep = (world.vehicle(id).body.pos - start).truncate().length() / 2.0;
+    assert!(creep < 0.02, "creeping at {creep} m/s");
+}
+
+#[test]
+fn runs_are_deterministic() {
+    let run = || {
+        let (mut world, id) = settled(Mode::Fun);
+        for i in 0..4000 {
+            let steer = ((i as f64) * 0.002).sin() * 0.4;
+            world.set_controls(
+                id,
+                Controls {
+                    throttle: 0.8,
+                    steer,
+                    ..Default::default()
+                },
+            );
+            world.substep_once();
+        }
+        world.vehicle(id).telemetry()
+    };
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn world_step_runs_fixed_substeps_and_carries_the_remainder() {
+    let mut world = World::default();
+    assert_eq!(world.step(1.0 / 60.0), 16);
+    assert!((world.alpha() - 0.6667).abs() < 1e-3);
+    assert_eq!(world.step(1.0 / 60.0), 17);
+    // A stalled frame is capped instead of freezing the game.
+    assert_eq!(world.step(10.0), world.max_substeps);
+}
+
+#[test]
+fn validation_matches_real_world_figures() {
+    let report = validation::run(&mx5()).unwrap();
+    assert!(!report.comparisons.is_empty());
+    for c in &report.comparisons {
+        let err = c.error().expect("every reference metric should be reached");
+        // 15%: the references mix variants (see docs/validation.md). The report flags anything over 10%.
+        assert!(
+            err.abs() < 0.15,
+            "{:?}: simulated {:?} vs real {} ({:+.1}%)",
+            c.metric,
+            c.simulated,
+            c.reference,
+            err * 100.0
+        );
+    }
+    assert!(
+        (30.0..50.0).contains(&report.braking.distance_m),
+        "100-0 km/h in {:.1} m",
+        report.braking.distance_m
+    );
+    assert!(
+        (0.85..1.1).contains(&report.cornering.max_lateral_g),
+        "lateral {:.2} g",
+        report.cornering.max_lateral_g
+    );
+    let md = report.to_markdown();
+    assert!(md.contains("Top speed") && md.contains("Energy balance"));
+}
+
+#[test]
+fn fun_mode_traction_control_stops_wheelspin() {
+    let peak_spin = |mode| {
+        let (mut world, id) = settled(mode);
+        let mut worst: f64 = 0.0;
+        for _ in 0..4000 {
+            world.set_controls(
+                id,
+                Controls {
+                    throttle: 1.0,
+                    ..Default::default()
+                },
+            );
+            world.substep_once();
+            let v = world.vehicle(id);
+            if v.forward_speed() > 3.0 {
+                worst = worst.max(v.wheels[2].slip_ratio.max(v.wheels[3].slip_ratio));
+            }
+        }
+        worst
+    };
+    let fun = peak_spin(Mode::Fun);
+    let real = peak_spin(Mode::Realistic);
+    assert!(fun < real, "fun {fun} vs realistic {real}");
+    assert!(fun < 0.3, "fun mode still spins up to {fun}");
+}
+
+#[test]
+fn fun_mode_abs_keeps_the_front_wheels_turning() {
+    let locked_time = |mode| {
+        let (mut world, id) = settled(mode);
+        let env = world.env;
+        world.vehicle_mut(id).set_rolling(&env, 25.0, 4);
+        let mut locked = 0;
+        for _ in 0..1500 {
+            world.set_controls(
+                id,
+                Controls {
+                    brake: 1.0,
+                    clutch: Some(1.0),
+                    ..Default::default()
+                },
+            );
+            world.substep_once();
+            let v = world.vehicle(id);
+            if v.forward_speed() > 3.0 && v.wheels[0].omega.abs() < 1.0 {
+                locked += 1;
+            }
+        }
+        locked
+    };
+    assert!(
+        locked_time(Mode::Realistic) > 200,
+        "full pedal should lock the fronts without ABS"
+    );
+    assert_eq!(
+        locked_time(Mode::Fun),
+        0,
+        "ABS should stop the fronts locking"
+    );
+}
+
+#[test]
+fn fun_mode_changes_gear_by_itself() {
+    let (mut world, id) = settled(Mode::Fun);
+    for _ in 0..20000 {
+        world.set_controls(
+            id,
+            Controls {
+                throttle: 1.0,
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+    }
+    assert!(
+        world.vehicle(id).powertrain.gear >= 3,
+        "gear {}",
+        world.vehicle(id).powertrain.gear
+    );
+}
+
+#[test]
+fn manual_shifts_work_in_realistic_mode() {
+    let (mut world, id) = settled(Mode::Realistic);
+    world.set_controls(
+        id,
+        Controls {
+            shift_up: true,
+            ..Default::default()
+        },
+    );
+    for _ in 0..500 {
+        world.substep_once();
+    }
+    assert_eq!(world.vehicle(id).powertrain.gear, 2);
+    world.set_controls(
+        id,
+        Controls {
+            shift_down: true,
+            ..Default::default()
+        },
+    );
+    world.set_controls(
+        id,
+        Controls {
+            shift_down: true,
+            ..Default::default()
+        },
+    );
+    for _ in 0..500 {
+        world.substep_once();
+    }
+    assert_eq!(
+        world.vehicle(id).powertrain.gear,
+        1,
+        "one request, one shift"
+    );
+}
+
+#[test]
+fn ackermann_steers_the_inside_wheel_more() {
+    let (mut world, id) = settled(Mode::Realistic);
+    for _ in 0..1000 {
+        world.set_controls(
+            id,
+            Controls {
+                steer: 0.5,
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+    }
+    let v = world.vehicle(id);
+    // Turning left: the left front is the inside wheel.
+    assert!(v.wheels[0].steer > v.wheels[1].steer && v.wheels[1].steer > 0.0);
+    assert_eq!(v.wheels[2].steer, 0.0);
+}
+
+#[test]
+fn sticky_tyres_part_makes_the_car_quicker() {
+    let stock = mx5();
+    let mut modified = mx5();
+    modified.fit(&sticky_tyres());
+    let a = acceleration(&stock, Mode::Realistic, 15.0).unwrap();
+    let b = acceleration(&modified, Mode::Realistic, 15.0).unwrap();
+    let (ta, tb) = (a.zero_to_60_mph_s.unwrap(), b.zero_to_60_mph_s.unwrap());
+    assert!(tb < ta - 0.1, "sticky rears {tb:.2} s vs stock {ta:.2} s");
+}
+
+#[test]
+fn sandbox_settings_can_be_changed_live() {
+    let (mut world, id) = settled(Mode::Sandbox);
+    let v = world.vehicle_mut(id);
+    v.settings.abs = true;
+    v.params.engine.redline_rpm = 9000.0;
+    assert!(world.vehicle(id).settings.abs);
+    world.vehicle_mut(id).set_mode(Mode::Realistic);
+    assert!(!world.vehicle(id).settings.abs);
+}
+
+#[test]
+fn controls_are_sanitised() {
+    let c = Controls {
+        throttle: f64::NAN,
+        brake: 2.0,
+        steer: -3.0,
+        clutch: Some(-1.0),
+        ..Default::default()
+    }
+    .sanitized();
+    assert_eq!(
+        (c.throttle, c.brake, c.steer, c.clutch),
+        (0.0, 1.0, -1.0, Some(0.0))
+    );
+}
+
+#[test]
+fn tyre_forces_oppose_sliding_and_saturate() {
+    let spec = mx5();
+    let params = VehicleParams::from_spec(&spec).unwrap();
+    let t = &params.corners[0].tyre;
+    let (fx, fy) = t.forces(3000.0, 0.1, 0.0, 1.0);
+    assert!(fx > 0.0 && fy == 0.0);
+    let (_, fy) = t.forces(3000.0, 0.0, 0.1, 1.0);
+    assert!(fy < 0.0);
+    // Combined slip never exceeds the friction ellipse.
+    for k in [0.05, 0.1, 0.3, 1.0] {
+        for a in [0.05, 0.1, 0.3] {
+            let (fx, fy) = t.forces(3000.0, k, a, 1.0);
+            let e = (fx / (t.mu_long(3000.0, 1.0) * 3000.0)).powi(2)
+                + (fy / (t.mu(3000.0, 1.0) * 3000.0)).powi(2);
+            assert!(
+                e <= 1.0 + 1e-9,
+                "outside ellipse at kappa {k}, tan alpha {a}"
+            );
+        }
+    }
+    // Load sensitivity: grip per newton falls as load rises.
+    assert!(t.mu(5000.0, 1.0) < t.mu(2000.0, 1.0));
+}
+
+#[test]
+fn a_spec_missing_a_slot_is_refused() {
+    let mut spec = mx5();
+    spec.components.retain(|c| c.slot() != "engine");
+    assert_eq!(
+        VehicleParams::from_spec(&spec).unwrap_err(),
+        ParamsError::Missing("engine")
+    );
+}

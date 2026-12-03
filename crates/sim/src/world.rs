@@ -1,0 +1,130 @@
+//! The simulation world: ground, environment and any number of vehicles, stepped at a fixed rate.
+//!
+//! The physics always advances in fixed substeps (1 ms by default), whatever the frame rate, so a run
+//! is deterministic: the same inputs give the same result on every machine.
+
+use crate::controls::Controls;
+use crate::ground::{FlatGround, Ground};
+use crate::mode::Mode;
+use crate::params::ParamsError;
+use crate::vehicle::Vehicle;
+
+/// Air and gravity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Environment {
+    /// m/s².
+    pub gravity: f64,
+    /// kg/m³. 1.225 is sea level at 15 °C.
+    pub air_density: f64,
+}
+
+impl Default for Environment {
+    fn default() -> Self {
+        Self {
+            gravity: 9.81,
+            air_density: 1.225,
+        }
+    }
+}
+
+/// Handle to a vehicle in a [`World`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VehicleId(pub usize);
+
+pub struct World {
+    pub env: Environment,
+    pub ground: Box<dyn Ground>,
+    vehicles: Vec<Vehicle>,
+    /// Simulated time, s.
+    pub time: f64,
+    /// Fixed physics step, s.
+    pub substep: f64,
+    /// Most substeps one call to [`World::step`] will run, so a stalled frame can't freeze the game.
+    pub max_substeps: usize,
+    accumulator: f64,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self::new(Box::new(FlatGround::default()), Environment::default())
+    }
+}
+
+impl World {
+    pub fn new(ground: Box<dyn Ground>, env: Environment) -> Self {
+        Self {
+            env,
+            ground,
+            vehicles: Vec::new(),
+            time: 0.0,
+            substep: 0.001,
+            max_substeps: 250,
+            accumulator: 0.0,
+        }
+    }
+
+    /// Add a vehicle at rest on the ground at `(x, y)`, facing `heading` radians from the x axis.
+    pub fn add_vehicle(&mut self, mut vehicle: Vehicle, x: f64, y: f64, heading: f64) -> VehicleId {
+        vehicle.place(self.ground.as_ref(), &self.env, x, y, heading);
+        self.vehicles.push(vehicle);
+        VehicleId(self.vehicles.len() - 1)
+    }
+
+    /// Build a vehicle from a spec and add it.
+    pub fn add_spec(
+        &mut self,
+        spec: &apex_spec::Vehicle,
+        mode: Mode,
+        x: f64,
+        y: f64,
+        heading: f64,
+    ) -> Result<VehicleId, ParamsError> {
+        Ok(self.add_vehicle(Vehicle::from_spec(spec, mode)?, x, y, heading))
+    }
+
+    pub fn vehicle(&self, id: VehicleId) -> &Vehicle {
+        &self.vehicles[id.0]
+    }
+
+    pub fn vehicle_mut(&mut self, id: VehicleId) -> &mut Vehicle {
+        &mut self.vehicles[id.0]
+    }
+
+    pub fn vehicles(&self) -> &[Vehicle] {
+        &self.vehicles
+    }
+
+    pub fn set_controls(&mut self, id: VehicleId, controls: Controls) {
+        self.vehicles[id.0].set_controls(controls);
+    }
+
+    /// Run exactly one fixed substep.
+    pub fn substep_once(&mut self) {
+        let dt = self.substep;
+        for v in &mut self.vehicles {
+            v.substep(dt, self.ground.as_ref(), &self.env);
+        }
+        self.time += dt;
+    }
+
+    /// Advance by a frame's worth of real time. Leftover time carries to the next call.
+    /// Returns how many substeps ran.
+    pub fn step(&mut self, frame_dt: f64) -> usize {
+        self.accumulator += frame_dt.max(0.0);
+        let mut n = 0;
+        while self.accumulator >= self.substep && n < self.max_substeps {
+            self.substep_once();
+            self.accumulator -= self.substep;
+            n += 1;
+        }
+        if n == self.max_substeps {
+            self.accumulator = 0.0;
+        }
+        n
+    }
+
+    /// How far between the last substep and the next one, 0 to 1. Renderers use it to interpolate.
+    pub fn alpha(&self) -> f64 {
+        self.accumulator / self.substep
+    }
+}

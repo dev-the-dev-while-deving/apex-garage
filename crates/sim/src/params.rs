@@ -1,0 +1,328 @@
+//! Simulation parameters derived from a vehicle spec.
+//!
+//! The spec is what people author; these are what the physics reads. Sandbox mode edits them live.
+
+use apex_spec::{Axle, Component, DiffKind, Vehicle};
+use glam::DVec3;
+
+use crate::tyre::TyreModel;
+
+/// Why a spec could not be turned into simulation parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamsError {
+    /// A required slot is empty. Run the validator first for a full report.
+    Missing(&'static str),
+}
+
+impl std::fmt::Display for ParamsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParamsError::Missing(s) => write!(f, "vehicle has no {s} component"),
+        }
+    }
+}
+
+impl std::error::Error for ParamsError {}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineParams {
+    /// Full-throttle torque curve, `[rpm, Nm]`.
+    pub torque_curve: Vec<[f64; 2]>,
+    pub idle_rpm: f64,
+    pub redline_rpm: f64,
+    pub inertia: f64,
+    pub peak_efficiency: f64,
+    pub fuel_energy_j_per_kg: f64,
+}
+
+impl EngineParams {
+    pub fn full_torque(&self, rpm: f64) -> f64 {
+        let p = &self.torque_curve;
+        if rpm <= p[0][0] {
+            return p[0][1];
+        }
+        for w in p.windows(2) {
+            if rpm <= w[1][0] {
+                let t = (rpm - w[0][0]) / (w[1][0] - w[0][0]);
+                return w[0][1] + t * (w[1][1] - w[0][1]);
+            }
+        }
+        p[p.len() - 1][1]
+    }
+
+    /// Engine speed at peak torque.
+    pub fn peak_torque_rpm(&self) -> f64 {
+        self.torque_curve
+            .iter()
+            .fold([0.0, 0.0], |a, p| if p[1] > a[1] { *p } else { a })[0]
+    }
+
+    pub fn peak_torque(&self) -> f64 {
+        self.torque_curve.iter().map(|p| p[1]).fold(0.0, f64::max)
+    }
+
+    /// Engine friction and pumping torque when closed-throttle (engine braking).
+    /// Model assumption, not yet a spec field: 10 Nm plus 3.5 Nm per 1000 rpm, scaled by engine size via peak torque.
+    pub fn friction_torque(&self, rpm: f64) -> f64 {
+        let scale = self.peak_torque() / 200.0;
+        (10.0 + 3.5 * rpm.max(0.0) / 1000.0) * scale
+    }
+
+    /// Net crank torque for a throttle position: full curve at 1, engine braking at 0.
+    pub fn torque(&self, rpm: f64, throttle: f64) -> f64 {
+        throttle * self.full_torque(rpm) - (1.0 - throttle) * self.friction_torque(rpm)
+    }
+
+    /// Indicated efficiency used for fuel use, chosen so brake efficiency at full load and peak torque equals `peak_efficiency`.
+    fn indicated_efficiency(&self, throttle: f64) -> f64 {
+        let peak_rpm = self.peak_torque_rpm();
+        let base =
+            self.peak_efficiency * (1.0 + self.friction_torque(peak_rpm) / self.peak_torque());
+        // Part throttle loses efficiency to pumping.
+        base * (0.7 + 0.3 * throttle)
+    }
+
+    /// Fuel power in watts. Fuel is cut on a closed throttle above idle, as modern engines do.
+    pub fn fuel_power(&self, rpm: f64, throttle: f64) -> f64 {
+        let omega = rpm.max(0.0) * std::f64::consts::TAU / 60.0;
+        if rpm < 1.0 || (throttle < 0.01 && rpm > self.idle_rpm + 300.0) {
+            return 0.0;
+        }
+        // Indicated torque is what combustion produces: net torque plus what friction eats.
+        let indicated = (self.torque(rpm, throttle) + self.friction_torque(rpm)).max(0.0);
+        indicated * omega / self.indicated_efficiency(throttle)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransmissionParams {
+    pub gear_ratios: Vec<f64>,
+    pub reverse_ratio: f64,
+    pub efficiency: f64,
+    pub shift_time: f64,
+    pub final_drive: f64,
+    pub diff: DiffKind,
+    /// 0 (open) to 1 (locked), limited-slip only.
+    pub diff_locking: f64,
+    pub driven_axle: Axle,
+    /// Clutch torque capacity. Model assumption: 1.6 x peak engine torque.
+    pub clutch_capacity: f64,
+}
+
+impl TransmissionParams {
+    /// Overall ratio, engine to wheel, for a gear. Negative in reverse, zero in neutral.
+    pub fn ratio(&self, gear: i32) -> f64 {
+        match gear {
+            0 => 0.0,
+            g if g < 0 => -self.reverse_ratio * self.final_drive,
+            g => self.gear_ratios.get(g as usize - 1).copied().unwrap_or(0.0) * self.final_drive,
+        }
+    }
+
+    pub fn top_gear(&self) -> i32 {
+        self.gear_ratios.len() as i32
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SuspensionParams {
+    pub spring: f64,
+    pub bump: f64,
+    pub rebound: f64,
+    pub anti_roll: f64,
+    pub travel: f64,
+}
+
+/// One wheel corner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CornerParams {
+    pub axle: Axle,
+    /// +1 for left, -1 for right.
+    pub side: f64,
+    /// Suspension mount point in the body frame (origin at the centre of gravity).
+    pub mount: DVec3,
+    pub tyre: TyreModel,
+    pub wheel_inertia: f64,
+    pub suspension: SuspensionParams,
+    /// Brake torque for this wheel at full pedal.
+    pub brake_torque: f64,
+    pub driven: bool,
+    pub steered: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AeroParams {
+    /// Drag coefficient times frontal area.
+    pub drag_area: f64,
+    pub lift_area_front: f64,
+    pub lift_area_rear: f64,
+}
+
+/// Everything the physics needs, derived from a spec.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VehicleParams {
+    pub name: String,
+    pub mass: f64,
+    /// Roll, pitch, yaw inertia about the centre of gravity.
+    pub inertia: DVec3,
+    pub cg_height: f64,
+    pub wheelbase: f64,
+    /// Distance from the centre of gravity to the front and rear axles.
+    pub cg_to_front: f64,
+    pub cg_to_rear: f64,
+    pub engine: EngineParams,
+    pub transmission: TransmissionParams,
+    /// FL, FR, RL, RR.
+    pub corners: [CornerParams; 4],
+    /// Maximum road-wheel steering angle in radians.
+    pub max_steer: f64,
+    pub aero: AeroParams,
+}
+
+macro_rules! get {
+    ($v:expr, $slot:literal, $pat:pat => $out:expr) => {
+        match $v.component($slot) {
+            Some($pat) => $out,
+            _ => return Err(ParamsError::Missing($slot)),
+        }
+    };
+}
+
+impl VehicleParams {
+    pub fn from_spec(v: &Vehicle) -> Result<Self, ParamsError> {
+        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, .. } => EngineParams {
+            torque_curve: torque_curve.points.clone(),
+            idle_rpm: idle_rpm.v,
+            redline_rpm: redline_rpm.v,
+            inertia: inertia_kgm2.v,
+            peak_efficiency: peak_efficiency.v,
+            fuel_energy_j_per_kg: fuel_energy_mj_per_kg.v * 1.0e6,
+        });
+        let (gear_ratios, reverse_ratio, efficiency, shift_time) = get!(v, "transmission", Component::Transmission { gear_ratios, reverse_ratio, efficiency, shift_time_s } =>
+            (gear_ratios.v.clone(), reverse_ratio.v, efficiency.v, shift_time_s.v));
+        let (final_drive, diff, diff_locking, driven_axle) = get!(v, "differential", Component::Differential { final_drive, kind, driven_axle, locking } =>
+            (final_drive.v, kind.v, locking.as_ref().map(|l| l.v).unwrap_or(0.0), *driven_axle));
+        let transmission = TransmissionParams {
+            gear_ratios,
+            reverse_ratio,
+            efficiency,
+            shift_time,
+            final_drive,
+            diff,
+            diff_locking,
+            driven_axle,
+            clutch_capacity: 1.6 * engine.peak_torque(),
+        };
+        let (mass, front_share, cg_height, wheelbase, track_f, track_r, yaw, roll, pitch) = get!(v, "body", Component::Body {
+            mass_kg, front_weight_share, cg_height_m, wheelbase_m, track_front_m, track_rear_m, yaw_inertia_kgm2, roll_inertia_kgm2, pitch_inertia_kgm2, ..
+        } => (mass_kg.v, front_weight_share.v, cg_height_m.v, wheelbase_m.v, track_front_m.v, track_rear_m.v, yaw_inertia_kgm2.v, roll_inertia_kgm2.v, pitch_inertia_kgm2.v));
+        let max_steer = get!(v, "steering", Component::Steering { ratio, lock_to_lock_turns } =>
+            lock_to_lock_turns.v / 2.0 * std::f64::consts::TAU / ratio.v);
+        let aero = get!(v, "aero", Component::Aero { drag_coefficient, frontal_area_m2, lift_area_front_m2, lift_area_rear_m2 } => AeroParams {
+            drag_area: drag_coefficient.v * frontal_area_m2.v,
+            lift_area_front: lift_area_front_m2.v,
+            lift_area_rear: lift_area_rear_m2.v,
+        });
+
+        let cg_to_front = wheelbase * (1.0 - front_share);
+        let cg_to_rear = wheelbase * front_share;
+
+        let mut corners = Vec::with_capacity(4);
+        for (axle, side) in [
+            (Axle::Front, 1.0),
+            (Axle::Front, -1.0),
+            (Axle::Rear, 1.0),
+            (Axle::Rear, -1.0),
+        ] {
+            let (tslot, sslot, bslot) = match axle {
+                Axle::Front => ("tyre.front", "suspension.front", "brakes.front"),
+                Axle::Rear => ("tyre.rear", "suspension.rear", "brakes.rear"),
+            };
+            let (tyre, wheel_inertia) = match v.component(tslot) {
+                Some(
+                    c @ Component::Tyre {
+                        wheel_inertia_kgm2, ..
+                    },
+                ) => (TyreModel::from_component(c), wheel_inertia_kgm2.v),
+                _ => {
+                    return Err(ParamsError::Missing(if axle == Axle::Front {
+                        "tyre.front"
+                    } else {
+                        "tyre.rear"
+                    }))
+                }
+            };
+            let suspension = match v.component(sslot) {
+                Some(Component::Suspension {
+                    spring_rate_n_per_m,
+                    damper_bump_ns_per_m,
+                    damper_rebound_ns_per_m,
+                    anti_roll_bar_n_per_m,
+                    travel_m,
+                    ..
+                }) => SuspensionParams {
+                    spring: spring_rate_n_per_m.v,
+                    bump: damper_bump_ns_per_m.v,
+                    rebound: damper_rebound_ns_per_m.v,
+                    anti_roll: anti_roll_bar_n_per_m.v,
+                    travel: travel_m.v,
+                },
+                _ => {
+                    return Err(ParamsError::Missing(if axle == Axle::Front {
+                        "suspension.front"
+                    } else {
+                        "suspension.rear"
+                    }))
+                }
+            };
+            let brake_torque = match v.component(bslot) {
+                Some(Component::Brakes { max_torque_nm, .. }) => max_torque_nm.v / 2.0,
+                _ => {
+                    return Err(ParamsError::Missing(if axle == Axle::Front {
+                        "brakes.front"
+                    } else {
+                        "brakes.rear"
+                    }))
+                }
+            };
+            let (x, track, share) = match axle {
+                Axle::Front => (cg_to_front, track_f, front_share),
+                Axle::Rear => (-cg_to_rear, track_r, 1.0 - front_share),
+            };
+            // Place the mount so that, at rest on flat ground, the wheel centre sits one radius above the ground.
+            let static_load = mass * 9.81 * share / 2.0;
+            let rest_length = suspension.travel - static_load / suspension.spring;
+            let mount = DVec3::new(
+                x,
+                side * track / 2.0,
+                -cg_height + tyre.radius + rest_length,
+            );
+            corners.push(CornerParams {
+                axle,
+                side,
+                mount,
+                tyre,
+                wheel_inertia,
+                suspension,
+                brake_torque,
+                driven: axle == driven_axle,
+                steered: axle == Axle::Front,
+            });
+        }
+
+        Ok(Self {
+            name: v.name.clone(),
+            mass,
+            inertia: DVec3::new(roll, pitch, yaw),
+            cg_height,
+            wheelbase,
+            cg_to_front,
+            cg_to_rear,
+            engine,
+            transmission,
+            corners: corners.try_into().expect("four corners"),
+            max_steer,
+            aero,
+        })
+    }
+}

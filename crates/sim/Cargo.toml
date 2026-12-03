@@ -1,6 +1,6 @@
 [package]
 name = "apex-sim"
-description = "Vehicle physics, energy accounting and game modes."
+description = "Vehicle physics engine: rigid bodies, suspension, tyres, powertrain, energy accounting and game modes."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,3 +8,8 @@ publish.workspace = true
 
 [dependencies]
 apex-spec.workspace = true
+glam = { version = "0.30", default-features = false, features = ["std"] }
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

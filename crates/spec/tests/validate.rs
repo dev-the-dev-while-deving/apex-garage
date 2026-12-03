@@ -79,7 +79,7 @@ fn unusual_mass_is_only_a_warning() {
     let v = with_field(
         "body",
         "mass_kg",
-        serde_json::json!({"v": 5000, "est": "armoured"}),
+        serde_json::json!({"v": 400, "est": "carbon-fibre special"}),
     );
     let r = validate_vehicle(&v);
     assert!(r.is_ok());
@@ -172,4 +172,17 @@ fn torque_curve_hits_published_peaks() {
     assert!((kw - 135.3).abs() < 0.5, "power at 7000 rpm was {kw:.1} kW");
     assert!((torque_curve.sample(3500.0) - 200.0).abs() < 1e-9);
     assert_eq!(torque_curve.sample(100.0), 135.0);
+}
+
+#[test]
+fn springs_too_soft_for_the_car_are_an_error() {
+    let v = with_field(
+        "suspension.front",
+        "spring_rate_n_per_m",
+        serde_json::json!({"v": 5000, "est": "too soft"}),
+    );
+    assert!(has_error(
+        &validate_vehicle(&v),
+        "components[suspension.front].spring_rate_n_per_m"
+    ));
 }

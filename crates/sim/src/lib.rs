@@ -1,13 +1,38 @@
-//! Vehicle physics: tyres, drivetrain, load transfer, aero, brakes, and the energy ledger.
-//! See `docs/PLAN.md`, Step 1.
+//! Apex Garage physics engine.
+//!
+//! Layers, from the bottom up (see `docs/physics.md`):
+//!
+//! - [`world`]: the simulation world. Fixed timestep, deterministic, any number of vehicles.
+//! - [`ground`]: what vehicles drive on. A trait, so tracks, heightfields and surfaces plug in.
+//! - [`rigid`]: 6-degree-of-freedom rigid body integration.
+//! - [`vehicle`]: a vehicle built from a spec: suspension, [`tyre`]s, [`powertrain`], brakes, aero, steering.
+//! - [`energy`]: where every joule goes, with a balance check.
+//! - [`mode`]: Realistic, Fun and Sandbox, and the driver assists Fun mode uses.
+//! - [`validation`]: standard test runs compared against real-world figures.
+//!
+//! Coordinates are right-handed with z up. A vehicle's body frame has x forward, y left, z up,
+//! with the origin at the centre of gravity. Units are SI throughout.
 
-/// Physics modes the game offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// Raw physics, checked against real-world data.
-    Realistic,
-    /// Assists and forgiving grip.
-    Fun,
-    /// Realistic physics with every parameter editable live.
-    Sandbox,
-}
+pub mod controls;
+pub mod energy;
+pub mod ground;
+pub mod mode;
+pub mod params;
+pub mod powertrain;
+pub mod rigid;
+pub mod telemetry;
+pub mod tyre;
+pub mod validation;
+pub mod vehicle;
+pub mod world;
+
+pub use controls::Controls;
+pub use energy::EnergyLedger;
+pub use ground::{FlatGround, Ground, GroundHit, HeightFnGround, Surface};
+pub use mode::{Mode, ModeSettings};
+pub use params::{ParamsError, VehicleParams};
+pub use telemetry::Telemetry;
+pub use vehicle::Vehicle;
+pub use world::{Environment, VehicleId, World};
+
+pub use glam::{DQuat, DVec3};
