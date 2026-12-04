@@ -135,3 +135,40 @@ fn broken_tracks_are_refused_with_reasons() {
     assert_eq!(r["ok"], true, "{r}");
     assert!(r["length_m"].as_f64().unwrap() > 500.0);
 }
+
+#[test]
+fn robot_laps_the_hill_loop_on_the_road_and_the_books_close() {
+    let spec = apex_spec::parse_vehicle(MX5).unwrap();
+    let track = apex_spec::parse_track(apex_web_sim::HILL_LOOP).unwrap();
+    let ter = apex_spec::Terrain::new(&track);
+    let mut s = Session::new(spec, &track, Mode::Fun).unwrap();
+    let mut index = 0;
+    let dt = 1.0 / 60.0;
+    let (mut t, mut top, mut low) = (0.0, f64::MIN, f64::MAX);
+    while s.completed_laps().is_empty() && t < 200.0 {
+        let c = robot(&s, &mut index);
+        s.set_controls(c);
+        s.step(dt);
+        t += dt;
+        let v = &s.world().vehicles()[0];
+        let p = v.body.pos;
+        // The body rides on the road: CG a few tenths above the ground under it.
+        let above = p.z - ter.height(p.x, p.y);
+        assert!(
+            (0.1..0.9).contains(&above),
+            "at {t:.1} s CG {above:.2} m above ground"
+        );
+        top = top.max(p.z);
+        low = low.min(p.z);
+    }
+    assert_eq!(s.completed_laps().len(), 1, "no lap in {t:.0} s");
+    assert!(top - low > 18.0, "climbed {:.1} m", top - low);
+    let v = &s.world().vehicles()[0];
+    let env = s.world().env;
+    let err = v.energy_balance_error(&env);
+    let flow = v.energy.crank_work_j + v.energy.losses_j();
+    assert!(
+        err.abs() < 0.005 * flow,
+        "balance error {err} J of {flow} J"
+    );
+}

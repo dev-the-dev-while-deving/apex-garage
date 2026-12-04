@@ -7,6 +7,7 @@ import { Ghost } from './ghost';
 import { LiveLine } from './racing-line';
 import { Garage, type Fitted } from './garage';
 import { TrackEditor } from './editor';
+import { OnlineRoom, newRoomCode, paintFor, serverUrl, type Standing, type Board } from './online';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
 
 // Initialize Vercel Web Analytics
@@ -67,14 +68,15 @@ const saveSettings = () => save('apex.settings', settings);
 
 const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
-  top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47,
+  top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
 } as const;
-const LAPS = 3;
+/// Laps in a race: 3 for a time trial, or what the online room's host chose.
+let LAPS = 3;
 
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online'];
 let screen = 'loading';
 let controlsReturn = 'title';
 
@@ -85,6 +87,7 @@ function show(name: string) {
   for (const id of screens) $(id).hidden = id !== name && !(name === 'pause' && id === 'hud');
   // After unhiding, so the editor can measure its canvas to frame the track.
   if (opening) openTracks();
+  if (name === 'online' && !room) openOnline();
   if (name !== 'hud' && name !== 'pause') closeDrawers();
   const first = $(name).querySelector<HTMLElement>('.btn.primary, button:not([disabled])');
   if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
@@ -163,6 +166,7 @@ async function boot() {
     void initTracks();
     garage.init().catch((e) => console.warn('garage unavailable:', e));
     show('title');
+    if (/^#room=/.test(location.hash)) show('online');
     requestAnimationFrame(loop);
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
@@ -195,6 +199,11 @@ function onWorker(e: MessageEvent) {
     drawMaps();
     if (m.sound) audio.setProfile(JSON.parse(m.sound) as SoundProfile);
     bakeSound(vehicle);
+  } else if (m.type === 'inputs') {
+    room?.send({ t: 'in', from: m.from, i: m.i });
+  } else if (m.type === 'desync') {
+    console.warn(`out of step with the server at tick ${m.tick} (${m.off.toFixed(3)} m)`);
+    if (!desyncShown) { desyncShown = true; flash('OUT OF STEP WITH THE SERVER: ITS TIMES COUNT', 3000); }
   } else if (m.type === 'telemetry') {
     laps = m.laps;
     const t = JSON.parse(m.json);
@@ -233,6 +242,7 @@ window.addEventListener('keydown', (e) => {
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
     keys.add(k);
   } else if (screen === 'title' && k === 'Enter' && document.activeElement === document.body) {
+    pickEndless(false);
     show('setup');
   } else if (screen === 'tracks' && (k === 'Delete' || k === 'Backspace') && !(e.target instanceof HTMLInputElement)) {
     editor.removeSelected();
@@ -315,6 +325,91 @@ function pollPadMenus() {
   lastShiftPad.pause = now;
 }
 
+// ---------- Endless mode ----------
+
+/// Endless mode is picked on the setup screen (START then drives the endless road instead of the track).
+let endlessPicked = false;
+/// The endless road being driven: its seed, or null on a circuit.
+let endlessSeed: number | null = null;
+/// Furthest anyone has driven on an endless road in this browser, m.
+let endlessBest = store<number>('apex.endless.best', 0);
+let endlessRecordShown = false;
+let trackCard = { name: '', line: '' };
+
+function pickEndless(on: boolean) {
+  if (on && !endlessPicked) trackCard = { name: $('setup-track').textContent ?? '', line: $('setup-track-line').textContent ?? '' };
+  if (!on && endlessPicked) {
+    $('setup-track').textContent = trackCard.name;
+    $('setup-track-line').textContent = trackCard.line;
+  }
+  endlessPicked = on;
+  if (on) {
+    $('setup-track').textContent = 'ENDLESS ROAD';
+    $('setup-track-line').textContent = 'A new road every run, built as you drive: meadows, forest hills, desert and mountain passes. '
+      + (endlessBest > 0 ? `Your furthest: ${(endlessBest / 1000).toFixed(1)} km.` : 'How far can you go?');
+  }
+  ($('setup-map') as unknown as SVGElement).style.visibility = on ? 'hidden' : '';
+  $('setup-type').textContent = on ? 'ENDLESS' : 'TIME TRIAL';
+  $('setup-laps-label').textContent = on ? 'FINISH' : 'LAPS';
+  $('setup-laps').textContent = on ? 'NONE' : '3';
+}
+
+function startEndless() {
+  if (!worker) return;
+  if (onlineRace) endOnlineRace();
+  finished = false;
+  paused = false;
+  racing = true;
+  lastLap = 0;
+  laps = [];
+  steer = 0;
+  endlessRecordShown = endlessBest <= 0;
+  if (settings.sound) void audio.start();
+  endlessSeed = (Math.random() * 0xffffffff) >>> 0;
+  game?.set_ghost(new Float32Array(0));
+  game?.set_endless(endlessSeed);
+  worker.postMessage({ type: 'start', mode, vehicle, endless: endlessSeed });
+  const label = mode.toUpperCase();
+  $('hud-mode').textContent = `${label} MODE`;
+  $('p-mode').textContent = label;
+  $('hud-assists').hidden = mode !== 'fun';
+  $('hud-delta').textContent = '';
+  $('hud-lap-label').textContent = 'KM';
+  $('hud-laps').textContent = '';
+  $('hud-map-box').hidden = true;
+  $('hud-offtrack').hidden = true;
+  $('p-lap-label').textContent = 'DISTANCE';
+  $('p-best-label').textContent = 'FURTHEST';
+  flash('ENDLESS ROAD · HOW FAR CAN YOU GO?', 3500);
+  show('hud');
+}
+
+/// Back from the endless road to the track: the renderer draws the track again.
+function leaveEndless() {
+  if (endlessSeed === null) return;
+  endlessSeed = null;
+  game?.clear_endless();
+  $('hud-lap-label').textContent = 'LAP';
+  $('hud-map-box').hidden = false;
+  $('p-lap-label').textContent = 'LAP';
+  $('p-best-label').textContent = 'BEST LAP';
+}
+
+function updateEndlessHud(s: Float32Array) {
+  const km = Math.max(0, s[S.road]) / 1000;
+  $('hud-lap').textContent = km.toFixed(km < 10 ? 2 : 1);
+  $('hud-time').textContent = fmtTime(s[S.simTime]);
+  const furthest = s[S.furthest];
+  if (furthest > endlessBest) {
+    endlessBest = furthest;
+    if (!endlessRecordShown) { endlessRecordShown = true; flash('NEW RECORD! KEEP GOING', 2500); }
+    if (++hudTick % 60 === 0) save('apex.endless.best', endlessBest);
+  }
+  $('hud-best').textContent = `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`;
+}
+
+const start = () => (endlessPicked ? startEndless() : startRace());
+
 // ---------- Race flow ----------
 
 let mode = settings.mode;
@@ -331,6 +426,10 @@ function setMode(m: string) {
 
 function startRace() {
   if (!worker) return;
+  if (onlineRace) endOnlineRace();
+  leaveEndless();
+  LAPS = 3;
+  $('hud-laps').textContent = `/${LAPS}`;
   finished = false;
   paused = false;
   racing = true;
@@ -354,7 +453,8 @@ function startRace() {
 function togglePause() {
   if (!racing || finished) return;
   paused = !paused;
-  worker?.postMessage({ type: 'pause', paused });
+  // An online race can't be paused: the menu opens and the car brakes, but the clock keeps running.
+  if (!onlineRace) worker?.postMessage({ type: 'pause', paused });
   if (paused) {
     closeDrawers();
     fillPause();
@@ -368,13 +468,20 @@ function quit() {
   racing = false;
   paused = false;
   finished = false;
+  if (endlessSeed !== null) save('apex.endless.best', endlessBest);
+  leaveEndless();
   worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+  if (onlineRace) {
+    endOnlineRace();
+    show('online');
+    return;
+  }
   show('title');
 }
 
 function resetCar() {
   worker?.postMessage({ type: 'reset' });
-  flash('BACK ON TRACK · THIS LAP WON\'T COUNT', 2000);
+  flash(endlessSeed !== null ? 'BACK ON THE ROAD' : 'BACK ON TRACK · THIS LAP WON\'T COUNT', 2000);
 }
 
 function cycleView() {
@@ -398,6 +505,7 @@ function finishRace() {
   worker?.postMessage({ type: 'pause', paused: true });
   worker?.postMessage({ type: 'telemetry' });
   $('r-mode').textContent = `TIME TRIAL COMPLETE · ${mode.toUpperCase()}`;
+  $('r-track').textContent = $('setup-track').textContent ?? '';
   show('results');
 }
 
@@ -476,6 +584,9 @@ function updateHud(s: Float32Array, now: number) {
   });
   $('hud-rpm-text').textContent = `${Math.round(rpm / 50) * 50} RPM`;
 
+  if (endlessSeed !== null) {
+    updateEndlessHud(s);
+  } else {
   // Lap and times.
   $('hud-lap').textContent = lap > 0 ? String(Math.min(lap, LAPS)) : '-';
   $('hud-time').textContent = lap > 0 ? fmtTime(s[S.lapTime]) : '0:00.00';
@@ -500,9 +611,13 @@ function updateHud(s: Float32Array, now: number) {
     }
     if (lastLap === 0 && lap === 1) flash('CLOCK RUNNING', 1200);
     lastLap = lap;
-    if (racing && lap > LAPS) finishRace();
+    if (racing && lap > LAPS) {
+      if (onlineRace) flash('FINISHED! WAITING FOR THE OTHERS', 4000);
+      else finishRace();
+    }
   }
   $('hud-offtrack').hidden = !(lap > 0 && s[S.valid] < 0.5);
+  }
 
   // Every few frames is plenty for the rest.
   if (++hudTick % 6) return;
@@ -528,8 +643,13 @@ function updateHud(s: Float32Array, now: number) {
 function fillPause() {
   if (!state) return;
   const s = state;
-  $('p-lap').textContent = s[S.lap] > 0 ? `${Math.min(s[S.lap], LAPS)} / ${LAPS}` : '-';
-  $('p-best').textContent = s[S.best] > 0 ? fmtTime(s[S.best]) : '-';
+  if (endlessSeed !== null) {
+    $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
+    $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
+  } else {
+    $('p-lap').textContent = s[S.lap] > 0 ? `${Math.min(s[S.lap], LAPS)} / ${LAPS}` : '-';
+    $('p-best').textContent = s[S.best] > 0 ? fmtTime(s[S.best]) : '-';
+  }
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
   $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
@@ -842,6 +962,7 @@ for (const b of all('[data-go]')) {
     }
     if (to === 'controls') controlsReturn = screen === 'pause' ? 'pause' : 'title';
     if (to === 'setup' && finished) quit();
+    if (to === 'setup' && screen === 'title') pickEndless(false);
     if (to === 'garage') { garage.mode = mode; garage.open(); }
     show(to);
   });
@@ -850,7 +971,7 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': startRace(); break;
+      case 'restart': if (endlessSeed !== null) startEndless(); else startRace(); break;
       case 'quit': quit(); break;
       case 'look': toggleDrawer('look'); break;
       case 'telemetry': toggleDrawer('telemetry'); break;
@@ -858,7 +979,8 @@ for (const b of all('[data-action]')) {
   });
 }
 for (const c of all('.mode-card')) c.addEventListener('click', () => setMode(c.dataset.mode!));
-$('start').onclick = startRace;
+$('start').onclick = start;
+$('title-endless').onclick = () => { pickEndless(true); show('setup'); };
 $('g-fit').onclick = () => void garage.fit();
 $('g-stock').onclick = () => garage.stock();
 const fileInput = $<HTMLInputElement>('g-file');
@@ -895,6 +1017,7 @@ async function checkTrack(t: TrackFile): Promise<{ ok: boolean; problems: string
 async function useTrack(t: TrackFile) {
   const r = await checkTrack(t);
   if (!r.ok) return false;
+  pickEndless(false);
   const stock = stockTracks[0] && t.id === stockTracks[0].id;
   trackJson = stock ? '' : JSON.stringify(t);
   trackKey = stock ? '' : shapeKey(t);
@@ -1035,6 +1158,19 @@ $('t-width').oninput = () => {
   editor.draw();
   trackEdited();
 };
+// Hills: the selected corner's height. The road is level across and follows a smooth curve through the heights.
+const heightLabel = (h: number) => `${h > 0 ? '+' : ''}${h} M`;
+editor.onSelect = (i) => {
+  const input = $<HTMLInputElement>('t-height');
+  input.disabled = i < 0;
+  input.value = String(editor.selectedHeight());
+  $('t-height-val').textContent = i < 0 ? 'PICK A CORNER' : heightLabel(editor.selectedHeight());
+};
+$('t-height').oninput = () => {
+  const h = Number($<HTMLInputElement>('t-height').value);
+  $('t-height-val').textContent = heightLabel(h);
+  editor.setHeight(h);
+};
 $('t-new').onclick = () => {
   const t = newTrack();
   savedTracks.push(t);
@@ -1067,6 +1203,196 @@ $('t-drive').onclick = async () => {
   if (!editing) return;
   tracksDirty = false;
   if (await useTrack(editing)) show('setup');
+};
+
+// ---------- Online racing ----------
+
+let room: OnlineRoom | null = null;
+let onlineRace = false;
+let desyncShown = false;
+let orderAt = 0;
+let lastResults: Standing[] = [];
+
+function setOnlineStatus(text: string, bad = false) {
+  const el = $('o-status');
+  el.textContent = text;
+  el.classList.toggle('bad', bad);
+}
+
+function li(cells: [string, string, string], cls = ''): HTMLElement {
+  const item = el('li', cls);
+  item.append(el('span', '', cells[0]), el('span', 'sub', cells[1]), el('span', '', cells[2]));
+  return item;
+}
+
+function openOnline() {
+  const code = location.hash.match(/^#room=([A-Za-z0-9]{4,12})$/)?.[1];
+  if (code) $<HTMLInputElement>('o-code').value = code.toUpperCase();
+  $<HTMLInputElement>('o-name').value = store<string>('apex.nick', '');
+  if (!serverUrl()) setOnlineStatus('Online racing is not switched on for this copy of the game yet (no server is set up).', true);
+  fillLobby();
+}
+
+function joinRoom(code: string) {
+  if (!serverUrl()) return;
+  const name = $<HTMLInputElement>('o-name').value.trim();
+  if (!name) { setOnlineStatus('Pick a nickname first.', true); $('o-name').focus(); return; }
+  save('apex.nick', name);
+  room?.leave();
+  const r = new OnlineRoom(code.toUpperCase());
+  room = r;
+  const current = trackJson ? (JSON.parse(trackJson) as { name: string }).name : 'Garage Test Loop';
+  r.onRoom = (s) => {
+    fillLobby();
+    if (s.phase === 'lobby' && screen !== 'online' && !racing) show('online');
+  };
+  r.onGo = (inMs, grid) => void goOnline(inMs, grid);
+  r.onKick = (tick, k) => worker?.postMessage({ type: 'kick', tick, k });
+  r.onLap = (l) => {
+    if (!onlineRace) return;
+    if (l.id !== r.me) flash(`${l.name.toUpperCase()} ${l.finished ? 'FINISHED' : `LAP ${l.lap}`} ${fmtTime(l.time)}`, 1800);
+  };
+  r.onResults = (order) => {
+    lastResults = order;
+    racing = false;
+    worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+    endOnlineRace();
+    fillLobby();
+    show('online');
+  };
+  r.onBoard = (b) => fillBoard(b);
+  r.onSelf = (tick, x, y) => worker?.postMessage({ type: 'check', tick, x, y });
+  r.onError = (msg) => setOnlineStatus(msg, true);
+  r.onClose = () => {
+    if (room !== r) return;
+    room = null;
+    if (onlineRace) quit();
+    setOnlineStatus('Disconnected from the room.', true);
+    fillLobby();
+  };
+  r.connect({ name, vehicle, build: buildId, track: trackJson, trackName: current, mode, laps: 3 });
+  history.replaceState(null, '', `${location.pathname}${location.search}#room=${r.code}`);
+  setOnlineStatus(`Joining room ${r.code}…`);
+}
+
+function leaveRoom() {
+  room?.leave();
+  room = null;
+  lastResults = [];
+  history.replaceState(null, '', location.pathname + location.search);
+  fillLobby();
+}
+
+/// The race starts in `inMs`: lay out the room's track, then start the physics on the dot.
+async function goOnline(inMs: number, grid: number[]) {
+  const r = room;
+  if (!r?.room || !worker) return;
+  const s = r.room;
+  const me = s.players.find((p) => p.id === r.me);
+  if (!me?.racing) { setOnlineStatus('A race started; you will join the next one.'); return; }
+  onlineRace = true;
+  desyncShown = false;
+  finished = false;
+  paused = false;
+  racing = false;
+  LAPS = s.laps;
+  lastLap = 0;
+  laps = [];
+  steer = 0;
+  try { game?.set_track(s.track || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
+  mode = s.mode;
+  $('hud-laps').textContent = `/${LAPS}`;
+  $('hud-mode').textContent = `${mode.toUpperCase()} MODE · ONLINE`;
+  $('hud-assists').hidden = mode !== 'fun';
+  $('hud-delta').textContent = '';
+  $('hud-order').hidden = false;
+  show('hud');
+  if (settings.sound) void audio.start();
+  const t0 = performance.now();
+  const count = () => {
+    const left = Math.ceil((inMs - (performance.now() - t0)) / 1000);
+    if (left > 0) { flash(String(left), 900); setTimeout(count, 250); }
+  };
+  count();
+  setTimeout(() => {
+    if (room !== r || !onlineRace) return;
+    racing = true;
+    const slot = Math.max(0, grid.indexOf(r.me));
+    worker!.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track, online: true, slot });
+    flash('GO!', 1200);
+  }, inMs);
+}
+
+function endOnlineRace() {
+  onlineRace = false;
+  $('hud-order').hidden = true;
+  game?.set_others(new Float32Array(0));
+  // Back to the player's own track for everything else.
+  try { game?.set_track(trackJson || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
+}
+
+function fillOrder() {
+  const list = $('hud-order');
+  list.replaceChildren();
+  room?.order.forEach((o, i) => {
+    const item = el('li', o.id === room!.me ? 'me' : '');
+    const swatch = el('i');
+    const [r, g, b] = o.id === room!.me ? [0.85, 0.16, 0.14] : paintFor(o.id);
+    swatch.style.background = `rgb(${r * 255},${g * 255},${b * 255})`;
+    item.append(el('span', '', `${i + 1}`), swatch, el('span', '', o.name.toUpperCase()), el('span', 'dim', o.finish ? fmtTime(o.finish) : `L${Math.min(o.laps + 1, LAPS)}`));
+    list.append(item);
+  });
+}
+
+function fillLobby() {
+  const r = room;
+  const s = r?.room;
+  $('o-join').hidden = !!s;
+  $('o-lobby').hidden = !s;
+  $('o-invite').hidden = !s;
+  $('o-title').textContent = s ? `ROOM ${r!.code}` : 'ONLINE';
+  if (!r || !s) return;
+  setOnlineStatus(s.phase === 'lobby' ? (r.isHost ? 'You are the host: start when everyone is in.' : 'Connected.') : s.phase === 'results' ? 'Race over. Back to the lobby shortly.' : 'Race in progress.');
+  $('o-track').textContent = s.trackName.toUpperCase();
+  $('o-mode').textContent = s.mode.toUpperCase();
+  $('o-board-mode').textContent = s.mode.toUpperCase();
+  $('o-laps').textContent = String(s.laps);
+  const players = $('o-players');
+  players.replaceChildren(...s.players.map((p, i) => li([
+    `${i + 1}`,
+    `${p.name.toUpperCase()}${p.id === r.me ? ' (YOU)' : ''}${p.id === s.host ? ' · HOST' : ''} · ${p.car}`,
+    p.racing ? (p.build === 'stock' ? 'STOCK' : 'MODIFIED') : 'WATCHING',
+  ], p.id === r.me ? 'me' : '')));
+  $('o-results').hidden = !lastResults.length;
+  $('o-results-list').replaceChildren(...lastResults.map((o, i) => li([
+    `${i + 1}`,
+    `${o.name.toUpperCase()} · best lap ${o.best ? fmtTime(o.best) : '-'}`,
+    o.finish ? fmtTime(o.finish) : 'DNF',
+  ], o.id === r.me ? 'me' : '')));
+  $('o-start').hidden = !r.isHost || s.phase !== 'lobby';
+  $('o-wait').hidden = r.isHost || s.phase !== 'lobby';
+  fillBoard(r.board);
+}
+
+function fillBoard(b: Board) {
+  const list = b[room?.room?.mode ?? mode] ?? [];
+  $('o-board').replaceChildren(...(list.length
+    ? list.slice(0, 10).map((e, i) => li([`${i + 1}`, `${e.name.toUpperCase()} · ${e.car}${e.build === 'stock' ? '' : ' (MODIFIED)'}`, fmtTime(e.time)]))
+    : [el('li', 'sub', 'No laps yet. Set the first one.')]));
+}
+
+$('o-back').onclick = () => { leaveRoom(); show('title'); };
+$('o-create').onclick = () => joinRoom(newRoomCode());
+$('o-join-btn').onclick = () => {
+  const code = $<HTMLInputElement>('o-code').value.trim();
+  if (/^[A-Za-z0-9]{4,12}$/.test(code)) joinRoom(code);
+  else setOnlineStatus('Room codes are 4 to 12 letters and numbers.', true);
+};
+$('o-start').onclick = () => room?.send({ t: 'start' });
+$('o-invite').onclick = async () => {
+  if (!room) return;
+  const link = `${location.origin}${location.pathname}${location.search}#room=${room.code}`;
+  try { await navigator.clipboard.writeText(link); setOnlineStatus('Invite link copied. Send it to your friends.'); } catch { setOnlineStatus(`Invite link: ${link}`); }
 };
 
 // ---------- Frame loop ----------
@@ -1115,7 +1441,7 @@ function loop(now: number) {
 
   if (worker) {
     if (isDriving()) worker.postMessage(readControls(dt));
-    else if (!racing && now - controlsSent > 200) {
+    else if ((!racing || (onlineRace && paused)) && now - controlsSent > 200) {
       worker.postMessage(idleControls);
       controlsSent = now;
     }
@@ -1135,7 +1461,11 @@ function loop(now: number) {
       const pts = liveLine.update(state[0], state[1], Math.abs(state[S.speed]) / 3.6);
       if (pts) game.set_racing_line(pts);
     }
-    if (driving && state[S.lap] > 0) {
+    if (onlineRace && room) {
+      game.set_others(room.others(now));
+      game.set_ghost(new Float32Array(0));
+      if (now - orderAt > 250) { orderAt = now; fillOrder(); }
+    } else if (driving && state[S.lap] > 0) {
       const t = state[S.lapTime];
       if (!paused) ghost.record(t, state);
       game.set_ghost(settings.ghost ? ghost.pose(ghostTime(state[S.lap], t)) : new Float32Array(0));

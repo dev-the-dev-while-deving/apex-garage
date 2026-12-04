@@ -31,6 +31,8 @@
     </div>
     <nav class="menu" aria-label="Main menu">
       <button class="btn primary big" data-go="setup"><span>DRIVE</span><span class="hint">ENTER</span></button>
+      <button class="btn" id="title-endless"><span>ENDLESS</span><span class="hint">NEVER-ENDING ROAD</span></button>
+      <button class="btn" data-go="online"><span>ONLINE</span><span class="hint">RACE FRIENDS</span></button>
       <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
       <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">SWAP PARTS</span></button>
@@ -74,8 +76,8 @@
       </section>
       <section class="card stack-4" aria-label="Session">
         <h2 class="label">SESSION</h2>
-        <div class="kv"><span>TYPE</span><span class="accent">TIME TRIAL</span></div>
-        <div class="kv"><span>LAPS</span><span>3</span></div>
+        <div class="kv"><span>TYPE</span><span class="accent" id="setup-type">TIME TRIAL</span></div>
+        <div class="kv"><span id="setup-laps-label">LAPS</span><span id="setup-laps">3</span></div>
         <div class="kv"><span>CAR</span><span id="setup-car">MX-5 (ND) 2.0</span></div>
         <div class="kv"><span>GEARBOX</span><span id="setup-gearbox">AUTOMATIC</span></div>
       </section>
@@ -89,11 +91,11 @@
 <!-- 3. Race HUD -->
 <section id="hud" class="screen hud" hidden>
   <div class="hud-tl">
-    <div class="box"><span class="label">LAP</span><span class="num-l"><span id="hud-lap">-</span><span class="dim small-num">/3</span></span></div>
+    <div class="box"><span class="label" id="hud-lap-label">LAP</span><span class="num-l"><span id="hud-lap">-</span><span class="dim small-num" id="hud-laps">/3</span></span></div>
     <div class="box stack-4"><span class="num-m" id="hud-time">0:00.00</span><span class="label" id="hud-best">BEST -</span><span class="good small" id="hud-delta"></span></div>
   </div>
   <div class="hud-tr">
-    <div class="box map"><svg id="hud-map" viewBox="0 0 100 100" width="140" height="100" role="img" aria-label="Minimap"></svg></div>
+    <div class="box map" id="hud-map-box"><svg id="hud-map" viewBox="0 0 100 100" width="140" height="100" role="img" aria-label="Minimap"></svg></div>
     <button class="box icon-btn" id="pause-btn" aria-label="Pause"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="5" height="16" fill="currentColor"/><rect x="12" y="2" width="5" height="16" fill="currentColor"/></svg></button>
   </div>
   <div class="hud-bl box stack-8">
@@ -103,6 +105,7 @@
     <div class="kv tight"><span class="label">TYRES</span><span class="tyres" id="hud-tyres" role="img" aria-label="Grip used per tyre"><i></i><i></i><i></i><i></i></span></div>
     <p class="warn" id="hud-offtrack" hidden>LAP WON'T COUNT</p>
   </div>
+  <ol class="hud-order box" id="hud-order" hidden aria-label="Race order"></ol>
   <div class="hud-br box">
     <div class="row end gap-14">
       <div class="stack-0 end"><span class="num-xl" id="hud-speed">0</span><span class="label" id="hud-unit">KM/H</span></div>
@@ -133,8 +136,8 @@
     </nav>
     <div class="stack-12 pad alt">
       <span class="label">THIS SESSION</span>
-      <div class="kv line"><span>LAP</span><span class="strong" id="p-lap">-</span></div>
-      <div class="kv line"><span>BEST LAP</span><span class="strong" id="p-best">-</span></div>
+      <div class="kv line"><span id="p-lap-label">LAP</span><span class="strong" id="p-lap">-</span></div>
+      <div class="kv line"><span id="p-best-label">BEST LAP</span><span class="strong" id="p-best">-</span></div>
       <div class="kv line"><span>TOP SPEED</span><span class="strong" id="p-top">-</span></div>
       <div class="kv line"><span>FUEL USED</span><span class="strong" id="p-fuel">-</span></div>
       <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>
@@ -178,7 +181,7 @@
   <div class="page grid-2 results">
     <section class="panel pad stack-14" aria-label="Lap times">
       <p class="eyebrow accent" id="r-mode">TIME TRIAL COMPLETE</p>
-      <h1 class="h1">GARAGE TEST LOOP</h1>
+      <h1 class="h1" id="r-track">GARAGE TEST LOOP</h1>
       <div id="r-laps" class="stack-0"></div>
       <div class="kv total"><span>TOTAL</span><span class="num-l" id="r-total">-</span></div>
     </section>
@@ -232,6 +235,44 @@
   </div>
 </section>
 
+<!-- Online: rooms by link, lobby, results and the track's leaderboard -->
+<section id="online" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" id="o-back">BACK</button>
+      <h1 class="h1" id="o-title">ONLINE</h1>
+      <button class="btn small" id="o-invite" hidden>COPY INVITE LINK</button>
+    </header>
+    <p id="o-status" class="body" aria-live="polite"></p>
+    <div class="grid-2 grow">
+      <section class="card stack-12" aria-label="Room">
+        <div id="o-join" class="stack-12">
+          <label class="stack-4"><span class="label">YOUR NICKNAME</span><input id="o-name" class="text-input" maxlength="16" autocomplete="nickname"></label>
+          <button class="btn primary" id="o-create">CREATE A ROOM</button>
+          <p class="body">You race your current car on your current track. Share the invite link with friends; anyone with it can join.</p>
+          <label class="stack-4"><span class="label">OR JOIN A ROOM CODE</span><input id="o-code" class="text-input" maxlength="12"></label>
+          <button class="btn" id="o-join-btn">JOIN</button>
+        </div>
+        <div id="o-lobby" class="stack-12" hidden>
+          <div class="kv"><span>TRACK</span><span id="o-track">-</span></div>
+          <div class="kv"><span>MODE</span><span id="o-mode">-</span></div>
+          <div class="kv"><span>LAPS</span><span id="o-laps">-</span></div>
+          <h2 class="label">DRIVERS</h2>
+          <ol id="o-players" class="stack-4 o-list"></ol>
+          <div id="o-results" class="stack-4" hidden><h2 class="label">LAST RACE</h2><ol id="o-results-list" class="stack-4 o-list"></ol></div>
+          <button class="btn primary push" id="o-start">START RACE</button>
+          <p class="body" id="o-wait" hidden>Waiting for the host to start the race.</p>
+        </div>
+      </section>
+      <section class="card stack-8" aria-label="Leaderboard">
+        <h2 class="label">TRACK RECORDS · <span id="o-board-mode">FUN</span></h2>
+        <ol id="o-board" class="stack-4 o-list"></ol>
+        <p class="body muted-text">Every time here was checked by the server, which replays your inputs through the same physics. Best valid lap per driver and build.</p>
+      </section>
+    </div>
+  </div>
+</section>
+
 <!-- Track editor: pick, draw, save and share tracks -->
 <section id="tracks" class="screen solid" hidden>
   <div class="page">
@@ -243,7 +284,7 @@
     <div class="tracks grow">
       <div class="t-canvas-wrap">
         <canvas id="t-canvas" aria-label="Track editor: drag the corner points, grab the track to add a corner"></canvas>
-        <p class="t-help">Drag a corner to move it. Grab the track between corners to add one. Drag empty space to pan, scroll to zoom.</p>
+        <p class="t-help">Drag a corner to move it. Grab the track between corners to add one. Pick a corner to raise or lower it for hills. Drag empty space to pan, scroll to zoom.</p>
       </div>
       <section class="card stack-12" aria-label="Track settings">
         <div class="stack-4">
@@ -252,6 +293,7 @@
         </div>
         <label class="stack-4"><span class="label">NAME</span><input id="t-name" class="text-input" maxlength="40"></label>
         <label class="stack-4"><span class="label">WIDTH <span id="t-width-val"></span></span><input id="t-width" type="range" min="6" max="20" step="0.5"></label>
+        <label class="stack-4"><span class="label">CORNER HEIGHT <span id="t-height-val">PICK A CORNER</span></span><input id="t-height" type="range" min="-40" max="40" step="0.5" value="0" disabled></label>
         <div class="row gap-8 wrap">
           <button class="btn small" id="t-remove">REMOVE CORNER</button>
           <button class="btn small" id="t-start">START HERE</button>

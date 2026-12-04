@@ -1,0 +1,18 @@
+[package]
+name = "apex-online"
+description = "The online race referee: replays each player's inputs through the same physics the browser runs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+apex-sim.workspace = true
+apex-spec.workspace = true
+apex-web-sim = { path = "../web-sim" }
+serde_json.workspace = true
+wasm-bindgen = "0.2.130"
+

@@ -25,7 +25,7 @@ transport, and the goal is that someone discovers a novel design that brings rea
 | Renderer | Custom, in Rust on wgpu (WebGPU, WebGL2 fallback) |
 | Art style | Pixel art: 3D world rendered at low resolution, upscaled with crisp pixels |
 | Menus, garage UI | TypeScript |
-| Multiplayer server (later) | The same Rust simulation core, run natively |
+| Multiplayer server | The same Rust simulation core, compiled to WebAssembly, in Cloudflare Durable Objects |
 
 ## Steps
 
@@ -63,7 +63,8 @@ Release milestones on top of the live game. They fill in Steps 2 to 4 above, in 
 - **v0.3 Garage and parts.** Done. A garage screen to swap parts per slot, with eleven engine types (inline-3 to V12, flat-four and flat-six, cross- and flat-plane V8, twin-rotor rotary) and five exhausts built in; part upload through the same validator; and the robot driver's figures (power, mass, 0-100, quarter mile, braking, cornering, squat and dive) and your best lap compared before and after. Each build keeps its own ghost.
 - **v0.4 Part kit.** Done. A downloadable kit (PART KIT in the garage) with the spec format, a JSON Schema and a table of every checked range (both generated from the validator), worked examples for every slot with the maths in their notes, the standard car, and instructions written for AI tools, so any AI can produce a valid part.
 - **v0.5 Sandbox tracks.** Done. A track editor in the browser (drag, add and remove corners, width, start line, direction), tracks saved in the browser and shared by link with the whole track in the URL. The racing line, minimap and ghosts work on every track; ghosts are kept per layout. Elevation is not in yet (tracks are flat).
-- **v0.6 Online racing.** Real-time multiplayer by link, a server running the same Rust physics as referee, and leaderboards.
+- **v0.6 Online racing.** Done. Friends-only rooms by link with nicknames, on Cloudflare Workers and Durable Objects (see `server/README.md`). Players drive in their own browser in fixed ticks; the server replays every player's inputs through the same Rust physics (`crates/online`), so times and results are the server's. Other cars are drawn live, with a race order on the HUD and per-track leaderboards of server-checked laps. Cars collide: the server steps the pack together and sends each pushed player the push, which the browser applies by rolling back and replaying.
+- **Endless mode.** Done. A never-ending road generated from a random seed as you drive (`crates/spec/src/endless.rs`): the land changes every couple of kilometres between meadow, forest hills, desert and alpine passes, the road keeps to a 10% grade and can never cross itself, and the physics and renderer each build the same world from the seed. The renderer streams 128 m land tiles in three detail levels with trees baked in (about 130 draw calls for the whole view). The HUD counts distance, and your furthest run is kept.
 - **v0.7 Community.** A sharing hub for cars, parts and tracks, and the fairness rules and classes (an open question below).
 - **v0.8 Efficiency challenges.** Energy-per-km leaderboards and physics validated against more real cars, so a design gain can be proven.
 - **v1.0 Launch.** A performance pass for low-end devices, more standard cars, and a custom domain.

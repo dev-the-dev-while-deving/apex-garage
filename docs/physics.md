@@ -27,7 +27,7 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 | Module | What it does | How later releases extend it |
 |---|---|---|
 | `world` | Owns the ground, air and vehicles. Fixed 1 ms substeps with an accumulator, so results are the same at any frame rate and on any machine. | Multiplayer runs the same `World` on the server; replays store only controls. |
-| `ground` | `trait Ground { fn sample(x, y) -> GroundHit }`: height, normal and surface (grip, rolling resistance). `FlatGround`, `HeightFnGround` and `TrackGround` (asphalt, kerbs and grass laid out from a track file) included. | Track meshes and heightfields from the track editor implement `Ground`. Wet or dirty surfaces are new `Surface` values. |
+| `ground` | `trait Ground { fn sample(x, y) -> GroundHit }`: height, normal and surface (grip, rolling resistance). `FlatGround`, `HeightFnGround` and `TrackGround` (asphalt, kerbs, grass and hills laid out from a track file by `apex_spec::Terrain`) included. On hills the suspension rays meet the sloped ground, so grade, crests (lighter) and compressions (heavier) come from the same model as everything else; gravity's work shows in the energy books as potential energy. | Track meshes and heightfields from the track editor implement `Ground`. Wet or dirty surfaces are new `Surface` values. |
 | `rigid` | 6-degree-of-freedom rigid body, semi-implicit Euler. | Shared by any vehicle kind. |
 | `params` | Converts a spec into the numbers the physics reads. Sandbox mode edits these live. | A new component type in the spec gets a params struct here. |
 | `vehicle` | The car: suspension, tyres, powertrain, brakes, steering, aero, assists. | See "Adding to the model" below. |
@@ -105,7 +105,8 @@ still close; over a run it is close to zero.
 ## Energy accounting
 
 The ledger records fuel burned, crank work, and these losses: clutch slip, gearbox and differential, tyre slip,
-rolling resistance, aero drag, work against aero lift, brakes and dampers. The vehicle's mechanical energy is motion (including the
+rolling resistance, aero drag, work against aero lift, brakes and dampers, plus `contact_j`, the energy a
+car-to-car contact (`contact.rs`) added or took away. The vehicle's mechanical energy is motion (including the
 spinning wheels and engine), height, and energy stored in springs and anti-roll bars. It must change by exactly
 crank work minus losses. `Vehicle::energy_balance_error` reports the difference. The validation runs close
 within 0.15%, and the tests fail above 0.5%.
@@ -117,6 +118,15 @@ for the long-term goal. When a player claims a part saves energy, the books have
 Fuel use comes from an indicated efficiency chosen so that brake efficiency at full load and peak torque equals
 the engine's `peak_efficiency`. Part throttle loses some efficiency to pumping, and fuel is cut on a closed
 throttle above idle.
+
+## Car-to-car contact
+
+`contact::collide` treats each car's footprint as a rectangle round its centre of gravity (body length and width
+from the spec) and finds the shallowest overlap by separating axes. One impulse along the contact normal stops the
+cars closing with a bounce of 0.2, a friction impulse across it (0.35 of the push) slows the rubbing, and the cars
+are moved apart by most of the overlap. The result is a `Kick` per car, a pure function of the two states, so the
+online referee and each browser apply identical changes. `Vehicle::apply_kick` books the change in motion and
+height in `contact_j`. Offline there is only the ghost, which never collides.
 
 ## Modes
 

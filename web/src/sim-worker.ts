@@ -1,10 +1,12 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
-// Messages in: start (mode, optional vehicle and track JSON), controls, pause, reset, mode, telemetry, stop, and garage requests.
+// Messages in: start (mode, optional vehicle and track JSON, or an endless road's seed), controls, pause, reset, mode, telemetry, stop, and garage requests.
 // Messages out: ready, state, telemetry, and garage answers (same id as the request).
-import init, { SimCore, parts_catalogue_json, stock_cars_json, part_changes_json, check_part_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json } from './pkg/apex_web_sim.js';
+import init, { SimCore, parts_catalogue_json, stock_cars_json, part_changes_json, check_part_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json, pack_input } from './pkg/apex_web_sim.js';
 
 type In =
-  | { type: 'start'; mode: string; vehicle?: string; track?: string }
+  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number }
+  | { type: 'kick'; tick: number; k: number[] }
+  | { type: 'check'; tick: number; x: number; y: number }
   | { type: 'controls'; throttle: number; brake: number; steer: number; handbrake: number; clutch: number; shiftUp: boolean; shiftDown: boolean }
   | { type: 'pause'; paused: boolean }
   | { type: 'reset' }
@@ -35,12 +37,51 @@ let last = 0;
 let timer = 0;
 let ready: Promise<unknown> | null = null;
 
+// Online races step in fixed 10 ms ticks with packed inputs, exactly as the server's referee replays them, and send
+// those inputs to the page (which forwards them to the server) ten times a second.
+const TICK_MS = 10;
+let online = false;
+let onlineStart = 0;
+let onlineTick = 0;
+let sent = 0;
+let pending: number[] = [];
+let held = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+let shiftUp = false;
+let shiftDown = false;
+let resetCar = false;
+/// Where the car was at recent ticks, to check against the server's copy.
+const history = new Map<number, [number, number]>();
+
+function stepOnline() {
+  const due = Math.floor((performance.now() - onlineStart) / TICK_MS);
+  // Never more than half a second at once (e.g. after the tab was in the background).
+  let budget = 50;
+  while (onlineTick < due && budget-- > 0) {
+    const input = pack_input(held.throttle, held.brake, held.steer, held.handbrake, shiftUp, shiftDown, resetCar);
+    shiftUp = shiftDown = resetCar = false;
+    core!.step_input(input);
+    pending.push(input);
+    onlineTick++;
+    // Keyed by ticks done, as the server reports it.
+    const s = core!.state();
+    history.set(onlineTick, [s[0], s[1]]);
+    history.delete(onlineTick - 600);
+  }
+  if (onlineTick < due) onlineStart += (due - onlineTick) * TICK_MS; // fell behind: the race clock slips for us
+  if (pending.length >= 10) {
+    ctx.postMessage({ type: 'inputs', from: sent, i: pending });
+    sent += pending.length;
+    pending = [];
+  }
+}
+
 function tick() {
   if (!core) return;
   const now = performance.now();
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
-  if (!paused) core.step(dt);
+  if (online) stepOnline();
+  else if (!paused) core.step(dt);
   const state = core.state();
   ctx.postMessage({ type: 'state', state }, [state.buffer]);
   timer = setTimeout(tick, 4) as unknown as number;
@@ -55,7 +96,15 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       clearTimeout(timer);
       core?.free();
       try {
-        core = new SimCore(m.mode, m.vehicle ?? '', m.track ?? '');
+        core = m.endless !== undefined
+          ? SimCore.endless(m.mode, m.vehicle ?? '', m.endless)
+          : new SimCore(m.mode, m.vehicle ?? '', m.track ?? '');
+        online = !!m.online;
+        if (online) core.grid_slot(m.slot ?? 0);
+        onlineStart = performance.now();
+        onlineTick = sent = 0;
+        pending = [];
+        history.clear();
       } catch (err) {
         ctx.postMessage({ type: 'error', message: String(err) });
         core = new SimCore(m.mode, '', '');
@@ -66,14 +115,36 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       tick();
       break;
     case 'controls':
-      core?.set_controls(m.throttle, m.brake, m.steer, m.handbrake, m.clutch, m.shiftUp, m.shiftDown);
+      if (online) {
+        held = { throttle: m.throttle, brake: m.brake, steer: m.steer, handbrake: m.handbrake };
+        shiftUp ||= m.shiftUp;
+        shiftDown ||= m.shiftDown;
+      } else {
+        core?.set_controls(m.throttle, m.brake, m.steer, m.handbrake, m.clutch, m.shiftUp, m.shiftDown);
+      }
       break;
+    case 'kick': {
+      // The server pushed our car after a contact: wind back, push, replay (all inside the physics).
+      if (!core || !online) break;
+      core.kick(m.tick, Float64Array.from(m.k));
+      // Positions after that tick have changed; drop them rather than report false desyncs.
+      for (const t of [...history.keys()]) if (t > m.tick) history.delete(t);
+      break;
+    }
+    case 'check': {
+      // The server's copy of our car at a tick: it must be where ours was.
+      const h = history.get(m.tick);
+      if (h && Math.hypot(h[0] - m.x, h[1] - m.y) > 0.01) ctx.postMessage({ type: 'desync', tick: m.tick, off: Math.hypot(h[0] - m.x, h[1] - m.y) });
+      break;
+    }
     case 'pause':
       paused = m.paused;
       last = performance.now();
       break;
     case 'reset':
-      core?.reset_to_track();
+      // Online, the reset travels with the next tick's input so the server's copy resets too.
+      if (online) resetCar = true;
+      else core?.reset_to_track();
       break;
     case 'mode':
       core?.set_mode(m.mode);
@@ -90,6 +161,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       last = performance.now();
       break;
     case 'stop':
+      online = false;
       clearTimeout(timer);
       core?.free();
       core = null;

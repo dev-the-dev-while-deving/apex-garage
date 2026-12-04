@@ -99,94 +99,80 @@ impl Surface {
     };
 }
 
-/// Flat ground laid out from a track file: asphalt on the track, kerbs on the outside of corners, grass elsewhere.
+/// Ground laid out from a track file: asphalt on the track, kerbs on the outside of corners, grass elsewhere,
+/// and the track's hills (see [`apex_spec::Terrain`]).
 pub struct TrackGround {
-    segments: Vec<TrackSegment>,
-    half_width: f64,
-    kerb_width: f64,
-    cell: f64,
-    grid: std::collections::HashMap<(i64, i64), Vec<u32>>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct TrackSegment {
-    a: [f64; 2],
-    b: [f64; 2],
-    kerb: bool,
+    terrain: apex_spec::Terrain,
 }
 
 /// Corners tighter than this radius (m) get kerbs.
-pub const KERB_RADIUS: f64 = 160.0;
+pub const KERB_RADIUS: f64 = apex_spec::KERB_RADIUS;
 
 impl TrackGround {
     pub fn new(track: &apex_spec::Track) -> Self {
-        let pts = track.centreline(2.0);
-        let n = pts.len();
-        let segments: Vec<TrackSegment> = (0..n)
-            .map(|i| {
-                let (p, q) = (pts[i], pts[(i + 1) % n]);
-                TrackSegment {
-                    a: p.pos,
-                    b: q.pos,
-                    kerb: p.curvature.abs().max(q.curvature.abs()) > 1.0 / KERB_RADIUS,
-                }
-            })
-            .collect();
-        let half_width = track.width_m / 2.0;
-        let kerb_width = track.kerb_width_m;
-        let cell = 16.0;
-        let reach = half_width + kerb_width + 1.0;
-        let mut grid: std::collections::HashMap<(i64, i64), Vec<u32>> =
-            std::collections::HashMap::new();
-        for (i, s) in segments.iter().enumerate() {
-            let (x0, x1) = (s.a[0].min(s.b[0]) - reach, s.a[0].max(s.b[0]) + reach);
-            let (y0, y1) = (s.a[1].min(s.b[1]) - reach, s.a[1].max(s.b[1]) + reach);
-            for cx in (x0 / cell).floor() as i64..=(x1 / cell).floor() as i64 {
-                for cy in (y0 / cell).floor() as i64..=(y1 / cell).floor() as i64 {
-                    grid.entry((cx, cy)).or_default().push(i as u32);
-                }
-            }
-        }
         Self {
-            segments,
-            half_width,
-            kerb_width,
-            cell,
-            grid,
+            terrain: apex_spec::Terrain::new(track),
         }
     }
 
-    /// Distance from the centreline and whether the nearest stretch has kerbs. `None` far from the track.
-    pub fn nearest(&self, x: f64, y: f64) -> Option<(f64, bool)> {
-        let key = (
-            (x / self.cell).floor() as i64,
-            (y / self.cell).floor() as i64,
-        );
-        let mut best: Option<(f64, bool)> = None;
-        for &i in self.grid.get(&key)? {
-            let s = self.segments[i as usize];
-            let (dx, dy) = (s.b[0] - s.a[0], s.b[1] - s.a[1]);
-            let t = (((x - s.a[0]) * dx + (y - s.a[1]) * dy) / (dx * dx + dy * dy).max(1e-12))
-                .clamp(0.0, 1.0);
-            let d = (x - s.a[0] - t * dx).hypot(y - s.a[1] - t * dy);
-            if best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, s.kerb));
-            }
-        }
-        best
+    pub fn terrain(&self) -> &apex_spec::Terrain {
+        &self.terrain
     }
 }
 
 impl Ground for TrackGround {
     fn sample(&self, x: f64, y: f64) -> GroundHit {
-        let surface = match self.nearest(x, y) {
-            Some((d, _)) if d <= self.half_width => Surface::ASPHALT,
-            Some((d, true)) if d <= self.half_width + self.kerb_width => Surface::KERB,
-            _ => Surface::GRASS,
+        let surface = match self.terrain.patch(x, y) {
+            apex_spec::Patch::Asphalt => Surface::ASPHALT,
+            apex_spec::Patch::Kerb => Surface::KERB,
+            apex_spec::Patch::Grass => Surface::GRASS,
         };
+        let (height, n) = self.terrain.height_normal(x, y);
         GroundHit {
-            height: 0.0,
-            normal: DVec3::Z,
+            height,
+            normal: DVec3::new(n[0], n[1], n[2]),
+            surface,
+        }
+    }
+}
+
+impl Surface {
+    /// Loose sand off the road in the desert. Estimated: between gravel's grip and a soft surface's drag.
+    pub const SAND: Surface = Surface {
+        grip: 0.5,
+        rolling: 8.0,
+    };
+}
+
+/// Ground for Endless mode: a seeded road and land generated as the car drives (see [`apex_spec::Endless`]).
+/// The session extends the road ahead of the car between steps through [`EndlessGround::road`].
+pub struct EndlessGround {
+    road: std::sync::Arc<std::sync::RwLock<apex_spec::Endless>>,
+}
+
+impl EndlessGround {
+    pub fn new(road: std::sync::Arc<std::sync::RwLock<apex_spec::Endless>>) -> Self {
+        Self { road }
+    }
+
+    pub fn road(&self) -> &std::sync::Arc<std::sync::RwLock<apex_spec::Endless>> {
+        &self.road
+    }
+}
+
+impl Ground for EndlessGround {
+    fn sample(&self, x: f64, y: f64) -> GroundHit {
+        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+        let surface = match e.patch(x, y) {
+            apex_spec::Patch::Asphalt => Surface::ASPHALT,
+            apex_spec::Patch::Kerb => Surface::KERB,
+            apex_spec::Patch::Grass if e.biome(x) == apex_spec::Biome::Desert => Surface::SAND,
+            apex_spec::Patch::Grass => Surface::GRASS,
+        };
+        let (height, n) = e.height_normal(x, y);
+        GroundHit {
+            height,
+            normal: DVec3::new(n[0], n[1], n[2]),
             surface,
         }
     }

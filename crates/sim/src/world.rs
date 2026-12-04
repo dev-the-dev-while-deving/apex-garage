@@ -27,6 +27,14 @@ impl Default for Environment {
     }
 }
 
+/// Everything in a [`World`] that changes as it runs, to wind it back (see [`World::snapshot`]).
+#[derive(Clone, Debug)]
+pub struct WorldSnapshot {
+    vehicles: Vec<Vehicle>,
+    time: f64,
+    accumulator: f64,
+}
+
 /// Handle to a vehicle in a [`World`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VehicleId(pub usize);
@@ -101,6 +109,21 @@ impl World {
 
     pub fn set_controls(&mut self, id: VehicleId, controls: Controls) {
         self.vehicles[id.0].set_controls(controls);
+    }
+
+    /// The world's moving state: restoring it later winds the world back to this moment exactly.
+    pub fn snapshot(&self) -> WorldSnapshot {
+        WorldSnapshot {
+            vehicles: self.vehicles.clone(),
+            time: self.time,
+            accumulator: self.accumulator,
+        }
+    }
+
+    pub fn restore(&mut self, s: &WorldSnapshot) {
+        self.vehicles.clone_from(&s.vehicles);
+        self.time = s.time;
+        self.accumulator = s.accumulator;
     }
 
     /// Run exactly one fixed substep.

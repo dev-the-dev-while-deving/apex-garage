@@ -5,11 +5,15 @@
 //! measured (with a source id) or estimated (with a reason). A part is one component on its own,
 //! the unit players upload. Tracks have their own format (`apex-track/0.1`). See `docs/spec-format.md`.
 
+pub mod endless;
 mod model;
+mod terrain;
 mod track;
 mod validate;
 
+pub use endless::{Biome, Endless};
 pub use model::*;
+pub use terrain::{Patch, Terrain, KERB_RADIUS, SPREAD};
 pub use track::*;
 pub use validate::{
     ranges_markdown, validate_part, validate_vehicle, Issue, Range, Report, Severity,
