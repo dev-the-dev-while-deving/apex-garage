@@ -11,6 +11,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     env:
+      CLOUDFLARE_ACCOUNT_ID: 2c2948e508da82eb9f0fc08c525a89b2
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUD_FLARE || secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - uses: actions/checkout@v4
