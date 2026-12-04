@@ -17,6 +17,42 @@ interface CarFile {
   description?: string;
 }
 
+/// One value a part changes (crates/web-sim/src/garage.rs `part_changes`).
+interface Change {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+const UNITS: [string, string][] = [
+  ['_n_per_m', ' (N/m)'], ['_ns_per_m', ' (N·s/m)'], ['_kgm2', ' (kg·m²)'], ['_mj_per_kg', ' (MJ/kg)'], ['_kg', ' (kg)'],
+  ['_m2', ' (m²)'], ['_mm', ' (mm)'], ['_nm', ' (Nm)'], ['_deg', ' (°)'], ['_pct', ' (%)'], ['_rpm', ' (rpm)'],
+  ['_in', ' (in)'], ['_m', ' (m)'], ['_s', ' (s)'], ['_n', ' (N)'],
+];
+
+/// "spring_rate_n_per_m" → "Spring rate (N/m)".
+function fieldLabel(f: string): string {
+  let unit = '';
+  for (const [suffix, u] of UNITS) {
+    if (f.endsWith(suffix)) { f = f.slice(0, -suffix.length); unit = u; break; }
+  }
+  const words = f.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1) + unit;
+}
+
+function fmt(v: unknown): string {
+  if (typeof v === 'number') return Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en') : String(+v.toFixed(3));
+  if (Array.isArray(v)) return v.length > 2 ? `${fmt(v[0])} … ${fmt(v[v.length - 1])} (${v.length})` : v.map(fmt).join(', ');
+  if (v == null) return '-';
+  return String(v).replace(/_/g, ' ');
+}
+
+function pct(a: unknown, b: unknown): string {
+  if (typeof a !== 'number' || typeof b !== 'number' || a === 0) return '';
+  const d = ((b - a) / Math.abs(a)) * 100;
+  return Math.abs(d) < 0.5 ? '' : ` (${d > 0 ? '+' : ''}${d.toFixed(0)}%)`;
+}
+
 /// One part in the garage, built in or imported, with its file text.
 interface Entry {
   part: PartFile;
@@ -284,6 +320,11 @@ export class Garage {
       card.append(opts);
       const e = chosen ? this.entries.get(chosen) : null;
       card.append(el('p', 'body', e ? (e.part.description ?? '') : 'As the car left the factory.'));
+      if (e) {
+        const list = el('div', 'stack-4');
+        card.append(list);
+        void this.changes(e.text, list);
+      }
       if (e?.imported) {
         const rm = el('button', 'btn small', 'REMOVE THIS IMPORTED PART');
         rm.onclick = () => this.remove(e.part.id);
@@ -292,6 +333,20 @@ export class Garage {
       host.append(card);
     }
     void this.compare();
+  }
+
+  /// List what a part changes on the car being built, value by value.
+  private async changes(part: string, host: HTMLElement) {
+    try {
+      const rows = JSON.parse(await this.call('changes', this.carText(this.pendingCar), part)) as Change[];
+      for (const r of rows) {
+        const row = el('div', 'kv tight');
+        row.append(el('span', '', fieldLabel(r.field)), el('span', 'strong', `${fmt(r.before)} → ${fmt(r.after)}${pct(r.before, r.after)}`));
+        host.append(row);
+      }
+    } catch {
+      /* the comparison table still shows the build's figures */
+    }
   }
 
   private async compare() {

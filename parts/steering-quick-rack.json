@@ -14,5 +14,6 @@
       "est": "Keeps about the same maximum wheel angle: 2.2 / 2 x 360 / 12.5 = 31.7 degrees (stock: 2.7 / 2 x 360 / 15.5 = 31.4 degrees)."
     }
   },
+  "relative_to": "mazda-mx5-nd2-sport-6mt",
   "sources": []
 }

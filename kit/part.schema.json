@@ -8,6 +8,36 @@
       ],
       "type": "string"
     },
+    "BodyStyle": {
+      "description": "Body shape, for drawing the car.",
+      "oneOf": [
+        {
+          "const": "roadster",
+          "description": "Open two-seater with a long bonnet and short tail.",
+          "type": "string"
+        },
+        {
+          "const": "hatchback",
+          "description": "Tall five-door with the roof running to a blunt tail.",
+          "type": "string"
+        },
+        {
+          "const": "coupe",
+          "description": "Front-engined coupe with a long bonnet and a fastback roof.",
+          "type": "string"
+        },
+        {
+          "const": "mid_engine",
+          "description": "Mid-engined coupe: short nose, cabin forward, engine behind the seats.",
+          "type": "string"
+        },
+        {
+          "const": "formula",
+          "description": "Open-wheel single-seater with wings.",
+          "type": "string"
+        }
+      ]
+    },
     "Component": {
       "description": "One component. Serialized with a `\"type\"` key, e.g. `{\"type\": \"engine\", ...}`.",
       "oneOf": [
@@ -455,6 +485,17 @@
             "roll_inertia_kgm2": {
               "$ref": "#/$defs/Q"
             },
+            "style": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q8"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Body shape the renderer draws. Left out, a roadster."
+            },
             "track_front_m": {
               "$ref": "#/$defs/Q"
             },
@@ -547,7 +588,7 @@
           "description": "Exhaust system, from the manifold back. Optional: a car without one uses a stock-sounding default.",
           "properties": {
             "header": {
-              "$ref": "#/$defs/Q8",
+              "$ref": "#/$defs/Q9",
               "description": "Header design. Unequal-length headers on a flat or V engine give the off-beat rumble."
             },
             "mass_kg": {
@@ -1149,6 +1190,56 @@
       ],
       "properties": {
         "v": {
+          "$ref": "#/$defs/BodyStyle"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Q9": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
           "$ref": "#/$defs/HeaderKind"
         }
       },
@@ -1270,6 +1361,13 @@
     },
     "name": {
       "type": "string"
+    },
+    "relative_to": {
+      "description": "The id of the vehicle this part's values were written for. When set, the part is an upgrade rather than a\nreplacement: fitted to any car, it makes the same change to that car's own component as it makes to the\nreference car's (see [`Vehicle::adapt_part`]). Left out, the part's values are used as they are.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "sources": {
       "default": [],

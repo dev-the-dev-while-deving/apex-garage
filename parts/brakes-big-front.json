@@ -15,5 +15,6 @@
       "est": "Brake torque = 2 x pad friction x clamp force x effective radius. The bigger disc raises the effective radius about 1.2 times (135 vs 112 mm) and track pads raise friction from about 0.38 to 0.45, so about 1.42 times stock (3,000 Nm). Stops only get shorter where the tyres were not already the limit; it mostly moves brake balance forward."
     }
   },
+  "relative_to": "mazda-mx5-nd2-sport-6mt",
   "sources": []
 }

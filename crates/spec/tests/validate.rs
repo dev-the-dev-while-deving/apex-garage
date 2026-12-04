@@ -212,6 +212,7 @@ fn fitting_a_heavier_part_changes_mass_and_balance() {
         unreachable!()
     };
     let part = Part {
+        relative_to: None,
         format: apex_spec::PART_FORMAT.into(),
         id: "heavy-exhaust".into(),
         name: "Heavy exhaust".into(),
