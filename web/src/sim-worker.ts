@@ -1,7 +1,7 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
 // Messages in: start (mode, optional vehicle JSON), controls, pause, reset, mode, telemetry, stop, and garage requests.
 // Messages out: ready, state, telemetry, and garage answers (same id as the request).
-import init, { SimCore, parts_catalogue_json, check_part_json, build_vehicle_json, performance_json } from './pkg/apex_web_sim.js';
+import init, { SimCore, parts_catalogue_json, stock_cars_json, check_part_json, build_vehicle_json, performance_json } from './pkg/apex_web_sim.js';
 
 type In =
   | { type: 'start'; mode: string; vehicle?: string }
@@ -11,12 +11,13 @@ type In =
   | { type: 'mode'; mode: string }
   | { type: 'telemetry' }
   | { type: 'stop' }
-  | { type: 'garage'; id: number; op: 'catalogue' | 'check' | 'build' | 'performance'; a?: string; b?: string };
+  | { type: 'garage'; id: number; op: 'catalogue' | 'cars' | 'check' | 'build' | 'performance'; a?: string; b?: string };
 
 // The garage's calls: the parts catalogue, checking an uploaded part, fitting parts, and the comparison figures.
 function garage(op: string, a = '', b = ''): string {
   switch (op) {
     case 'catalogue': return parts_catalogue_json();
+    case 'cars': return stock_cars_json();
     case 'check': return check_part_json(a);
     case 'build': return build_vehicle_json(a, b);
     case 'performance': return performance_json(a);

@@ -104,6 +104,8 @@ Other rules: see "Rules the validator checks" in AI-INSTRUCTIONS.md.
 | `frontal_area_m2` | 0.1 to 20 | 1.6 to 3 |
 | `lift_area_front_m2` | -20 to 5 | -1.5 to 0.5 |
 | `lift_area_rear_m2` | -20 to 5 | -1.5 to 0.5 |
+| `ride_height_m` | 0.005 to 0.5 | 0.02 to 0.2 |
+| `ride_height_gain` | 0 to 3 | 0 to 1.5 |
 
 ## `exhaust`
 

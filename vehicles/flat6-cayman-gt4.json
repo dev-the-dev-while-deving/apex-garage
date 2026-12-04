@@ -1,0 +1,516 @@
+{
+  "format": "apex-vehicle/0.2",
+  "id": "flat6-cayman-gt4",
+  "name": "Mid-engine flat-six 4.0 (Cayman GT4 specs)",
+  "kind": "car",
+  "description": "Mid-engined, rear-drive sports car built from the published specifications of the 2019 Porsche 718 Cayman GT4: 4.0-litre naturally aspirated flat-six, 6-speed manual. Generic name and shape; the numbers are the real car's.",
+  "components": [
+    {
+      "type": "engine",
+      "torque_curve": {
+        "points": [
+          [
+            850,
+            252
+          ],
+          [
+            1000,
+            280
+          ],
+          [
+            2000,
+            330
+          ],
+          [
+            3000,
+            370
+          ],
+          [
+            4000,
+            395
+          ],
+          [
+            5000,
+            420
+          ],
+          [
+            6800,
+            420
+          ],
+          [
+            7600,
+            388
+          ],
+          [
+            8000,
+            355
+          ]
+        ],
+        "est": "Shape estimated; anchored to the published 420 Nm from 5,000 to 6,800 rpm and 309 kW at 7,600 rpm (source wp-718)."
+      },
+      "idle_rpm": {
+        "v": 850,
+        "est": "Typical warm idle for this engine."
+      },
+      "redline_rpm": {
+        "v": 8000,
+        "src": "wp-718"
+      },
+      "inertia_kgm2": {
+        "v": 0.18,
+        "est": "Typical crank, flywheel and clutch inertia for an engine of this size."
+      },
+      "peak_efficiency": {
+        "v": 0.38,
+        "est": "High-compression naturally aspirated flat-six with direct injection."
+      },
+      "fuel_energy_mj_per_kg": {
+        "v": 43.4,
+        "est": "Typical lower heating value of petrol."
+      },
+      "mass_kg": {
+        "v": 195,
+        "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
+      },
+      "cylinders": {
+        "v": 6,
+        "src": "wp-718"
+      },
+      "layout": {
+        "v": "flat",
+        "src": "wp-718"
+      },
+      "bank_angle_deg": {
+        "v": 180,
+        "src": "wp-718"
+      },
+      "firing_order": {
+        "v": [
+          1,
+          6,
+          2,
+          4,
+          3,
+          5
+        ],
+        "est": "The usual firing order for this engine layout; needs a primary source."
+      },
+      "left_bank": {
+        "v": [
+          1,
+          2,
+          3
+        ],
+        "est": "Odd/even split as usually numbered for this layout."
+      }
+    },
+    {
+      "type": "transmission",
+      "gear_ratios": {
+        "v": [
+          3.31,
+          1.95,
+          1.41,
+          1.13,
+          0.95,
+          0.81
+        ],
+        "est": "Commonly reported GT4 6-speed manual ratios; needs a primary source."
+      },
+      "reverse_ratio": {
+        "v": 3.0,
+        "est": "Commonly reported GT4 6-speed manual ratios; needs a primary source."
+      },
+      "efficiency": {
+        "v": 0.94,
+        "est": "Typical for this gearbox type."
+      },
+      "shift_time_s": {
+        "v": 0.22,
+        "est": "Quick manual shift."
+      }
+    },
+    {
+      "type": "differential",
+      "final_drive": {
+        "v": 3.89,
+        "est": "Commonly reported final drive; needs a primary source."
+      },
+      "kind": {
+        "v": "limited_slip",
+        "est": "Mechanical rear limited-slip differential (part of Porsche Torque Vectoring)."
+      },
+      "driven_axle": "rear",
+      "locking": {
+        "v": 0.35,
+        "est": "Typical locking for this kind of limited-slip differential."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "front",
+      "width_mm": {
+        "v": 245,
+        "src": "wp-718"
+      },
+      "aspect_pct": {
+        "v": 35,
+        "src": "wp-718"
+      },
+      "rim_in": {
+        "v": 20,
+        "src": "wp-718"
+      },
+      "peak_mu": {
+        "v": 1.1,
+        "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.35,
+        "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
+      },
+      "rolling_resistance": {
+        "v": 0.011,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.2,
+        "est": "20-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 3300,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.15,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          14.0,
+          1.55,
+          0.2
+        ],
+        "lat_bce": [
+          11.0,
+          1.45,
+          -0.3
+        ],
+        "est": "Same shape as the standard car's summer tyres: longitudinal peak near 12% slip, lateral near 9 degrees. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "rear",
+      "width_mm": {
+        "v": 295,
+        "src": "wp-718"
+      },
+      "aspect_pct": {
+        "v": 30,
+        "src": "wp-718"
+      },
+      "rim_in": {
+        "v": 20,
+        "src": "wp-718"
+      },
+      "peak_mu": {
+        "v": 1.1,
+        "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.35,
+        "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
+      },
+      "rolling_resistance": {
+        "v": 0.011,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.4,
+        "est": "20-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 4100,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.15,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          14.0,
+          1.55,
+          0.2
+        ],
+        "lat_bce": [
+          11.0,
+          1.45,
+          -0.3
+        ],
+        "est": "Same shape as the standard car's summer tyres: longitudinal peak near 12% slip, lateral near 9 degrees. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "front",
+      "design": {
+        "v": "MacPherson strut with ball joints",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 48000.0,
+        "est": "Wheel rate giving about 2.0 Hz ride frequency on the front corner mass (304 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 2290.0,
+        "est": "About 30% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 3820.0,
+        "est": "About 50% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 25000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.16,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.06,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 20,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -1.5,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.6,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "rear",
+      "design": {
+        "v": "MacPherson strut with ball joints",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 75200.0,
+        "est": "Wheel rate giving about 2.2 Hz ride frequency on the rear corner mass (394 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 3260.0,
+        "est": "About 30% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 5440.0,
+        "est": "About 50% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 22000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.16,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.1,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 30,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -1.8,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.6,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "front",
+      "disc_diameter_mm": {
+        "v": 380,
+        "est": "Typical for this car."
+      },
+      "max_torque_nm": {
+        "v": 4000,
+        "est": "Enough to lock this axle at about 1.2 g with weight transfer, fronts first. Needs a primary source."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "rear",
+      "disc_diameter_mm": {
+        "v": 380,
+        "est": "Typical for this car."
+      },
+      "max_torque_nm": {
+        "v": 2000,
+        "est": "Enough to lock this axle at about 1.2 g with weight transfer, fronts first. Needs a primary source."
+      }
+    },
+    {
+      "type": "steering",
+      "ratio": {
+        "v": 14.0,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "lock_to_lock_turns": {
+        "v": 2.5,
+        "est": "Typical for this car; needs a primary source."
+      }
+    },
+    {
+      "type": "body",
+      "mass_kg": {
+        "v": 1495,
+        "est": "Published DIN kerb weight 1,420 kg plus a 75 kg driver. Needs a primary source."
+      },
+      "front_weight_share": {
+        "v": 0.44,
+        "est": "Typical for this layout; needs a primary source."
+      },
+      "cg_height_m": {
+        "v": 0.47,
+        "est": "Typical for this kind of car; needs measurement."
+      },
+      "wheelbase_m": {
+        "v": 2.484,
+        "src": "wp-718"
+      },
+      "track_front_m": {
+        "v": 1.538,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "track_rear_m": {
+        "v": 1.534,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "length_m": {
+        "v": 4.456,
+        "src": "wp-718"
+      },
+      "width_m": {
+        "v": 1.801,
+        "src": "wp-718"
+      },
+      "height_m": {
+        "v": 1.269,
+        "src": "wp-718"
+      },
+      "yaw_inertia_kgm2": {
+        "v": 2590.0,
+        "est": "mass x (length^2 + width^2) / 12 x 0.9, mass concentrated between the axles."
+      },
+      "roll_inertia_kgm2": {
+        "v": 450.0,
+        "est": "mass x (width^2 + height^2) / 12 x 0.75."
+      },
+      "pitch_inertia_kgm2": {
+        "v": 2460.0,
+        "est": "Slightly below yaw inertia."
+      }
+    },
+    {
+      "type": "aero",
+      "drag_coefficient": {
+        "v": 0.34,
+        "est": "The GT4's diffuser and fixed wing make net downforce (about 50% more than the GT4 before it); needs a primary source."
+      },
+      "frontal_area_m2": {
+        "v": 1.87,
+        "est": "Width x height x 0.82."
+      },
+      "lift_area_front_m2": {
+        "v": -0.15,
+        "est": "The GT4's diffuser and fixed wing make net downforce (about 50% more than the GT4 before it); needs a primary source."
+      },
+      "lift_area_rear_m2": {
+        "v": -0.25,
+        "est": "The GT4's diffuser and fixed wing make net downforce (about 50% more than the GT4 before it); needs a primary source."
+      }
+    },
+    {
+      "type": "exhaust",
+      "header": {
+        "v": "equal_length",
+        "est": "As fitted from the factory."
+      },
+      "mass_kg": {
+        "v": 20,
+        "est": "Typical for this car's stock system."
+      },
+      "torque_scale": {
+        "v": 1.0,
+        "est": "Reference: the stock system defines the published torque curve."
+      },
+      "sound": {
+        "loudness": 1.2,
+        "muffling": 0.5,
+        "resonance_hz": 120,
+        "crackle": 0.25,
+        "est": "Estimated from recordings: a smooth, rising flat-six howl to 8,000 rpm with a little overrun crackle."
+      }
+    }
+  ],
+  "reference_performance": [
+    {
+      "metric": "zero_to_100_kmh_s",
+      "v": 4.4,
+      "src": "wp-718",
+      "conditions": "Manufacturer figure, 718 Cayman GT4, 6-speed manual."
+    },
+    {
+      "metric": "top_speed_kmh",
+      "v": 304,
+      "src": "wp-718",
+      "conditions": "Manufacturer figure, 718 Cayman GT4, 6-speed manual."
+    }
+  ],
+  "sources": [
+    {
+      "id": "wp-718",
+      "title": "Wikipedia: Porsche 718 Boxster and Cayman (GT4 specifications)",
+      "url": "https://en.wikipedia.org/wiki/Porsche_718_Boxster_and_Cayman"
+    }
+  ]
+}

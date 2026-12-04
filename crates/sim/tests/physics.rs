@@ -577,3 +577,82 @@ fn track_ground_has_asphalt_kerbs_and_grass() {
     // Far away is grass.
     assert_eq!(ground.sample(5000.0, 5000.0).surface, Surface::GRASS);
 }
+
+/// Every stock car: the validator passes it, the physics meets its published figures within 15% (the report
+/// flags anything over 10%), and the energy books close.
+#[test]
+fn every_stock_car_matches_its_published_figures() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vehicles");
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        n += 1;
+        let spec = apex_spec::parse_vehicle(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let errors: Vec<_> = apex_spec::validate_vehicle(&spec)
+            .errors()
+            .map(|e| e.message.clone())
+            .collect();
+        assert!(errors.is_empty(), "{}: {errors:?}", path.display());
+        let report = validation::run(&spec).unwrap();
+        for c in &report.comparisons {
+            let err = c.error().expect("every reference metric should be reached");
+            assert!(
+                err.abs() < 0.15,
+                "{}: {:?} off by {:+.1}%",
+                spec.name,
+                c.metric,
+                err * 100.0
+            );
+        }
+        for e in [
+            report.acceleration.energy_balance_error,
+            report.braking.energy_balance_error,
+            report.cornering.energy_balance_error,
+        ] {
+            assert!(e.abs() < 0.005, "{}: energy balance error {e}", spec.name);
+        }
+    }
+    assert!(n >= 7, "expected the standard car plus six more, found {n}");
+}
+
+/// Ground effect: an F1 floor makes more downforce as it nears the ground, then stalls.
+#[test]
+fn ground_effect_downforce_rises_then_stalls() {
+    let f1 = apex_spec::parse_vehicle(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vehicles/f1-2025.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let a = VehicleParams::from_spec(&f1).unwrap().aero;
+    let h = a.ride_height;
+    assert_eq!(a.ground_effect(0.0), 1.0);
+    assert!(
+        a.ground_effect(0.5 * h) > 1.25,
+        "closer to the ground gives more downforce"
+    );
+    assert!(a.ground_effect(-0.5 * h) < 0.8, "higher gives less");
+    assert!(
+        a.ground_effect(0.95 * h) < a.ground_effect(0.6 * h),
+        "the floor stalls near the ground"
+    );
+
+    // At 250 km/h the tyres carry well over the car's weight.
+    let mut world = World::default();
+    let id = world.add_spec(&f1, Mode::Realistic, 0.0, 0.0, 0.0).unwrap();
+    let env = world.env;
+    world.vehicle_mut(id).set_rolling(&env, 250.0 / 3.6, 8);
+    world.step(0.5);
+    let car = world.vehicle(id);
+    let load: f64 = car.wheels.iter().map(|w| w.load).sum();
+    let weight = car.params.mass * 9.81;
+    assert!(
+        load > 2.0 * weight,
+        "wheel loads {load:.0} N vs weight {weight:.0} N"
+    );
+}

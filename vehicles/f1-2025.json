@@ -1,0 +1,522 @@
+{
+  "format": "apex-vehicle/0.2",
+  "id": "f1-2025",
+  "name": "Formula car (2022-2025 F1 regulations)",
+  "kind": "car",
+  "description": "A single-seater built to the 2022-2025 Formula One technical regulations: 1.6-litre turbo V6 hybrid, 8-speed seamless gearbox, ground-effect floor, 18-inch slicks. No real team's car: dimensions and limits come from the regulations, and everything teams keep secret (aero numbers, suspension rates, gear ratios) is an estimate from published analysis.",
+  "components": [
+    {
+      "type": "engine",
+      "torque_curve": {
+        "points": [
+          [
+            4000,
+            300
+          ],
+          [
+            6000,
+            520
+          ],
+          [
+            8000,
+            600
+          ],
+          [
+            9500,
+            650
+          ],
+          [
+            10500,
+            680
+          ],
+          [
+            11500,
+            650
+          ],
+          [
+            12500,
+            590
+          ],
+          [
+            13000,
+            555
+          ]
+        ],
+        "est": "Combined crank torque of the V6 engine and the 120 kW MGU-K, about 750 kW (1,000 PS) peak near 10,500-11,500 rpm, the figure widely reported for current power units (source wp-f1-car). Energy-store limits and deployment strategy are not modelled: the MGU-K is assumed always available."
+      },
+      "idle_rpm": {
+        "v": 5000,
+        "est": "Typical warm idle for this engine."
+      },
+      "redline_rpm": {
+        "v": 13000,
+        "est": "Practical shift point. The regulations allow 15,000 rpm, but the fuel-flow limit caps power above 10,500 rpm, so cars shift near 12,000-13,000 rpm."
+      },
+      "inertia_kgm2": {
+        "v": 0.05,
+        "est": "Typical crank, flywheel and clutch inertia for an engine of this size."
+      },
+      "peak_efficiency": {
+        "v": 0.5,
+        "est": "Current F1 power units are reported above 50% thermal efficiency including energy recovery (source wp-f1-car)."
+      },
+      "fuel_energy_mj_per_kg": {
+        "v": 43.4,
+        "est": "Typical lower heating value of petrol."
+      },
+      "mass_kg": {
+        "v": 150,
+        "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
+      },
+      "cylinders": {
+        "v": 6,
+        "src": "wp-f1-car"
+      },
+      "layout": {
+        "v": "v",
+        "src": "wp-f1-car"
+      },
+      "bank_angle_deg": {
+        "v": 90,
+        "src": "wp-f1-car"
+      },
+      "firing_order": {
+        "v": [
+          1,
+          4,
+          2,
+          5,
+          3,
+          6
+        ],
+        "est": "The usual firing order for this engine layout; needs a primary source."
+      },
+      "left_bank": {
+        "v": [
+          1,
+          2,
+          3
+        ],
+        "est": "Odd/even split as usually numbered for this layout."
+      }
+    },
+    {
+      "type": "transmission",
+      "gear_ratios": {
+        "v": [
+          3.4,
+          2.94,
+          2.54,
+          2.19,
+          1.89,
+          1.63,
+          1.41,
+          1.215
+        ],
+        "est": "Eight forward gears as the regulations require; ratios estimated to give about 100 km/h at the shift point in first and about 345 km/h in eighth. Teams fix their ratios for a season."
+      },
+      "reverse_ratio": {
+        "v": 3.0,
+        "est": "Eight forward gears as the regulations require; ratios estimated to give about 100 km/h at the shift point in first and about 345 km/h in eighth. Teams fix their ratios for a season."
+      },
+      "efficiency": {
+        "v": 0.96,
+        "est": "Typical for this gearbox type."
+      },
+      "shift_time_s": {
+        "v": 0.03,
+        "est": "Seamless-shift gearbox: drive is barely interrupted."
+      }
+    },
+    {
+      "type": "differential",
+      "final_drive": {
+        "v": 4.0,
+        "est": "Estimated with the gear ratios above."
+      },
+      "kind": {
+        "v": "limited_slip",
+        "est": "Hydraulically controlled limited-slip differential, modelled with a fixed locking."
+      },
+      "driven_axle": "rear",
+      "locking": {
+        "v": 0.45,
+        "est": "Typical locking for this kind of limited-slip differential."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "front",
+      "width_mm": {
+        "v": 305,
+        "src": "wp-f1-car"
+      },
+      "aspect_pct": {
+        "v": 43,
+        "src": "wp-f1-car"
+      },
+      "rim_in": {
+        "v": 18,
+        "src": "wp-f1-car"
+      },
+      "peak_mu": {
+        "v": 1.7,
+        "est": "Racing slick at working temperature on a rubbered-in track; F1 cars sustain 5-6 g in fast corners with downforce, about 1.7 from the tyre alone at low speed. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.8,
+        "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
+      },
+      "rolling_resistance": {
+        "v": 0.015,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.2,
+        "est": "18-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 2400,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.25,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          16.0,
+          1.6,
+          0.4
+        ],
+        "lat_bce": [
+          14.0,
+          1.5,
+          0.0
+        ],
+        "est": "Racing slick: sharper peak at lower slip than a road tyre (longitudinal near 9%, lateral near 6 degrees) and a gentler fall-off past it. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.12,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.35,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.06,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "rear",
+      "width_mm": {
+        "v": 405,
+        "src": "wp-f1-car"
+      },
+      "aspect_pct": {
+        "v": 32,
+        "src": "wp-f1-car"
+      },
+      "rim_in": {
+        "v": 18,
+        "src": "wp-f1-car"
+      },
+      "peak_mu": {
+        "v": 1.7,
+        "est": "Racing slick at working temperature on a rubbered-in track; F1 cars sustain 5-6 g in fast corners with downforce, about 1.7 from the tyre alone at low speed. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.8,
+        "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
+      },
+      "rolling_resistance": {
+        "v": 0.015,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.5,
+        "est": "18-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 2700,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.25,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          16.0,
+          1.6,
+          0.4
+        ],
+        "lat_bce": [
+          14.0,
+          1.5,
+          0.0
+        ],
+        "est": "Racing slick: sharper peak at lower slip than a road tyre (longitudinal near 9%, lateral near 6 degrees) and a gentler fall-off past it. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.12,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.35,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.06,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "front",
+      "design": {
+        "v": "Push-rod double wishbone",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 171600.0,
+        "est": "Wheel rate giving about 5.0 Hz ride frequency on the front corner mass (174 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 4370.0,
+        "est": "About 40% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 6550.0,
+        "est": "About 60% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 150000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.045,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.08,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 40,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -3.0,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.9,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "rear",
+      "design": {
+        "v": "Pull-rod double wishbone",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 166400.0,
+        "est": "Wheel rate giving about 4.5 Hz ride frequency on the rear corner mass (208 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 4710.0,
+        "est": "About 40% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 7060.0,
+        "est": "About 60% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 90000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.05,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.12,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 30,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -1.5,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.9,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "front",
+      "disc_diameter_mm": {
+        "v": 330,
+        "src": "wp-f1-car"
+      },
+      "max_torque_nm": {
+        "v": 5000,
+        "est": "Carbon-carbon brakes, sized to lock the fronts near 3 g at moderate speed; with downforce, braking peaks above 5 g. Needs a primary source."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "rear",
+      "disc_diameter_mm": {
+        "v": 280,
+        "src": "wp-f1-car"
+      },
+      "max_torque_nm": {
+        "v": 2400,
+        "est": "Rear brake-by-wire shares braking with the MGU-K; modelled as friction only. Needs a primary source."
+      }
+    },
+    {
+      "type": "steering",
+      "ratio": {
+        "v": 8.5,
+        "est": "Quick rack with about 25 degrees of lock, as typical for current cars; needs a primary source."
+      },
+      "lock_to_lock_turns": {
+        "v": 1.2,
+        "est": "Quick rack with about 25 degrees of lock, as typical for current cars; needs a primary source."
+      }
+    },
+    {
+      "type": "body",
+      "mass_kg": {
+        "v": 830,
+        "est": "Regulation minimum 798 kg including the driver, plus about 32 kg of fuel (a third of a race load)."
+      },
+      "front_weight_share": {
+        "v": 0.455,
+        "est": "Typical for this layout; needs a primary source."
+      },
+      "cg_height_m": {
+        "v": 0.27,
+        "est": "Typical for this kind of car; needs measurement."
+      },
+      "wheelbase_m": {
+        "v": 3.6,
+        "src": "wp-f1-car"
+      },
+      "track_front_m": {
+        "v": 1.6,
+        "est": "Typical for current cars within the 2.0 m width limit."
+      },
+      "track_rear_m": {
+        "v": 1.55,
+        "est": "Typical for current cars within the 2.0 m width limit."
+      },
+      "length_m": {
+        "v": 5.6,
+        "src": "wp-f1-car"
+      },
+      "width_m": {
+        "v": 2.0,
+        "src": "wp-f1-car"
+      },
+      "height_m": {
+        "v": 0.95,
+        "src": "wp-f1-car"
+      },
+      "yaw_inertia_kgm2": {
+        "v": 2200.0,
+        "est": "mass x (length^2 + width^2) / 12 x 0.9, mass concentrated between the axles."
+      },
+      "roll_inertia_kgm2": {
+        "v": 250.0,
+        "est": "mass x (width^2 + height^2) / 12 x 0.75."
+      },
+      "pitch_inertia_kgm2": {
+        "v": 2090.0,
+        "est": "Slightly below yaw inertia."
+      }
+    },
+    {
+      "type": "aero",
+      "drag_coefficient": {
+        "v": 0.8,
+        "est": "Estimated from published analysis of ground-effect cars: total downforce about 2.3 times the car's weight at 300 km/h, 42% on the front axle, and a drag area of about 1.15 m2 in medium-downforce trim."
+      },
+      "frontal_area_m2": {
+        "v": 1.45,
+        "est": "Width x height x 0.82."
+      },
+      "lift_area_front_m2": {
+        "v": -1.9,
+        "est": "Estimated from published analysis of ground-effect cars: total downforce about 2.3 times the car's weight at 300 km/h, 42% on the front axle, and a drag area of about 1.15 m2 in medium-downforce trim."
+      },
+      "lift_area_rear_m2": {
+        "v": -2.6,
+        "est": "Estimated from published analysis of ground-effect cars: total downforce about 2.3 times the car's weight at 300 km/h, 42% on the front axle, and a drag area of about 1.15 m2 in medium-downforce trim."
+      },
+      "ride_height_m": {
+        "v": 0.04,
+        "est": "Ground-effect floor: downforce rises about 60% as the ride height halves, and the floor stalls near the ground (the cause of porpoising). Estimated from published analysis."
+      },
+      "ride_height_gain": {
+        "v": 0.6,
+        "est": "Ground-effect floor: downforce rises about 60% as the ride height halves, and the floor stalls near the ground (the cause of porpoising). Estimated from published analysis."
+      }
+    },
+    {
+      "type": "exhaust",
+      "header": {
+        "v": "equal_length",
+        "est": "As fitted from the factory."
+      },
+      "mass_kg": {
+        "v": 8,
+        "est": "Typical for this car's stock system."
+      },
+      "torque_scale": {
+        "v": 1.0,
+        "est": "Reference: the stock system defines the published torque curve."
+      },
+      "sound": {
+        "loudness": 1.5,
+        "muffling": 0.3,
+        "resonance_hz": 180,
+        "crackle": 0.1,
+        "est": "Estimated from onboard recordings: a single turbo V6 with no muffler, a hard high-pitched drone that climbs to 12,000 rpm."
+      }
+    }
+  ],
+  "reference_performance": [
+    {
+      "metric": "zero_to_100_kmh_s",
+      "v": 2.6,
+      "src": "wp-f1-car",
+      "conditions": "Commonly quoted figure for current cars; traction-limited."
+    },
+    {
+      "metric": "top_speed_kmh",
+      "v": 345,
+      "src": "wp-f1-car",
+      "conditions": "Typical top speed in medium-downforce trim without DRS; low-drag trims reach about 360 km/h."
+    }
+  ],
+  "sources": [
+    {
+      "id": "wp-f1-car",
+      "title": "Wikipedia: Formula One car (2022-2025 regulations, power unit and tyres)",
+      "url": "https://en.wikipedia.org/wiki/Formula_One_car"
+    }
+  ]
+}

@@ -1,0 +1,500 @@
+{
+  "format": "apex-vehicle/0.2",
+  "id": "rotary-rx8",
+  "name": "Rotary sports coupe (RX-8 specs)",
+  "kind": "car",
+  "description": "Front-mid-engined, rear-drive four-seat coupe built from the published specifications of the 2004 Mazda RX-8 with the high-power 1.3-litre twin-rotor Renesis and 6-speed manual. Generic name and shape; the numbers are the real car's.",
+  "components": [
+    {
+      "type": "engine",
+      "torque_curve": {
+        "points": [
+          [
+            800,
+            126
+          ],
+          [
+            1000,
+            140
+          ],
+          [
+            2000,
+            165
+          ],
+          [
+            3000,
+            180
+          ],
+          [
+            4000,
+            195
+          ],
+          [
+            5500,
+            211
+          ],
+          [
+            7000,
+            205
+          ],
+          [
+            8200,
+            197
+          ],
+          [
+            9000,
+            175
+          ]
+        ],
+        "est": "Shape estimated; anchored to the published 211 Nm at 5,500 rpm and 170 kW at 8,200 rpm (source wp-rx8)."
+      },
+      "idle_rpm": {
+        "v": 800,
+        "est": "Typical warm idle for this engine."
+      },
+      "redline_rpm": {
+        "v": 9000,
+        "src": "wp-rx8"
+      },
+      "inertia_kgm2": {
+        "v": 0.1,
+        "est": "Typical crank, flywheel and clutch inertia for an engine of this size."
+      },
+      "peak_efficiency": {
+        "v": 0.3,
+        "est": "Wankel engines lose efficiency to their long combustion chambers; about 0.28 to 0.31 at best."
+      },
+      "fuel_energy_mj_per_kg": {
+        "v": 43.4,
+        "est": "Typical lower heating value of petrol."
+      },
+      "mass_kg": {
+        "v": 125,
+        "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
+      },
+      "cylinders": {
+        "v": 2,
+        "src": "wp-rx8"
+      },
+      "layout": {
+        "v": "rotary",
+        "src": "wp-rx8"
+      },
+      "firing_order": {
+        "v": [
+          1,
+          2
+        ],
+        "est": "The usual firing order for this engine layout; needs a primary source."
+      }
+    },
+    {
+      "type": "transmission",
+      "gear_ratios": {
+        "v": [
+          3.76,
+          2.27,
+          1.65,
+          1.19,
+          1.0,
+          0.84
+        ],
+        "est": "Commonly reported RX-8 6-speed manual ratios; needs a primary source."
+      },
+      "reverse_ratio": {
+        "v": 3.47,
+        "est": "Commonly reported RX-8 6-speed manual ratios; needs a primary source."
+      },
+      "efficiency": {
+        "v": 0.94,
+        "est": "Typical for this gearbox type."
+      },
+      "shift_time_s": {
+        "v": 0.25,
+        "est": "Quick manual shift."
+      }
+    },
+    {
+      "type": "differential",
+      "final_drive": {
+        "v": 4.44,
+        "est": "Commonly reported final drive; needs a primary source."
+      },
+      "kind": {
+        "v": "limited_slip",
+        "est": "Torsen limited-slip differential on the 6-speed car."
+      },
+      "driven_axle": "rear",
+      "locking": {
+        "v": 0.35,
+        "est": "Typical locking for this kind of limited-slip differential."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "front",
+      "width_mm": {
+        "v": 225,
+        "src": "wp-rx8"
+      },
+      "aspect_pct": {
+        "v": 45,
+        "src": "wp-rx8"
+      },
+      "rim_in": {
+        "v": 18,
+        "src": "wp-rx8"
+      },
+      "peak_mu": {
+        "v": 0.97,
+        "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.08,
+        "est": "A little more grip braking and accelerating than cornering, as for the standard car's tyres."
+      },
+      "rolling_resistance": {
+        "v": 0.011,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.0,
+        "est": "18-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 3400,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.15,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          14.0,
+          1.55,
+          0.2
+        ],
+        "lat_bce": [
+          11.0,
+          1.45,
+          -0.3
+        ],
+        "est": "Same shape as the standard car's summer tyres: longitudinal peak near 12% slip, lateral near 9 degrees. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "rear",
+      "width_mm": {
+        "v": 225,
+        "src": "wp-rx8"
+      },
+      "aspect_pct": {
+        "v": 45,
+        "src": "wp-rx8"
+      },
+      "rim_in": {
+        "v": 18,
+        "src": "wp-rx8"
+      },
+      "peak_mu": {
+        "v": 0.97,
+        "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.08,
+        "est": "A little more grip braking and accelerating than cornering, as for the standard car's tyres."
+      },
+      "rolling_resistance": {
+        "v": 0.011,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.0,
+        "est": "18-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 3400,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.15,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          14.0,
+          1.55,
+          0.2
+        ],
+        "lat_bce": [
+          11.0,
+          1.45,
+          -0.3
+        ],
+        "est": "Same shape as the standard car's summer tyres: longitudinal peak near 12% slip, lateral near 9 degrees. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "front",
+      "design": {
+        "v": "Double wishbone",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 32400.0,
+        "est": "Wheel rate giving about 1.6 Hz ride frequency on the front corner mass (321 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 1930.0,
+        "est": "About 30% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 3220.0,
+        "est": "About 50% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 20000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.2,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.07,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 20,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -0.5,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.7,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "rear",
+      "design": {
+        "v": "Multi-link",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 36600.0,
+        "est": "Wheel rate giving about 1.7 Hz ride frequency on the rear corner mass (321 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 2060.0,
+        "est": "About 30% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 3430.0,
+        "est": "About 50% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 9000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.2,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.1,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 30,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -1.0,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.65,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "front",
+      "disc_diameter_mm": {
+        "v": 323,
+        "est": "Typical for this car."
+      },
+      "max_torque_nm": {
+        "v": 3200,
+        "est": "Enough to lock this axle at about 1.2 g with weight transfer, fronts first. Needs a primary source."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "rear",
+      "disc_diameter_mm": {
+        "v": 302,
+        "est": "Typical for this car."
+      },
+      "max_torque_nm": {
+        "v": 1300,
+        "est": "Enough to lock this axle at about 1.2 g with weight transfer, fronts first. Needs a primary source."
+      }
+    },
+    {
+      "type": "steering",
+      "ratio": {
+        "v": 15.0,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "lock_to_lock_turns": {
+        "v": 2.7,
+        "est": "Typical for this car; needs a primary source."
+      }
+    },
+    {
+      "type": "body",
+      "mass_kg": {
+        "v": 1384,
+        "est": "Published kerb weight about 1,309 kg plus a 75 kg driver. Needs a primary source."
+      },
+      "front_weight_share": {
+        "v": 0.5,
+        "src": "wp-rx8"
+      },
+      "cg_height_m": {
+        "v": 0.47,
+        "est": "Typical for this kind of car; needs measurement."
+      },
+      "wheelbase_m": {
+        "v": 2.7,
+        "src": "wp-rx8"
+      },
+      "track_front_m": {
+        "v": 1.5,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "track_rear_m": {
+        "v": 1.505,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "length_m": {
+        "v": 4.435,
+        "src": "wp-rx8"
+      },
+      "width_m": {
+        "v": 1.77,
+        "src": "wp-rx8"
+      },
+      "height_m": {
+        "v": 1.34,
+        "src": "wp-rx8"
+      },
+      "yaw_inertia_kgm2": {
+        "v": 2370.0,
+        "est": "mass x (length^2 + width^2) / 12 x 0.9, mass concentrated between the axles."
+      },
+      "roll_inertia_kgm2": {
+        "v": 430.0,
+        "est": "mass x (width^2 + height^2) / 12 x 0.75."
+      },
+      "pitch_inertia_kgm2": {
+        "v": 2250.0,
+        "est": "Slightly below yaw inertia."
+      }
+    },
+    {
+      "type": "aero",
+      "drag_coefficient": {
+        "v": 0.31,
+        "est": "Reported drag coefficient about 0.30-0.31; lift typical for a coupe. Needs a primary source."
+      },
+      "frontal_area_m2": {
+        "v": 1.94,
+        "est": "Width x height x 0.82."
+      },
+      "lift_area_front_m2": {
+        "v": 0.06,
+        "est": "Reported drag coefficient about 0.30-0.31; lift typical for a coupe. Needs a primary source."
+      },
+      "lift_area_rear_m2": {
+        "v": 0.06,
+        "est": "Reported drag coefficient about 0.30-0.31; lift typical for a coupe. Needs a primary source."
+      }
+    },
+    {
+      "type": "exhaust",
+      "header": {
+        "v": "equal_length",
+        "est": "As fitted from the factory."
+      },
+      "mass_kg": {
+        "v": 20,
+        "est": "Typical for this car's stock system."
+      },
+      "torque_scale": {
+        "v": 1.0,
+        "est": "Reference: the stock system defines the published torque curve."
+      },
+      "sound": {
+        "loudness": 1.1,
+        "muffling": 0.5,
+        "resonance_hz": 130,
+        "crackle": 0.35,
+        "est": "Estimated from recordings: the rotary's busy, buzzing note that climbs to a scream near 9,000 rpm, with pops on the overrun."
+      }
+    }
+  ],
+  "reference_performance": [
+    {
+      "metric": "zero_to_100_kmh_s",
+      "v": 6.4,
+      "src": "wp-rx8",
+      "conditions": "Manufacturer figure, 231 PS 6-speed (European spec)."
+    },
+    {
+      "metric": "top_speed_kmh",
+      "v": 235,
+      "src": "wp-rx8",
+      "conditions": "Manufacturer figure, 231 PS 6-speed (European spec)."
+    }
+  ],
+  "sources": [
+    {
+      "id": "wp-rx8",
+      "title": "Wikipedia: Mazda RX-8 (specifications)",
+      "url": "https://en.wikipedia.org/wiki/Mazda_RX-8"
+    }
+  ]
+}

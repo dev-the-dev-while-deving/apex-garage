@@ -1,0 +1,498 @@
+{
+  "format": "apex-vehicle/0.2",
+  "id": "hot-hatch-gti-mk8",
+  "name": "Hot hatch 2.0 turbo (Golf GTI Mk8 specs)",
+  "kind": "car",
+  "description": "Front-wheel-drive turbocharged hot hatch built from the published specifications of the 2021 Volkswagen Golf GTI (Mk8) with the 6-speed manual. Generic name and shape; the numbers are the real car's.",
+  "components": [
+    {
+      "type": "engine",
+      "torque_curve": {
+        "points": [
+          [
+            750,
+            225
+          ],
+          [
+            1000,
+            250
+          ],
+          [
+            1600,
+            370
+          ],
+          [
+            4300,
+            370
+          ],
+          [
+            5000,
+            344
+          ],
+          [
+            6000,
+            287
+          ],
+          [
+            6500,
+            264
+          ],
+          [
+            6800,
+            245
+          ]
+        ],
+        "est": "Flat turbo plateau anchored to the published 370 Nm from 1,600 to 4,300 rpm and 180 kW from 5,000 to 6,500 rpm (source wp-golf-mk8); turbo lag is not modelled."
+      },
+      "idle_rpm": {
+        "v": 750,
+        "est": "Typical warm idle for this engine."
+      },
+      "redline_rpm": {
+        "v": 6800,
+        "est": "Typical rev limit for the EA888 evo4; needs a primary source."
+      },
+      "inertia_kgm2": {
+        "v": 0.16,
+        "est": "Typical crank, flywheel and clutch inertia for an engine of this size."
+      },
+      "peak_efficiency": {
+        "v": 0.37,
+        "est": "Modern direct-injection turbo petrol; comparable engines reach 0.36 to 0.39."
+      },
+      "fuel_energy_mj_per_kg": {
+        "v": 43.4,
+        "est": "Typical lower heating value of petrol."
+      },
+      "mass_kg": {
+        "v": 140,
+        "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
+      },
+      "cylinders": {
+        "v": 4,
+        "src": "wp-golf-mk8"
+      },
+      "layout": {
+        "v": "inline",
+        "src": "wp-golf-mk8"
+      },
+      "firing_order": {
+        "v": [
+          1,
+          3,
+          4,
+          2
+        ],
+        "est": "The usual firing order for this engine layout; needs a primary source."
+      }
+    },
+    {
+      "type": "transmission",
+      "gear_ratios": {
+        "v": [
+          3.769,
+          2.087,
+          1.324,
+          0.977,
+          0.78,
+          0.659
+        ],
+        "est": "Ratios typical of the MQ350 6-speed manual; needs a primary source."
+      },
+      "reverse_ratio": {
+        "v": 3.0,
+        "est": "Ratios typical of the MQ350 6-speed manual; needs a primary source."
+      },
+      "efficiency": {
+        "v": 0.94,
+        "est": "Typical for this gearbox type."
+      },
+      "shift_time_s": {
+        "v": 0.3,
+        "est": "Quick manual shift."
+      }
+    },
+    {
+      "type": "differential",
+      "final_drive": {
+        "v": 4.17,
+        "est": "Typical final drive for this gearbox; needs a primary source."
+      },
+      "kind": {
+        "v": "limited_slip",
+        "est": "The Mk8 GTI has an electronically controlled front limited-slip differential (VAQ); modelled as a clutch-type limited-slip."
+      },
+      "driven_axle": "front",
+      "locking": {
+        "v": 0.3,
+        "est": "Typical locking for this kind of limited-slip differential."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "front",
+      "width_mm": {
+        "v": 225,
+        "src": "wp-golf-mk8"
+      },
+      "aspect_pct": {
+        "v": 40,
+        "src": "wp-golf-mk8"
+      },
+      "rim_in": {
+        "v": 18,
+        "src": "wp-golf-mk8"
+      },
+      "peak_mu": {
+        "v": 1.0,
+        "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.25,
+        "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
+      },
+      "rolling_resistance": {
+        "v": 0.011,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.0,
+        "est": "18-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 4300,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.15,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          14.0,
+          1.55,
+          0.2
+        ],
+        "lat_bce": [
+          11.0,
+          1.45,
+          -0.3
+        ],
+        "est": "Same shape as the standard car's summer tyres: longitudinal peak near 12% slip, lateral near 9 degrees. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "rear",
+      "width_mm": {
+        "v": 225,
+        "src": "wp-golf-mk8"
+      },
+      "aspect_pct": {
+        "v": 40,
+        "src": "wp-golf-mk8"
+      },
+      "rim_in": {
+        "v": 18,
+        "src": "wp-golf-mk8"
+      },
+      "peak_mu": {
+        "v": 1.0,
+        "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.25,
+        "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
+      },
+      "rolling_resistance": {
+        "v": 0.011,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.0,
+        "est": "18-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 2700,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.15,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          14.0,
+          1.55,
+          0.2
+        ],
+        "lat_bce": [
+          11.0,
+          1.45,
+          -0.3
+        ],
+        "est": "Same shape as the standard car's summer tyres: longitudinal peak near 12% slip, lateral near 9 degrees. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "front",
+      "design": {
+        "v": "MacPherson strut",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 42800.0,
+        "est": "Wheel rate giving about 1.6 Hz ride frequency on the front corner mass (423 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 2550.0,
+        "est": "About 30% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 4260.0,
+        "est": "About 50% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 22000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.2,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.08,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 20,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -0.8,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.5,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "rear",
+      "design": {
+        "v": "Multi-link",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 32200.0,
+        "est": "Wheel rate giving about 1.8 Hz ride frequency on the rear corner mass (252 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 1710.0,
+        "est": "About 30% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 2850.0,
+        "est": "About 50% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 15000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.2,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.1,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 10,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -1.3,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.6,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "front",
+      "disc_diameter_mm": {
+        "v": 340,
+        "est": "Typical for this car."
+      },
+      "max_torque_nm": {
+        "v": 3600,
+        "est": "Enough to lock this axle at about 1.2 g with weight transfer, fronts first. Needs a primary source."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "rear",
+      "disc_diameter_mm": {
+        "v": 310,
+        "est": "Typical for this car."
+      },
+      "max_torque_nm": {
+        "v": 1100,
+        "est": "Enough to lock this axle at about 1.2 g with weight transfer, fronts first. Needs a primary source."
+      }
+    },
+    {
+      "type": "steering",
+      "ratio": {
+        "v": 13.6,
+        "est": "Progressive steering rack; average ratio. Needs a primary source."
+      },
+      "lock_to_lock_turns": {
+        "v": 2.1,
+        "est": "Progressive steering rack; average ratio. Needs a primary source."
+      }
+    },
+    {
+      "type": "body",
+      "mass_kg": {
+        "v": 1430,
+        "src": "wp-golf-mk8"
+      },
+      "front_weight_share": {
+        "v": 0.62,
+        "est": "Typical for this layout; needs a primary source."
+      },
+      "cg_height_m": {
+        "v": 0.52,
+        "est": "Typical for this kind of car; needs measurement."
+      },
+      "wheelbase_m": {
+        "v": 2.631,
+        "src": "wp-golf-mk8"
+      },
+      "track_front_m": {
+        "v": 1.538,
+        "est": "Typical for this platform; needs a primary source."
+      },
+      "track_rear_m": {
+        "v": 1.516,
+        "est": "Typical for this platform; needs a primary source."
+      },
+      "length_m": {
+        "v": 4.287,
+        "src": "wp-golf-mk8"
+      },
+      "width_m": {
+        "v": 1.789,
+        "src": "wp-golf-mk8"
+      },
+      "height_m": {
+        "v": 1.457,
+        "src": "wp-golf-mk8"
+      },
+      "yaw_inertia_kgm2": {
+        "v": 2310.0,
+        "est": "mass x (length^2 + width^2) / 12 x 0.9, mass concentrated between the axles."
+      },
+      "roll_inertia_kgm2": {
+        "v": 480.0,
+        "est": "mass x (width^2 + height^2) / 12 x 0.75."
+      },
+      "pitch_inertia_kgm2": {
+        "v": 2190.0,
+        "est": "Slightly below yaw inertia."
+      }
+    },
+    {
+      "type": "aero",
+      "drag_coefficient": {
+        "v": 0.3,
+        "est": "Typical for a modern hatchback with a small spoiler; needs a primary source."
+      },
+      "frontal_area_m2": {
+        "v": 2.14,
+        "est": "Width x height x 0.82."
+      },
+      "lift_area_front_m2": {
+        "v": 0.06,
+        "est": "Typical for a modern hatchback with a small spoiler; needs a primary source."
+      },
+      "lift_area_rear_m2": {
+        "v": 0.05,
+        "est": "Typical for a modern hatchback with a small spoiler; needs a primary source."
+      }
+    },
+    {
+      "type": "exhaust",
+      "header": {
+        "v": "equal_length",
+        "est": "As fitted from the factory."
+      },
+      "mass_kg": {
+        "v": 22,
+        "est": "Typical for this car's stock system."
+      },
+      "torque_scale": {
+        "v": 1.0,
+        "est": "Reference: the stock system defines the published torque curve."
+      },
+      "sound": {
+        "loudness": 1.0,
+        "muffling": 0.65,
+        "resonance_hz": 110,
+        "crackle": 0.15,
+        "est": "Estimated from recordings: a smooth four with a little overrun crackle from the sport exhaust mode."
+      }
+    }
+  ],
+  "reference_performance": [
+    {
+      "metric": "zero_to_100_kmh_s",
+      "v": 6.4,
+      "src": "wp-golf-mk8",
+      "conditions": "Manufacturer figure, GTI 6-speed manual (European spec)."
+    },
+    {
+      "metric": "top_speed_kmh",
+      "v": 250,
+      "src": "wp-golf-mk8",
+      "conditions": "Manufacturer figure, electronically limited."
+    }
+  ],
+  "sources": [
+    {
+      "id": "wp-golf-mk8",
+      "title": "Wikipedia: Volkswagen Golf Mk8 (GTI specifications)",
+      "url": "https://en.wikipedia.org/wiki/Volkswagen_Golf_Mk8"
+    }
+  ]
+}

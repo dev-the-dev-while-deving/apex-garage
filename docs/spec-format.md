@@ -39,7 +39,7 @@ Every car fills these slots exactly once:
 | `brakes.front`, `brakes.rear` | `brakes` | `disc_diameter_mm`, `max_torque_nm` (whole axle) |
 | `steering` | `steering` | `ratio`, `lock_to_lock_turns` |
 | `body` | `body` | `mass_kg`, `front_weight_share`, `cg_height_m`, `wheelbase_m`, tracks, dimensions, `yaw_inertia_kgm2`, `roll_inertia_kgm2`, `pitch_inertia_kgm2` |
-| `aero` | `aero` | `drag_coefficient`, `frontal_area_m2`, `lift_area_front_m2`, `lift_area_rear_m2` (negative = downforce) |
+| `aero` | `aero` | `drag_coefficient`, `frontal_area_m2`, `lift_area_front_m2`, `lift_area_rear_m2` (negative = downforce); optional `ride_height_m` with `ride_height_gain` for ground effect |
 
 A car may also fill these optional slots:
 
