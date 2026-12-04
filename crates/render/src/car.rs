@@ -19,6 +19,32 @@ pub struct CarDims {
     pub tyre_radius: f32,
     pub tyre_width: f32,
     pub style: apex_spec::BodyStyle,
+    /// A side profile traced from photos of the real car, when we have one for this vehicle.
+    pub traced: Option<Traced>,
+}
+
+/// Cars with a side profile traced from reference photos (see `traced_shape`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Traced {
+    HotHatch,
+    Rotary,
+    FlatSix,
+    V8Gt,
+    V10,
+}
+
+impl Traced {
+    /// The traced profile for a stock vehicle id, if there is one.
+    pub fn for_vehicle(id: &str) -> Option<Self> {
+        Some(match id {
+            "hot-hatch-gti-mk8" => Self::HotHatch,
+            "rotary-rx8" => Self::Rotary,
+            "flat6-cayman-gt4" => Self::FlatSix,
+            "v8-gt-amg-gt" => Self::V8Gt,
+            "v10-supercar-lfa" => Self::V10,
+            _ => return None,
+        })
+    }
 }
 
 /// One wheel, in the car's body frame (x forward, y left, z up, origin at the centre of gravity).
@@ -66,6 +92,7 @@ impl CarDims {
             style: style
                 .as_ref()
                 .map_or(apex_spec::BodyStyle::Roadster, |q| q.v),
+            traced: Traced::for_vehicle(&spec.id),
         })
     }
 }
@@ -249,6 +276,150 @@ fn shape(style: apex_spec::BodyStyle) -> (&'static [Station], &'static Cabin) {
     }
 }
 
+/// Side profiles traced from Wikimedia Commons photos of the real cars, scaled so the roof is at 1.225
+/// (heights are then scaled to the car's published height like the tables above). Stations are placed
+/// relative to the axles rather than along the length, so the wheels line up whatever the photo's
+/// perspective: u = 0 nose, 1 front axle, 2 rear axle, 3 tail. Plan widths follow the body style.
+/// Reference photos (File: pages on commons.wikimedia.org):
+/// - hot hatch: "VW Golf VII GTi CS Seite.JPG" (the Mk8 keeps the Mk7's side profile)
+/// - rotary: "Mazda RX-8 - 012.jpg"
+/// - flat six: "ESET Cup 2024 Spielberg Nr. 23 Stuflek (side).jpg" (a Cayman GT4 Clubsport)
+/// - V8 GT: "Mercedes-AMG GT S in Sochi, left side.jpg"
+/// - V10: "White Lexus LFA side.jpg"
+type Traced8 = [Station; 9];
+const GTI_TRACE: Traced8 = [
+    st(0.0, 0.18, 0.36, 0.60, 0.63, 0.85, 0.55),
+    st(0.5, 0.15, 0.32, 0.76, 0.80, 0.97, 0.72),
+    st(1.0, 0.15, 0.32, 0.84, 0.86, 1.00, 0.74),
+    st(1.25, 0.15, 0.32, 0.84, 0.86, 1.00, 0.74),
+    st(1.5, 0.15, 0.32, 0.84, 0.86, 1.00, 0.76),
+    st(1.75, 0.15, 0.32, 0.85, 0.87, 1.00, 0.78),
+    st(2.0, 0.16, 0.33, 0.87, 0.88, 1.00, 0.78),
+    st(2.5, 0.20, 0.38, 0.85, 0.88, 0.98, 0.78),
+    st(3.0, 0.24, 0.48, 0.78, 0.84, 0.92, 0.72),
+];
+const GTI_CABIN: Cabin = [
+    (1.15, 0.86, 0.86, 0.90, 0.88),
+    (1.39, 0.86, 1.21, 0.90, 0.74),
+    (1.64, 0.86, 1.225, 0.90, 0.74),
+    (2.48, 0.87, 1.20, 0.92, 0.72),
+    (2.8, 0.86, 0.93, 0.92, 0.80),
+];
+const RX8_TRACE: Traced8 = [
+    st(0.0, 0.20, 0.46, 0.60, 0.63, 0.82, 0.52),
+    st(0.4, 0.17, 0.36, 0.75, 0.75, 0.96, 0.68),
+    st(0.8, 0.17, 0.34, 0.85, 0.82, 1.00, 0.70),
+    st(1.0, 0.18, 0.34, 0.86, 0.83, 1.00, 0.70),
+    st(1.25, 0.24, 0.36, 0.90, 0.90, 0.99, 0.72),
+    st(1.6, 0.24, 0.36, 0.91, 0.91, 0.99, 0.76),
+    st(2.0, 0.24, 0.38, 0.95, 0.97, 1.00, 0.78),
+    st(2.5, 0.30, 0.45, 0.97, 0.99, 0.98, 0.76),
+    st(3.0, 0.42, 0.68, 0.88, 0.90, 0.90, 0.68),
+];
+const RX8_CABIN: Cabin = [
+    (1.31, 0.90, 0.90, 0.90, 0.88),
+    (1.56, 0.90, 1.195, 0.90, 0.70),
+    (1.70, 0.90, 1.225, 0.90, 0.70),
+    (1.90, 0.93, 1.15, 0.92, 0.70),
+    (2.22, 0.96, 1.0, 0.92, 0.80),
+];
+const GT4_TRACE: Traced8 = [
+    st(0.0, 0.14, 0.26, 0.42, 0.45, 0.80, 0.50),
+    st(0.5, 0.13, 0.26, 0.71, 0.68, 0.97, 0.66),
+    st(1.0, 0.13, 0.26, 0.82, 0.74, 1.00, 0.70),
+    st(1.1, 0.13, 0.27, 0.82, 0.80, 1.00, 0.72),
+    st(1.5, 0.13, 0.27, 0.78, 0.80, 0.97, 0.74),
+    st(1.8, 0.13, 0.28, 0.92, 0.88, 1.00, 0.78),
+    st(2.0, 0.15, 0.30, 0.99, 0.93, 1.00, 0.80),
+    st(2.5, 0.18, 0.34, 0.97, 0.98, 0.98, 0.78),
+    st(3.0, 0.23, 0.48, 0.76, 0.80, 0.88, 0.66),
+];
+const GT4_CABIN: Cabin = [
+    (1.10, 0.80, 0.80, 0.90, 0.88),
+    (1.33, 0.80, 1.13, 0.90, 0.70),
+    (1.53, 0.80, 1.225, 0.90, 0.70),
+    (1.74, 0.84, 1.19, 0.92, 0.70),
+    (1.91, 0.88, 1.03, 0.92, 0.80),
+];
+const AMG_TRACE: Traced8 = [
+    st(0.0, 0.23, 0.46, 0.74, 0.77, 0.84, 0.54),
+    st(0.5, 0.18, 0.34, 0.84, 0.86, 0.97, 0.70),
+    st(1.0, 0.17, 0.32, 0.88, 0.90, 1.00, 0.70),
+    st(1.3, 0.17, 0.32, 0.90, 0.91, 1.00, 0.72),
+    st(1.5, 0.17, 0.32, 0.88, 0.90, 0.98, 0.74),
+    st(1.75, 0.17, 0.32, 0.90, 0.92, 0.99, 0.78),
+    st(2.0, 0.18, 0.34, 0.96, 0.96, 1.00, 0.80),
+    st(2.5, 0.19, 0.38, 0.84, 0.86, 0.98, 0.76),
+    st(3.0, 0.19, 0.46, 0.77, 0.79, 0.88, 0.64),
+];
+const AMG_CABIN: Cabin = [
+    (1.35, 0.90, 0.90, 0.90, 0.88),
+    (1.53, 0.90, 1.19, 0.90, 0.70),
+    (1.62, 0.90, 1.225, 0.90, 0.70),
+    (1.82, 0.92, 1.15, 0.92, 0.70),
+    (2.15, 0.92, 0.94, 0.92, 0.80),
+];
+const LFA_TRACE: Traced8 = [
+    st(0.0, 0.13, 0.31, 0.52, 0.59, 0.80, 0.50),
+    st(0.3, 0.12, 0.29, 0.70, 0.74, 0.95, 0.66),
+    st(0.7, 0.13, 0.28, 0.81, 0.84, 1.00, 0.70),
+    st(1.0, 0.14, 0.28, 0.79, 0.86, 1.00, 0.70),
+    st(1.2, 0.16, 0.29, 0.87, 0.94, 0.99, 0.72),
+    st(1.5, 0.16, 0.29, 0.90, 0.90, 0.97, 0.74),
+    st(1.8, 0.16, 0.30, 0.94, 0.94, 1.00, 0.78),
+    st(2.0, 0.18, 0.32, 0.97, 1.00, 1.00, 0.80),
+    st(3.0, 0.31, 0.45, 0.87, 0.90, 0.90, 0.66),
+];
+const LFA_CABIN: Cabin = [
+    (1.20, 0.90, 0.94, 0.90, 0.88),
+    (1.386, 0.90, 1.18, 0.90, 0.70),
+    (1.61, 0.90, 1.225, 0.90, 0.70),
+    (1.79, 0.94, 1.13, 0.92, 0.70),
+    (1.935, 0.97, 1.02, 0.92, 0.80),
+];
+
+fn traced_shape(t: Traced) -> (&'static Traced8, &'static Cabin) {
+    match t {
+        Traced::HotHatch => (&GTI_TRACE, &GTI_CABIN),
+        Traced::Rotary => (&RX8_TRACE, &RX8_CABIN),
+        Traced::FlatSix => (&GT4_TRACE, &GT4_CABIN),
+        Traced::V8Gt => (&AMG_TRACE, &AMG_CABIN),
+        Traced::V10 => (&LFA_TRACE, &LFA_CABIN),
+    }
+}
+
+/// Station along the length (0 nose, 1 tail) for an axle-relative position u.
+fn u_to_f(d: &CarDims, u: f32) -> f32 {
+    let ovf = overhang_front(d);
+    let ovr = d.length - d.wheelbase - ovf;
+    let m = if u <= 1.0 {
+        u * ovf
+    } else if u <= 2.0 {
+        ovf + (u - 1.0) * d.wheelbase
+    } else {
+        ovf + d.wheelbase + (u - 2.0) * ovr
+    };
+    (m / d.length).clamp(0.0, 1.0)
+}
+
+/// The car's side profile and cabin along its length: traced if we have it, else the body style's.
+fn profile_for(d: &CarDims) -> (Vec<Station>, Cabin) {
+    if let Some(t) = d.traced {
+        let (p, c) = traced_shape(t);
+        let p = p
+            .iter()
+            .map(|s| Station {
+                f: u_to_f(d, s.f),
+                ..*s
+            })
+            .collect();
+        let c = c.map(|k| (u_to_f(d, k.0), k.1, k.2, k.3, k.4));
+        return (p, c);
+    }
+    let (p, c) = shape(d.style);
+    (p.to_vec(), *c)
+}
+
 /// An open-wheel single-seater built from blocks: nose, tub, sidepods, engine cover, wings, halo and driver.
 fn formula_meshes(d: &CarDims) -> (MeshData, MeshData) {
     let front_x = d.cg_to_front + overhang_front(d);
@@ -305,8 +476,10 @@ fn formula_meshes(d: &CarDims) -> (MeshData, MeshData) {
         );
     }
     // Survival cell up to the cockpit, then the cockpit sides.
-    let cockpit_f = fa - 0.75;
-    let cockpit_r = fa - 1.55;
+    // From a side photo of a 2022 car: the halo starts about 1.2 m behind the front axle and the
+    // driver's helmet sits about 1.85 m behind it, with the airbox right behind the helmet.
+    let cockpit_f = fa - 1.2;
+    let cockpit_r = fa - 2.05;
     block(
         &mut body,
         v(cockpit_f, -0.3, g(0.08)),
@@ -342,10 +515,18 @@ fn formula_meshes(d: &CarDims) -> (MeshData, MeshData) {
     );
     // Sidepods between the wheels, and the engine cover with airbox over the driver's head.
     let pod_w = (half - d.tyre_width - 0.06).max(0.45);
+    // Sidepods: inlets beside the cockpit about 0.8 m behind the front axle, then stepping down
+    // towards the rear axle (the coke-bottle shape).
     block(
         &mut body,
-        v(ra + 0.55, -pod_w, g(0.10)),
-        v(cockpit_f - 0.05, pod_w, g(0.52)),
+        v(cockpit_r - 0.2, -pod_w, g(0.10)),
+        v(fa - 0.8, pod_w, g(0.62)),
+        white,
+    );
+    block(
+        &mut body,
+        v(ra + 0.45, -pod_w * 0.75, g(0.10)),
+        v(cockpit_r - 0.2, pod_w * 0.75, g(0.45)),
         white,
     );
     block(
@@ -409,7 +590,8 @@ pub fn body_meshes(d: &CarDims) -> (MeshData, MeshData) {
     if d.style == apex_spec::BodyStyle::Formula {
         return formula_meshes(d);
     }
-    let (profile, cabin) = shape(d.style);
+    let (profile, cabin) = profile_for(d);
+    let (profile, cabin) = (&profile[..], &cabin);
     let hs = d.height / 1.225;
     let half = d.width / 2.0;
     let front_x = d.cg_to_front + overhang_front(d);
