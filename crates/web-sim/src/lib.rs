@@ -3,6 +3,7 @@
 
 pub mod bake;
 pub mod garage;
+pub mod online;
 pub mod session;
 pub mod sound;
 
@@ -74,6 +75,11 @@ impl SimCore {
 
     pub fn step(&mut self, dt: f64) {
         self.session.step(dt);
+    }
+
+    /// Step one online tick ([`online::TICK`]) with a packed input (see [`online::pack`]).
+    pub fn step_input(&mut self, input: u32) {
+        self.session.step_packed(input);
     }
 
     /// See [`Session::state`] for the layout.
@@ -149,6 +155,20 @@ impl SimCore {
     pub fn laps(&self) -> Vec<f64> {
         self.session.completed_laps().to_vec()
     }
+}
+
+/// Pack driver inputs for an online tick: see [`online::pack`].
+#[wasm_bindgen]
+pub fn pack_input(
+    throttle: f64,
+    brake: f64,
+    steer: f64,
+    handbrake: f64,
+    up: bool,
+    down: bool,
+    reset: bool,
+) -> u32 {
+    online::pack(throttle, brake, steer, handbrake, up, down, reset)
 }
 
 /// A track file (empty means the test loop), refused if it has problems.

@@ -31,6 +31,7 @@
     </div>
     <nav class="menu" aria-label="Main menu">
       <button class="btn primary big" data-go="setup"><span>DRIVE</span><span class="hint">ENTER</span></button>
+      <button class="btn" data-go="online"><span>ONLINE</span><span class="hint">RACE FRIENDS</span></button>
       <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
       <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">SWAP PARTS</span></button>
@@ -89,7 +90,7 @@
 <!-- 3. Race HUD -->
 <section id="hud" class="screen hud" hidden>
   <div class="hud-tl">
-    <div class="box"><span class="label">LAP</span><span class="num-l"><span id="hud-lap">-</span><span class="dim small-num">/3</span></span></div>
+    <div class="box"><span class="label">LAP</span><span class="num-l"><span id="hud-lap">-</span><span class="dim small-num" id="hud-laps">/3</span></span></div>
     <div class="box stack-4"><span class="num-m" id="hud-time">0:00.00</span><span class="label" id="hud-best">BEST -</span><span class="good small" id="hud-delta"></span></div>
   </div>
   <div class="hud-tr">
@@ -103,6 +104,7 @@
     <div class="kv tight"><span class="label">TYRES</span><span class="tyres" id="hud-tyres" role="img" aria-label="Grip used per tyre"><i></i><i></i><i></i><i></i></span></div>
     <p class="warn" id="hud-offtrack" hidden>LAP WON'T COUNT</p>
   </div>
+  <ol class="hud-order box" id="hud-order" hidden aria-label="Race order"></ol>
   <div class="hud-br box">
     <div class="row end gap-14">
       <div class="stack-0 end"><span class="num-xl" id="hud-speed">0</span><span class="label" id="hud-unit">KM/H</span></div>
@@ -178,7 +180,7 @@
   <div class="page grid-2 results">
     <section class="panel pad stack-14" aria-label="Lap times">
       <p class="eyebrow accent" id="r-mode">TIME TRIAL COMPLETE</p>
-      <h1 class="h1">GARAGE TEST LOOP</h1>
+      <h1 class="h1" id="r-track">GARAGE TEST LOOP</h1>
       <div id="r-laps" class="stack-0"></div>
       <div class="kv total"><span>TOTAL</span><span class="num-l" id="r-total">-</span></div>
     </section>
@@ -227,6 +229,44 @@
           <button class="btn" id="g-stock">BACK TO STOCK</button>
           <button class="btn primary" id="g-fit" disabled>FIT PARTS</button>
         </div>
+      </section>
+    </div>
+  </div>
+</section>
+
+<!-- Online: rooms by link, lobby, results and the track's leaderboard -->
+<section id="online" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" id="o-back">BACK</button>
+      <h1 class="h1" id="o-title">ONLINE</h1>
+      <button class="btn small" id="o-invite" hidden>COPY INVITE LINK</button>
+    </header>
+    <p id="o-status" class="body" aria-live="polite"></p>
+    <div class="grid-2 grow">
+      <section class="card stack-12" aria-label="Room">
+        <div id="o-join" class="stack-12">
+          <label class="stack-4"><span class="label">YOUR NICKNAME</span><input id="o-name" class="text-input" maxlength="16" autocomplete="nickname"></label>
+          <button class="btn primary" id="o-create">CREATE A ROOM</button>
+          <p class="body">You race your current car on your current track. Share the invite link with friends; anyone with it can join.</p>
+          <label class="stack-4"><span class="label">OR JOIN A ROOM CODE</span><input id="o-code" class="text-input" maxlength="12"></label>
+          <button class="btn" id="o-join-btn">JOIN</button>
+        </div>
+        <div id="o-lobby" class="stack-12" hidden>
+          <div class="kv"><span>TRACK</span><span id="o-track">-</span></div>
+          <div class="kv"><span>MODE</span><span id="o-mode">-</span></div>
+          <div class="kv"><span>LAPS</span><span id="o-laps">-</span></div>
+          <h2 class="label">DRIVERS</h2>
+          <ol id="o-players" class="stack-4 o-list"></ol>
+          <div id="o-results" class="stack-4" hidden><h2 class="label">LAST RACE</h2><ol id="o-results-list" class="stack-4 o-list"></ol></div>
+          <button class="btn primary push" id="o-start">START RACE</button>
+          <p class="body" id="o-wait" hidden>Waiting for the host to start the race.</p>
+        </div>
+      </section>
+      <section class="card stack-8" aria-label="Leaderboard">
+        <h2 class="label">TRACK RECORDS · <span id="o-board-mode">FUN</span></h2>
+        <ol id="o-board" class="stack-4 o-list"></ol>
+        <p class="body muted-text">Every time here was checked by the server, which replays your inputs through the same physics. Best valid lap per driver and build.</p>
       </section>
     </div>
   </div>

@@ -168,6 +168,11 @@ impl Session {
         self.best
     }
 
+    /// How far round the current lap the car is, 0 to 1.
+    pub fn progress(&self) -> f64 {
+        self.index as f64 / self.line.len() as f64
+    }
+
     pub fn centreline(&self) -> &[CentrePoint] {
         &self.line
     }
