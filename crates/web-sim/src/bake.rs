@@ -33,8 +33,8 @@ pub const RATE: f64 = 48_000.0;
 pub const CYCLES: u32 = 8;
 /// Throttle positions baked: closed (overrun), half, full.
 pub const LOADS: [f64; 3] = [0.0, 0.5, 1.0];
-/// Engine speeds baked, spread evenly in ratio from just under idle to just past the redline.
-pub const RPM_POINTS: usize = 12;
+/// Engine speeds baked, from just under idle to just past the redline, closer together towards the redline.
+pub const RPM_POINTS: usize = 14;
 /// Cycles run before a loop is recorded, so the waves in the pipes have settled.
 const WARM_CYCLES: u32 = 3;
 /// Crossfade that joins the loop's end to its start, seconds.
@@ -207,6 +207,40 @@ impl Turbulence {
     }
 }
 
+/// Nonlinear steepening along a pipe: each part of the wave arrives earlier the faster the gas in it moves,
+/// by (γ+1)/2 · u · L / c², read from a delay line. The change in arrival time is limited to just under a sample
+/// per sample, which is where a real wave would form a shock.
+struct Steepening {
+    buf: Vec<f64>,
+    i: usize,
+    advance: f64,
+}
+
+impl Steepening {
+    const BASE: usize = 96;
+    fn new() -> Self {
+        Steepening {
+            buf: vec![0.0; 256],
+            i: 0,
+            advance: 0.0,
+        }
+    }
+    fn run(&mut self, x: f64, gas_speed: f64, length_m: f64) -> f64 {
+        let n = self.buf.len();
+        self.buf[self.i] = x;
+        let target = ((GAMMA + 1.0) / 2.0 * gas_speed * length_m / (C_EXHAUST * C_EXHAUST) * RATE)
+            .clamp(0.0, Self::BASE as f64 - 2.0);
+        self.advance = target.clamp(self.advance - 0.9, self.advance + 0.9);
+        let back = Self::BASE as f64 - self.advance;
+        let k = back.floor();
+        let f = back - k;
+        let a = self.buf[(self.i + n - k as usize) % n];
+        let b = self.buf[(self.i + n - k as usize - 1) % n];
+        self.i = (self.i + 1) % n;
+        a + (b - a) * f
+    }
+}
+
 /// A two-pole resonator (rings when struck), unity gain at its peak.
 struct Resonator {
     a1: f64,
@@ -322,6 +356,7 @@ struct Collector {
     muffler: [Lp; 2],
     last_flow: f64,
     turb: Turbulence,
+    steepen: Steepening,
     pan: (f64, f64),
 }
 
@@ -356,7 +391,8 @@ pub fn bake_grid(p: &SoundProfile, points: usize) -> Bank {
     let hi = p.redline_rpm * 1.06;
     let points = points.max(2);
     let rpms_target: Vec<f64> = (0..points)
-        .map(|i| lo * (hi / lo).powf(i as f64 / (points - 1) as f64))
+        // Closer together towards the redline, where the sound changes fastest.
+        .map(|i| lo * (hi / lo).powf((i as f64 / (points - 1) as f64).powf(0.8)))
         .collect();
     let mut rpms = Vec::new();
     let mut cells = Vec::new();
@@ -461,6 +497,7 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
             muffler: [Lp::new(muffler_hz), Lp::new(muffler_hz)],
             last_flow: 0.0,
             turb: Turbulence::new(),
+            steepen: Steepening::new(),
             pan: match (twin, k) {
                 (false, _) => (1.0, 1.0),
                 (true, 0) => (1.0, 0.45),
@@ -501,10 +538,17 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
     let intake_area = PI / 4.0 * (0.06f64).powi(2);
     let z_intake = 1.2 * C_AIR / intake_area;
     let mut intake_end = OpenEnd::new(0.03, C_AIR, 0.35);
-    let mut air_filter = [Lp::new(AIR_FILTER_HZ), Lp::new(AIR_FILTER_HZ)];
+    // At high revs and full throttle the induction roar opens up: the air filter's corner rises.
+    let air_hz = AIR_FILTER_HZ * (rpm / (0.45 * p.redline_rpm)).clamp(1.0, 2.2).powf(load);
+    let mut air_filter = [Lp::new(air_hz), Lp::new(air_hz)];
     let mut intake_last = 0.0;
     let mut intake_wall = Lp::new(1200.0);
     let mut intake_turb = Turbulence::new();
+    // Engine speed relative to mid revs (45% of the redline), where the turbulence levels were set by ear. Gas
+    // speeds scale with engine speed, and turbulent noise grows faster than the flow, so it fades at idle and
+    // roars near the redline.
+    let mid = rpm / (0.45 * p.redline_rpm);
+    let gas_speed = mid.clamp(0.0, 2.2).powf(1.5);
     let mut clatter = 0.0;
     let mut ring = [Resonator::new(2600.0, 6.0), Resonator::new(6500.0, 9.0)];
     let mut mech = Vec::with_capacity(len * 2);
@@ -538,6 +582,8 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
         // Valve ends of the runners: the cylinders push gas in, closed valves reflect.
         for c in cylinders.iter_mut() {
             let incoming = c.runner_back.out();
+            // A closed valve reflects, losing a little, more at high frequencies (wall and valve-seat losses).
+            let reflected = c.wall.run(incoming) * 0.94;
             let mut flow_sum = 0.0;
             for s in 0..SUBSTEPS {
                 let at = (crank + deg_per_sample * s as f64 / SUBSTEPS as f64 - c.angle)
@@ -559,12 +605,17 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
                     let pc = c.p_ref * (rho / c.rho_ref).powf(GAMMA);
                     let tc = pc / (rho * R_GAS);
                     let area = m.valve_area * opening;
-                    // The runner pressure at the valve includes the wave this flow sends, so solve for the flow.
-                    let base = P_ATM + 2.0 * incoming;
+                    // Solve for the flow implicitly: the runner pressure at the valve includes the wave this flow
+                    // sends, and the cylinder pressure is the one left after this step's flow has left.
+                    // Pressure at the valve: the arriving wave, its reflection, and the wave this flow sends.
+                    // Using the same reflection here as below keeps the valve end passive, so it cannot ring.
+                    let base = P_ATM + incoming + reflected;
+                    let drain = GAMMA * rho_pipe * dt / c.mass;
                     let k_out = area / (R_GAS * tc).sqrt() / rho_pipe;
                     let k_back = area / (R_GAS * T_PIPE).sqrt() / rho_pipe;
                     let flow_at = |u: f64| {
                         let pr = (base + z_runner * u).max(1000.0);
+                        let pc = pc * (1.0 - drain * u).max(0.05);
                         if pc >= pr {
                             k_out * table.flow(pc, pr)
                         } else {
@@ -635,9 +686,7 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
                 }
             }
             let u = flow_sum / SUBSTEPS as f64;
-            let u = u * (1.0 + VALVE_TURBULENCE * c.turb.run(gauss()));
-            // A closed valve reflects, losing a little, more at high frequencies (wall and valve-seat losses).
-            let reflected = c.wall.run(incoming) * 0.94;
+            let u = u * (1.0 + VALVE_TURBULENCE * gas_speed * c.turb.run(gauss()));
             c.runner_out.push(reflected + z_runner * u);
         }
         // Collector junctions: waves scatter by pipe area.
@@ -671,6 +720,9 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
             let flow = flow + flow.abs() * JET_TURBULENCE * speed * col.turb.run(gauss());
             let once = col.muffler[0].run(flow);
             let muffled = col.muffler[1].run(once) * m.muffler_gain;
+            // Big pulses steepen on their way down the tail pipe: the high-pressure part travels faster
+            // (c + (γ+1)/2·u), so fronts sharpen into the rasp of an engine at full song.
+            let muffled = col.steepen.run(muffled, muffled / m.collector_area, tail_m);
             // Radiated pressure follows the rate of change of the flow out of the pipe.
             let radiated = (muffled - col.last_flow) * RATE;
             col.last_flow = muffled;
@@ -679,7 +731,8 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
         }
         // Intake runner: closed at the valves with the piston drawing air, open at the air box.
         let incoming = intake_back.out();
-        let intake_flow = intake_flow * (1.0 + INTAKE_TURBULENCE * intake_turb.run(gauss()));
+        let intake_flow = intake_flow
+            * (1.0 + INTAKE_TURBULENCE * gas_speed * (0.3 + 0.7 * load) * intake_turb.run(gauss()));
         intake_out.push(intake_wall.run(incoming) * 0.75 - z_intake * intake_flow);
         let (reflected, flow) = intake_end.run(intake_out.out(), z_intake);
         intake_back.push(reflected);
@@ -699,7 +752,7 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
         |x: &[f64]| (x[warm..warm + len].iter().map(|v| v * v).sum::<f64>() / len as f64).sqrt();
     let mech_gain = if level(&mech) > 0.0 {
         level(&left).max(level(&right)) * 10f64.powf(VALVETRAIN_DB / 20.0) / level(&mech)
-            * (0.3 + 0.7 * (rpm / p.redline_rpm).min(1.0))
+            * (0.615 * mid.powi(2)).min(1.0)
     } else {
         0.0
     };

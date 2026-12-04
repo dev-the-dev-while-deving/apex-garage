@@ -54,13 +54,11 @@ fn main() {
     }
     std::fs::create_dir_all(&out).unwrap();
     for i in [0, bank.rpms.len() / 2, bank.rpms.len() - 2] {
-        let c = &bank.cells[i * nl + nl - 1];
-        let reps = (2.0 * bake::RATE / c.left.len() as f64).ceil() as usize;
-        wav(
-            &format!("{out}/{:.0}rpm-full.wav", bank.rpms[i]),
-            &c.left,
-            &c.right,
-            reps,
-        );
+        for (j, name) in [(0, "closed"), (nl - 1, "full")] {
+            let c = &bank.cells[i * nl + j];
+            let reps = (2.0 * bake::RATE / c.left.len() as f64).ceil() as usize;
+            let path = format!("{out}/{:05.0}rpm-{name}.wav", bank.rpms[i]);
+            wav(&path, &c.left, &c.right, reps);
+        }
     }
 }

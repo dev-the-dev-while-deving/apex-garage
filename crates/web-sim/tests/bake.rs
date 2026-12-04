@@ -133,3 +133,22 @@ fn a_twin_exhaust_puts_each_bank_on_its_own_side() {
         .sum::<f64>();
     assert!(diff > 1e-3, "left and right banks should differ");
 }
+
+#[test]
+fn idle_on_a_closed_throttle_has_no_high_squeal() {
+    // The valve end of an exhaust runner once rang near 7 kHz at idle with the throttle closed. A sound whose
+    // energy sits low has small sample-to-sample steps compared with its size.
+    let (_, b) = baked(&[], 3);
+    let c = &b.cells[0];
+    let energy: f64 = c.left.iter().map(|&x| (x as f64).powi(2)).sum();
+    let steps: f64 = c
+        .left
+        .windows(2)
+        .map(|w| ((w[1] - w[0]) as f64).powi(2))
+        .sum();
+    assert!(
+        steps / energy < 0.02,
+        "step to signal energy {}",
+        steps / energy
+    );
+}
