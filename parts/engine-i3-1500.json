@@ -1,0 +1,87 @@
+{
+  "format": "apex-part/0.2",
+  "id": "engine-i3-1500",
+  "name": "Inline-3 1.5 L",
+  "description": "Light, punchy three-cylinder. Odd-sounding 240° firing gives a gruff, off-beat thrum. Values are illustrative estimates.",
+  "component": {
+    "type": "engine",
+    "torque_curve": {
+      "points": [
+        [
+          800,
+          93.0
+        ],
+        [
+          1000,
+          98.6
+        ],
+        [
+          2000,
+          124.7
+        ],
+        [
+          3000,
+          143.3
+        ],
+        [
+          4000,
+          150.0
+        ],
+        [
+          5000,
+          142.4
+        ],
+        [
+          6000,
+          128.5
+        ],
+        [
+          6500,
+          120.0
+        ]
+      ],
+      "est": "Generic shape for a naturally aspirated engine of this type, peaking at 150 Nm at 4000 rpm. Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "idle_rpm": {
+      "v": 800,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "redline_rpm": {
+      "v": 6500,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "inertia_kgm2": {
+      "v": 0.12,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "peak_efficiency": {
+      "v": 0.36,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "fuel_energy_mj_per_kg": {
+      "v": 43.4,
+      "est": "Typical lower heating value of petrol."
+    },
+    "mass_kg": {
+      "v": 85,
+      "est": "Dry mass with ancillaries; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "cylinders": {
+      "v": 3,
+      "est": "Defines the engine type."
+    },
+    "layout": {
+      "v": "inline",
+      "est": "Defines the engine type."
+    },
+    "firing_order": {
+      "v": [
+        1,
+        2,
+        3
+      ],
+      "est": "A firing order commonly used for this layout."
+    }
+  },
+  "sources": []
+}

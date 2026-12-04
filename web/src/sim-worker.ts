@@ -1,6 +1,7 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
-// Messages in: start (mode, optional vehicle JSON), controls, pause, reset, mode, telemetry, stop. Messages out: ready, state, telemetry, laps.
-import init, { SimCore } from './pkg/apex_web_sim.js';
+// Messages in: start (mode, optional vehicle JSON), controls, pause, reset, mode, telemetry, stop, and garage requests.
+// Messages out: ready, state, telemetry, and garage answers (same id as the request).
+import init, { SimCore, parts_catalogue_json, check_part_json, build_vehicle_json, performance_json } from './pkg/apex_web_sim.js';
 
 type In =
   | { type: 'start'; mode: string; vehicle?: string }
@@ -9,7 +10,19 @@ type In =
   | { type: 'reset' }
   | { type: 'mode'; mode: string }
   | { type: 'telemetry' }
-  | { type: 'stop' };
+  | { type: 'stop' }
+  | { type: 'garage'; id: number; op: 'catalogue' | 'check' | 'build' | 'performance'; a?: string; b?: string };
+
+// The garage's calls: the parts catalogue, checking an uploaded part, fitting parts, and the comparison figures.
+function garage(op: string, a = '', b = ''): string {
+  switch (op) {
+    case 'catalogue': return parts_catalogue_json();
+    case 'check': return check_part_json(a);
+    case 'build': return build_vehicle_json(a, b);
+    case 'performance': return performance_json(a);
+  }
+  throw new Error(`unknown garage call ${op}`);
+}
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 let core: SimCore | null = null;
@@ -63,6 +76,14 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       break;
     case 'telemetry':
       if (core) ctx.postMessage({ type: 'telemetry', json: core.telemetry_json(), laps: Array.from(core.laps()) });
+      break;
+    case 'garage':
+      try {
+        ctx.postMessage({ type: 'garage', id: m.id, result: garage(m.op, m.a, m.b) });
+      } catch (err) {
+        ctx.postMessage({ type: 'garage', id: m.id, error: err instanceof Error ? err.message : String(err) });
+      }
+      last = performance.now();
       break;
     case 'stop':
       clearTimeout(timer);

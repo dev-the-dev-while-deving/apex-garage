@@ -60,7 +60,7 @@ transport, and the goal is that someone discovers a novel design that brings rea
 Release milestones on top of the live game. They fill in Steps 2 to 4 above, in this order.
 
 - **v0.2 Feel and polish.** Done. Relaxation-length tyres (fixes creep on hills), suspension geometry (roll centres, anti-dive and anti-squat, camber), the MX-5's real body shape in pixel style, engine sound generated from each engine's layout and firing order with a swappable exhaust, and a ghost car of your best lap.
-- **v0.3 Garage and parts.** Swap bolt-on parts, upload a part file through the validator, and compare telemetry before and after.
+- **v0.3 Garage and parts.** Done. A garage screen to swap parts per slot, with eleven engine types (inline-3 to V12, flat-four and flat-six, cross- and flat-plane V8, twin-rotor rotary) and five exhausts built in; part upload through the same validator; and the robot driver's figures (power, mass, 0-100, quarter mile, braking, cornering, squat and dive) and your best lap compared before and after. Each build keeps its own ghost.
 - **v0.4 Part kit.** A downloadable kit with the spec format, worked examples and instructions written for AI tools, so any AI can produce a valid part.
 - **v0.5 Sandbox tracks.** A track editor in the browser; save and share tracks.
 - **v0.6 Online racing.** Real-time multiplayer by link, a server running the same Rust physics as referee, and leaderboards.

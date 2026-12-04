@@ -1,0 +1,29 @@
+{
+  "format": "apex-part/0.2",
+  "id": "exhaust-quiet-touring",
+  "name": "Quiet touring",
+  "description": "Large silencers and a resonator: hushed at cruise, a little less power at the top. Values are illustrative estimates.",
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "equal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 22,
+      "est": "Typical for this kind of system on a small car."
+    },
+    "torque_scale": {
+      "v": 0.98,
+      "est": "Typical gain or loss for this kind of system on a naturally aspirated engine, a few percent at most."
+    },
+    "sound": {
+      "loudness": 0.6,
+      "muffling": 0.9,
+      "resonance_hz": 75,
+      "crackle": 0.0,
+      "est": "Tuning values chosen by ear to match recordings of this kind of system."
+    }
+  },
+  "sources": []
+}

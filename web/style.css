@@ -158,6 +158,17 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .legend i { width: 12px; height: 12px; display: block; }
 
 /* Small screens */
+/* Garage */
+.g-row, .g-head { display: grid; grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr)); gap: 8px; align-items: center; font-size: 13px; }
+.g-row { min-height: 32px; border-bottom: 2px solid var(--line); }
+.g-row span:not(:first-child), .g-head span { text-align: right; }
+.g-head { color: var(--muted); font-size: 12px; }
+.better { color: var(--good); } .worse { color: var(--warn); }
+.slot-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.slot-opts .chip-btn { min-height: 36px; font-size: 12px; }
+.issue { font-family: var(--sans); font-size: 13px; line-height: 1.4; }
+.issue.err { color: #ff8f7a; }
+
 @media (max-width: 760px) {
   .page { padding: 20px 16px; }
   .grid-2, .grid-3, .two-col { grid-template-columns: minmax(0, 1fr); }

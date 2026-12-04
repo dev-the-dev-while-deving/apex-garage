@@ -1,0 +1,106 @@
+{
+  "format": "apex-part/0.2",
+  "id": "engine-v6-3500",
+  "name": "V6 3.5 L (60°)",
+  "description": "Even-firing 60° V6: smooth and slightly raspy. Values are illustrative estimates.",
+  "component": {
+    "type": "engine",
+    "torque_curve": {
+      "points": [
+        [
+          700,
+          223.2
+        ],
+        [
+          1000,
+          238.9
+        ],
+        [
+          2000,
+          288.6
+        ],
+        [
+          3000,
+          328.7
+        ],
+        [
+          4000,
+          353.6
+        ],
+        [
+          4800,
+          360.0
+        ],
+        [
+          5000,
+          358.0
+        ],
+        [
+          6000,
+          331.0
+        ],
+        [
+          7000,
+          288.0
+        ]
+      ],
+      "est": "Generic shape for a naturally aspirated engine of this type, peaking at 360 Nm at 4800 rpm. Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "idle_rpm": {
+      "v": 700,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "redline_rpm": {
+      "v": 7000,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "inertia_kgm2": {
+      "v": 0.2,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "peak_efficiency": {
+      "v": 0.36,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "fuel_energy_mj_per_kg": {
+      "v": 43.4,
+      "est": "Typical lower heating value of petrol."
+    },
+    "mass_kg": {
+      "v": 165,
+      "est": "Dry mass with ancillaries; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "cylinders": {
+      "v": 6,
+      "est": "Defines the engine type."
+    },
+    "layout": {
+      "v": "v",
+      "est": "Defines the engine type."
+    },
+    "bank_angle_deg": {
+      "v": 60,
+      "est": "Usual bank angle for this layout."
+    },
+    "firing_order": {
+      "v": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "est": "A firing order commonly used for this layout."
+    },
+    "left_bank": {
+      "v": [
+        1,
+        3,
+        5
+      ],
+      "est": "Cylinder numbering commonly used for this layout."
+    }
+  },
+  "sources": []
+}

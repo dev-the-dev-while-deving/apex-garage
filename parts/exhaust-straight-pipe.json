@@ -1,0 +1,29 @@
+{
+  "format": "apex-part/0.2",
+  "id": "exhaust-straight-pipe",
+  "name": "Straight pipe",
+  "description": "No silencers at all. Very loud, raw, and it crackles on every lift. Values are illustrative estimates.",
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "equal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 8,
+      "est": "Typical for this kind of system on a small car."
+    },
+    "torque_scale": {
+      "v": 1.03,
+      "est": "Typical gain or loss for this kind of system on a naturally aspirated engine, a few percent at most."
+    },
+    "sound": {
+      "loudness": 3.0,
+      "muffling": 0.08,
+      "resonance_hz": 140,
+      "crackle": 0.7,
+      "est": "Tuning values chosen by ear to match recordings of this kind of system."
+    }
+  },
+  "sources": []
+}

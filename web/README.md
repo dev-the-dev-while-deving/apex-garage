@@ -11,6 +11,10 @@ out from the engine and exhaust (`crates/web-sim/src/sound.rs`): each cylinder's
 in the cycle and goes down its pipe, so the firing order and layout give each engine its own beat.
 `src/ghost.ts` records each lap and replays the best valid one as a see-through ghost car, stored per car build
 and mode in the browser.
+`src/garage.ts` is the garage screen. It sends its work to the physics worker, which has the validator and the
+physics: the parts catalogue, checking an imported part, fitting parts to the car, and the robot driver's test
+runs for the before/after comparison (`crates/web-sim/src/garage.rs`). The fitted build and imported parts are kept
+in the browser (`apex.build`, `apex.parts`); the fitted vehicle file is passed to the worker when a session starts.
 
 ## Build and run
 

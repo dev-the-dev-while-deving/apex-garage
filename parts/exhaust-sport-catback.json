@@ -1,0 +1,29 @@
+{
+  "format": "apex-part/0.2",
+  "id": "exhaust-sport-catback",
+  "name": "Sport cat-back",
+  "description": "Freer-flowing silencers behind the catalyst: louder, deeper, a few pops on the overrun. Values are illustrative estimates.",
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "equal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 13,
+      "est": "Typical for this kind of system on a small car."
+    },
+    "torque_scale": {
+      "v": 1.02,
+      "est": "Typical gain or loss for this kind of system on a naturally aspirated engine, a few percent at most."
+    },
+    "sound": {
+      "loudness": 1.6,
+      "muffling": 0.45,
+      "resonance_hz": 110,
+      "crackle": 0.25,
+      "est": "Tuning values chosen by ear to match recordings of this kind of system."
+    }
+  },
+  "sources": []
+}

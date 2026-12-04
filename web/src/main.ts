@@ -3,6 +3,7 @@
 import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
 import { Ghost } from './ghost';
+import { Garage, type Fitted } from './garage';
 
 // ---------- Small helpers ----------
 
@@ -65,7 +66,7 @@ const LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage'];
 let screen = 'loading';
 let controlsReturn = 'title';
 
@@ -90,6 +91,30 @@ const audio = new EngineAudio();
 const ghost = new Ghost();
 /// Identifies the car build, so each build keeps its own ghost. The garage changes it.
 let buildId = 'stock';
+/// The fitted car's vehicle file; empty until the garage has built it (the worker then uses the standard car).
+let vehicle = '';
+
+// Garage requests go to the physics worker, which has the validator and the physics.
+let garageSeq = 0;
+const garageWaiting = new Map<number, { ok: (s: string) => void; fail: (e: Error) => void }>();
+function garageCall(op: string, a = '', b = ''): Promise<string> {
+  return new Promise((ok, fail) => {
+    const id = ++garageSeq;
+    garageWaiting.set(id, { ok, fail });
+    worker!.postMessage({ type: 'garage', id, op, a, b });
+  });
+}
+const garage = new Garage(garageCall, (f: Fitted) => {
+  const changed = f.vehicle !== vehicle;
+  vehicle = f.vehicle;
+  buildId = f.buildId;
+  $('car-name').textContent = f.name;
+  $('car-line').textContent = f.summary;
+  $('setup-car').textContent = f.buildId === 'stock' ? 'MX-5 (ND) 2.0' : 'MX-5 (ND) MODIFIED';
+  try { game?.set_vehicle(vehicle); } catch (e) { console.warn('could not show this build:', e); }
+  // Restart the demo car with the new build so its sound and behaviour match.
+  if (changed && !racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle });
+});
 
 async function boot() {
   const text = $('loading-text');
@@ -108,6 +133,7 @@ async function boot() {
     worker.onerror = (e) => fail(`The physics worker stopped: ${e.message}`);
     // Start a quiet demo session so the title screen has a car on track behind it.
     worker.postMessage({ type: 'start', mode: 'fun' });
+    garage.init().catch((e) => console.warn('garage unavailable:', e));
     show('title');
     requestAnimationFrame(loop);
   } catch (e) {
@@ -129,6 +155,11 @@ function onWorker(e: MessageEvent) {
   const m = e.data;
   if (m.type === 'state') {
     state = m.state as Float32Array;
+  } else if (m.type === 'garage') {
+    const w = garageWaiting.get(m.id);
+    garageWaiting.delete(m.id);
+    if (m.error !== undefined) w?.fail(new Error(m.error));
+    else w?.ok(m.result);
   } else if (m.type === 'ready') {
     centreline = Array.from(m.centreline as Float32Array);
     drawMaps();
@@ -172,7 +203,7 @@ window.addEventListener('keydown', (e) => {
     keys.add(k);
   } else if (screen === 'title' && k === 'Enter' && document.activeElement === document.body) {
     show('setup');
-  } else if ((screen === 'setup' || screen === 'controls' || screen === 'results') && k === 'Escape') {
+  } else if ((screen === 'setup' || screen === 'controls' || screen === 'results' || screen === 'garage') && k === 'Escape') {
     if (screen === 'controls') $('controls-back').click();
     else show('title');
   } else if (k === 'Escape') {
@@ -276,7 +307,7 @@ function startRace() {
   if (settings.sound) void audio.start();
   ghost.use(buildId, mode);
   game?.set_ghost(new Float32Array(0));
-  worker.postMessage({ type: 'start', mode });
+  worker.postMessage({ type: 'start', mode, vehicle });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
   $('p-mode').textContent = label;
@@ -303,7 +334,7 @@ function quit() {
   racing = false;
   paused = false;
   finished = false;
-  worker?.postMessage({ type: 'start', mode: 'fun' });
+  worker?.postMessage({ type: 'start', mode: 'fun', vehicle });
   show('title');
 }
 
@@ -776,6 +807,7 @@ for (const b of all('[data-go]')) {
     }
     if (to === 'controls') controlsReturn = screen === 'pause' ? 'pause' : 'title';
     if (to === 'setup' && finished) quit();
+    if (to === 'garage') { garage.mode = mode; garage.open(); }
     show(to);
   });
 }
@@ -792,6 +824,15 @@ for (const b of all('[data-action]')) {
 }
 for (const c of all('.mode-card')) c.addEventListener('click', () => setMode(c.dataset.mode!));
 $('start').onclick = startRace;
+$('g-fit').onclick = () => void garage.fit();
+$('g-stock').onclick = () => garage.stock();
+const fileInput = $<HTMLInputElement>('g-file');
+$('g-import').onclick = () => fileInput.click();
+$('title-import').onclick = () => { garage.mode = mode; garage.open(); show('garage'); fileInput.click(); };
+fileInput.onchange = () => {
+  if (fileInput.files?.length) void garage.import(fileInput.files);
+  fileInput.value = '';
+};
 $('pause-btn').onclick = togglePause;
 
 // ---------- Frame loop ----------

@@ -1,0 +1,133 @@
+//! The garage: the built-in parts catalogue, checking uploaded parts, building a car from parts, and the
+//! performance figures the before/after comparison shows. Pure functions over JSON text, so the page can call them
+//! through the worker and the tests can call them directly.
+
+use apex_sim::{validation, ParamsError, VehicleParams};
+use apex_spec::{Part, Report, Severity, Vehicle};
+use serde_json::{json, Value};
+
+/// Every part that ships with the game. Kept in `parts/`, checked by the validator in CI and by the tests.
+pub const CATALOGUE: &[&str] = &[
+    include_str!("../../../parts/engine-i3-1500.json"),
+    include_str!("../../../parts/engine-i4-2000-hirev.json"),
+    include_str!("../../../parts/engine-i6-3000.json"),
+    include_str!("../../../parts/engine-flat4-2000.json"),
+    include_str!("../../../parts/engine-flat6-4000.json"),
+    include_str!("../../../parts/engine-v6-3500.json"),
+    include_str!("../../../parts/engine-v8-5000-crossplane.json"),
+    include_str!("../../../parts/engine-v8-4500-flatplane.json"),
+    include_str!("../../../parts/engine-v10-5200.json"),
+    include_str!("../../../parts/engine-v12-6500.json"),
+    include_str!("../../../parts/engine-rotary-twin-1300.json"),
+    include_str!("../../../parts/exhaust-sport-catback.json"),
+    include_str!("../../../parts/exhaust-straight-pipe.json"),
+    include_str!("../../../parts/exhaust-unequal-headers.json"),
+    include_str!("../../../parts/exhaust-true-dual.json"),
+    include_str!("../../../parts/exhaust-quiet-touring.json"),
+    include_str!("../../../parts/example-sticky-tyres.json"),
+];
+
+fn issues(r: &Report, severity: Severity) -> Vec<Value> {
+    r.issues
+        .iter()
+        .filter(|i| i.severity == severity)
+        .map(|i| json!({ "path": i.path, "message": i.message }))
+        .collect()
+}
+
+fn report_json(r: &Report) -> Value {
+    json!({
+        "errors": issues(r, Severity::Error),
+        "warnings": issues(r, Severity::Warning),
+        "published": r.published,
+        "measured": r.measured,
+        "estimated": r.estimated,
+    })
+}
+
+/// Check a part file. Always answers: `ok` is false when the file can't be read or has errors.
+/// Gives the part's id, name, description and slot when it could be read.
+pub fn check_part(text: &str) -> Value {
+    let part: Part = match apex_spec::parse_part(text) {
+        Ok(p) => p,
+        Err(e) => {
+            return json!({
+                "ok": false,
+                "errors": [{ "path": "", "message": e.to_string() }],
+                "warnings": [],
+                "published": 0, "measured": 0, "estimated": 0,
+            })
+        }
+    };
+    let r = apex_spec::validate_part(&part);
+    let mut v = report_json(&r);
+    let o = v.as_object_mut().expect("object");
+    o.insert("ok".into(), (r.errors().count() == 0).into());
+    o.insert("id".into(), part.id.clone().into());
+    o.insert("name".into(), part.name.clone().into());
+    o.insert("description".into(), part.description.clone().into());
+    o.insert("slot".into(), part.component.slot().into());
+    v
+}
+
+/// Fit parts to a base vehicle, in order, and check the result. `parts` is a JSON array of part files (objects).
+/// Fails if a part or the finished car does not pass the validator.
+pub fn build_vehicle(base: &str, parts: &str) -> Result<Vehicle, String> {
+    let mut car = apex_spec::parse_vehicle(base).map_err(|e| e.to_string())?;
+    let list: Vec<Value> = serde_json::from_str(parts).map_err(|e| format!("parts list: {e}"))?;
+    for p in list {
+        let part: Part = serde_json::from_value(p).map_err(|e| format!("part: {e}"))?;
+        let r = apex_spec::validate_part(&part);
+        if let Some(e) = r.errors().next() {
+            return Err(format!("{}: {} {}", part.id, e.path, e.message));
+        }
+        car.fit(&part);
+    }
+    let r = apex_spec::validate_vehicle(&car);
+    if let Some(e) = r.errors().next() {
+        return Err(format!("the finished car: {} {}", e.path, e.message));
+    }
+    Ok(car)
+}
+
+/// Peak power from the full-throttle curve (with the exhaust's torque scale), sampled every 50 rpm: `(kW, rpm)`.
+fn peak_power(p: &VehicleParams) -> (f64, f64) {
+    let e = &p.engine;
+    let mut best = (0.0, 0.0);
+    let mut rpm = e.idle_rpm;
+    while rpm <= e.redline_rpm {
+        let kw = e.full_torque(rpm) * rpm * std::f64::consts::TAU / 60.0 / 1000.0;
+        if kw > best.0 {
+            best = (kw, rpm);
+        }
+        rpm += 50.0;
+    }
+    best
+}
+
+/// The figures the garage compares: the car's make-up and the robot driver's test runs, all in realistic mode
+/// (the same runs `docs/validation.md` reports).
+pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
+    let p = VehicleParams::from_spec(car)?;
+    let (kw, kw_rpm) = peak_power(&p);
+    let r = validation::run(car)?;
+    Ok(json!({
+        "mass_kg": p.mass,
+        "front_weight_pct": 100.0 * p.cg_to_rear / p.wheelbase,
+        "peak_power_kw": kw,
+        "peak_power_rpm": kw_rpm,
+        "peak_torque_nm": p.engine.peak_torque(),
+        "peak_torque_rpm": p.engine.peak_torque_rpm(),
+        "redline_rpm": p.engine.redline_rpm,
+        "kw_per_tonne": kw / p.mass * 1000.0,
+        "zero_to_100_kmh_s": r.acceleration.zero_to_100_kmh_s,
+        "quarter_mile_s": r.acceleration.quarter_mile_s,
+        "top_speed_kmh": r.acceleration.top_speed_kmh,
+        "braking_100_0_m": r.braking.distance_m,
+        "max_lateral_g": r.cornering.max_lateral_g,
+        "roll_deg_per_g": r.cornering.roll_gradient_deg_per_g,
+        "understeer_deg_per_g": r.cornering.understeer_gradient_deg_per_g,
+        "max_squat_deg": r.acceleration.max_squat_deg,
+        "max_dive_deg": r.braking.max_dive_deg,
+    }))
+}

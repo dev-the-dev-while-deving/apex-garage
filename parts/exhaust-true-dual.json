@@ -1,0 +1,29 @@
+{
+  "format": "apex-part/0.2",
+  "id": "exhaust-true-dual",
+  "name": "True dual exhaust",
+  "description": "A separate pipe for each bank all the way out, no crossover: each bank's own rhythm is heard, so a cross-plane V8 burbles. Values are illustrative estimates.",
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "dual_separate",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 20,
+      "est": "Typical for this kind of system on a small car."
+    },
+    "torque_scale": {
+      "v": 1.02,
+      "est": "Typical gain or loss for this kind of system on a naturally aspirated engine, a few percent at most."
+    },
+    "sound": {
+      "loudness": 1.8,
+      "muffling": 0.4,
+      "resonance_hz": 85,
+      "crackle": 0.3,
+      "est": "Tuning values chosen by ear to match recordings of this kind of system."
+    }
+  },
+  "sources": []
+}
