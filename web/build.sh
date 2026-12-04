@@ -31,4 +31,5 @@ mv "$OUT/pkg" "$OUT/pkg-$HASH"
 sed -i "s#\./pkg/#./pkg-$HASH/#g" "$OUT/main.js" "$OUT/sim-worker.js"
 sed -i "s#\"pkg/#\"pkg-$HASH/#g" "$OUT/index.html"
 grep -q "pkg-$HASH/" "$OUT/main.js" && grep -q "pkg-$HASH/" "$OUT/sim-worker.js" || { echo "pkg rename missed an import" >&2; exit 1; }
+node make-kit.mjs "$OUT/apex-part-kit.zip"
 echo "built $(du -sh "$OUT" | cut -f1) into web/$OUT"

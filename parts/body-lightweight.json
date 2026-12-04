@@ -1,0 +1,70 @@
+{
+  "format": "apex-part/0.2",
+  "id": "body-lightweight",
+  "name": "Lightweight body panels",
+  "description": "Carbon bonnet and boot lid, lightweight seats, spare and sound deadening out: 40 kg lighter. Values are illustrative estimates.",
+  "component": {
+    "type": "body",
+    "mass_kg": {
+      "v": 1022,
+      "est": "Stock 1,062 kg (source mazda-usa-2020) minus about 40 kg: carbon bonnet and boot lid (-12 kg), lightweight seats (-18 kg), no spare-tyre kit and less sound deadening (-10 kg)."
+    },
+    "front_weight_share": {
+      "v": 0.522,
+      "est": "Mass taken from the front, middle and back in proportion to where each piece sits: (0.52 x 1,062 - 7.2 - 8.1 - 3.0) / 1,022 = 0.522."
+    },
+    "cg_height_m": {
+      "v": 0.455,
+      "est": "Most of the mass removed sits above the centre of gravity (bonnet, seats), so it drops about 5 mm."
+    },
+    "wheelbase_m": {
+      "v": 2.31,
+      "src": "ultimatespecs-nd2-184"
+    },
+    "track_front_m": {
+      "v": 1.495,
+      "src": "ultimatespecs-nd2-184"
+    },
+    "track_rear_m": {
+      "v": 1.505,
+      "src": "ultimatespecs-nd2-184"
+    },
+    "length_m": {
+      "v": 3.915,
+      "src": "ultimatespecs-nd2-184"
+    },
+    "width_m": {
+      "v": 1.735,
+      "src": "ultimatespecs-nd2-184"
+    },
+    "height_m": {
+      "v": 1.23,
+      "src": "ultimatespecs-nd2-184"
+    },
+    "yaw_inertia_kgm2": {
+      "v": 1377,
+      "est": "Stock 1460 kg m^2 scaled by the mass ratio (1022/1062), then 2% less because the bonnet and boot lid are far from the centre."
+    },
+    "roll_inertia_kgm2": {
+      "v": 330,
+      "est": "Stock 350 kg m^2 scaled by the mass ratio (1022/1062), then 2% less because the bonnet and boot lid are far from the centre."
+    },
+    "pitch_inertia_kgm2": {
+      "v": 1320,
+      "est": "Stock 1400 kg m^2 scaled by the mass ratio (1022/1062), then 2% less because the bonnet and boot lid are far from the centre."
+    }
+  },
+  "sources": [
+    {
+      "id": "mazda-usa-2020",
+      "title": "Mazda USA: 2020 MX-5 Miata features and specifications",
+      "url": "https://www.mazdausa.com/siteassets/pdf/owners-optimized/2020/mx-5-miata/2020-mx-5-miata-features-specs.pdf",
+      "note": "Sport trim, manual transmission figures."
+    },
+    {
+      "id": "ultimatespecs-nd2-184",
+      "title": "Ultimate Specs: Mazda MX-5 Miata (ND) 2.0 SkyActiv-G 184",
+      "url": "https://www.ultimatespecs.com/car-specs/Mazda/123949/Mazda-MX-5-Miata-(ND)-20-SkyActiv-G-184.html"
+    }
+  ]
+}

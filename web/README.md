@@ -15,6 +15,8 @@ and mode in the browser.
 physics: the parts catalogue, checking an imported part, fitting parts to the car, and the robot driver's test
 runs for the before/after comparison (`crates/web-sim/src/garage.rs`). The fitted build and imported parts are kept
 in the browser (`apex.build`, `apex.parts`); the fitted vehicle file is passed to the worker when a session starts.
+`make-kit.mjs` zips the part kit (`kit/`, the spec format, the standard car and `parts/`) into
+`dist/apex-part-kit.zip` during the build, for the garage's PART KIT button.
 
 ## Build and run
 

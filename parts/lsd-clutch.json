@@ -1,0 +1,29 @@
+{
+  "format": "apex-part/0.2",
+  "id": "lsd-clutch",
+  "name": "Limited-slip differential",
+  "description": "Clutch-type limited-slip diff: the inside rear wheel stops spinning away the power out of tight corners, and the car can be steered on the throttle. Values are illustrative estimates.",
+  "component": {
+    "type": "differential",
+    "final_drive": {
+      "v": 2.866,
+      "src": "bofi-final-drive"
+    },
+    "kind": {
+      "v": "limited_slip",
+      "est": "Defines the part."
+    },
+    "driven_axle": "rear",
+    "locking": {
+      "v": 0.35,
+      "est": "A 1.5-way clutch-type limited-slip diff with moderate preload: resists about a third of the wheel-speed difference. 0 is open, 1 is locked."
+    }
+  },
+  "sources": [
+    {
+      "id": "bofi-final-drive",
+      "title": "BOFI Racing: MX-5 final drive ratios (ND 1.5 and 2.0 manual: 2.866:1)",
+      "url": "https://bofiracing.com/blog/mx5-final-drive-ratio-calculator-guide/"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "format": "apex-part/0.2",
+  "id": "gearbox-close-ratio",
+  "name": "Close-ratio sequential gearbox",
+  "description": "Six close ratios and fast sequential shifts: the engine stays near peak power on every upshift. Values are illustrative estimates.",
+  "component": {
+    "type": "transmission",
+    "gear_ratios": {
+      "v": [
+        3.8,
+        2.91,
+        2.228,
+        1.706,
+        1.306,
+        1.0
+      ],
+      "est": "Close ratios in a geometric progression from 3.8 to 1.0: each step is 3.8^(1/5) = 1.306, so every upshift drops the revs by the same 23%. Stock first (5.087) is shorter; stock steps are uneven."
+    },
+    "reverse_ratio": {
+      "v": 4.533,
+      "est": "Commonly reported ND reverse ratio; needs a primary source."
+    },
+    "efficiency": {
+      "v": 0.94,
+      "est": "Straight-cut gears lose a little less than helical ones."
+    },
+    "shift_time_s": {
+      "v": 0.08,
+      "est": "A sequential dog-box shifts in tens of milliseconds; 0.08 s is typical for a road-going sequential."
+    }
+  },
+  "sources": []
+}

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Where a value comes from. Serialized as one extra key next to `v`:
 /// `{"v": 1062, "src": "mazda-usa-2020"}`, `{"v": 0.46, "est": "why"}` or `{"v": 1.02, "measured": "lab-run-7"}`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Provenance {
     /// Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.
     #[serde(rename = "src")]
@@ -26,7 +26,7 @@ impl Provenance {
 }
 
 /// A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Q<T = f64> {
     pub v: T,
     #[serde(flatten)]
@@ -34,7 +34,7 @@ pub struct Q<T = f64> {
 }
 
 /// A curve of `[x, y]` points with one provenance for the whole curve.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Curve {
     pub points: Vec<[f64; 2]>,
     #[serde(flatten)]
@@ -66,7 +66,7 @@ impl Curve {
 }
 
 /// Which axle an axle-mounted component belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Axle {
     Front,
@@ -74,14 +74,14 @@ pub enum Axle {
 }
 
 /// Kind of vehicle. Only cars for now; the component model is not car-specific.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VehicleKind {
     Car,
 }
 
 /// A reference for published or measured values.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Source {
     pub id: String,
     pub title: String,
@@ -92,7 +92,7 @@ pub struct Source {
 }
 
 /// Magic-formula tyre shape factors `[B, C, E]` for longitudinal and lateral force.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TyreShape {
     pub long_bce: [f64; 3],
     pub lat_bce: [f64; 3],
@@ -101,7 +101,7 @@ pub struct TyreShape {
 }
 
 /// Differential type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffKind {
     Open,
@@ -110,7 +110,7 @@ pub enum DiffKind {
 }
 
 /// One component. Serialized with a `"type"` key, e.g. `{"type": "engine", ...}`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Component {
     /// Combustion engine. `torque_curve` is `[rpm, Nm]` at full throttle.
@@ -274,7 +274,7 @@ pub enum Component {
 }
 
 /// Cylinder layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineLayout {
     Inline,
@@ -284,7 +284,7 @@ pub enum EngineLayout {
 }
 
 /// Exhaust header design.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HeaderKind {
     /// Equal-length runners: pulses arrive evenly spaced.
@@ -297,7 +297,7 @@ pub enum HeaderKind {
 
 /// How an exhaust sounds. One provenance covers the block, since these are tuning values, usually estimated
 /// from recordings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExhaustSound {
     /// Loudness relative to the stock MX-5 system, 0.2 to 4.
     pub loudness: f64,
@@ -386,7 +386,7 @@ pub const CAR_SLOTS: [&str; 12] = [
 pub const OPTIONAL_SLOTS: [&str; 1] = ["exhaust"];
 
 /// A real-world performance figure used to check the physics.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Reference {
     pub metric: Metric,
     pub v: f64,
@@ -397,7 +397,7 @@ pub struct Reference {
 }
 
 /// Performance metrics the validation suite understands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     #[serde(rename = "zero_to_60_mph_s")]
@@ -409,7 +409,7 @@ pub enum Metric {
 }
 
 /// A complete vehicle file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Vehicle {
     pub format: String,
     pub id: String,
@@ -476,7 +476,7 @@ impl Vehicle {
 }
 
 /// A part file: one component on its own, the unit players upload and swap.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Part {
     pub format: String,
     pub id: String,

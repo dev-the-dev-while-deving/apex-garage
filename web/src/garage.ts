@@ -51,10 +51,10 @@ interface CheckReport {
 export const slotOf = (p: PartFile) => (p.component.axle ? `${p.component.type}.${p.component.axle}` : p.component.type);
 
 const SLOT_LABELS: Record<string, string> = {
-  engine: 'ENGINE', exhaust: 'EXHAUST', transmission: 'GEARBOX', differential: 'DIFFERENTIAL', steering: 'STEERING',
-  body: 'BODY', aero: 'AERO', 'tyre.front': 'FRONT TYRES', 'tyre.rear': 'REAR TYRES',
-  'suspension.front': 'FRONT SUSPENSION', 'suspension.rear': 'REAR SUSPENSION',
-  'brakes.front': 'FRONT BRAKES', 'brakes.rear': 'REAR BRAKES',
+  engine: 'ENGINE', exhaust: 'EXHAUST', transmission: 'GEARBOX', differential: 'DIFFERENTIAL',
+  'tyre.front': 'FRONT TYRES', 'tyre.rear': 'REAR TYRES', 'suspension.front': 'FRONT SUSPENSION',
+  'suspension.rear': 'REAR SUSPENSION', 'brakes.front': 'FRONT BRAKES', 'brakes.rear': 'REAR BRAKES',
+  steering: 'STEERING', aero: 'AERO', body: 'BODY',
 };
 const SLOT_ORDER = Object.keys(SLOT_LABELS);
 
