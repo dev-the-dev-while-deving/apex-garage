@@ -70,6 +70,25 @@ impl SimCore {
         })
     }
 
+    /// A session on the endless road generated from `seed` (see [`apex_spec::Endless`]).
+    pub fn endless(mode: &str, vehicle: &str, seed: u32) -> Result<SimCore, JsError> {
+        let text = if vehicle.trim().is_empty() {
+            MX5
+        } else {
+            vehicle
+        };
+        let spec = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+        let session = Session::new_endless(spec, seed as u64, parse_mode(mode))
+            .map_err(|e| JsError::new(&e))?;
+        let track = load_track("").map_err(|e| JsError::new(&e))?;
+        Ok(SimCore {
+            session,
+            track,
+            ticks: 0,
+            log: std::collections::VecDeque::new(),
+        })
+    }
+
     /// Driver inputs. `clutch` below 0 leaves the clutch to the automatic clutch. Shift requests are one-shot.
     #[allow(clippy::too_many_arguments)]
     pub fn set_controls(
@@ -196,6 +215,9 @@ impl SimCore {
     /// 0 hold (at the cornering limit), -1 brake. Empty if the car's limits can't be measured.
     pub fn racing_line(&self) -> Vec<f32> {
         use apex_sim::racing_line::{racing_line, CarLimits, Phase};
+        if self.session.road_distance().is_some() {
+            return Vec::new();
+        }
         let Ok(limits) = CarLimits::from_spec(self.session.spec()) else {
             return Vec::new();
         };

@@ -5,6 +5,7 @@
 //! dial in [`StyleDials`], and presets are saved sets of dials. See `docs/rendering.md`.
 
 pub mod car;
+pub mod endless;
 pub mod mesh;
 pub mod renderer;
 pub mod scene;
@@ -15,6 +16,7 @@ pub mod track;
 pub mod headless;
 
 pub use car::{body_meshes, car_items, CarDims, CarLook, CarMeshes, CarPose, WheelPose};
+pub use endless::EndlessScene;
 pub use mesh::{MeshData, Vertex};
 pub use renderer::{FrameInfo, Renderer};
 pub use scene::{Camera, DrawItem, MeshId, Scene};

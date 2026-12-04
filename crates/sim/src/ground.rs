@@ -135,3 +135,45 @@ impl Ground for TrackGround {
         }
     }
 }
+
+impl Surface {
+    /// Loose sand off the road in the desert. Estimated: between gravel's grip and a soft surface's drag.
+    pub const SAND: Surface = Surface {
+        grip: 0.5,
+        rolling: 8.0,
+    };
+}
+
+/// Ground for Endless mode: a seeded road and land generated as the car drives (see [`apex_spec::Endless`]).
+/// The session extends the road ahead of the car between steps through [`EndlessGround::road`].
+pub struct EndlessGround {
+    road: std::sync::Arc<std::sync::RwLock<apex_spec::Endless>>,
+}
+
+impl EndlessGround {
+    pub fn new(road: std::sync::Arc<std::sync::RwLock<apex_spec::Endless>>) -> Self {
+        Self { road }
+    }
+
+    pub fn road(&self) -> &std::sync::Arc<std::sync::RwLock<apex_spec::Endless>> {
+        &self.road
+    }
+}
+
+impl Ground for EndlessGround {
+    fn sample(&self, x: f64, y: f64) -> GroundHit {
+        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+        let surface = match e.patch(x, y) {
+            apex_spec::Patch::Asphalt => Surface::ASPHALT,
+            apex_spec::Patch::Kerb => Surface::KERB,
+            apex_spec::Patch::Grass if e.biome(x) == apex_spec::Biome::Desert => Surface::SAND,
+            apex_spec::Patch::Grass => Surface::GRASS,
+        };
+        let (height, n) = e.height_normal(x, y);
+        GroundHit {
+            height,
+            normal: DVec3::new(n[0], n[1], n[2]),
+            surface,
+        }
+    }
+}

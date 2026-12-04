@@ -5,7 +5,7 @@
 
 use apex_render::{
     car_items, racing_line_mesh, scenery_items, track_mesh, Camera, CarDims, CarLook, CarMeshes,
-    CarPose, DrawItem, MeshId, Renderer, Scene, StyleDials, WheelPose, PRESETS,
+    CarPose, DrawItem, EndlessScene, MeshId, Renderer, Scene, StyleDials, WheelPose, PRESETS,
 };
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
@@ -52,6 +52,10 @@ pub struct World {
     pub camera: Camera,
     pub view: View,
     camera_ready: bool,
+    /// Endless mode's generated world, drawn instead of the track while it is set.
+    pub endless: Option<EndlessScene>,
+    /// Whether the endless world still needs its first full build.
+    endless_fresh: bool,
 }
 
 impl World {
@@ -91,6 +95,8 @@ impl World {
             camera: Camera::default(),
             view: View::Chase,
             camera_ready: false,
+            endless: None,
+            endless_fresh: false,
         })
     }
 
@@ -157,6 +163,9 @@ impl World {
     }
 
     fn ground_z(&self, p: Vec3) -> f32 {
+        if let Some(e) = &self.endless {
+            return e.height(p.x, p.y);
+        }
         self.terrain.height(p.x as f64, p.y as f64) as f32
     }
 
@@ -180,6 +189,23 @@ impl World {
         }
     }
 
+    /// Switch to Endless mode's world generated from `seed` (`None` goes back to the track).
+    pub fn set_endless(&mut self, seed: Option<u64>) {
+        self.endless = seed.map(EndlessScene::new);
+        self.endless_fresh = true;
+        self.camera_ready = false;
+    }
+
+    /// Build the endless world around the car: everything in view the first time, then two tiles a frame.
+    pub fn update_endless(&mut self, renderer: &mut Renderer, device: &wgpu::Device) {
+        let car = self.pose.position;
+        if let Some(e) = &mut self.endless {
+            let budget = if self.endless_fresh { 1000 } else { 2 };
+            e.update(renderer, device, car, budget);
+            self.endless_fresh = false;
+        }
+    }
+
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
         let target = self.target_camera();
@@ -197,20 +223,24 @@ impl World {
     }
 
     pub fn scene(&self, renderer: &Renderer) -> Scene {
-        let mut items = Vec::with_capacity(self.scenery.len() + 32);
-        items.push(DrawItem {
-            mesh: self.track,
-            model: Mat4::IDENTITY,
-            color: [1.0; 4],
-        });
-        if let (Some(mesh), true) = (self.racing_line, self.show_racing_line) {
+        let mut items = Vec::with_capacity(self.scenery.len() + 160);
+        if let Some(e) = &self.endless {
+            e.items(&mut items);
+        } else {
             items.push(DrawItem {
-                mesh,
+                mesh: self.track,
                 model: Mat4::IDENTITY,
                 color: [1.0; 4],
             });
+            if let (Some(mesh), true) = (self.racing_line, self.show_racing_line) {
+                items.push(DrawItem {
+                    mesh,
+                    model: Mat4::IDENTITY,
+                    color: [1.0; 4],
+                });
+            }
+            items.extend(self.scenery.iter().copied());
         }
-        items.extend(self.scenery.iter().copied());
         let _ = renderer;
         items.extend(car_items(&self.dims, &self.pose, &self.look, &self.meshes));
         if let Some((position, rotation)) = self.ghost {
@@ -428,6 +458,16 @@ impl Game {
         Ok(())
     }
 
+    /// Draw Endless mode's world generated from `seed` (the physics worker must run the same seed).
+    pub fn set_endless(&mut self, seed: u32) {
+        self.world.set_endless(Some(seed as u64));
+    }
+
+    /// Go back to drawing the track after Endless mode.
+    pub fn clear_endless(&mut self) {
+        self.world.set_endless(None);
+    }
+
     /// Switch to another vehicle file (JSON), e.g. the garage's current build.
     pub fn set_vehicle(&mut self, json: &str) -> Result<(), JsError> {
         let spec = apex_spec::parse_vehicle(json).map_err(|e| JsError::new(&e.to_string()))?;
@@ -445,6 +485,7 @@ impl Game {
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
         }
+        self.world.update_endless(&mut self.renderer, &self.device);
         self.world.update_camera(dt.clamp(0.0, 0.1));
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)

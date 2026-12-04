@@ -68,7 +68,7 @@ const saveSettings = () => save('apex.settings', settings);
 
 const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
-  top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47,
+  top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
 } as const;
 /// Laps in a race: 3 for a time trial, or what the online room's host chose.
 let LAPS = 3;
@@ -242,6 +242,7 @@ window.addEventListener('keydown', (e) => {
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
     keys.add(k);
   } else if (screen === 'title' && k === 'Enter' && document.activeElement === document.body) {
+    pickEndless(false);
     show('setup');
   } else if (screen === 'tracks' && (k === 'Delete' || k === 'Backspace') && !(e.target instanceof HTMLInputElement)) {
     editor.removeSelected();
@@ -324,6 +325,91 @@ function pollPadMenus() {
   lastShiftPad.pause = now;
 }
 
+// ---------- Endless mode ----------
+
+/// Endless mode is picked on the setup screen (START then drives the endless road instead of the track).
+let endlessPicked = false;
+/// The endless road being driven: its seed, or null on a circuit.
+let endlessSeed: number | null = null;
+/// Furthest anyone has driven on an endless road in this browser, m.
+let endlessBest = store<number>('apex.endless.best', 0);
+let endlessRecordShown = false;
+let trackCard = { name: '', line: '' };
+
+function pickEndless(on: boolean) {
+  if (on && !endlessPicked) trackCard = { name: $('setup-track').textContent ?? '', line: $('setup-track-line').textContent ?? '' };
+  if (!on && endlessPicked) {
+    $('setup-track').textContent = trackCard.name;
+    $('setup-track-line').textContent = trackCard.line;
+  }
+  endlessPicked = on;
+  if (on) {
+    $('setup-track').textContent = 'ENDLESS ROAD';
+    $('setup-track-line').textContent = 'A new road every run, built as you drive: meadows, forest hills, desert and mountain passes. '
+      + (endlessBest > 0 ? `Your furthest: ${(endlessBest / 1000).toFixed(1)} km.` : 'How far can you go?');
+  }
+  ($('setup-map') as unknown as SVGElement).style.visibility = on ? 'hidden' : '';
+  $('setup-type').textContent = on ? 'ENDLESS' : 'TIME TRIAL';
+  $('setup-laps-label').textContent = on ? 'FINISH' : 'LAPS';
+  $('setup-laps').textContent = on ? 'NONE' : '3';
+}
+
+function startEndless() {
+  if (!worker) return;
+  if (onlineRace) endOnlineRace();
+  finished = false;
+  paused = false;
+  racing = true;
+  lastLap = 0;
+  laps = [];
+  steer = 0;
+  endlessRecordShown = endlessBest <= 0;
+  if (settings.sound) void audio.start();
+  endlessSeed = (Math.random() * 0xffffffff) >>> 0;
+  game?.set_ghost(new Float32Array(0));
+  game?.set_endless(endlessSeed);
+  worker.postMessage({ type: 'start', mode, vehicle, endless: endlessSeed });
+  const label = mode.toUpperCase();
+  $('hud-mode').textContent = `${label} MODE`;
+  $('p-mode').textContent = label;
+  $('hud-assists').hidden = mode !== 'fun';
+  $('hud-delta').textContent = '';
+  $('hud-lap-label').textContent = 'KM';
+  $('hud-laps').textContent = '';
+  $('hud-map-box').hidden = true;
+  $('hud-offtrack').hidden = true;
+  $('p-lap-label').textContent = 'DISTANCE';
+  $('p-best-label').textContent = 'FURTHEST';
+  flash('ENDLESS ROAD · HOW FAR CAN YOU GO?', 3500);
+  show('hud');
+}
+
+/// Back from the endless road to the track: the renderer draws the track again.
+function leaveEndless() {
+  if (endlessSeed === null) return;
+  endlessSeed = null;
+  game?.clear_endless();
+  $('hud-lap-label').textContent = 'LAP';
+  $('hud-map-box').hidden = false;
+  $('p-lap-label').textContent = 'LAP';
+  $('p-best-label').textContent = 'BEST LAP';
+}
+
+function updateEndlessHud(s: Float32Array) {
+  const km = Math.max(0, s[S.road]) / 1000;
+  $('hud-lap').textContent = km.toFixed(km < 10 ? 2 : 1);
+  $('hud-time').textContent = fmtTime(s[S.simTime]);
+  const furthest = s[S.furthest];
+  if (furthest > endlessBest) {
+    endlessBest = furthest;
+    if (!endlessRecordShown) { endlessRecordShown = true; flash('NEW RECORD! KEEP GOING', 2500); }
+    if (++hudTick % 60 === 0) save('apex.endless.best', endlessBest);
+  }
+  $('hud-best').textContent = `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`;
+}
+
+const start = () => (endlessPicked ? startEndless() : startRace());
+
 // ---------- Race flow ----------
 
 let mode = settings.mode;
@@ -341,6 +427,7 @@ function setMode(m: string) {
 function startRace() {
   if (!worker) return;
   if (onlineRace) endOnlineRace();
+  leaveEndless();
   LAPS = 3;
   $('hud-laps').textContent = `/${LAPS}`;
   finished = false;
@@ -381,6 +468,8 @@ function quit() {
   racing = false;
   paused = false;
   finished = false;
+  if (endlessSeed !== null) save('apex.endless.best', endlessBest);
+  leaveEndless();
   worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
   if (onlineRace) {
     endOnlineRace();
@@ -392,7 +481,7 @@ function quit() {
 
 function resetCar() {
   worker?.postMessage({ type: 'reset' });
-  flash('BACK ON TRACK · THIS LAP WON\'T COUNT', 2000);
+  flash(endlessSeed !== null ? 'BACK ON THE ROAD' : 'BACK ON TRACK · THIS LAP WON\'T COUNT', 2000);
 }
 
 function cycleView() {
@@ -495,6 +584,9 @@ function updateHud(s: Float32Array, now: number) {
   });
   $('hud-rpm-text').textContent = `${Math.round(rpm / 50) * 50} RPM`;
 
+  if (endlessSeed !== null) {
+    updateEndlessHud(s);
+  } else {
   // Lap and times.
   $('hud-lap').textContent = lap > 0 ? String(Math.min(lap, LAPS)) : '-';
   $('hud-time').textContent = lap > 0 ? fmtTime(s[S.lapTime]) : '0:00.00';
@@ -525,6 +617,7 @@ function updateHud(s: Float32Array, now: number) {
     }
   }
   $('hud-offtrack').hidden = !(lap > 0 && s[S.valid] < 0.5);
+  }
 
   // Every few frames is plenty for the rest.
   if (++hudTick % 6) return;
@@ -550,8 +643,13 @@ function updateHud(s: Float32Array, now: number) {
 function fillPause() {
   if (!state) return;
   const s = state;
-  $('p-lap').textContent = s[S.lap] > 0 ? `${Math.min(s[S.lap], LAPS)} / ${LAPS}` : '-';
-  $('p-best').textContent = s[S.best] > 0 ? fmtTime(s[S.best]) : '-';
+  if (endlessSeed !== null) {
+    $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
+    $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
+  } else {
+    $('p-lap').textContent = s[S.lap] > 0 ? `${Math.min(s[S.lap], LAPS)} / ${LAPS}` : '-';
+    $('p-best').textContent = s[S.best] > 0 ? fmtTime(s[S.best]) : '-';
+  }
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
   $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
@@ -864,6 +962,7 @@ for (const b of all('[data-go]')) {
     }
     if (to === 'controls') controlsReturn = screen === 'pause' ? 'pause' : 'title';
     if (to === 'setup' && finished) quit();
+    if (to === 'setup' && screen === 'title') pickEndless(false);
     if (to === 'garage') { garage.mode = mode; garage.open(); }
     show(to);
   });
@@ -872,7 +971,7 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': startRace(); break;
+      case 'restart': if (endlessSeed !== null) startEndless(); else startRace(); break;
       case 'quit': quit(); break;
       case 'look': toggleDrawer('look'); break;
       case 'telemetry': toggleDrawer('telemetry'); break;
@@ -880,7 +979,8 @@ for (const b of all('[data-action]')) {
   });
 }
 for (const c of all('.mode-card')) c.addEventListener('click', () => setMode(c.dataset.mode!));
-$('start').onclick = startRace;
+$('start').onclick = start;
+$('title-endless').onclick = () => { pickEndless(true); show('setup'); };
 $('g-fit').onclick = () => void garage.fit();
 $('g-stock').onclick = () => garage.stock();
 const fileInput = $<HTMLInputElement>('g-file');
@@ -917,6 +1017,7 @@ async function checkTrack(t: TrackFile): Promise<{ ok: boolean; problems: string
 async function useTrack(t: TrackFile) {
   const r = await checkTrack(t);
   if (!r.ok) return false;
+  pickEndless(false);
   const stock = stockTracks[0] && t.id === stockTracks[0].id;
   trackJson = stock ? '' : JSON.stringify(t);
   trackKey = stock ? '' : shapeKey(t);
