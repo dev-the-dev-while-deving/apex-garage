@@ -105,7 +105,8 @@ still close; over a run it is close to zero.
 ## Energy accounting
 
 The ledger records fuel burned, crank work, and these losses: clutch slip, gearbox and differential, tyre slip,
-rolling resistance, aero drag, work against aero lift, brakes and dampers. The vehicle's mechanical energy is motion (including the
+rolling resistance, aero drag, work against aero lift, brakes and dampers, plus `contact_j`, the energy a
+car-to-car contact (`contact.rs`) added or took away. The vehicle's mechanical energy is motion (including the
 spinning wheels and engine), height, and energy stored in springs and anti-roll bars. It must change by exactly
 crank work minus losses. `Vehicle::energy_balance_error` reports the difference. The validation runs close
 within 0.15%, and the tests fail above 0.5%.
@@ -117,6 +118,15 @@ for the long-term goal. When a player claims a part saves energy, the books have
 Fuel use comes from an indicated efficiency chosen so that brake efficiency at full load and peak torque equals
 the engine's `peak_efficiency`. Part throttle loses some efficiency to pumping, and fuel is cut on a closed
 throttle above idle.
+
+## Car-to-car contact
+
+`contact::collide` treats each car's footprint as a rectangle round its centre of gravity (body length and width
+from the spec) and finds the shallowest overlap by separating axes. One impulse along the contact normal stops the
+cars closing with a bounce of 0.2, a friction impulse across it (0.35 of the push) slows the rubbing, and the cars
+are moved apart by most of the overlap. The result is a `Kick` per car, a pure function of the two states, so the
+online referee and each browser apply identical changes. `Vehicle::apply_kick` books the change in motion and
+height in `contact_j`. Offline there is only the ghost, which never collides.
 
 ## Modes
 

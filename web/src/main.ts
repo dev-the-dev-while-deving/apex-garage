@@ -1145,7 +1145,8 @@ function joinRoom(code: string) {
     fillLobby();
     if (s.phase === 'lobby' && screen !== 'online' && !racing) show('online');
   };
-  r.onGo = (inMs) => void goOnline(inMs);
+  r.onGo = (inMs, grid) => void goOnline(inMs, grid);
+  r.onKick = (tick, k) => worker?.postMessage({ type: 'kick', tick, k });
   r.onLap = (l) => {
     if (!onlineRace) return;
     if (l.id !== r.me) flash(`${l.name.toUpperCase()} ${l.finished ? 'FINISHED' : `LAP ${l.lap}`} ${fmtTime(l.time)}`, 1800);
@@ -1182,7 +1183,7 @@ function leaveRoom() {
 }
 
 /// The race starts in `inMs`: lay out the room's track, then start the physics on the dot.
-async function goOnline(inMs: number) {
+async function goOnline(inMs: number, grid: number[]) {
   const r = room;
   if (!r?.room || !worker) return;
   const s = r.room;
@@ -1215,7 +1216,8 @@ async function goOnline(inMs: number) {
   setTimeout(() => {
     if (room !== r || !onlineRace) return;
     racing = true;
-    worker!.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track, online: true });
+    const slot = Math.max(0, grid.indexOf(r.me));
+    worker!.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track, online: true, slot });
     flash('GO!', 1200);
   }, inMs);
 }

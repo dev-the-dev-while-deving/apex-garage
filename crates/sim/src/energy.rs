@@ -33,6 +33,9 @@ pub struct EnergyLedger {
     pub brakes_j: f64,
     pub dampers_j: f64,
     pub distance_m: f64,
+    /// Work done on the car by bumping into other cars (signed: a push from behind adds energy).
+    #[serde(default)]
+    pub contact_j: f64,
 }
 
 impl EnergyLedger {

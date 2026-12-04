@@ -12,8 +12,13 @@ Real-time races by link, refereed by the game's own physics. Runs on Cloudflare 
   (`crates/online`, compiled to WebAssembly), so positions, lap times and results come from the server. Inputs that
   run ahead of the race clock are refused, so nobody can drive faster than real time. The browser checks the
   server's copy of its car against its own and warns if they ever differ.
-- **Cars pass through each other** like ghosts. That keeps each player's run independent and exactly replayable.
-  Collisions would need the server to simulate everyone together; a later step if wanted.
+- **Cars collide.** The room steps the cars that are keeping up together, a tick at a time once every player's
+  input for that tick has arrived, and checks each pair for contact (`apex_sim::contact`). A contact gives each car a
+  push (a change of position, velocity and spin). The server sends each pushed player the tick and the push; the
+  browser, which runs a little ahead, winds its car back to that tick, applies the push and replays its own inputs
+  since, landing exactly where the server's copy is. A player more than 3 s behind the pack is stepped alone as a
+  ghost until they catch up, so one bad connection can't stall the race. Other cars on screen are the server's
+  positions, so they can look slightly late in a close fight.
 - **Leaderboards.** One Durable Object per track layout keeps the 20 best referee-checked laps per mode, one per
   driver and build. Names are not verified (no accounts), times are.
 

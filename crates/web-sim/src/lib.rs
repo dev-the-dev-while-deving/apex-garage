@@ -32,7 +32,21 @@ pub const HILL_LOOP: &str = include_str!("../../../tracks/hill-loop.json");
 pub struct SimCore {
     session: Session,
     track: apex_spec::Track,
+    /// Online: ticks stepped, and for each recent tick the state before it and its input, so a collision the
+    /// server reports for a past tick can be replayed exactly (see [`SimCore::kick`]).
+    ticks: u32,
+    log: std::collections::VecDeque<(u32, session::SessionSnapshot, u32)>,
 }
+
+impl SimCore {
+    /// The session, for native tests.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+}
+
+/// How many recent online ticks can be wound back: 5 s at 10 ms.
+const ROLLBACK_TICKS: usize = 500;
 
 #[wasm_bindgen]
 impl SimCore {
@@ -48,7 +62,12 @@ impl SimCore {
         let spec = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
         let track = load_track(track).map_err(|e| JsError::new(&e))?;
         let session = Session::new(spec, &track, parse_mode(mode)).map_err(|e| JsError::new(&e))?;
-        Ok(SimCore { session, track })
+        Ok(SimCore {
+            session,
+            track,
+            ticks: 0,
+            log: std::collections::VecDeque::new(),
+        })
     }
 
     /// Driver inputs. `clutch` below 0 leaves the clutch to the automatic clutch. Shift requests are one-shot.
@@ -80,7 +99,48 @@ impl SimCore {
 
     /// Step one online tick ([`online::TICK`]) with a packed input (see [`online::pack`]).
     pub fn step_input(&mut self, input: u32) {
+        self.log.push_back((self.ticks, self.session.save(), input));
+        if self.log.len() > ROLLBACK_TICKS {
+            self.log.pop_front();
+        }
         self.session.step_packed(input);
+        self.ticks += 1;
+    }
+
+    /// Online: start from this place on the grid (see [`Session::grid_slot`]), as the server does.
+    pub fn grid_slot(&mut self, slot: usize) {
+        self.session.grid_slot(slot);
+    }
+
+    /// Online ticks stepped so far.
+    pub fn ticks(&self) -> u32 {
+        self.ticks
+    }
+
+    /// The server found our car touching another after `tick` ticks: wind back to that moment, apply the same
+    /// push (9 numbers, see `apex_sim::contact::Kick`), and replay our inputs since, so we stay in step with the
+    /// server's copy. Answers false if the tick is too old to wind back to (the push is then applied now).
+    pub fn kick(&mut self, tick: u32, kick: &[f64]) -> bool {
+        let Some(k) = apex_sim::Kick::from_slice(kick) else {
+            return false;
+        };
+        if tick >= self.ticks {
+            self.session.apply_kick(&k);
+            return true;
+        }
+        let Some(at) = self.log.iter().position(|e| e.0 == tick) else {
+            self.session.apply_kick(&k);
+            return false;
+        };
+        let entries: Vec<(u32, session::SessionSnapshot, u32)> = self.log.drain(at..).collect();
+        // The first entry holds the state after `tick` ticks, before the next one.
+        self.session.restore(&entries[0].1);
+        self.ticks = tick;
+        self.session.apply_kick(&k);
+        for (_, _, input) in entries {
+            self.step_input(input);
+        }
+        true
     }
 
     /// See [`Session::state`] for the layout.
