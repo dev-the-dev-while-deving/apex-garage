@@ -1,6 +1,8 @@
 // The page: screens, input, the HUD, and the frame loop. The physics runs in sim-worker.ts; the renderer is
 // the apex-web wasm module. Everything here is plain DOM, so menus cost nothing while driving.
 import init, { Game } from './pkg/apex_web.js';
+import { EngineAudio, type SoundProfile } from './audio';
+import { Ghost } from './ghost';
 
 // ---------- Small helpers ----------
 
@@ -43,10 +45,13 @@ interface Settings {
   steer: number;
   view: number;
   mode: string;
+  sound: boolean;
+  volume: number;
+  ghost: boolean;
 }
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
-const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun' });
+const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true });
 const saveSettings = () => save('apex.settings', settings);
 
 // ---------- State layout from the worker (see crates/web-sim/src/session.rs) ----------
@@ -81,6 +86,10 @@ let centreline: number[] = [];
 let racing = false;
 let paused = false;
 let finished = false;
+const audio = new EngineAudio();
+const ghost = new Ghost();
+/// Identifies the car build, so each build keeps its own ghost. The garage changes it.
+let buildId = 'stock';
 
 async function boot() {
   const text = $('loading-text');
@@ -123,6 +132,7 @@ function onWorker(e: MessageEvent) {
   } else if (m.type === 'ready') {
     centreline = Array.from(m.centreline as Float32Array);
     drawMaps();
+    if (m.sound) audio.setProfile(JSON.parse(m.sound) as SoundProfile);
   } else if (m.type === 'telemetry') {
     laps = m.laps;
     const t = JSON.parse(m.json);
@@ -263,6 +273,9 @@ function startRace() {
   lastLap = 0;
   laps = [];
   steer = 0;
+  if (settings.sound) void audio.start();
+  ghost.use(buildId, mode);
+  game?.set_ghost(new Float32Array(0));
   worker.postMessage({ type: 'start', mode });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
@@ -407,14 +420,16 @@ function updateHud(s: Float32Array, now: number) {
       const best = s[S.best];
       const last = s[S.last];
       const d = $('hud-delta');
+      const newGhost = ghost.lapFinished(last, Math.abs(last - best) < 1e-3);
       if (Math.abs(last - best) < 1e-3) {
-        d.textContent = lastLap === 1 ? `LAP ${fmtTime(last)}` : `NEW BEST ${fmtTime(last)}`;
+        d.textContent = newGhost ? `NEW GHOST ${fmtTime(last)}` : lastLap === 1 ? `LAP ${fmtTime(last)}` : `NEW BEST ${fmtTime(last)}`;
         d.className = 'good small';
       } else {
         d.textContent = `+${(last - best).toFixed(2)} VS BEST`;
         d.className = 'warn small';
       }
     } else if (lastLap > 0) {
+      ghost.lapFinished(s[S.last], false);
       $('hud-delta').textContent = 'LAP NOT COUNTED';
       $('hud-delta').className = 'warn small';
     }
@@ -709,6 +724,10 @@ function syncSettings() {
   $('hud-unit').textContent = settings.mph ? 'MPH' : 'KM/H';
   $('fps').hidden = !settings.fps;
   $('touch').hidden = !settings.touch;
+  $<HTMLInputElement>('set-sound').checked = settings.sound;
+  $<HTMLInputElement>('set-ghost').checked = settings.ghost;
+  $<HTMLInputElement>('set-volume').value = String(settings.volume);
+  audio.setVolume(settings.volume);
 }
 
 for (const b of all('[data-device]')) b.onclick = () => showKeymap(b.dataset.device!);
@@ -723,7 +742,21 @@ $<HTMLInputElement>('set-steer').oninput = (e) => {
   saveSettings();
   syncSettings();
 };
-for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch']] as const) {
+$<HTMLInputElement>('set-volume').oninput = (e) => {
+  settings.volume = Number((e.target as HTMLInputElement).value);
+  saveSettings();
+  syncSettings();
+};
+// Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
+$('set-sound').addEventListener('change', () => {
+  if (settings.sound) void audio.start();
+});
+$('clear-ghost').onclick = () => {
+  ghost.use(buildId, mode);
+  ghost.clear();
+  $('clear-ghost').textContent = 'GHOST CLEARED';
+};
+for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch'], ['set-sound', 'sound'], ['set-ghost', 'ghost']] as const) {
   $<HTMLInputElement>(id).onchange = (e) => {
     settings[key] = (e.target as HTMLInputElement).checked;
     saveSettings();
@@ -796,6 +829,15 @@ function loop(now: number) {
   if (state) {
     game.set_state(state);
     if (screen === 'hud') updateHud(state, now);
+    const driving = racing && !finished;
+    audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound);
+    if (driving && state[S.lap] > 0) {
+      const t = state[S.lapTime];
+      if (!paused) ghost.record(t, state);
+      game.set_ghost(settings.ghost ? ghost.pose(t) : new Float32Array(0));
+    } else {
+      game.set_ghost(new Float32Array(0));
+    }
   }
   const [w, h] = sizeCanvas();
   const res = game.frame(w, h, paused ? 0 : dt);

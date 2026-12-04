@@ -1,9 +1,9 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
-// Messages in: start, controls, pause, reset, mode, telemetry, stop. Messages out: ready, state, telemetry, laps.
+// Messages in: start (mode, optional vehicle JSON), controls, pause, reset, mode, telemetry, stop. Messages out: ready, state, telemetry, laps.
 import init, { SimCore } from './pkg/apex_web_sim.js';
 
 type In =
-  | { type: 'start'; mode: string }
+  | { type: 'start'; mode: string; vehicle?: string }
   | { type: 'controls'; throttle: number; brake: number; steer: number; handbrake: number; clutch: number; shiftUp: boolean; shiftDown: boolean }
   | { type: 'pause'; paused: boolean }
   | { type: 'reset' }
@@ -37,10 +37,15 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
     case 'start':
       clearTimeout(timer);
       core?.free();
-      core = new SimCore(m.mode);
+      try {
+        core = new SimCore(m.mode, m.vehicle ?? '');
+      } catch (err) {
+        ctx.postMessage({ type: 'error', message: String(err) });
+        core = new SimCore(m.mode, '');
+      }
       paused = false;
       last = performance.now();
-      ctx.postMessage({ type: 'ready', centreline: core.centreline() });
+      ctx.postMessage({ type: 'ready', centreline: core.centreline(), sound: core.sound_profile_json() });
       tick();
       break;
     case 'controls':

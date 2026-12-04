@@ -53,6 +53,16 @@ struct FOut {
 
 @fragment
 fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
+    // A negative light amount marks a ghost car: drawn as a checkerboard dither, so it reads as see-through
+    // in the pixel style without needing blending. Light amount for a ghost is -1 - lit.
+    var lit_amount = i.lit;
+    if (lit_amount < -0.5) {
+        let p = vec2u(i.clip.xy);
+        if (((p.x + p.y) & 1u) == 0u) {
+            discard;
+        }
+        lit_amount = -1.0 - lit_amount;
+    }
     var n = normalize(i.normal);
     if (!front) {
         n = -n;
@@ -65,7 +75,7 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     }
     let ambient = g.sun_color.w;
     let lit = vec3f(ambient) + (1.0 - ambient) * light * g.sun_color.rgb;
-    var c = i.color * mix(vec3f(1.0), lit, i.lit);
+    var c = i.color * mix(vec3f(1.0), lit, lit_amount);
     let dist = distance(i.world, g.camera_pos.xyz);
     let fog = clamp(1.0 - exp(-g.fog.w * dist), 0.0, 1.0);
     c = mix(c, g.fog.rgb, fog);

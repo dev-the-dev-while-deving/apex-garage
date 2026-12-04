@@ -6,6 +6,11 @@ The playable game. Plain TypeScript and DOM for the screens, two WebAssembly mod
 - `apex_web_sim` (`crates/web-sim`): the physics, in a Web Worker (`src/sim-worker.ts`), so drawing never slows it.
 
 `src/main.ts` runs the screens, input (keyboard, gamepad, touch), the HUD and the frame loop.
+`src/audio.ts` synthesises the engine sound in an AudioWorklet, from the sound profile the physics worker works
+out from the engine and exhaust (`crates/web-sim/src/sound.rs`): each cylinder's exhaust pulse fires at its point
+in the cycle and goes down its pipe, so the firing order and layout give each engine its own beat.
+`src/ghost.ts` records each lap and replays the best valid one as a see-through ghost car, stored per car build
+and mode in the browser.
 
 ## Build and run
 

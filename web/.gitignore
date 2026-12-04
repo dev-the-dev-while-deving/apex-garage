@@ -2,3 +2,4 @@ node_modules/
 dist/
 src/pkg/
 .tools/
+.tools-ci/

@@ -2,6 +2,7 @@
 //! simulation down. The page sends controls; the worker steps the physics and posts back [`Session::state`].
 
 pub mod session;
+pub mod sound;
 
 use apex_sim::Controls;
 use wasm_bindgen::prelude::*;
@@ -20,10 +21,15 @@ pub struct SimCore {
 
 #[wasm_bindgen]
 impl SimCore {
-    /// `mode` is "realistic", "fun" or "sandbox".
+    /// `mode` is "realistic", "fun" or "sandbox". `vehicle` is a vehicle file (JSON); empty means the standard car.
     #[wasm_bindgen(constructor)]
-    pub fn new(mode: &str) -> Result<SimCore, JsError> {
-        let spec = apex_spec::parse_vehicle(MX5).map_err(|e| JsError::new(&e.to_string()))?;
+    pub fn new(mode: &str, vehicle: &str) -> Result<SimCore, JsError> {
+        let text = if vehicle.trim().is_empty() {
+            MX5
+        } else {
+            vehicle
+        };
+        let spec = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
         let track = apex_spec::parse_track(TEST_LOOP).map_err(|e| JsError::new(&e.to_string()))?;
         let session = Session::new(spec, &track, parse_mode(mode)).map_err(|e| JsError::new(&e))?;
         Ok(SimCore { session })
@@ -86,6 +92,13 @@ impl SimCore {
             );
         }
         t.to_string()
+    }
+
+    /// What the engine sound needs: pulse timing, banks and exhaust character (see [`sound::SoundProfile`]).
+    pub fn sound_profile_json(&self) -> String {
+        sound::SoundProfile::from_spec(self.session.spec())
+            .map(|p| p.to_json().to_string())
+            .unwrap_or_default()
     }
 
     /// The track centreline as `[x0, y0, x1, y1, ...]`, about every 8 m, for the minimap.

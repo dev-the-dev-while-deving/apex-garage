@@ -67,6 +67,27 @@
       "fuel_energy_mj_per_kg": {
         "v": 43.4,
         "est": "Typical lower heating value of petrol."
+      },
+      "mass_kg": {
+        "v": 112,
+        "est": "Dry mass of a 2.0 L aluminium four-cylinder with its ancillaries, by comparison with similar engines (about 105-120 kg). Only used to adjust the car's mass when an engine is swapped."
+      },
+      "cylinders": {
+        "v": 4,
+        "src": "mazda-usa-2020"
+      },
+      "layout": {
+        "v": "inline",
+        "src": "mazda-usa-2020"
+      },
+      "firing_order": {
+        "v": [
+          1,
+          3,
+          4,
+          2
+        ],
+        "est": "The usual firing order for inline-four engines, used by Mazda's Skyactiv-G family; needs a primary source."
       }
     },
     {
@@ -158,6 +179,18 @@
           -0.3
         ],
         "est": "Chosen to match typical road-tyre behaviour: longitudinal force peaks near 12% slip and falls to 75% when locked; lateral force peaks near 9 degrees with cornering stiffness about 16 x load per radian. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for a passenger-car tyre: braking and driving force builds up over 0.1 to 0.2 m of rolling (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "Typical for a 195/50 R16 road tyre near its nominal load: cornering force builds up over 0.3 to 0.6 m of rolling, about 0.7 times the tyre's circumference divided by pi. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Radial road tyres make roughly a tenth as much sideways force per radian of lean as per radian of slip angle. Needs tyre test data."
       }
     },
     {
@@ -211,6 +244,18 @@
           -0.3
         ],
         "est": "Chosen to match typical road-tyre behaviour: longitudinal force peaks near 12% slip and falls to 75% when locked; lateral force peaks near 9 degrees with cornering stiffness about 16 x load per radian. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for a passenger-car tyre: braking and driving force builds up over 0.1 to 0.2 m of rolling (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "Typical for a 195/50 R16 road tyre near its nominal load: cornering force builds up over 0.3 to 0.6 m of rolling, about 0.7 times the tyre's circumference divided by pi. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Radial road tyres make roughly a tenth as much sideways force per radian of lean as per radian of slip angle. Needs tyre test data."
       }
     },
     {
@@ -239,6 +284,22 @@
       "travel_m": {
         "v": 0.2,
         "est": "Typical total wheel travel for a sports car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.07,
+        "est": "Typical front roll centre for a road-car double wishbone, 40-90 mm above the ground. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 20,
+        "est": "Anti-dive typical of a road-car double wishbone, 10-30%. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -0.5,
+        "est": "ND factory alignment is close to -0.5° at the front; needs the workshop manual figure."
+      },
+      "roll_camber": {
+        "v": 0.7,
+        "est": "Unequal-length double wishbones recover about a third of body roll as camber; typical 0.6-0.8."
       }
     },
     {
@@ -267,6 +328,22 @@
       "travel_m": {
         "v": 0.2,
         "est": "Typical total wheel travel for a sports car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.11,
+        "est": "Typical multi-link rear roll centre, a little above the front one so the roll axis slopes up to the rear. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 30,
+        "est": "Anti-squat typical of a rear-drive multi-link, 20-40%. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -1.5,
+        "est": "ND factory rear camber is around -1.5°; needs the workshop manual figure."
+      },
+      "roll_camber": {
+        "v": 0.65,
+        "est": "Multi-link rear with moderate camber gain in bump; typical 0.5-0.8."
       }
     },
     {
@@ -372,6 +449,28 @@
       "lift_area_rear_m2": {
         "v": 0.08,
         "est": "Small rear lift, typical for a soft-top roadster."
+      }
+    },
+    {
+      "type": "exhaust",
+      "header": {
+        "v": "equal_length",
+        "est": "The ND2 uses a 4-2-1 manifold with runners of similar length, so pulses arrive evenly."
+      },
+      "mass_kg": {
+        "v": 18,
+        "est": "Typical stock cat-back plus manifold and catalyst for a small car, 15-22 kg."
+      },
+      "torque_scale": {
+        "v": 1.0,
+        "est": "Reference: the stock system defines the published torque curve."
+      },
+      "sound": {
+        "loudness": 1.0,
+        "muffling": 0.7,
+        "resonance_hz": 95,
+        "crackle": 0.05,
+        "est": "Tuned by ear against recordings of a stock ND2 at idle, cruise and redline: a quiet, smooth four-cylinder with a slight drone around 3,000 rpm and almost no overrun pops."
       }
     }
   ],

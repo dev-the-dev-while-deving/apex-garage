@@ -9,8 +9,8 @@
 
 use apex_render::headless::Headless;
 use apex_render::{
-    car_items, scenery_items, track_mesh, Camera, CarDims, CarLook, CarPose, Scene, StyleDials,
-    WheelPose,
+    car_items, scenery_items, track_mesh, Camera, CarDims, CarLook, CarMeshes, CarPose, Scene,
+    StyleDials, WheelPose,
 };
 use apex_sim::{Controls, Environment, Mode, TrackGround, VehicleId, World};
 use glam::{Quat, Vec3};
@@ -127,7 +127,7 @@ fn main() {
         gpu.adapter_info.name, gpu.adapter_info.backend
     );
     let track_id = gpu.renderer.add_mesh(&gpu.device, &track_mesh(&track));
-    let (boxes, wheels, cones) = (
+    let (boxes, _wheels, cones) = (
         gpu.renderer.box_mesh(),
         gpu.renderer.wheel_mesh(),
         gpu.renderer.cone_mesh(),
@@ -135,6 +135,7 @@ fn main() {
     let scenery = scenery_items(&track, boxes, cones);
     let dims = CarDims::from_spec(&spec).expect("vehicle has body and tyres");
     let look = CarLook::default();
+    let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
 
     let line = track.centreline(2.0);
     let start = line[0];
@@ -158,13 +159,7 @@ fn main() {
             color: [1.0; 4],
         }];
         items.extend(scenery.iter().copied());
-        items.extend(car_items(
-            &dims,
-            &pose(world, car, spin),
-            &look,
-            boxes,
-            wheels,
-        ));
+        items.extend(car_items(&dims, &pose(world, car, spin), &look, &meshes));
         Scene { camera, items }
     };
     let chase = |world: &World| {

@@ -33,10 +33,16 @@ pub struct EngineParams {
     pub inertia: f64,
     pub peak_efficiency: f64,
     pub fuel_energy_j_per_kg: f64,
+    /// Multiplier on the torque curve from the fitted exhaust (1 for stock).
+    pub torque_scale: f64,
 }
 
 impl EngineParams {
     pub fn full_torque(&self, rpm: f64) -> f64 {
+        self.torque_scale * self.curve_torque(rpm)
+    }
+
+    fn curve_torque(&self, rpm: f64) -> f64 {
         let p = &self.torque_curve;
         if rpm <= p[0][0] {
             return p[0][1];
@@ -58,7 +64,7 @@ impl EngineParams {
     }
 
     pub fn peak_torque(&self) -> f64 {
-        self.torque_curve.iter().map(|p| p[1]).fold(0.0, f64::max)
+        self.torque_scale * self.torque_curve.iter().map(|p| p[1]).fold(0.0, f64::max)
     }
 
     /// Engine friction and pumping torque when closed-throttle (engine braking).
@@ -131,6 +137,15 @@ pub struct SuspensionParams {
     pub rebound: f64,
     pub anti_roll: f64,
     pub travel: f64,
+    /// Roll centre height above the ground, m.
+    pub roll_centre: f64,
+    /// Tangent of the side-view swing-arm angle: vertical force through the links per newton of braking (front)
+    /// or driving (rear) force at this corner.
+    pub anti_pitch_tan: f64,
+    /// Static camber, rad (negative is top-in).
+    pub static_camber: f64,
+    /// Wheel lean per unit of body roll.
+    pub roll_camber: f64,
 }
 
 /// One wheel corner.
@@ -197,6 +212,10 @@ impl VehicleParams {
             inertia: inertia_kgm2.v,
             peak_efficiency: peak_efficiency.v,
             fuel_energy_j_per_kg: fuel_energy_mj_per_kg.v * 1.0e6,
+            torque_scale: match v.component("exhaust") {
+                Some(Component::Exhaust { torque_scale, .. }) => torque_scale.v,
+                _ => 1.0,
+            },
         });
         let (gear_ratios, reverse_ratio, efficiency, shift_time) = get!(v, "transmission", Component::Transmission { gear_ratios, reverse_ratio, efficiency, shift_time_s } =>
             (gear_ratios.v.clone(), reverse_ratio.v, efficiency.v, shift_time_s.v));
@@ -259,6 +278,10 @@ impl VehicleParams {
                     damper_rebound_ns_per_m,
                     anti_roll_bar_n_per_m,
                     travel_m,
+                    roll_centre_height_m,
+                    anti_pitch_pct,
+                    static_camber_deg,
+                    roll_camber,
                     ..
                 }) => SuspensionParams {
                     spring: spring_rate_n_per_m.v,
@@ -266,6 +289,13 @@ impl VehicleParams {
                     rebound: damper_rebound_ns_per_m.v,
                     anti_roll: anti_roll_bar_n_per_m.v,
                     travel: travel_m.v,
+                    roll_centre: roll_centre_height_m.as_ref().map_or(0.0, |q| q.v),
+                    // 100% means the links carry all of the pitch load transfer: tan = h / L.
+                    anti_pitch_tan: anti_pitch_pct.as_ref().map_or(0.0, |q| q.v) / 100.0
+                        * cg_height
+                        / wheelbase,
+                    static_camber: static_camber_deg.as_ref().map_or(0.0, |q| q.v).to_radians(),
+                    roll_camber: roll_camber.as_ref().map_or(1.0, |q| q.v),
                 },
                 _ => {
                     return Err(ParamsError::Missing(if axle == Axle::Front {

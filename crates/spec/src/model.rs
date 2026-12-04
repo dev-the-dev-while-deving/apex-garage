@@ -126,6 +126,27 @@ pub enum Component {
         fuel_energy_mj_per_kg: Q,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mass_kg: Option<Q>,
+        /// Number of cylinders (rotors for a rotary). Shapes the engine sound.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cylinders: Option<Q<u32>>,
+        /// Cylinder layout. Shapes the engine sound.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<Q<EngineLayout>>,
+        /// Angle between the cylinder banks of a V engine, degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bank_angle_deg: Option<Q>,
+        /// Firing order, cylinder numbers from 1. For V and flat engines, odd-numbered cylinders are on the
+        /// left bank and even-numbered on the right unless `left_bank` says otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        firing_order: Option<Q<Vec<u32>>>,
+        /// Crank angle, degrees over the 720° four-stroke cycle, at which each cylinder in `firing_order` fires.
+        /// Leave it out for an evenly firing engine. Needed for odd-firing engines (cross-plane V8 banks, old V6s,
+        /// big-bang motors).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        firing_angles_deg: Option<Q<Vec<f64>>>,
+        /// Cylinders on the left bank, for V and flat engines whose numbering is not odd-left, even-right.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left_bank: Option<Q<Vec<u32>>>,
     },
     /// Gearbox. Forward ratios from first gear up.
     Transmission {
@@ -164,6 +185,18 @@ pub enum Component {
         /// How fast grip per newton falls as load rises: mu = peak_mu x (1 - load_sensitivity x (load - nominal) / nominal).
         load_sensitivity: Q,
         shape: TyreShape,
+        /// Distance the tyre rolls while its braking or driving force builds up (longitudinal relaxation
+        /// length). Also sets how stiffly a stopped tyre holds the car. Defaults to 0.15 m.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relaxation_length_long_m: Option<Q>,
+        /// Distance the tyre rolls while its cornering force builds up (lateral relaxation length). Defaults to
+        /// 0.4 m.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relaxation_length_lat_m: Option<Q>,
+        /// Camber stiffness as a share of cornering stiffness: how much sideways force leaning the wheel one
+        /// radian gives, compared with one radian of slip angle. Road tyres are around 0.05 to 0.15. Defaults to 0.1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camber_stiffness_ratio: Option<Q>,
     },
     /// Suspension for one axle. Rates are measured at the wheel (wheel rates), per side.
     Suspension {
@@ -178,6 +211,22 @@ pub enum Component {
         anti_roll_bar_n_per_m: Q,
         /// Total wheel travel from full droop to the bump stop.
         travel_m: Q,
+        /// Roll centre height above the ground. Cornering force is passed into the body here, so a higher roll
+        /// centre means less body roll and more jacking. Defaults to 0 (forces act at the ground).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roll_centre_height_m: Option<Q>,
+        /// Anti-dive (front) or anti-squat (rear), percent: the share of the pitch load transfer that goes through
+        /// the links instead of the springs, for braking (front) or driving (rear) force on this axle.
+        /// Defaults to 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anti_pitch_pct: Option<Q>,
+        /// Static camber, degrees. Negative leans the top of the wheel in. Defaults to 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        static_camber_deg: Option<Q>,
+        /// How far the wheel leans with the body as it rolls, degrees of wheel lean per degree of roll: 1 leans
+        /// fully with the body, 0 stays upright (good camber recovery). Defaults to 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roll_camber: Option<Q>,
     },
     /// Brakes for one axle (both sides).
     Brakes {
@@ -211,6 +260,55 @@ pub enum Component {
         lift_area_front_m2: Q,
         lift_area_rear_m2: Q,
     },
+    /// Exhaust system, from the manifold back. Optional: a car without one uses a stock-sounding default.
+    Exhaust {
+        /// Header design. Unequal-length headers on a flat or V engine give the off-beat rumble.
+        header: Q<HeaderKind>,
+        /// Mass of the whole system. Fitting a lighter or heavier exhaust changes the car's mass by the difference.
+        mass_kg: Q,
+        /// Engine torque at every rpm is multiplied by this. 1.0 for the stock system; a freer-flowing system
+        /// gives a little more, a restrictive one less.
+        torque_scale: Q,
+        sound: ExhaustSound,
+    },
+}
+
+/// Cylinder layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineLayout {
+    Inline,
+    V,
+    Flat,
+    Rotary,
+}
+
+/// Exhaust header design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderKind {
+    /// Equal-length runners: pulses arrive evenly spaced.
+    EqualLength,
+    /// Unequal-length runners: pulses arrive bunched, giving a burble.
+    UnequalLength,
+    /// Each bank has its own pipe all the way out (no crossover), so each bank's firing rhythm is heard separately.
+    DualSeparate,
+}
+
+/// How an exhaust sounds. One provenance covers the block, since these are tuning values, usually estimated
+/// from recordings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExhaustSound {
+    /// Loudness relative to the stock MX-5 system, 0.2 to 4.
+    pub loudness: f64,
+    /// How much the silencers soften the sound, 0 (straight pipe) to 1 (very quiet).
+    pub muffling: f64,
+    /// Main pipe resonance in hertz: the drone you hear at cruise. Longer, wider pipes are lower.
+    pub resonance_hz: f64,
+    /// Pops and crackles on a closed throttle at high rpm, 0 (none) to 1 (lots).
+    pub crackle: f64,
+    #[serde(flatten)]
+    pub prov: Provenance,
 }
 
 impl Component {
@@ -230,6 +328,40 @@ impl Component {
             Component::Steering { .. } => "steering".into(),
             Component::Body { .. } => "body".into(),
             Component::Aero { .. } => "aero".into(),
+            Component::Exhaust { .. } => "exhaust".into(),
+        }
+    }
+}
+
+impl Component {
+    /// The component's own mass, where the format records one.
+    pub fn mass(&self) -> Option<f64> {
+        match self {
+            Component::Engine { mass_kg, .. } => mass_kg.as_ref().map(|m| m.v),
+            Component::Exhaust { mass_kg, .. } => Some(mass_kg.v),
+            _ => None,
+        }
+    }
+
+    /// Where a change in this component's mass lands: the share carried by the front axle. Model assumption for
+    /// a front-engined car: an engine sits just behind the front axle, an exhaust runs most of the car's length.
+    fn front_share_of_mass(&self) -> f64 {
+        match self {
+            Component::Engine { .. } => 0.85,
+            Component::Exhaust { .. } => 0.35,
+            _ => 0.5,
+        }
+    }
+}
+
+fn provenance_note(p: &Provenance) -> String {
+    match p {
+        Provenance::Published(s) => format!("Published value (source {s})"),
+        Provenance::Measured(s) => format!("Measured value (source {s})"),
+        Provenance::Estimated(why) => {
+            // Keep the first reason only, so swapping parts back and forth doesn't grow the note.
+            let first = why.split(" with the ").next().unwrap_or(why);
+            first.to_string()
         }
     }
 }
@@ -249,6 +381,9 @@ pub const CAR_SLOTS: [&str; 12] = [
     "body",
     "aero",
 ];
+
+/// Slots a car may fill but doesn't have to.
+pub const OPTIONAL_SLOTS: [&str; 1] = ["exhaust"];
 
 /// A real-world performance figure used to check the physics.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -296,8 +431,40 @@ impl Vehicle {
     }
 
     /// Fit a part: replace the component in the part's slot (or add it), and bring its sources along.
+    /// If both the old and the new component give their mass, the body's mass and weight distribution change by
+    /// the difference (and become estimated values that say so).
     pub fn fit(&mut self, part: &Part) {
         let slot = part.component.slot();
+        if let (Some(old), Some(new)) = (
+            self.component(&slot).and_then(Component::mass),
+            part.component.mass(),
+        ) {
+            let delta = new - old;
+            let front = part.component.front_share_of_mass();
+            if let Some(Component::Body {
+                mass_kg,
+                front_weight_share,
+                ..
+            }) = self.components.iter_mut().find(|c| c.slot() == "body")
+            {
+                if delta.abs() > 1e-9 {
+                    let m0 = mass_kg.v;
+                    let m1 = (m0 + delta).max(1.0);
+                    let share = (front_weight_share.v * m0 + front * delta) / m1;
+                    let why = format!(
+                        "{} with the {} part fitted: {:+.1} kg, {:.0}% of it on the front axle",
+                        provenance_note(&mass_kg.prov),
+                        slot,
+                        delta,
+                        front * 100.0
+                    );
+                    mass_kg.v = m1;
+                    mass_kg.prov = Provenance::Estimated(why.clone());
+                    front_weight_share.v = share.clamp(0.05, 0.95);
+                    front_weight_share.prov = Provenance::Estimated(why);
+                }
+            }
+        }
         self.components.retain(|c| c.slot() != slot);
         self.components.push(part.component.clone());
         for s in &part.sources {

@@ -14,7 +14,7 @@ pub mod track;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod headless;
 
-pub use car::{car_items, CarDims, CarLook, CarPose, WheelPose};
+pub use car::{body_meshes, car_items, CarDims, CarLook, CarMeshes, CarPose, WheelPose};
 pub use mesh::{MeshData, Vertex};
 pub use renderer::{FrameInfo, Renderer};
 pub use scene::{Camera, DrawItem, MeshId, Scene};

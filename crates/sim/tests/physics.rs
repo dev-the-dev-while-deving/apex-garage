@@ -162,7 +162,8 @@ fn the_handbrake_holds_the_car_on_a_hill() {
         clutch: Some(1.0),
         ..Default::default()
     };
-    for _ in 0..1000 {
+    // Let it land and stop rocking first.
+    for _ in 0..4000 {
         world.set_controls(id, held);
         world.substep_once();
     }
@@ -171,10 +172,100 @@ fn the_handbrake_holds_the_car_on_a_hill() {
         world.set_controls(id, held);
         world.substep_once();
     }
-    // Known limitation: slip-based tyres act as a very stiff damper near standstill rather than true static
-    // friction, so a held car creeps slowly on a 10% hill. A relaxation-length tyre model removes this.
+    // The relaxation-length tyres hold like static friction: the car settles on the tyres' deflection and stops.
     let creep = (world.vehicle(id).body.pos - start).truncate().length() / 2.0;
-    assert!(creep < 0.02, "creeping at {creep} m/s");
+    assert!(creep < 0.0005, "creeping at {creep} m/s");
+}
+
+#[test]
+fn the_foot_brake_holds_the_car_on_a_steep_hill_without_creeping() {
+    // 15% slope, foot brake on all four wheels, then the brake is released and the car rolls away.
+    let ground = HeightFnGround {
+        height: |x: f64, _y: f64| -0.15 * x,
+        surface: |_x: f64, _y: f64| Surface::ASPHALT,
+    };
+    let mut world = World::new(Box::new(ground), Environment::default());
+    let id = world
+        .add_spec(&mx5(), Mode::Realistic, 0.0, 0.0, 0.0)
+        .unwrap();
+    let held = Controls {
+        brake: 1.0,
+        clutch: Some(1.0),
+        ..Default::default()
+    };
+    // Dropped onto the slope level, the car lands and rocks for a few seconds before it settles.
+    for _ in 0..4000 {
+        world.set_controls(id, held);
+        world.substep_once();
+    }
+    let start = world.vehicle(id).body.pos;
+    let env = world.env;
+    world.vehicle_mut(id).reset_energy(&env);
+    for _ in 0..5000 {
+        world.set_controls(id, held);
+        world.substep_once();
+    }
+    let moved = (world.vehicle(id).body.pos - start).truncate().length();
+    assert!(moved < 0.001, "moved {moved} m in 5 s with the brakes on");
+    for _ in 0..2000 {
+        world.set_controls(
+            id,
+            Controls {
+                clutch: Some(1.0),
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+    }
+    assert!(
+        world.vehicle(id).body.pos.x > start.x + 1.0,
+        "released car should roll down the hill"
+    );
+    // Holding still and rolling away, every joule is accounted for (the tyres' deflection springs included).
+    let v = world.vehicle(id);
+    let err = v.energy_balance_error(&env);
+    let flow = v.energy.losses_j().max(1.0);
+    assert!(
+        err.abs() < 0.01 * flow + 5.0,
+        "balance error {err} J of {flow} J lost"
+    );
+}
+
+#[test]
+fn tyre_force_builds_up_over_the_relaxation_length() {
+    // Turn the wheels sharply at speed: the cornering force takes a few hundredths of a second to build, not
+    // one substep, and settles to the steady value.
+    let (mut world, id) = settled(Mode::Realistic);
+    let env = world.env;
+    world.vehicle_mut(id).set_rolling(&env, 20.0, 3);
+    let mut forces = Vec::new();
+    for _ in 0..100 {
+        world.set_controls(
+            id,
+            Controls {
+                steer: 0.0,
+                clutch: Some(1.0),
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+    }
+    // Lateral deflection is near zero going straight.
+    assert!(world.vehicle(id).wheels[0].deflection.lat.abs() < 0.01);
+    for _ in 0..200 {
+        world.set_controls(
+            id,
+            Controls {
+                steer: 0.3,
+                clutch: Some(1.0),
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+        forces.push(world.vehicle(id).wheels[0].fy.abs());
+    }
+    let peak = forces.iter().cloned().fold(0.0, f64::max);
+    assert!(peak > 1000.0, "front tyre should corner, got {peak} N");
 }
 
 #[test]

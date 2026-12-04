@@ -31,15 +31,24 @@ Every car fills these slots exactly once:
 
 | Slot | Component `type` | Key values |
 | --- | --- | --- |
-| `engine` | `engine` | `torque_curve` points `[rpm, Nm]`, `idle_rpm`, `redline_rpm`, `inertia_kgm2`, `peak_efficiency`, `fuel_energy_mj_per_kg` |
+| `engine` | `engine` | `torque_curve` points `[rpm, Nm]`, `idle_rpm`, `redline_rpm`, `inertia_kgm2`, `peak_efficiency`, `fuel_energy_mj_per_kg`; optional `mass_kg`, and for the sound `cylinders`, `layout` (`inline`, `v`, `flat`, `rotary`), `bank_angle_deg`, `firing_order`, `firing_angles_deg` (odd-firing engines), `left_bank` |
 | `transmission` | `transmission` | `gear_ratios` (first gear up), `reverse_ratio`, `efficiency`, `shift_time_s` |
 | `differential` | `differential` | `final_drive`, `kind` (`open`, `limited_slip`, `locked`), `driven_axle`, `locking` (limited-slip only) |
-| `tyre.front`, `tyre.rear` | `tyre` | `width_mm`, `aspect_pct`, `rim_in`, `peak_mu` (cornering), optional `peak_mu_long` (braking and acceleration, defaults to `peak_mu`), `rolling_resistance`, `wheel_inertia_kgm2`, `nominal_load_n`, `load_sensitivity`, `shape` (magic-formula `[B, C, E]`) |
-| `suspension.front`, `suspension.rear` | `suspension` | `design`, `spring_rate_n_per_m`, `damper_bump_ns_per_m`, `damper_rebound_ns_per_m`, `anti_roll_bar_n_per_m`, `travel_m` (all wheel rates, per side) |
+| `tyre.front`, `tyre.rear` | `tyre` | `width_mm`, `aspect_pct`, `rim_in`, `peak_mu` (cornering), optional `peak_mu_long` (braking and acceleration, defaults to `peak_mu`), `rolling_resistance`, `wheel_inertia_kgm2`, `nominal_load_n`, `load_sensitivity`, `shape` (magic-formula `[B, C, E]`); optional `relaxation_length_long_m` (default 0.15), `relaxation_length_lat_m` (default 0.4), `camber_stiffness_ratio` (default 0.1) |
+| `suspension.front`, `suspension.rear` | `suspension` | `design`, `spring_rate_n_per_m`, `damper_bump_ns_per_m`, `damper_rebound_ns_per_m`, `anti_roll_bar_n_per_m`, `travel_m` (all wheel rates, per side); optional geometry: `roll_centre_height_m`, `anti_pitch_pct` (anti-dive at the front, anti-squat at the rear), `static_camber_deg`, `roll_camber` (wheel lean per degree of body roll) |
 | `brakes.front`, `brakes.rear` | `brakes` | `disc_diameter_mm`, `max_torque_nm` (whole axle) |
 | `steering` | `steering` | `ratio`, `lock_to_lock_turns` |
 | `body` | `body` | `mass_kg`, `front_weight_share`, `cg_height_m`, `wheelbase_m`, tracks, dimensions, `yaw_inertia_kgm2`, `roll_inertia_kgm2`, `pitch_inertia_kgm2` |
 | `aero` | `aero` | `drag_coefficient`, `frontal_area_m2`, `lift_area_front_m2`, `lift_area_rear_m2` (negative = downforce) |
+
+A car may also fill these optional slots:
+
+| Slot | Component `type` | Key values |
+| --- | --- | --- |
+| `exhaust` | `exhaust` | `header` (`equal_length`, `unequal_length`, `dual_separate`), `mass_kg`, `torque_scale` (1.0 for stock), `sound` (`loudness`, `muffling`, `resonance_hz`, `crackle`, with one provenance for the block) |
+
+Fitting a part whose component records its mass (an engine's `mass_kg`, an exhaust's `mass_kg`) changes the
+body's mass and front weight share by the difference; those body values then become estimates that say why.
 
 The shape is not car-specific: other kinds of transport will add component types and slot lists.
 

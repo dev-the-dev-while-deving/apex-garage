@@ -4,8 +4,8 @@
 //! passes the newest state to [`Game::set_state`] and calls [`Game::frame`] once per animation frame.
 
 use apex_render::{
-    car_items, scenery_items, track_mesh, Camera, CarDims, CarLook, CarPose, DrawItem, MeshId,
-    Renderer, Scene, StyleDials, WheelPose, PRESETS,
+    car_items, scenery_items, track_mesh, Camera, CarDims, CarLook, CarMeshes, CarPose, DrawItem,
+    MeshId, Renderer, Scene, StyleDials, WheelPose, PRESETS,
 };
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
@@ -36,8 +36,12 @@ pub struct World {
     pub track: MeshId,
     pub scenery: Vec<DrawItem>,
     pub dims: CarDims,
+    pub meshes: CarMeshes,
     pub look: CarLook,
     pub pose: CarPose,
+    /// The best-lap ghost's body position and rotation, when one is replaying.
+    pub ghost: Option<(Vec3, Quat)>,
+    pub ghost_look: CarLook,
     pub camera: Camera,
     pub view: View,
     camera_ready: bool,
@@ -48,42 +52,51 @@ impl World {
         let spec = apex_spec::parse_vehicle(MX5).map_err(|e| e.to_string())?;
         let track = apex_spec::parse_track(TEST_LOOP).map_err(|e| e.to_string())?;
         let dims = CarDims::from_spec(&spec).ok_or("vehicle has no body or tyres")?;
+        let meshes = CarMeshes::new(renderer, device, &dims);
         let track_id = renderer.add_mesh(device, &track_mesh(&track));
         let scenery = scenery_items(&track, renderer.box_mesh(), renderer.cone_mesh());
         let start = track.centreline(2.0)[0];
         let heading = start.dir[1].atan2(start.dir[0]) as f32;
         let position = Vec3::new(start.pos[0] as f32, start.pos[1] as f32, dims.cg_height);
-        let wheel = |x: f32, y: f32| WheelPose {
-            centre: Vec3::new(x, y, dims.tyre_radius - dims.cg_height),
-            spin: 0.0,
-            steer: 0.0,
-        };
-        let (front, rear, half) = (
-            dims.cg_to_front,
-            dims.cg_to_front - dims.wheelbase,
-            dims.width * 0.43,
-        );
         let pose = CarPose {
             position,
             rotation: Quat::from_rotation_z(heading),
-            wheels: [
-                wheel(front, half),
-                wheel(front, -half),
-                wheel(rear, half),
-                wheel(rear, -half),
-            ],
+            wheels: rest_wheels(&dims),
             ground_z: 0.0,
         };
         Ok(Self {
             track: track_id,
             scenery,
             dims,
+            meshes,
+            ghost: None,
+            ghost_look: CarLook {
+                paint: [0.55, 0.85, 1.0],
+                ghost: true,
+                ..Default::default()
+            },
             look: CarLook::default(),
             pose,
             camera: Camera::default(),
             view: View::Chase,
             camera_ready: false,
         })
+    }
+
+    /// Use a different vehicle (after the garage fits parts): rebuilds the body for its dimensions.
+    pub fn set_vehicle(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        spec: &apex_spec::Vehicle,
+    ) -> Result<(), String> {
+        let dims = CarDims::from_spec(spec).ok_or("vehicle has no body or tyres")?;
+        if dims != self.dims {
+            self.dims = dims;
+            self.meshes = CarMeshes::new(renderer, device, &dims);
+            self.pose.wheels = rest_wheels(&dims);
+        }
+        Ok(())
     }
 
     /// Take the car's pose from the physics state array (see `apex-web-sim`'s `Session::state`).
@@ -147,18 +160,38 @@ impl World {
             color: [1.0; 4],
         });
         items.extend(self.scenery.iter().copied());
-        items.extend(car_items(
-            &self.dims,
-            &self.pose,
-            &self.look,
-            renderer.box_mesh(),
-            renderer.wheel_mesh(),
-        ));
+        let _ = renderer;
+        items.extend(car_items(&self.dims, &self.pose, &self.look, &self.meshes));
+        if let Some((position, rotation)) = self.ghost {
+            let pose = CarPose {
+                position,
+                rotation,
+                wheels: rest_wheels(&self.dims),
+                ground_z: 0.0,
+            };
+            items.extend(car_items(&self.dims, &pose, &self.ghost_look, &self.meshes));
+        }
         Scene {
             camera: self.camera,
             items,
         }
     }
+}
+
+/// Wheels at rest, for a car that isn't driven by the physics (the starting grid, the ghost).
+fn rest_wheels(d: &CarDims) -> [WheelPose; 4] {
+    let wheel = |x: f32, y: f32| WheelPose {
+        centre: Vec3::new(x, y, d.tyre_radius - d.cg_height),
+        spin: 0.0,
+        steer: 0.0,
+    };
+    let (front, rear, half) = (d.cg_to_front, d.cg_to_front - d.wheelbase, d.width * 0.43);
+    [
+        wheel(front, half),
+        wheel(front, -half),
+        wheel(rear, half),
+        wheel(rear, -half),
+    ]
 }
 
 /// The game's renderer, bound to a canvas.
@@ -282,6 +315,24 @@ impl Game {
 
     pub fn set_paint(&mut self, r: f32, g: f32, b: f32) {
         self.world.look.paint = [r, g, b];
+    }
+
+    /// Place the best-lap ghost: `[x, y, z, qx, qy, qz, qw]`. An empty array hides it.
+    pub fn set_ghost(&mut self, pose: &[f32]) {
+        self.world.ghost = (pose.len() >= 7).then(|| {
+            (
+                Vec3::new(pose[0], pose[1], pose[2]),
+                Quat::from_xyzw(pose[3], pose[4], pose[5], pose[6]).normalize(),
+            )
+        });
+    }
+
+    /// Switch to another vehicle file (JSON), e.g. the garage's current build.
+    pub fn set_vehicle(&mut self, json: &str) -> Result<(), JsError> {
+        let spec = apex_spec::parse_vehicle(json).map_err(|e| JsError::new(&e.to_string()))?;
+        self.world
+            .set_vehicle(&mut self.renderer, &self.device, &spec)
+            .map_err(|e| JsError::new(&e))
     }
 
     /// Draw one frame at the canvas's current size. `dt` is the time since the last frame, s.
