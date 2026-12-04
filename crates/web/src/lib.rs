@@ -56,6 +56,56 @@ pub struct World {
     pub endless: Option<EndlessScene>,
     /// Whether the endless world still needs its first full build.
     endless_fresh: bool,
+    /// The garage's turntable, drawn instead of everything else while it is set.
+    pub showroom: Option<Showroom>,
+    /// The canvas's width over its height and the look's field of view, from the last frame.
+    pub aspect: f32,
+    pub fov_deg: f32,
+}
+
+/// A car on a turntable in the garage: its own body (the car being looked at, not the one being driven),
+/// turned by dragging and slowly by itself, framed into a box on the screen.
+pub struct Showroom {
+    pub dims: CarDims,
+    pub meshes: CarMeshes,
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Seconds since the player last turned it; it spins by itself after a pause.
+    pub idle: f32,
+    /// Where the car should appear: centre x, centre y, width and height as shares of the screen (y down).
+    pub frame: [f32; 4],
+}
+
+impl Showroom {
+    fn camera(&self, aspect: f32, fov_deg: f32) -> Camera {
+        let d = &self.dims;
+        let centre = Vec3::new(
+            d.cg_to_front - d.wheelbase / 2.0,
+            0.0,
+            d.height * 0.42 - d.cg_height,
+        );
+        let tan = (fov_deg.to_radians() / 2.0).tan();
+        let [cx, cy, bw, bh] = self.frame;
+        let reach = d.length.max(2.5) * 0.5;
+        let dist = (reach / (bw.max(0.05) * tan * aspect)).max(reach * 0.7 / (bh.max(0.05) * tan));
+        let dir = Vec3::new(
+            self.pitch.cos() * self.yaw.cos(),
+            self.pitch.cos() * self.yaw.sin(),
+            self.pitch.sin(),
+        );
+        let right = (-dir).cross(Vec3::Z).normalize_or(Vec3::Y);
+        let up = right.cross(-dir);
+        // Aim off the car so it lands in its box rather than the middle of the screen (the eye stays put, so
+        // it never dips under the floor).
+        let shift =
+            right * ((cx - 0.5) * 2.0 * dist * tan * aspect) + up * ((0.5 - cy) * 2.0 * dist * tan);
+        Camera {
+            eye: centre + dir * dist,
+            target: centre - shift,
+            near: 0.2,
+            far: 200.0,
+        }
+    }
 }
 
 impl World {
@@ -97,6 +147,9 @@ impl World {
             camera_ready: false,
             endless: None,
             endless_fresh: false,
+            showroom: None,
+            aspect: 16.0 / 9.0,
+            fov_deg: 55.0,
         })
     }
 
@@ -223,6 +276,9 @@ impl World {
     }
 
     pub fn scene(&self, renderer: &Renderer) -> Scene {
+        if let Some(s) = &self.showroom {
+            return self.showroom_scene(s, renderer, self.fov_deg);
+        }
         let mut items = Vec::with_capacity(self.scenery.len() + 160);
         if let Some(e) = &self.endless {
             e.items(&mut items);
@@ -267,6 +323,95 @@ impl World {
         }
         Scene {
             camera: self.camera,
+            items,
+        }
+    }
+}
+
+impl World {
+    /// Show `spec` on the garage turntable.
+    pub fn set_showroom(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        spec: &apex_spec::Vehicle,
+    ) -> Result<(), String> {
+        let dims = CarDims::from_spec(spec).ok_or("vehicle has no body or tyres")?;
+        let (yaw, pitch, frame) = self
+            .showroom
+            .as_ref()
+            .map_or((-0.75, 0.2, [0.5, 0.35, 0.9, 0.45]), |s| {
+                (s.yaw, s.pitch, s.frame)
+            });
+        if self.showroom.as_ref().is_some_and(|s| s.dims == dims) {
+            return Ok(());
+        }
+        // Reuse the driven car's meshes when it is the same car, so leaving the garage costs nothing.
+        let meshes = if dims == self.dims {
+            self.meshes
+        } else {
+            CarMeshes::new(renderer, device, &dims)
+        };
+        self.showroom = Some(Showroom {
+            dims,
+            meshes,
+            yaw,
+            pitch,
+            idle: 10.0,
+            frame,
+        });
+        Ok(())
+    }
+
+    /// Turn the showroom car by a drag of `dx`, `dy` radians.
+    pub fn turn_showroom(&mut self, dx: f32, dy: f32) {
+        if let Some(s) = &mut self.showroom {
+            s.yaw -= dx;
+            s.pitch = (s.pitch + dy).clamp(0.02, 1.3);
+            s.idle = 0.0;
+        }
+    }
+
+    fn update_showroom(&mut self, dt: f32) {
+        if let Some(s) = &mut self.showroom {
+            s.idle += dt;
+            if s.idle > 2.5 {
+                s.yaw += dt * 0.35;
+            }
+        }
+    }
+
+    fn showroom_scene(&self, s: &Showroom, renderer: &Renderer, fov: f32) -> Scene {
+        let d = &s.dims;
+        let ground = -d.cg_height;
+        let pose = CarPose {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            wheels: rest_wheels(d),
+            ground_z: ground,
+        };
+        let mid = d.cg_to_front - d.wheelbase / 2.0;
+        let floor = |size: Vec3, z: f32, color: [f32; 4]| DrawItem {
+            mesh: renderer.box_mesh(),
+            model: Mat4::from_scale_rotation_translation(
+                size,
+                Quat::IDENTITY,
+                Vec3::new(mid, 0.0, ground + z),
+            ),
+            color,
+        };
+        let mut items = vec![
+            floor(Vec3::new(400.0, 400.0, 0.1), -0.06, [0.09, 0.1, 0.13, 1.0]),
+            // The turntable: a low plinth just bigger than the car.
+            floor(
+                Vec3::new(d.length + 1.0, d.width + 1.0, 0.04),
+                -0.02,
+                [0.16, 0.18, 0.22, 1.0],
+            ),
+        ];
+        items.extend(car_items(d, &pose, &self.look, &s.meshes));
+        Scene {
+            camera: s.camera(self.aspect, fov),
             items,
         }
     }
@@ -468,6 +613,40 @@ impl Game {
         self.world.set_endless(None);
     }
 
+    /// Show a vehicle file (JSON) on the garage turntable, in place of the world.
+    pub fn set_showroom(&mut self, json: &str) -> Result<(), JsError> {
+        let spec = apex_spec::parse_vehicle(json).map_err(|e| JsError::new(&e.to_string()))?;
+        self.world
+            .set_showroom(&mut self.renderer, &self.device, &spec)
+            .map_err(|e| JsError::new(&e))
+    }
+
+    /// Go back to drawing the world.
+    pub fn clear_showroom(&mut self) {
+        self.world.showroom = None;
+    }
+
+    /// Turn the turntable car by a drag, in radians.
+    pub fn turn_showroom(&mut self, dx: f32, dy: f32) {
+        self.world.turn_showroom(dx, dy);
+    }
+
+    /// Point the turntable camera from a set angle (radians round and above the car).
+    pub fn view_showroom(&mut self, yaw: f32, pitch: f32) {
+        if let Some(s) = &mut self.world.showroom {
+            s.yaw = yaw;
+            s.pitch = pitch.clamp(0.02, 1.3);
+            s.idle = 0.0;
+        }
+    }
+
+    /// Where the turntable car should sit: the centre and size of a box, as shares of the canvas (y down).
+    pub fn frame_showroom(&mut self, cx: f32, cy: f32, w: f32, h: f32) {
+        if let Some(s) = &mut self.world.showroom {
+            s.frame = [cx, cy, w, h];
+        }
+    }
+
     /// Switch to another vehicle file (JSON), e.g. the garage's current build.
     pub fn set_vehicle(&mut self, json: &str) -> Result<(), JsError> {
         let spec = apex_spec::parse_vehicle(json).map_err(|e| JsError::new(&e.to_string()))?;
@@ -485,6 +664,9 @@ impl Game {
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
         }
+        self.world.aspect = width as f32 / height as f32;
+        self.world.fov_deg = self.style.fov_deg;
+        self.world.update_showroom(dt.clamp(0.0, 0.1));
         self.world.update_endless(&mut self.renderer, &self.device);
         self.world.update_camera(dt.clamp(0.0, 0.1));
         let texture = match self.surface.get_current_texture() {
@@ -498,6 +680,19 @@ impl Game {
         };
         let view = texture.texture.create_view(&Default::default());
         let scene = self.world.scene(&self.renderer);
+        // The garage is indoors: a dark backdrop and no haze, in whatever look the player picked.
+        let indoor;
+        let style = if self.world.showroom.is_some() {
+            indoor = StyleDials {
+                sky_top: "#0e1116".into(),
+                sky_horizon: "#1c2230".into(),
+                fog_density: 0.0,
+                ..self.style.clone()
+            };
+            &indoor
+        } else {
+            &self.style
+        };
         let info = self.renderer.render(
             &self.device,
             &self.queue,
@@ -505,7 +700,7 @@ impl Game {
             width,
             height,
             &scene,
-            &self.style,
+            style,
         );
         self.queue.present(texture);
         vec![info.low_res.0, info.low_res.1]

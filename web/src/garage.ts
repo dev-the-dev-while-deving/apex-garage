@@ -176,6 +176,9 @@ export class Garage {
   private shown = 0;
   mode = 'fun';
 
+  /// Shows a car file on the garage turntable.
+  onPreviewCar: (car: string, name: string) => void = () => {};
+
   constructor(private call: Call, private onFit: (f: Fitted) => void) {}
 
   /// Load the catalogue and any imported parts, then report the fitted build.
@@ -276,6 +279,7 @@ export class Garage {
   }
 
   private render() {
+    if (this.pendingCar) this.onPreviewCar(this.carText(this.pendingCar), this.carName(this.pendingCar));
     const host = document.getElementById('g-slots')!;
     host.replaceChildren();
     if (this.cars.length > 1) {

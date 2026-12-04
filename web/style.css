@@ -168,6 +168,13 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .slot-opts { display: flex; flex-wrap: wrap; gap: 8px; }
 #garage .bar { flex-wrap: wrap; }
 .garage .chip-btn { max-width: 100%; text-align: left; }
+/* The garage lets the 3D turntable behind it show through its preview window. */
+#garage.screen.solid { background: transparent; }
+.g-show { position: relative; flex-shrink: 0; height: min(44vh, 460px); min-height: 220px; border: 3px solid var(--line); touch-action: none; cursor: grab; }
+.g-show:active { cursor: grabbing; }
+.g-show-name { position: absolute; left: 16px; top: 14px; pointer-events: none; text-shadow: 0 2px 0 #000; }
+.g-views { position: absolute; right: 12px; bottom: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.g-views .chip-btn { min-height: 36px; font-size: 12px; background: var(--panel); }
 .slot-opts .chip-btn { min-height: 36px; font-size: 12px; }
 .issue { font-family: var(--sans); font-size: 13px; line-height: 1.4; }
 .issue.err { color: #ff8f7a; }

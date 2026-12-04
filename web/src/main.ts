@@ -83,6 +83,8 @@ let controlsReturn = 'title';
 function show(name: string) {
   if (screen === 'tracks' && name !== 'tracks') leaveTracks();
   const opening = name === 'tracks' && screen !== 'tracks';
+  if (name === 'garage') showPreview();
+  else if (screen === 'garage') game?.clear_showroom();
   screen = name;
   for (const id of screens) $(id).hidden = id !== name && !(name === 'pause' && id === 'hud');
   // After unhiding, so the editor can measure its canvas to frame the track.
@@ -140,6 +142,43 @@ const garage = new Garage(garageCall, (f: Fitted) => {
   // Restart the demo car with the new build so its sound and behaviour match.
   if (changed && !racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
 });
+
+// The garage turntable: the car being looked at is drawn behind the garage screen's preview window.
+let previewCar = '';
+garage.onPreviewCar = (car, name) => {
+  previewCar = car;
+  $('g-show-name').textContent = name.toUpperCase();
+  if (screen === 'garage') showPreview();
+};
+function showPreview() {
+  if (!game || !previewCar) return;
+  try { game.set_showroom(previewCar); } catch (e) { console.warn('could not show this car:', e); }
+}
+function framePreview() {
+  const r = $('g-show').getBoundingClientRect();
+  const W = canvas.clientWidth || 1, H = canvas.clientHeight || 1;
+  game?.frame_showroom((r.left + r.width / 2) / W, (r.top + r.height / 2) / H, r.width / W, r.height / H);
+}
+{
+  const show = $('g-show');
+  let drag: { x: number; y: number } | null = null;
+  show.addEventListener('pointerdown', (e) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    drag = { x: e.clientX, y: e.clientY };
+    show.setPointerCapture(e.pointerId);
+  });
+  show.addEventListener('pointermove', (e) => {
+    if (!drag || !game) return;
+    game.turn_showroom((e.clientX - drag.x) * 0.01, (e.clientY - drag.y) * 0.008);
+    drag = { x: e.clientX, y: e.clientY };
+  });
+  const end = () => { drag = null; };
+  show.addEventListener('pointerup', end);
+  show.addEventListener('pointercancel', end);
+  for (const b of Array.from(show.querySelectorAll<HTMLButtonElement>('[data-yaw]'))) {
+    b.onclick = () => game?.view_showroom(Number(b.dataset.yaw), Number(b.dataset.pitch));
+  }
+}
 
 async function boot() {
   const text = $('loading-text');
@@ -1474,6 +1513,7 @@ function loop(now: number) {
     }
   }
   const [w, h] = sizeCanvas();
+  if (screen === 'garage') framePreview();
   const res = game.frame(w, h, paused ? 0 : dt);
 
   fpsCount++;
