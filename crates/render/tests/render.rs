@@ -62,8 +62,9 @@ fn track_scenery_is_deterministic() {
     assert!(a.len() >= track.scenery.trees as usize);
 }
 
-fn car_scene(r: &Renderer) -> Scene {
+fn car_scene(r: &mut Renderer, device: &wgpu::Device) -> Scene {
     let d = mx5_dims();
+    let meshes = CarMeshes::new(r, device, &d);
     let wheel = |x: f32, y: f32| WheelPose {
         centre: Vec3::new(x, y, d.tyre_radius - d.cg_height),
         spin: 0.0,
@@ -91,13 +92,7 @@ fn car_scene(r: &Renderer) -> Scene {
         ),
         color: [0.3, 0.55, 0.25, 1.0],
     }];
-    items.extend(car_items(
-        &d,
-        &pose,
-        &CarLook::default(),
-        r.box_mesh(),
-        r.wheel_mesh(),
-    ));
+    items.extend(car_items(&d, &pose, &CarLook::default(), &meshes));
     Scene {
         camera: Camera {
             eye: Vec3::new(-6.0, -4.0, 2.5),
@@ -114,14 +109,14 @@ fn renders_chunky_pixels_in_the_palette() {
         eprintln!("no GPU adapter: skipping");
         return;
     };
-    let scene = car_scene(&gpu.renderer);
+    let scene = car_scene(&mut gpu.renderer, &gpu.device);
     let style = StyleDials::preset("arcade").unwrap();
     let (w, h) = (320, 180);
     let (px, info) = gpu.render(w, h, &scene, &style);
     assert_eq!(px.len(), (w * h * 4) as usize);
     assert_eq!(info.low_res, (80, 45));
-    // Instanced: one draw per mesh (box, wheel) plus the two full-screen passes.
-    assert_eq!(info.draw_calls, 4);
+    // Instanced: one draw per mesh (box, wheel, body, trim) plus the two full-screen passes.
+    assert_eq!(info.draw_calls, 6);
 
     // Every 4x4 block is one colour.
     let at = |x: u32, y: u32| {
@@ -169,7 +164,7 @@ fn without_a_palette_the_car_is_red() {
         eprintln!("no GPU adapter: skipping");
         return;
     };
-    let scene = car_scene(&gpu.renderer);
+    let scene = car_scene(&mut gpu.renderer, &gpu.device);
     let style = StyleDials::preset("clean").unwrap();
     let (w, h) = (320, 180);
     let (px, _) = gpu.render(w, h, &scene, &style);

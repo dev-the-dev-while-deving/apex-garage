@@ -36,7 +36,7 @@ transport, and the goal is that someone discovers a novel design that brings rea
 - Energy ledger: fuel/energy in, losses per component, efficiency per km. Done: the books close within 0.15%.
 - Validation against real data (0-60 mph, quarter mile, top speed). Done: see `docs/validation.md`.
 - Modes: Realistic, Fun (assists, forgiving grip), Sandbox (tweak anything live). Done.
-- Next physics upgrades: relaxation-length tyres (removes low-speed creep), suspension geometry, primary sources for the estimated MX-5 values.
+- Done in v0.2: relaxation-length tyres (no more low-speed creep) and suspension geometry (roll centres, anti-dive and anti-squat, camber). Next: primary sources for the estimated MX-5 values.
 - Custom pixel renderer with live style dials: pixel size, palette, dithering, outlines, lighting steps, sky and fog. Four presets. Done: see `docs/rendering.md`.
 - Track format and one test track, used by both the physics (asphalt, kerbs, grass) and the renderer. Done.
 - Done: browser integration. The game runs in a canvas with keyboard, gamepad and touch input, the physics in a Web Worker, the style-dial and telemetry panels, and lap results with the energy ledger. Live at https://apex-garage-five.vercel.app, hosted on Vercel (see `web/README.md`).
@@ -59,7 +59,7 @@ transport, and the goal is that someone discovers a novel design that brings rea
 
 Release milestones on top of the live game. They fill in Steps 2 to 4 above, in this order.
 
-- **v0.2 Feel and polish.** Relaxation-length tyres (fixes creep on hills), the MX-5's real body shape in pixel style, engine sound driven by RPM, and a ghost car of your best lap.
+- **v0.2 Feel and polish.** Done. Relaxation-length tyres (fixes creep on hills), suspension geometry (roll centres, anti-dive and anti-squat, camber), the MX-5's real body shape in pixel style, engine sound generated from each engine's layout and firing order with a swappable exhaust, and a ghost car of your best lap.
 - **v0.3 Garage and parts.** Swap bolt-on parts, upload a part file through the validator, and compare telemetry before and after.
 - **v0.4 Part kit.** A downloadable kit with the spec format, worked examples and instructions written for AI tools, so any AI can produce a valid part.
 - **v0.5 Sandbox tracks.** A track editor in the browser; save and share tracks.

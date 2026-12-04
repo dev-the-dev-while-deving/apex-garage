@@ -31,7 +31,7 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 | `rigid` | 6-degree-of-freedom rigid body, semi-implicit Euler. | Shared by any vehicle kind. |
 | `params` | Converts a spec into the numbers the physics reads. Sandbox mode edits these live. | A new component type in the spec gets a params struct here. |
 | `vehicle` | The car: suspension, tyres, powertrain, brakes, steering, aero, assists. | See "Adding to the model" below. |
-| `tyre` | Magic-formula tyre with load sensitivity, a friction ellipse for combined slip, and separate cornering and braking/traction grip. | Swap in a richer model (relaxation length, temperature, wear) behind the same `forces` call. |
+| `tyre` | Magic-formula tyre with load sensitivity, a friction ellipse for combined slip, separate cornering and braking/traction grip, relaxation lengths, and camber thrust. | Temperature and wear behind the same `forces` call. |
 | `powertrain` | Engine, clutch and gearbox state. | Electric motors and hybrids become another power source feeding the same clutch/gearbox interface. |
 | `energy` | The energy ledger. | New loss types are new fields; the balance check catches any that are missed. |
 | `mode` | Realistic, Fun and Sandbox, and the assists each turns on. | New modes are new `ModeSettings`. |
@@ -40,14 +40,56 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 ## The model, each substep
 
 1. **Steering.** The road-wheel angle follows the input at up to 3 rad/s. Ackermann geometry steers the inside wheel more. Fun mode reduces lock at speed.
-2. **Suspension.** Each corner is ray-cast down to the ground. The spring, separate bump and rebound damping, the anti-roll bar (on the left/right compression difference) and a bump stop at full travel give the strut force. The ground pushes back along its normal, which is what a massless wheel on a linkage passes to the body.
+2. **Suspension.** Each corner is ray-cast down to the ground. The spring, separate bump and rebound damping, the anti-roll bar (on the left/right compression difference) and a bump stop at full travel give the strut force. The suspension geometry adds the share of the tyre forces the links carry straight into the body (below). The ground pushes back along its normal, which is what a massless wheel on a linkage passes to the body.
 3. **Assists.** ABS, traction control and stability control (Fun mode) adjust brake and throttle.
 4. **Powertrain.** Engine torque comes from the full-throttle curve and an engine-braking friction model. The clutch is either locked, where the engine's inertia joins the driven wheels, or slipping, where it transmits up to its capacity with the torque following the slip direction. The gearbox and final drive apply their efficiency. The differential is open, limited-slip or locked.
-5. **Wheels.** Each wheel's spin is solved implicitly against the tyre's slip stiffness, with drive, rolling resistance and the brake (a friction brake that can hold the wheel but never reverse it) all in the same solve. This keeps stiff tyres stable at 1 ms. The tyre force is limited by the friction ellipse.
+5. **Wheels.** Slip comes from each tyre's deflection state (relaxation lengths, below), and camber adds to the slip angle. Each wheel's spin is solved implicitly against the tyre's slip stiffness, with drive, rolling resistance and the brake (a friction brake that can hold the wheel but never reverse it) all in the same solve. This keeps stiff tyres stable at 1 ms. The tyre force is limited by the friction ellipse.
 6. **Body.** Gravity, ground reactions, tyre forces at the contact patches, aero drag and per-axle lift move the body.
 7. **Energy.** Every flow is booked (below).
 
 Conventions: z up; the body frame has x forward, y left, origin at the centre of gravity; SI units; wheel order FL, FR, RL, RR; steering +1 is full left.
+
+## Tyres: relaxation length
+
+A real tyre's force doesn't follow slip instantly: the tread has to deform first, which takes a short distance
+of rolling, the relaxation length (about 0.15 m along, 0.4 m sideways on a road tyre). Each tyre carries its
+deflection along and sideways. Each substep the deflection grows with the slip speed and relaxes in
+proportion to the rolling speed over the relaxation length:
+
+    du/dt = slip speed - |v| u / sigma,    slip = u / sigma
+
+At speed this is the familiar steady-state slip after a lag of sigma / |v| (5 ms at 30 m/s). At standstill the
+deflection behaves as a spring, so a car with its brakes on holds still on a slope instead of creeping. Below
+1.5 m/s a damping term on the rate of deflection calms that spring, fading to nothing at 1.5 m/s and with no
+effect in steady rolling. The deflection is capped at the peak-force slip (or the actual sliding slip at speed),
+so a sliding tyre doesn't wind up a spring it could never hold. The spin solve stays implicit: the
+longitudinal slip is linear in the new wheel speed.
+
+Driver assists and the robot driver read the wheel-speed slip, (wheel speed - ground speed) / ground speed, as
+real wheel-speed sensors do, because it reacts at once while the tyre's own slip lags.
+
+## Suspension geometry
+
+Each axle can give a roll centre height, anti-dive or anti-squat, static camber and how much of the body's roll
+the wheels lean with (`docs/spec-format.md`).
+
+- **Roll centre.** The links pass cornering force into the body at the roll centre, not at the ground. The
+  model adds, at each corner, a vertical force of `-side x Fy x h_rc / (track / 2)`. Summed over an axle this
+  cancels `h_rc x Fy` of the roll moment (less roll for a higher roll centre) and lifts the body when the
+  outside tyre works harder (jacking).
+- **Anti-dive and anti-squat.** Braking force at the front and driving force at the rear push up through the
+  links by `Fx x tan(theta)`, with `tan(theta) = anti_pitch_pct / 100 x cg_height / wheelbase`. 100% means the
+  links carry all of that axle's pitch load transfer.
+- **Camber.** Each wheel's lean is its static camber plus `roll_camber` times the body's roll. Lean acts like
+  extra slip angle, scaled by the tyre's camber stiffness ratio (camber thrust), so negative camber on the
+  loaded outside wheel adds grip in a corner.
+
+The geometric forces use the previous substep's tyre forces. By virtual work, a geometric force times the
+suspension speed equals the work the tyre force does as the links scrub the contact patch, so it is booked with
+the tyres and the energy books still close.
+
+The validation report gives the results: body roll per g, the understeer gradient, squat when launching and dive
+when braking.
 
 ## Energy accounting
 
@@ -100,10 +142,9 @@ These live in code and should become spec fields when a car needs different valu
 
 ## Known limitations
 
-- **Low-speed creep.** Slip is measured against at least 1.5 m/s, so near standstill a slip-based tyre behaves like a very stiff damper rather than true static friction. A car held on a 10% hill creeps at under 2 cm/s. A relaxation-length (or bristle) tyre model fixes this and is the planned next tyre upgrade.
 - **Wheel and unsprung mass.** Wheels are massless apart from spin inertia, and their mass is part of the body. Wheel hop isn't modelled.
-- **Suspension geometry.** Each corner is a straight strut. Camber change, roll centres, anti-dive and anti-squat aren't modelled yet; tyre forces act at the contact patch, which behaves like a fixed roll and pitch centre at ground level.
-- **Tyres.** No temperature, wear, pressure, camber thrust or aligning torque yet.
+- **Suspension geometry.** Roll centres, anti-dive and anti-squat are fixed values, not worked out from link positions, so they don't move as the suspension travels. Camber follows body roll linearly; bump camber, toe change and bump steer aren't modelled.
+- **Tyres.** No temperature, wear, pressure or aligning torque yet. Camber adds thrust but doesn't yet change peak grip.
 - **Rolling resistance** doesn't rise with speed. Aero is drag plus two lift areas, with no yaw or ride-height sensitivity.
 - **Engine.** No turbo lag or thermal model. Fuel use is a single efficiency map shape.
 

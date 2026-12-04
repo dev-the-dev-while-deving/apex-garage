@@ -121,7 +121,23 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             peak_efficiency,
             fuel_energy_mj_per_kg,
             mass_kg,
+            cylinders,
+            layout,
+            bank_angle_deg,
+            firing_order,
+            firing_angles_deg,
+            left_bank,
         } => {
+            check_engine_layout(
+                c,
+                base,
+                cylinders.as_ref(),
+                layout.as_ref(),
+                bank_angle_deg.as_ref(),
+                firing_order.as_ref(),
+                firing_angles_deg.as_ref(),
+                left_bank.as_ref(),
+            );
             c.num(p("idle_rpm"), idle_rpm, (100.0, 5000.0), (500.0, 1200.0));
             c.num(
                 p("redline_rpm"),
@@ -235,6 +251,9 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             nominal_load_n,
             load_sensitivity,
             shape,
+            relaxation_length_long_m,
+            relaxation_length_lat_m,
+            camber_stiffness_ratio,
             ..
         } => {
             c.num(
@@ -268,6 +287,15 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
                 (0.05, 20.0),
                 (0.4, 3.0),
             );
+            if let Some(q) = relaxation_length_long_m {
+                c.num(p("relaxation_length_long_m"), q, (0.01, 3.0), (0.05, 0.5));
+            }
+            if let Some(q) = camber_stiffness_ratio {
+                c.num(p("camber_stiffness_ratio"), q, (0.0, 1.0), (0.03, 0.25));
+            }
+            if let Some(q) = relaxation_length_lat_m {
+                c.num(p("relaxation_length_lat_m"), q, (0.02, 5.0), (0.15, 1.2));
+            }
             let path = p("shape");
             c.prov(&path, &shape.prov);
             for (name, [b, cc, e]) in [("long_bce", shape.long_bce), ("lat_bce", shape.lat_bce)] {
@@ -286,9 +314,25 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             damper_rebound_ns_per_m,
             anti_roll_bar_n_per_m,
             travel_m,
+            roll_centre_height_m,
+            anti_pitch_pct,
+            static_camber_deg,
+            roll_camber,
             ..
         } => {
             c.prov(&p("design"), &design.prov);
+            if let Some(q) = roll_centre_height_m {
+                c.num(p("roll_centre_height_m"), q, (-0.3, 1.0), (-0.05, 0.25));
+            }
+            if let Some(q) = anti_pitch_pct {
+                c.num(p("anti_pitch_pct"), q, (-50.0, 150.0), (0.0, 70.0));
+            }
+            if let Some(q) = static_camber_deg {
+                c.num(p("static_camber_deg"), q, (-10.0, 5.0), (-3.5, 0.5));
+            }
+            if let Some(q) = roll_camber {
+                c.num(p("roll_camber"), q, (-0.5, 1.5), (0.2, 1.0));
+            }
             c.num(
                 p("spring_rate_n_per_m"),
                 spring_rate_n_per_m,
@@ -423,6 +467,31 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
                 );
             }
         }
+        Component::Exhaust {
+            header,
+            mass_kg,
+            torque_scale,
+            sound,
+        } => {
+            c.prov(&p("header"), &header.prov);
+            c.num(p("mass_kg"), mass_kg, (0.5, 200.0), (5.0, 40.0));
+            c.num(p("torque_scale"), torque_scale, (0.5, 1.3), (0.9, 1.08));
+            let path = p("sound");
+            c.prov(&path, &sound.prov);
+            for (name, v, lo, hi) in [
+                ("loudness", sound.loudness, 0.2, 4.0),
+                ("muffling", sound.muffling, 0.0, 1.0),
+                ("resonance_hz", sound.resonance_hz, 20.0, 400.0),
+                ("crackle", sound.crackle, 0.0, 1.0),
+            ] {
+                if !(v.is_finite() && v >= lo && v <= hi) {
+                    c.err(
+                        format!("{path}.{name}"),
+                        format!("{v} is outside {lo} to {hi}"),
+                    );
+                }
+            }
+        }
         Component::Aero {
             drag_coefficient,
             frontal_area_m2,
@@ -485,6 +554,89 @@ fn check_id(c: &mut Ctx, id: &str) {
     }
 }
 
+/// Engine layout fields only affect the sound, but they must describe a real engine.
+#[allow(clippy::too_many_arguments)]
+fn check_engine_layout(
+    c: &mut Ctx,
+    base: &str,
+    cylinders: Option<&Q<u32>>,
+    layout: Option<&Q<EngineLayout>>,
+    bank_angle: Option<&Q>,
+    firing_order: Option<&Q<Vec<u32>>>,
+    firing_angles: Option<&Q<Vec<f64>>>,
+    left_bank: Option<&Q<Vec<u32>>>,
+) {
+    let p = |f: &str| format!("{base}.{f}");
+    if let Some(n) = cylinders {
+        c.prov(&p("cylinders"), &n.prov);
+        if n.v == 0 || n.v > 16 {
+            c.err(
+                p("cylinders"),
+                format!("{} cylinders: expected 1 to 16", n.v),
+            );
+        }
+    }
+    if let Some(l) = layout {
+        c.prov(&p("layout"), &l.prov);
+        if l.v == EngineLayout::V && bank_angle.is_none() {
+            c.warn(
+                p("bank_angle_deg"),
+                "a V engine should give its bank angle; 90° is assumed",
+            );
+        }
+    }
+    if let Some(b) = bank_angle {
+        c.num(p("bank_angle_deg"), b, (10.0, 180.0), (15.0, 135.0));
+    }
+    let n = cylinders.map(|q| q.v);
+    if let Some(f) = firing_order {
+        c.prov(&p("firing_order"), &f.prov);
+        let mut seen: Vec<u32> = f.v.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        let count = n.unwrap_or(f.v.len() as u32);
+        if seen.len() != f.v.len()
+            || f.v.len() as u32 != count
+            || f.v.iter().any(|&x| x == 0 || x > count)
+        {
+            c.err(
+                p("firing_order"),
+                format!("must list each cylinder 1 to {count} exactly once"),
+            );
+        }
+    }
+    if let Some(a) = firing_angles {
+        c.prov(&p("firing_angles_deg"), &a.prov);
+        let len = firing_order.map(|f| f.v.len()).or(n.map(|n| n as usize));
+        if Some(a.v.len()) != len {
+            c.err(
+                p("firing_angles_deg"),
+                "needs one angle per cylinder in firing_order",
+            );
+        }
+        if a.v
+            .iter()
+            .any(|x| !x.is_finite() || *x < 0.0 || *x >= 720.0)
+            || a.v.windows(2).any(|w| w[1] <= w[0])
+        {
+            c.err(
+                p("firing_angles_deg"),
+                "angles must increase, from 0 to below 720",
+            );
+        }
+    }
+    if let Some(l) = left_bank {
+        c.prov(&p("left_bank"), &l.prov);
+        let count = n.unwrap_or(0);
+        if l.v.iter().any(|&x| x == 0 || x > count) {
+            c.err(
+                p("left_bank"),
+                format!("cylinder numbers must be 1 to {count}"),
+            );
+        }
+    }
+}
+
 /// Validate a complete vehicle.
 pub fn validate_vehicle(v: &Vehicle) -> Report {
     let mut c = Ctx {
@@ -505,6 +657,14 @@ pub fn validate_vehicle(v: &Vehicle) -> Report {
         let slot = comp.slot();
         *count.entry(slot.clone()).or_default() += 1;
         check_component(&mut c, &format!("components[{slot}]"), comp);
+    }
+    for slot in OPTIONAL_SLOTS {
+        if count.get(slot).copied().unwrap_or(0) > 1 {
+            c.err(
+                format!("components[{slot}]"),
+                "more than one component fills this slot",
+            );
+        }
     }
     for slot in CAR_SLOTS {
         match count.get(slot).copied().unwrap_or(0) {

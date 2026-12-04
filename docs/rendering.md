@@ -10,15 +10,16 @@ Every visual choice is a dial. Presets are saved sets of dials, stored as small 
 ## Using it
 
 ```rust
-use apex_render::{Renderer, Scene, StyleDials, Camera, car_items, track_mesh, scenery_items};
+use apex_render::{Renderer, Scene, StyleDials, Camera, CarMeshes, car_items, track_mesh, scenery_items};
 
 let mut r = Renderer::new(&device, surface_format);
 let track_id = r.add_mesh(&device, &track_mesh(&track));          // static meshes are uploaded once
 let style = StyleDials::preset("arcade").unwrap();                 // or StyleDials::from_json(saved)
+let car = CarMeshes::new(&mut r, &device, &dims);                  // body and trim shaped for this car
 
 // Every frame:
 let mut items = vec![/* track, scenery */];
-items.extend(car_items(&dims, &pose_from_physics, &look, r.box_mesh(), r.wheel_mesh()));
+items.extend(car_items(&dims, &pose_from_physics, &look, &car));
 let info = r.render(&device, &queue, &target_view, width, height, &Scene { camera, items }, &style);
 ```
 
@@ -77,14 +78,24 @@ lap (`lap.gif`). On a machine without a GPU, a software Vulkan driver (Mesa's la
 
 ## The car
 
-`car_items` builds the car from boxes and wheels, sized from the spec (length, width, wheelbase, centre of
-gravity, tyre size) and posed from the physics: body position and rotation, each wheel's suspension travel,
-spin and steering angle. It is a stand-in until cars have their own models.
+`CarMeshes::new` lofts the body from cross-sections taken along the real MX-5's side and plan profile (low pointed
+nose, wings rising over the wheels, long bonnet, short cockpit, rear haunches, short tail), scaled to the spec's
+length, width, height and wheelbase, with round arches cut over each axle. A second mesh holds the trim:
+windscreen, soft top, rear window, grille and floor. `car_items` adds lamps, diffuser, tailpipes and the four
+wheels, and poses it all from the physics: body position and rotation (so squat, dive, roll and aero ride-height
+changes show), each wheel's suspension travel, spin and steering angle.
+
+A `CarLook` with `ghost: true` draws the car as a checkerboard dither (the scene shader discards every other
+pixel), which reads as see-through in the pixel style without blending. The game uses it for the best-lap ghost.
+
+`cargo run --release -p apex-render --example car_shots -- <out-dir>` renders the car from the front, side, rear
+and three-quarter view, plus a ghost next to a solid car.
 
 ## Not yet
 
 - Real shadows (cars and trees have a ground blob).
-- Per-car 3D models (the vehicle spec has no shape yet).
+- Per-car body shapes: every car uses the MX-5 profile, scaled to its dimensions. A body-shape field in the spec
+  would let each car carry its own profile.
 - Effects: tyre smoke, skid marks, motion lines, rain.
 - Surface and texture detail on the track.
 - Browser integration is done: see `web/README.md`.

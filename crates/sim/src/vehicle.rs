@@ -20,7 +20,7 @@ use crate::params::{ParamsError, VehicleParams};
 use crate::powertrain::{omega_to_rpm, PowertrainState};
 use crate::rigid::RigidBody;
 use crate::telemetry::{Telemetry, WheelTelemetry};
-use crate::tyre::LOW_SPEED;
+use crate::tyre::{slip_step, Deflection};
 use crate::world::Environment;
 
 /// Bump stops are this many times stiffer than the spring.
@@ -40,7 +40,11 @@ pub struct WheelState {
     pub contact: bool,
     /// Load normal to the ground, N.
     pub load: f64,
+    /// The tyre's slip ratio (from its deflection state; what makes the force).
     pub slip_ratio: f64,
+    /// Wheel-speed slip, (wheel speed - ground speed) / ground speed, as wheel-speed sensors measure it. Assists
+    /// and the test driver read this one: it reacts instantly, while the tyre's own slip lags by its relaxation.
+    pub wheel_slip: f64,
     pub slip_angle: f64,
     pub fx: f64,
     pub fy: f64,
@@ -48,6 +52,8 @@ pub struct WheelState {
     pub steer: f64,
     /// Anti-lock brake modulation, 0 to 1.
     pub abs_scale: f64,
+    /// Tyre deflection state for the relaxation-length model.
+    pub deflection: Deflection,
 }
 
 pub struct Vehicle {
@@ -200,6 +206,16 @@ impl Vehicle {
 
     pub fn forward(&self) -> DVec3 {
         self.body.rot * DVec3::X
+    }
+
+    /// Body pitch (nose up positive) and roll (left side up positive), degrees, against the world's vertical.
+    pub fn pitch_roll_deg(&self) -> (f64, f64) {
+        let f = self.body.rot * DVec3::X;
+        let l = self.body.rot * DVec3::Y;
+        (
+            f.z.clamp(-1.0, 1.0).asin().to_degrees(),
+            l.z.clamp(-1.0, 1.0).asin().to_degrees(),
+        )
     }
 
     pub fn up(&self) -> DVec3 {
@@ -372,6 +388,32 @@ impl Vehicle {
                 strut[r] -= f;
             }
         }
+        // Suspension geometry: the links carry part of the tyre forces straight into the body. Cornering force
+        // passes through the roll centre (less roll, and the outside wheel jacks the body up); braking force at
+        // the front and driving force at the rear push up through the anti-dive and anti-squat geometry. Uses
+        // the tyre forces from the last substep, in the body frame. By virtual work, this force times the
+        // suspension speed is the work the tyre force does as the links scrub the contact patch, so it is booked
+        // with the tyres.
+        let mut geometry = [0.0f64; 4];
+        for (i, cp) in p.corners.iter().enumerate() {
+            let w = &self.wheels[i];
+            if !w.contact {
+                continue;
+            }
+            let (sin, cos) = w.steer.sin_cos();
+            let fx_body = w.fx * cos - w.fy * sin;
+            let fy_body = w.fx * sin + w.fy * cos;
+            let sp = &cp.suspension;
+            let half_track = cp.mount.y.abs().max(0.1);
+            let lateral = -cp.side * fy_body * sp.roll_centre / half_track;
+            let pitch = match cp.axle {
+                Axle::Front => -fx_body * sp.anti_pitch_tan,
+                Axle::Rear => fx_body * sp.anti_pitch_tan,
+            };
+            geometry[i] = lateral + pitch;
+            strut[i] += geometry[i];
+            self.energy.tyre_slip_j += geometry[i] * w.compression_rate * dt;
+        }
         for i in 0..4 {
             strut[i] = strut[i].max(0.0);
             // The wheel is massless and held sideways by its linkage, so the ground's normal reaction is
@@ -384,9 +426,9 @@ impl Vehicle {
         let peak_slip: [f64; 4] = std::array::from_fn(|i| p.corners[i].tyre.peak_slip());
         if s.abs {
             for (w, ps) in self.wheels.iter_mut().zip(peak_slip) {
-                if c.brake > 0.0 && w.slip_ratio < -1.3 * ps {
+                if c.brake > 0.0 && w.wheel_slip < -1.3 * ps {
                     w.abs_scale = (w.abs_scale - 8.0 * dt).max(0.1);
-                } else if w.slip_ratio > -0.8 * ps {
+                } else if w.wheel_slip > -0.8 * ps {
                     w.abs_scale = (w.abs_scale + 8.0 * dt).min(1.0);
                 }
             }
@@ -395,7 +437,7 @@ impl Vehicle {
         }
         let drive_slip = (0..4)
             .filter(|&i| p.corners[i].driven)
-            .map(|i| self.wheels[i].slip_ratio / peak_slip[i])
+            .map(|i| self.wheels[i].wheel_slip / peak_slip[i])
             .fold(0.0, f64::max);
         if s.traction_control {
             let worst = drive_slip;
@@ -467,6 +509,11 @@ impl Vehicle {
                     // With traction control on, it eases off while the driven wheels spin, as launch control does.
                     let rate = if s.traction_control && drive_slip > 1.0 {
                         -AUTO_CLUTCH_RATE
+                    } else if in_rpm > eng.idle_rpm + 250.0 {
+                        // Already rolling in gear: close the clutch. The rev hold below keeps the engine just above
+                        // the gearbox speed meanwhile, so waiting for the revs to reach the pull-away target would
+                        // never end.
+                        AUTO_CLUTCH_RATE
                     } else {
                         (6.0 * (rpm - target) / 1000.0).clamp(-AUTO_CLUTCH_RATE, AUTO_CLUTCH_RATE)
                     };
@@ -553,7 +600,9 @@ impl Vehicle {
                 w.fx = 0.0;
                 w.fy = 0.0;
                 w.slip_ratio = 0.0;
+                w.wheel_slip = 0.0;
                 w.slip_angle = 0.0;
+                w.deflection = Deflection::default();
                 continue;
             };
             let heading = self.body.rot * DVec3::new(w.steer.cos(), w.steer.sin(), 0.0);
@@ -563,18 +612,28 @@ impl Vehicle {
             let vc = self.body.point_velocity(k.point);
             let v_long = vc.dot(f);
             let v_lat = vc.dot(lat);
-            let v_ref = v_long.abs().max(LOW_SPEED);
             let grip = k.grip * s.grip_scale;
             let load = w.load;
-            let kappa = (w.omega * r - v_long) / v_ref;
-            let tan_alpha = v_lat / v_ref;
+            // Relaxation-length slip: lateral is stepped explicitly; longitudinal is solved together with the
+            // wheel spin below, so its slip is linear in the new spin: kappa = base + gain * (new * r - v_long).
+            let lat_step = slip_step(w.deflection.lat, cp.tyre.relax_lat, v_long, dt);
+            // Camber: the wheel's lean towards its left, from static camber plus the share of body roll the
+            // suspension lets through. Leaning acts like extra slip angle (camber thrust).
+            let body_left = self.body.rot * DVec3::Y;
+            let roll_lean = -body_left.dot(k.normal).asin();
+            let lean =
+                cp.side * cp.suspension.static_camber + cp.suspension.roll_camber * roll_lean;
+            let tan_alpha = lat_step.slip(v_lat) - cp.tyre.camber_ratio * lean;
+            w.deflection.lat = lat_step.new_state(v_lat, v_long.abs(), cp.tyre.peak_tan_alpha);
+            let long_step = slip_step(w.deflection.long, cp.tyre.relax_long, v_long, dt);
+            let kappa = long_step.slip(w.omega * r - v_long);
             let (fx0, fy) = cp.tyre.forces(load, kappa, tan_alpha, grip);
             let roll =
                 cp.tyre.rolling_resistance * k.rolling * load * r * (w.omega * r / 0.3).tanh();
             let fx_max = cp.tyre.fx_limit(load, fy, grip);
             // Implicit in the tyre's slip stiffness: solve for the new spin with the tyre force linearised about
             // now, with drive, rolling resistance and brake all included, so stiff tyres stay stable at 1 ms.
-            let c_kappa = cp.tyre.long_stiffness(load, grip) / v_ref;
+            let c_kappa = cp.tyre.long_stiffness(load, grip) * long_step.gain;
             let net = drive[i] - roll - fx0 * r;
             let mut new = brake_step(
                 w.omega,
@@ -594,10 +653,13 @@ impl Vehicle {
                 - 0.5 * i_eff * (new * new - w.omega * w.omega);
             self.energy.rolling_j += roll * omega_mid * dt;
             self.energy.tyre_slip_j += (fx * (omega_mid * r - v_long) - fy * v_lat) * dt;
+            w.deflection.long =
+                long_step.new_state(new * r - v_long, v_long.abs(), cp.tyre.peak_kappa);
             w.omega = new;
             w.fx = fx;
             w.fy = fy;
             w.slip_ratio = kappa;
+            w.wheel_slip = (new * r - v_long) / v_long.abs().max(crate::tyre::LOW_SPEED);
             w.slip_angle = tan_alpha.atan();
             tyre_force[i] = (fx, fy);
         }

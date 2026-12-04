@@ -9,10 +9,10 @@ Every run uses Realistic mode (no driver assists) on flat, dry asphalt at sea le
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| 0-100 km/h (s) | 6.5 | 6.82 | +5.0% | ultimatespecs-nd2-184 |
-| Top speed (km/h) | 219 | 224.00 | +2.3% | ultimatespecs-nd2-184 |
-| 0-60 mph (s, 1-ft rollout) | 5.5 | 6.06 | +10.2% ⚠ | cd-rf-club-test |
-| Quarter mile (s, 1-ft rollout) | 14.3 | 14.40 | +0.7% | motormatchup-2023-sport |
+| 0-100 km/h (s) | 6.5 | 6.80 | +4.6% | ultimatespecs-nd2-184 |
+| Top speed (km/h) | 219 | 223.99 | +2.3% | ultimatespecs-nd2-184 |
+| 0-60 mph (s, 1-ft rollout) | 5.5 | 6.04 | +9.9% | cd-rf-club-test |
+| Quarter mile (s, 1-ft rollout) | 14.3 | 14.38 | +0.6% | motormatchup-2023-sport |
 
 ⚠ marks a difference over 10%. How each real figure was obtained:
 
@@ -26,8 +26,12 @@ Every run uses Realistic mode (no driver assists) on flat, dry asphalt at sea le
 | Test | Result |
 |---|---|
 | Quarter-mile trap speed | 157.7 km/h |
-| 100-0 km/h braking distance | 40.2 m (peak 1.08 g) |
-| Max steady lateral acceleration at 60 km/h | 0.97 g |
+| 100-0 km/h braking distance | 40.3 m (peak 1.06 g) |
+| Max steady lateral acceleration at 60 km/h | 0.99 g |
+| Body roll in steady cornering | 2.3 °/g |
+| Understeer gradient (positive understeers) | 0.72 °/g |
+| Squat under full-throttle launch | 1.48° |
+| Dive under threshold braking | 2.36° |
 
 ### Energy balance
 
@@ -35,21 +39,21 @@ Error between the change in the car's mechanical energy and crank work minus eve
 
 | Run | Balance error |
 |---|---|
-| Acceleration | -0.060% |
-| Braking | 0.043% |
-| Cornering | 0.126% |
+| Acceleration | -0.047% |
+| Braking | 0.042% |
+| Cornering | 0.054% |
 
 ### Where the energy went (acceleration run)
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 17494 | |
-| Crank work | 6089 | |
-| Aero drag | 3112 | 78.6% |
+| Fuel burned | 17479 | |
+| Crank work | 6084 | |
+| Aero drag | 3110 | 78.6% |
 | Rolling resistance | 281 | 7.1% |
-| Gearbox and diff | 432 | 10.9% |
+| Gearbox and diff | 431 | 10.9% |
 | Tyre slip | 111 | 2.8% |
-| Clutch | 22 | 0.6% |
+| Clutch | 22 | 0.5% |
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 

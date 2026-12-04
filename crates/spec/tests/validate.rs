@@ -159,7 +159,11 @@ fn example_part_is_valid_and_fits() {
         Component::Tyre { width_mm, .. } => assert_eq!(width_mm.v, 225.0),
         _ => unreachable!(),
     }
-    assert_eq!(v.components.len(), CAR_SLOTS.len());
+    assert_eq!(
+        v.components.len(),
+        CAR_SLOTS.len() + 1,
+        "the slots plus the stock exhaust"
+    );
 }
 
 #[test]
@@ -185,4 +189,70 @@ fn springs_too_soft_for_the_car_are_an_error() {
         &validate_vehicle(&v),
         "components[suspension.front].spring_rate_n_per_m"
     ));
+}
+
+#[test]
+fn fitting_a_heavier_part_changes_mass_and_balance() {
+    let mut v = mx5();
+    let (m0, f0) = match v.component("body").unwrap() {
+        Component::Body {
+            mass_kg,
+            front_weight_share,
+            ..
+        } => (mass_kg.v, front_weight_share.v),
+        _ => unreachable!(),
+    };
+    let Component::Exhaust {
+        header,
+        torque_scale,
+        sound,
+        ..
+    } = v.component("exhaust").unwrap().clone()
+    else {
+        unreachable!()
+    };
+    let part = Part {
+        format: apex_spec::PART_FORMAT.into(),
+        id: "heavy-exhaust".into(),
+        name: "Heavy exhaust".into(),
+        description: String::new(),
+        component: Component::Exhaust {
+            header,
+            mass_kg: Q {
+                v: 28.0,
+                prov: Provenance::Estimated("test".into()),
+            },
+            torque_scale,
+            sound,
+        },
+        sources: vec![],
+    };
+    v.fit(&part);
+    let (m1, f1, prov) = match v.component("body").unwrap() {
+        Component::Body {
+            mass_kg,
+            front_weight_share,
+            ..
+        } => (mass_kg.v, front_weight_share.v, mass_kg.prov.clone()),
+        _ => unreachable!(),
+    };
+    assert!(
+        (m1 - m0 - 10.0).abs() < 1e-9,
+        "10 kg heavier exhaust: {m0} -> {m1}"
+    );
+    assert!(f1 < f0, "weight moves rearward");
+    assert!(matches!(prov, Provenance::Estimated(ref s) if s.contains("exhaust")));
+    assert!(validate_vehicle(&v).is_ok());
+}
+
+#[test]
+fn engine_layout_is_checked() {
+    let mut v = mx5();
+    for c in &mut v.components {
+        if let Component::Engine { firing_order, .. } = c {
+            firing_order.as_mut().unwrap().v = vec![1, 3, 3, 2];
+        }
+    }
+    let r = validate_vehicle(&v);
+    assert!(r.errors().any(|i| i.path.contains("firing_order")));
 }

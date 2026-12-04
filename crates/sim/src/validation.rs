@@ -31,6 +31,8 @@ pub struct AccelerationRun {
     pub quarter_mile_s: Option<f64>,
     pub quarter_mile_trap_kmh: Option<f64>,
     pub top_speed_kmh: f64,
+    /// Most nose-up pitch (squat) during the run, relative to the car at rest, degrees.
+    pub max_squat_deg: f64,
     /// Energy balance error as a share of crank work.
     pub energy_balance_error: f64,
     pub energy: EnergyLedger,
@@ -42,6 +44,8 @@ pub struct BrakingRun {
     pub distance_m: f64,
     pub time_s: f64,
     pub peak_decel_g: f64,
+    /// Most nose-down pitch (dive) during the stop, relative to the car rolling straight, degrees.
+    pub max_dive_deg: f64,
     pub energy_balance_error: f64,
     pub energy: EnergyLedger,
 }
@@ -52,6 +56,11 @@ pub struct CorneringRun {
     pub speed_kmh: f64,
     /// Highest steady lateral acceleration reached (one-second average).
     pub max_lateral_g: f64,
+    /// Body roll per g of lateral acceleration, between 0.2 and 0.6 g, degrees per g.
+    pub roll_gradient_deg_per_g: Option<f64>,
+    /// Understeer gradient between 0.2 and 0.6 g: extra road-wheel steering per g beyond what the turn's
+    /// geometry needs, degrees per g. Positive understeers, negative oversteers.
+    pub understeer_gradient_deg_per_g: Option<f64>,
     pub energy_balance_error: f64,
     pub energy: EnergyLedger,
 }
@@ -86,7 +95,7 @@ fn slip_share(v: &Vehicle, pick: impl Fn(&crate::params::CornerParams) -> bool, 
         .iter()
         .zip(&v.wheels)
         .filter(|(c, _)| pick(c))
-        .map(|(c, w)| sign * w.slip_ratio / c.tyre.peak_slip())
+        .map(|(c, w)| sign * w.wheel_slip / c.tyre.peak_slip())
         .fold(0.0, f64::max)
 }
 
@@ -114,6 +123,7 @@ pub fn acceleration(
     let mut rollout_t: Option<f64> = None;
     let mut best = 0.0f64;
     let mut best_t = 0.0;
+    let rest_pitch = world.vehicle(id).pitch_roll_deg().0;
     while t < max_time {
         let v = world.vehicle(id);
         let e = &v.params.engine;
@@ -153,6 +163,7 @@ pub fn acceleration(
         world.substep_once();
         t += dt;
         let v = world.vehicle(id);
+        out.max_squat_deg = out.max_squat_deg.max(v.pitch_roll_deg().0 - rest_pitch);
         let speed = v.forward_speed();
         let dist = (v.body.pos - start).truncate().length();
         if rollout_t.is_none() && dist >= ROLLOUT_M {
@@ -189,10 +200,23 @@ pub fn braking(spec: &Spec, mode: Mode) -> Result<BrakingRun, ParamsError> {
     let env = world.env;
     world.vehicle_mut(id).set_rolling(&env, 100.0 / 3.6, 4);
     let dt = world.substep;
-    let start = world.vehicle(id).body.pos;
     let mut brake = 0.6;
     let mut out = BrakingRun::default();
     let mut t = 0.0;
+    // Roll straight for a moment so the body settles at speed, then put it back to exactly 100 km/h and brake.
+    for _ in 0..300 {
+        world.set_controls(
+            id,
+            Controls {
+                clutch: Some(1.0),
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+    }
+    let level_pitch = world.vehicle(id).pitch_roll_deg().0;
+    world.vehicle_mut(id).set_rolling(&env, 100.0 / 3.6, 4);
+    let start = world.vehicle(id).body.pos;
     loop {
         let v = world.vehicle(id);
         // Threshold braking on the fronts, which lock first on a road car.
@@ -209,6 +233,7 @@ pub fn braking(spec: &Spec, mode: Mode) -> Result<BrakingRun, ParamsError> {
         t += dt;
         let v = world.vehicle(id);
         out.peak_decel_g = out.peak_decel_g.max(-v.telemetry().long_accel_g);
+        out.max_dive_deg = out.max_dive_deg.max(level_pitch - v.pitch_roll_deg().0);
         if v.forward_speed() < 0.05 || t > 20.0 {
             break;
         }
@@ -243,6 +268,9 @@ pub fn cornering(
     let mut sum = 0.0;
     let mut t: f64 = 0.0;
     let mut throttle: f64 = 0.3;
+    let level_roll = world.vehicle(id).pitch_roll_deg().1;
+    // Sums for the roll and understeer fits, between 0.2 and 0.6 g: roll per g and extra steer per g.
+    let (mut n_fit, mut roll_per_g, mut steer_per_g) = (0usize, 0.0, 0.0);
     while t < 30.0 {
         let v = world.vehicle(id);
         let err = target - v.forward_speed();
@@ -269,6 +297,17 @@ pub fn cornering(
         if history.len() == window {
             out.max_lateral_g = out.max_lateral_g.max(sum / window as f64);
         }
+        if (0.2..0.6).contains(&lat) {
+            // The car turns left, so it rolls right: the left side rises (positive roll).
+            let roll = v.pitch_roll_deg().1 - level_roll;
+            // Front road-wheel angle, the average of the two fronts, against the Ackermann angle for this turn.
+            let delta = 0.5 * (v.wheels[0].steer + v.wheels[1].steer);
+            let speed = v.forward_speed();
+            let kinematic = v.params.wheelbase * v.body.ang_vel.z / speed.max(1.0);
+            n_fit += 1;
+            roll_per_g += roll / lat;
+            steer_per_g += (delta - kinematic).to_degrees() / lat;
+        }
         // Stop once the car is sliding: big slip angle at the rear, or speed falling away.
         let rear_slip = v.wheels[2]
             .slip_angle
@@ -277,6 +316,10 @@ pub fn cornering(
         if rear_slip > 0.25 || v.forward_speed() < 0.7 * target {
             break;
         }
+    }
+    if n_fit > 100 {
+        out.roll_gradient_deg_per_g = Some(roll_per_g / n_fit as f64);
+        out.understeer_gradient_deg_per_g = Some(steer_per_g / n_fit as f64);
     }
     let v = world.vehicle(id);
     out.energy_balance_error = balance(v, &world.env);
@@ -396,6 +439,18 @@ impl Report {
         s += &format!(
             "| Max steady lateral acceleration at {:.0} km/h | {:.2} g |\n",
             k.speed_kmh, k.max_lateral_g
+        );
+        s += &format!(
+            "| Body roll in steady cornering | {} °/g |\n",
+            opt(k.roll_gradient_deg_per_g, 1)
+        );
+        s += &format!(
+            "| Understeer gradient (positive understeers) | {} °/g |\n",
+            opt(k.understeer_gradient_deg_per_g, 2)
+        );
+        s += &format!(
+            "| Squat under full-throttle launch | {:.2}° |\n| Dive under threshold braking | {:.2}° |\n",
+            a.max_squat_deg, b.max_dive_deg
         );
         s += "\n### Energy balance\n\nError between the change in the car's mechanical energy and crank work minus every booked loss, as a share of the energy that flowed.\n\n| Run | Balance error |\n|---|---|\n";
         s += &format!(
