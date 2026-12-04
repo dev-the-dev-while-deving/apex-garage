@@ -1,6 +1,8 @@
 // Online racing, the browser side: the WebSocket to the room on the server, and the other players' cars.
 // Rooms are friends-only, by link (#room=CODE); players pick a nickname, no accounts. The server referees the race
-// by replaying our inputs (see server/src/index.ts), so all we send is the packed input of every tick.
+// by replaying our inputs (see server/src/index.ts), so all we send is the packed input of every tick. Cars collide:
+// the server steps everyone together and, when cars touch, sends each a push for a past tick, which our physics
+// worker replays (winding back to that tick), so our car stays exactly where the server's copy is.
 
 export interface RoomPlayer { id: number; name: string; car: string; build: string; racing: boolean }
 export interface RoomState {
@@ -49,7 +51,10 @@ export class OnlineRoom {
   private snaps = new Map<number, Snap[]>();
 
   onRoom: (r: RoomState) => void = () => {};
-  onGo: (inMs: number) => void = () => {};
+  /// The race starts in `inMs`; `grid` is the player ids in starting-grid order.
+  onGo: (inMs: number, grid: number[]) => void = () => {};
+  /// Our car touched another after `tick` ticks: apply this push there (see `SimCore::kick`).
+  onKick: (tick: number, k: number[]) => void = () => {};
   onLap: (m: { id: number; name: string; lap: number; time: number; valid: boolean; finished: boolean }) => void = () => {};
   onResults: (order: Standing[]) => void = () => {};
   onBoard: (b: Board) => void = () => {};
@@ -92,7 +97,8 @@ export class OnlineRoom {
         if (m.phase === 'lobby') this.snaps.clear();
         this.onRoom(this.room);
         break;
-      case 'go': this.onGo(m.in); break;
+      case 'go': this.onGo(m.in, Array.isArray(m.grid) ? m.grid : []); break;
+      case 'kick': this.onKick(Number(m.tick), m.k); break;
       case 'cars': {
         const now = performance.now();
         const c = m.c as number[];

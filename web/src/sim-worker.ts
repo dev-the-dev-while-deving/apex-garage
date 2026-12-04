@@ -4,7 +4,8 @@
 import init, { SimCore, parts_catalogue_json, stock_cars_json, part_changes_json, check_part_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json, pack_input } from './pkg/apex_web_sim.js';
 
 type In =
-  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; endless?: number }
+  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number }
+  | { type: 'kick'; tick: number; k: number[] }
   | { type: 'check'; tick: number; x: number; y: number }
   | { type: 'controls'; throttle: number; brake: number; steer: number; handbrake: number; clutch: number; shiftUp: boolean; shiftDown: boolean }
   | { type: 'pause'; paused: boolean }
@@ -99,6 +100,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
           ? SimCore.endless(m.mode, m.vehicle ?? '', m.endless)
           : new SimCore(m.mode, m.vehicle ?? '', m.track ?? '');
         online = !!m.online;
+        if (online) core.grid_slot(m.slot ?? 0);
         onlineStart = performance.now();
         onlineTick = sent = 0;
         pending = [];
@@ -121,6 +123,14 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
         core?.set_controls(m.throttle, m.brake, m.steer, m.handbrake, m.clutch, m.shiftUp, m.shiftDown);
       }
       break;
+    case 'kick': {
+      // The server pushed our car after a contact: wind back, push, replay (all inside the physics).
+      if (!core || !online) break;
+      core.kick(m.tick, Float64Array.from(m.k));
+      // Positions after that tick have changed; drop them rather than report false desyncs.
+      for (const t of [...history.keys()]) if (t > m.tick) history.delete(t);
+      break;
+    }
     case 'check': {
       // The server's copy of our car at a tick: it must be where ours was.
       const h = history.get(m.tick);

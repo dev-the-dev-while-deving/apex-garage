@@ -1,9 +1,18 @@
 //! The online race referee. It runs inside the game server (a Cloudflare Durable Object, see `server/`) and
 //! keeps one physics session per player. Players drive in their own browser and send the inputs of every tick; the
 //! referee replays them through the same physics, so positions, lap times and results come from the server's
-//! copy, not from what a browser claims. Cars do not collide with each other (they pass through like ghosts),
-//! which keeps each player's run independent and exactly replayable.
+//! copy, not from what a browser claims.
+//!
+//! Cars collide. The referee steps every player's car together, one tick at a time, once it has everyone's input
+//! for that tick, then checks each pair of cars for contact (`apex_sim::contact`). A contact gives each car a
+//! push, which the referee applies and sends to those players: their browsers wind back to that tick, apply the
+//! same push and replay their inputs since, so both copies stay identical. A player whose inputs fall more than
+//! [`LAG_TICKS`] behind the race clock (a dropped connection) stops holding the others up: from then on their car
+//! is replayed on its own and passes through the others like a ghost.
 
+use std::collections::VecDeque;
+
+use apex_sim::Footprint;
 use apex_spec::Track;
 use apex_web_sim::{online::TICK, parse_mode, Session};
 use wasm_bindgen::prelude::*;
@@ -12,6 +21,10 @@ use wasm_bindgen::prelude::*;
 pub const MAX_LAPS: u32 = 20;
 /// Most players in one room.
 pub const MAX_PLAYERS: usize = 8;
+/// How far a player's inputs may fall behind the race clock before their car stops colliding: 3 s.
+pub const LAG_TICKS: u32 = 300;
+/// The slack the server allows ahead of its clock (see `server/src/index.ts`), in ticks.
+pub const CLOCK_SLACK_TICKS: u32 = 50;
 
 struct Racer {
     id: u32,
@@ -19,9 +32,71 @@ struct Racer {
     car: String,
     vehicle: apex_spec::Vehicle,
     session: Option<Session>,
+    footprint: Footprint,
+    /// Ticks stepped.
     tick: u32,
+    /// Inputs received but not yet stepped (waiting for the other players' inputs for the same ticks).
+    queue: VecDeque<u32>,
+    /// Lagging too far behind: replayed on its own, without collisions.
+    ghost: bool,
     finish: Option<f64>,
     laps_seen: usize,
+}
+
+impl Racer {
+    fn received(&self) -> u32 {
+        self.tick + self.queue.len() as u32
+    }
+
+    /// Racing and colliding: started, not finished, not a ghost.
+    fn in_pack(&self) -> bool {
+        self.session.is_some() && self.finish.is_none() && !self.ghost
+    }
+
+    /// Step the next queued input. Answers the laps it completed.
+    fn step(&mut self, laps: usize) -> Vec<Lap> {
+        let mut out = Vec::new();
+        let (Some(session), Some(input)) = (self.session.as_mut(), self.queue.pop_front()) else {
+            return out;
+        };
+        session.step_packed(input);
+        self.tick += 1;
+        let done = session.completed_laps();
+        while self.laps_seen < done.len() {
+            let t = done[self.laps_seen];
+            self.laps_seen += 1;
+            let finished = self.laps_seen >= laps;
+            out.push(Lap {
+                id: self.id,
+                lap: self.laps_seen,
+                time: t.abs(),
+                valid: t > 0.0,
+                finished,
+            });
+            if finished {
+                self.finish = Some(self.tick as f64 * TICK);
+                self.queue.clear();
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// A push the referee gave a car after a contact.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KickEvent {
+    pub id: u32,
+    /// Applied after this many ticks.
+    pub tick: u32,
+    pub kick: [f64; 9],
+}
+
+/// What happened while stepping.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outcome {
+    pub laps: Vec<Lap>,
+    pub kicks: Vec<KickEvent>,
 }
 
 /// A lap the referee saw completed.
@@ -80,7 +155,8 @@ impl Referee {
             return Err(format!("this car has problems: {}", errors.join("; ")));
         }
         // Make sure the physics accepts it before the race, not at the start line.
-        Session::new(spec.clone(), &self.track, parse_mode(&self.mode))?;
+        let footprint =
+            Session::new(spec.clone(), &self.track, parse_mode(&self.mode))?.footprint();
         let car = spec.name.clone();
         self.racers.retain(|r| r.id != id);
         self.racers.push(Racer {
@@ -89,7 +165,10 @@ impl Referee {
             car: car.clone(),
             vehicle: spec,
             session: None,
+            footprint,
             tick: 0,
+            queue: VecDeque::new(),
+            ghost: false,
             finish: None,
             laps_seen: 0,
         });
@@ -100,72 +179,119 @@ impl Referee {
         self.racers.retain(|r| r.id != id);
     }
 
-    /// Put every player on the start line at tick 0.
+    /// Player ids in grid order (slot 0 first), for the browsers to start in the same places.
+    pub fn grid(&self) -> Vec<u32> {
+        self.racers.iter().map(|r| r.id).collect()
+    }
+
+    /// Put every player on the starting grid at tick 0, in the order they joined (see [`Referee::grid`]).
     pub fn start(&mut self) -> Result<(), String> {
-        for r in &mut self.racers {
-            r.session = Some(Session::new(
-                r.vehicle.clone(),
-                &self.track,
-                parse_mode(&self.mode),
-            )?);
+        for (slot, r) in self.racers.iter_mut().enumerate() {
+            let mut s = Session::new(r.vehicle.clone(), &self.track, parse_mode(&self.mode))?;
+            s.grid_slot(slot);
+            r.session = Some(s);
             r.tick = 0;
+            r.queue.clear();
+            r.ghost = false;
             r.finish = None;
             r.laps_seen = 0;
         }
         Ok(())
     }
 
-    /// Replay a player's inputs for ticks `from`, `from + 1`, ... Refused if they don't follow on from the last
-    /// tick received, or run past `max_tick` (the race clock: nobody can drive faster than real time).
-    /// Answers the laps completed during these ticks.
+    /// Take a player's inputs for ticks `from`, `from + 1`, ... and step every car as far as everyone's inputs
+    /// allow. Refused if they don't follow on from the last tick received, or run past `max_tick` (the race
+    /// clock plus slack: nobody can drive faster than real time). Answers the laps completed and the pushes given.
     pub fn inputs(
         &mut self,
         id: u32,
         from: u32,
         inputs: &[u32],
         max_tick: u32,
-    ) -> Result<Vec<Lap>, String> {
-        let laps = self.laps as usize;
+    ) -> Result<Outcome, String> {
         let r = self
             .racers
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or("not in this race")?;
-        let session = r.session.as_mut().ok_or("the race has not started")?;
-        if r.finish.is_some() {
-            return Ok(Vec::new());
+        if r.session.is_none() {
+            return Err("the race has not started".into());
         }
-        if from != r.tick {
-            return Err(format!("expected tick {}, got {from}", r.tick));
+        if r.finish.is_some() {
+            return Ok(Outcome::default());
+        }
+        if from != r.received() {
+            return Err(format!("expected tick {}, got {from}", r.received()));
         }
         if from as u64 + inputs.len() as u64 > max_tick as u64 {
             return Err("inputs ahead of the race clock".into());
         }
-        let mut out = Vec::new();
-        for &input in inputs {
-            session.step_packed(input);
-            r.tick += 1;
-            let done = session.completed_laps();
-            while r.laps_seen < done.len() {
-                let t = done[r.laps_seen];
-                r.laps_seen += 1;
-                let finished = r.laps_seen >= laps;
-                out.push(Lap {
-                    id,
-                    lap: r.laps_seen,
-                    time: t.abs(),
-                    valid: t > 0.0,
-                    finished,
-                });
-                if finished {
-                    r.finish = Some(r.tick as f64 * TICK);
-                }
-            }
-            if r.finish.is_some() {
-                break;
+        r.queue.extend(inputs);
+        // Anyone far behind the clock stops holding the pack up.
+        let clock = max_tick.saturating_sub(CLOCK_SLACK_TICKS);
+        for r in &mut self.racers {
+            if r.in_pack() && clock > r.received() + LAG_TICKS {
+                r.ghost = true;
             }
         }
-        Ok(out)
+        Ok(self.advance())
+    }
+
+    /// Step ghosts through everything they sent, and the pack together for every tick all of them have sent,
+    /// with contacts after each tick.
+    fn advance(&mut self) -> Outcome {
+        let laps = self.laps as usize;
+        let mut out = Outcome::default();
+        for r in &mut self.racers {
+            if r.ghost {
+                while r.finish.is_none() && !r.queue.is_empty() {
+                    out.laps.extend(r.step(laps));
+                }
+            }
+        }
+        loop {
+            let pack: Vec<usize> = (0..self.racers.len())
+                .filter(|&i| self.racers[i].in_pack())
+                .collect();
+            if pack.is_empty() || pack.iter().any(|&i| self.racers[i].queue.is_empty()) {
+                break;
+            }
+            for &i in &pack {
+                out.laps.extend(self.racers[i].step(laps));
+            }
+            let pack: Vec<usize> = pack
+                .into_iter()
+                .filter(|&i| self.racers[i].finish.is_none())
+                .collect();
+            for (n, &i) in pack.iter().enumerate() {
+                for &j in &pack[n + 1..] {
+                    let (a, b) = (&self.racers[i], &self.racers[j]);
+                    let (Some(sa), Some(sb)) = (&a.session, &b.session) else {
+                        continue;
+                    };
+                    let Some((ka, kb)) = apex_sim::contact::collide(
+                        &sa.world().vehicles()[0],
+                        a.footprint,
+                        &sb.world().vehicles()[0],
+                        b.footprint,
+                    ) else {
+                        continue;
+                    };
+                    for (idx, k) in [(i, ka), (j, kb)] {
+                        let r = &mut self.racers[idx];
+                        if let Some(s) = r.session.as_mut() {
+                            s.apply_kick(&k);
+                        }
+                        out.kicks.push(KickEvent {
+                            id: r.id,
+                            tick: r.tick,
+                            kick: k.to_array(),
+                        });
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Every car, 13 numbers each: id, tick, position x y z, rotation x y z w, speed km/h, current lap,
@@ -259,7 +385,8 @@ impl RaceReferee {
         self.0.start().map_err(|e| JsError::new(&e))
     }
 
-    /// Answers the laps completed as JSON: `[{id, lap, time, valid, finished}]`.
+    /// Answers the laps completed and the pushes from contacts as JSON:
+    /// `{laps: [{id, lap, time, valid, finished}], kicks: [{id, tick, k: [9 numbers]}]}`.
     pub fn inputs(
         &mut self,
         id: u32,
@@ -267,22 +394,31 @@ impl RaceReferee {
         inputs: &[u32],
         max_tick: u32,
     ) -> Result<String, JsError> {
-        let laps = self
+        let out = self
             .0
             .inputs(id, from, inputs, max_tick)
             .map_err(|e| JsError::new(&e))?;
-        Ok(serde_json::Value::Array(
-            laps.iter()
-                .map(|l| {
-                    serde_json::json!({"id": l.id, "lap": l.lap, "time": l.time, "valid": l.valid, "finished": l.finished})
-                })
-                .collect(),
-        )
-        .to_string())
+        let laps: Vec<serde_json::Value> = out
+            .laps
+            .iter()
+            .map(|l| {
+                serde_json::json!({"id": l.id, "lap": l.lap, "time": l.time, "valid": l.valid, "finished": l.finished})
+            })
+            .collect();
+        let kicks: Vec<serde_json::Value> = out
+            .kicks
+            .iter()
+            .map(|k| serde_json::json!({"id": k.id, "tick": k.tick, "k": k.kick}))
+            .collect();
+        Ok(serde_json::json!({ "laps": laps, "kicks": kicks }).to_string())
     }
 
     pub fn snapshot(&self) -> Vec<f32> {
         self.0.snapshot()
+    }
+
+    pub fn grid(&self) -> Vec<u32> {
+        self.0.grid()
     }
 
     pub fn all_finished(&self) -> bool {
