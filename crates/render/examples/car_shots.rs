@@ -4,7 +4,8 @@
 //! cargo run --release -p apex-render --example car_shots -- <out-dir> [vehicle.json]
 //! ```
 //!
-//! Writes `car-front.png`, `car-side.png`, `car-rear.png`, `car-three-quarter.png` and `car-ghost.png`.
+//! Writes `car-front.png`, `car-side.png`, `car-rear.png`, `car-three-quarter.png`, `car-close.png` and
+//! `car-ghost.png`.
 //! Needs a GPU, or a software Vulkan driver such as lavapipe.
 
 use std::path::PathBuf;
@@ -60,6 +61,7 @@ fn main() {
         ("side", Vec3::new(0.0, -7.5, 1.0)),
         ("rear", Vec3::new(-6.5, 0.0, 1.4)),
         ("three-quarter", Vec3::new(4.5, -5.0, 2.0)),
+        ("close", Vec3::new(3.0, -3.2, 1.3)),
     ];
     for (name, eye) in shots {
         let mut items = vec![ground];

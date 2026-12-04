@@ -420,7 +420,14 @@ fn profile_for(d: &CarDims) -> (Vec<Station>, Cabin) {
     (p.to_vec(), *c)
 }
 
-/// An open-wheel single-seater built from blocks: nose, tub, sidepods, engine cover, wings, halo and driver.
+/// A 2022-on open-wheel single-seater, lofted from cross-sections: a slim raised nose over a multi-element front
+/// wing, the survival cell with its cockpit, undercut sidepods that taper into a coke-bottle engine cover with the
+/// airbox over the driver's head, the floor and diffuser, the spoon-shaped rear wing and beam wing, the halo,
+/// wishbones and mirrors.
+///
+/// Proportions from the 2022 technical regulations and side and plan photos of 2022-2024 cars: car 2.0 m wide
+/// and 0.95 m tall, front wing about 2.0 m span, rear wing about 1.0 m span with its top near 0.9 m, cockpit
+/// opening starting about 1.2 m behind the front axle, sidepod inlets about 0.8 m behind it.
 fn formula_meshes(d: &CarDims) -> (MeshData, MeshData) {
     let front_x = d.cg_to_front + overhang_front(d);
     let ground = -d.cg_height;
@@ -429,155 +436,420 @@ fn formula_meshes(d: &CarDims) -> (MeshData, MeshData) {
     let rear_x = front_x - d.length;
     let half = d.width / 2.0;
     let (mut body, mut trim) = (MeshData::default(), MeshData::default());
-    let unit = MeshData::unit_box();
-    let block = |m: &mut MeshData, from: Vec3, to: Vec3, color: [f32; 3]| {
-        let n = m.vertices.len();
-        m.append(
-            &unit,
-            Mat4::from_scale_rotation_translation(to - from, Quat::IDENTITY, (from + to) / 2.0),
-        );
-        for v in &mut m.vertices[n..] {
-            v.color = color;
-        }
-    };
     let white = [1.0; 3];
     let carbon = [0.08, 0.08, 0.09];
+    let dark = [0.03, 0.03, 0.035];
     let g = |z: f32| ground + z;
     let v = Vec3::new;
-    // Front wing, low and nearly full width, with endplates.
-    block(
-        &mut body,
-        v(front_x - 0.55, -half * 0.93, g(0.06)),
-        v(front_x - 0.05, half * 0.93, g(0.11)),
-        white,
-    );
-    for s in [-1.0f32, 1.0] {
-        block(
-            &mut trim,
-            v(front_x - 0.6, s * half * 0.93 - 0.02, g(0.05)),
-            v(front_x - 0.05, s * half * 0.93 + 0.02, g(0.28)),
-            carbon,
-        );
-    }
-    // Nose cone tapering up to the tub, as stepped blocks.
-    let steps = 5;
-    for i in 0..steps {
-        let t0 = i as f32 / steps as f32;
-        let t1 = (i + 1) as f32 / steps as f32;
-        let x0 = front_x - 0.1 - t0 * (front_x - 0.1 - (fa - 0.2));
-        let x1 = front_x - 0.1 - t1 * (front_x - 0.1 - (fa - 0.2));
-        let w = 0.10 + 0.14 * t1;
-        let top = 0.22 + 0.33 * t1;
-        block(
-            &mut body,
-            v(x1, -w, g(0.14 + 0.05 * t0)),
-            v(x0, w, g(top)),
-            white,
-        );
-    }
-    // Survival cell up to the cockpit, then the cockpit sides.
-    // From a side photo of a 2022 car: the halo starts about 1.2 m behind the front axle and the
-    // driver's helmet sits about 1.85 m behind it, with the airbox right behind the helmet.
+
+    // Nose and survival cell, one smooth loft from the nose tip to the back of the cockpit.
     let cockpit_f = fa - 1.2;
     let cockpit_r = fa - 2.05;
-    block(
-        &mut body,
-        v(cockpit_f, -0.3, g(0.08)),
-        v(fa - 0.2, 0.3, g(0.62)),
-        white,
+    let chassis: [(f32, f32, f32, f32); 9] = [
+        // (x, centre height, half width, half height)
+        (front_x - 0.12, 0.25, 0.06, 0.045),
+        (front_x - 0.35, 0.27, 0.09, 0.07),
+        (fa + 0.45, 0.34, 0.13, 0.11),
+        (fa + 0.1, 0.40, 0.17, 0.16),
+        (fa - 0.3, 0.42, 0.22, 0.22),
+        (fa - 0.8, 0.39, 0.27, 0.28),
+        (cockpit_f, 0.38, 0.29, 0.30),
+        (cockpit_r, 0.37, 0.29, 0.30),
+        (cockpit_r - 0.2, 0.37, 0.27, 0.30),
+    ];
+    let rings: Vec<Vec<Vec3>> = chassis
+        .iter()
+        .map(|&(x, cz, hw, hh)| superellipse(x, g(cz), hw, hh, 16, 3.0))
+        .collect();
+    skin(&mut body, &rings, white, true);
+    // Cockpit opening: a dark inset on top of the cell, rounded at the front.
+    let top = g(0.38 + 0.30) + 0.004;
+    let opening = [
+        v(cockpit_f + 0.02, 0.0, top),
+        v(cockpit_f - 0.06, 0.17, top),
+        v(cockpit_r + 0.05, 0.23, top),
+        v(cockpit_r + 0.05, -0.23, top),
+        v(cockpit_f - 0.06, -0.17, top),
+    ];
+    for i in 1..opening.len() - 1 {
+        trim.tri([opening[0], opening[i], opening[i + 1]], dark);
+    }
+    // Driver's helmet, with a dark visor band.
+    let hx = cockpit_r + 0.4;
+    let helmet: Vec<Vec<Vec3>> = (0..=6)
+        .map(|k| {
+            let a = k as f32 / 6.0 * std::f32::consts::PI;
+            let (r, x) = (a.sin().max(0.02), hx + 0.15 * a.cos());
+            superellipse(x, g(0.78), 0.12 * r, 0.12 * r, 10, 2.0)
+        })
+        .collect();
+    skin(&mut trim, &helmet, [0.95, 0.82, 0.12], false);
+    beam(
+        &mut trim,
+        v(hx + 0.13, 0.0, g(0.80)),
+        v(hx + 0.13, 0.0, g(0.80)),
+        Vec3::new(0.02, 0.2, 0.05),
+        dark,
     );
+
+    // Sidepods: inlets beside the cockpit, undercut beneath, falling and narrowing to the rear axle.
+    let pods: [(f32, f32, f32, f32, f32); 6] = [
+        // (x, outer half width, top, undercut starts, width at the floor)
+        (fa - 0.75, 0.58, 0.60, 0.40, 0.34),
+        (fa - 1.1, 0.66, 0.60, 0.34, 0.33),
+        (fa - 1.9, 0.66, 0.56, 0.28, 0.31),
+        (fa - 2.5, 0.58, 0.50, 0.24, 0.28),
+        (ra + 0.6, 0.40, 0.42, 0.22, 0.24),
+        (ra + 0.1, 0.24, 0.36, 0.20, 0.18),
+    ];
     for s in [-1.0f32, 1.0] {
-        block(
+        let rings: Vec<Vec<Vec3>> = pods
+            .iter()
+            .map(|&(x, w, t, low, under)| {
+                let inner = 0.17;
+                let w = w.max(inner + 0.05);
+                [
+                    (inner, 0.10),
+                    (under, 0.10),
+                    (w, low),
+                    (w, t - 0.07),
+                    ((w - 0.08).max(inner + 0.02), t),
+                    (inner, t),
+                ]
+                .iter()
+                .map(|&(y, z)| v(x, s * y, g(z)))
+                .collect()
+            })
+            .collect();
+        skin(&mut body, &rings, white, true);
+        // The inlet mouth on the front face.
+        let x = pods[0].0 + 0.006;
+        trim.quad(
+            [
+                v(x, s * 0.24, g(0.45)),
+                v(x, s * 0.52, g(0.45)),
+                v(x, s * 0.52, g(0.57)),
+                v(x, s * 0.24, g(0.57)),
+            ],
+            dark,
+        );
+        // Mirror on a stalk above the sidepod.
+        beam(
+            &mut trim,
+            v(fa - 0.95, s * 0.30, g(0.66)),
+            v(fa - 0.95, s * 0.52, g(0.72)),
+            Vec3::new(0.025, 0.025, 0.025),
+            carbon,
+        );
+        beam(
             &mut body,
-            v(cockpit_r, s * 0.3 - 0.04, g(0.08)),
-            v(cockpit_f, s * 0.3 + 0.04, g(0.66)),
+            v(fa - 0.95, s * 0.48, g(0.75)),
+            v(fa - 0.95, s * 0.62, g(0.75)),
+            Vec3::new(0.06, 0.06, 0.07),
             white,
         );
     }
-    // Driver's helmet and the halo.
-    block(
-        &mut trim,
-        v(cockpit_r + 0.25, -0.12, g(0.62)),
-        v(cockpit_r + 0.55, 0.12, g(0.86)),
-        [0.9, 0.8, 0.15],
+
+    // Engine cover: the airbox over the driver's head, then the coke-bottle taper to the gearbox.
+    let cover: [(f32, f32, f32, f32, f32); 5] = [
+        // (x, shoulder half width, shoulder height, spine half width, top)
+        (cockpit_r + 0.05, 0.20, 0.64, 0.10, 0.95),
+        (cockpit_r - 0.4, 0.25, 0.62, 0.10, 0.93),
+        (fa - 2.9, 0.21, 0.55, 0.08, 0.80),
+        (ra + 0.2, 0.15, 0.46, 0.06, 0.58),
+        (ra - 0.45, 0.09, 0.40, 0.05, 0.42),
+    ];
+    let rings: Vec<Vec<Vec3>> = cover
+        .iter()
+        .map(|&(x, sw, sz, spine, t)| {
+            [
+                (-sw, 0.10),
+                (sw, 0.10),
+                (sw, sz),
+                (spine, t),
+                (-spine, t),
+                (-sw, sz),
+            ]
+            .iter()
+            .map(|&(y, z)| v(x, y, g(z)))
+            .collect()
+        })
+        .collect();
+    skin(&mut body, &rings, white, true);
+    // Airbox intake above the helmet, and the roll hoop's dark mouth.
+    let x = cover[0].0 + 0.006;
+    trim.quad(
+        [
+            v(x, -0.07, g(0.80)),
+            v(x, 0.07, g(0.80)),
+            v(x, 0.06, g(0.92)),
+            v(x, -0.06, g(0.92)),
+        ],
+        dark,
     );
-    block(
-        &mut trim,
-        v(cockpit_f - 0.05, -0.03, g(0.66)),
-        v(cockpit_f + 0.02, 0.03, g(0.92)),
-        carbon,
-    );
-    block(
-        &mut trim,
-        v(cockpit_r + 0.1, -0.33, g(0.9)),
-        v(cockpit_f, 0.33, g(0.95)),
-        carbon,
-    );
-    // Sidepods between the wheels, and the engine cover with airbox over the driver's head.
-    let pod_w = (half - d.tyre_width - 0.06).max(0.45);
-    // Sidepods: inlets beside the cockpit about 0.8 m behind the front axle, then stepping down
-    // towards the rear axle (the coke-bottle shape).
-    block(
+    // A low fin along the spine.
+    beam(
         &mut body,
-        v(cockpit_r - 0.2, -pod_w, g(0.10)),
-        v(fa - 0.8, pod_w, g(0.62)),
+        v(cockpit_r - 0.4, 0.0, g(0.95)),
+        v(ra + 0.1, 0.0, g(0.66)),
+        Vec3::new(0.0, 0.015, 0.07),
         white,
     );
-    block(
-        &mut body,
-        v(ra + 0.45, -pod_w * 0.75, g(0.10)),
-        v(cockpit_r - 0.2, pod_w * 0.75, g(0.45)),
-        white,
-    );
-    block(
-        &mut body,
-        v(ra - 0.1, -0.32, g(0.10)),
-        v(cockpit_r, 0.32, g(0.72)),
-        white,
-    );
-    block(
-        &mut body,
-        v(cockpit_r - 0.45, -0.14, g(0.72)),
-        v(cockpit_r + 0.05, 0.14, g(1.0)),
-        white,
-    );
-    // Floor, full length between the axles, and the diffuser.
-    block(
-        &mut trim,
-        v(ra - 0.3, -half * 0.7, g(0.03)),
-        v(fa - 0.3, half * 0.7, g(0.08)),
-        carbon,
-    );
-    // Rear wing: main plane and flap high behind the rear axle, with endplates.
-    let wing_r = rear_x + 0.05;
-    let wing_f = rear_x + 0.5;
-    block(
-        &mut body,
-        v(wing_r, -0.45, g(0.84)),
-        v(wing_f, 0.45, g(0.9)),
-        white,
-    );
-    block(
-        &mut body,
-        v(wing_r, -0.45, g(0.92)),
-        v(wing_r + 0.25, 0.45, g(0.97)),
-        white,
-    );
+
+    // Halo: a hoop over the cockpit on a centre pillar at the front.
+    let pillar = v(cockpit_f + 0.02, 0.0, g(0.68));
+    let crown = v(cockpit_f - 0.12, 0.0, g(0.92));
+    beam(&mut trim, pillar, crown, Vec3::new(0.0, 0.05, 0.04), carbon);
     for s in [-1.0f32, 1.0] {
-        block(
-            &mut trim,
-            v(wing_r - 0.02, s * 0.46 - 0.02, g(0.4)),
-            v(wing_f + 0.02, s * 0.46 + 0.02, g(1.0)),
+        let path = [
+            crown,
+            v(cockpit_f - 0.3, s * 0.2, g(0.91)),
+            v(cockpit_r + 0.55, s * 0.27, g(0.88)),
+            v(cockpit_r + 0.25, s * 0.28, g(0.80)),
+            v(cockpit_r + 0.12, s * 0.27, g(0.68)),
+        ];
+        for w in path.windows(2) {
+            beam(&mut trim, w[0], w[1], Vec3::new(0.0, 0.045, 0.04), carbon);
+        }
+    }
+
+    // Floor between the axles, cut back in front of the rear tyres, and the diffuser rising behind them.
+    let floor: [(f32, f32, f32); 7] = [
+        // (x, half width, bottom)
+        (fa - 0.45, 0.30, 0.04),
+        (fa - 0.75, 0.76, 0.03),
+        (fa - 1.3, 0.82, 0.03),
+        (ra + 0.6, 0.80, 0.03),
+        (ra + 0.35, 0.58, 0.03),
+        (ra - 0.1, 0.52, 0.10),
+        (ra - 0.75, 0.50, 0.30),
+    ];
+    let rings: Vec<Vec<Vec3>> = floor
+        .iter()
+        .map(|&(x, w, b)| {
+            vec![
+                v(x, -w, g(b)),
+                v(x, w, g(b)),
+                v(x, w, g(b + 0.035)),
+                v(x, -w, g(b + 0.035)),
+            ]
+        })
+        .collect();
+    skin(&mut trim, &rings, carbon, true);
+    for s in [-1.0f32, 1.0] {
+        // Diffuser side walls.
+        trim.quad(
+            [
+                v(ra + 0.35, s * 0.55, g(0.03)),
+                v(ra - 0.75, s * 0.50, g(0.30)),
+                v(ra - 0.75, s * 0.50, g(0.42)),
+                v(ra + 0.35, s * 0.55, g(0.10)),
+            ],
             carbon,
         );
     }
-    block(
+
+    // Front wing: three elements stacked up and back, rising towards the endplates.
+    let fw = half * 0.98;
+    let elements: [(f32, f32, f32, f32); 3] = [
+        // (leading edge back from the nose tip, chord, height at the centre, rise at the tips)
+        (0.02, 0.36, 0.07, 0.03),
+        (0.30, 0.22, 0.12, 0.07),
+        (0.46, 0.17, 0.18, 0.10),
+    ];
+    for &(le, chord, z, rise) in &elements {
+        let x0 = front_x - le;
+        let rings: Vec<Vec<Vec3>> = (0..=10)
+            .map(|k| {
+                let y = -fw + 2.0 * fw * k as f32 / 10.0;
+                let u = (y.abs() / fw).powi(2);
+                let zl = g(z + rise * u);
+                // The trailing edge sits higher than the leading edge: the element's angle of attack.
+                let zt = zl + 0.04 + 0.03 * u;
+                vec![
+                    v(x0, y, zl),
+                    v(x0 - chord, y, zt),
+                    v(x0 - chord, y, zt + 0.015),
+                    v(x0, y, zl + 0.02),
+                ]
+            })
+            .collect();
+        skin(&mut body, &rings, white, false);
+    }
+    for s in [-1.0f32, 1.0] {
+        let y = s * fw;
+        trim.quad(
+            [
+                v(front_x - 0.04, y, g(0.05)),
+                v(front_x - 0.66, y, g(0.05)),
+                v(front_x - 0.62, y, g(0.33)),
+                v(front_x - 0.2, y, g(0.24)),
+            ],
+            carbon,
+        );
+    }
+
+    // Rear wing: spoon-shaped main plane and flap, endplates curling over into them, beam wing below.
+    let rw = 0.5;
+    for &(le, chord, z, droop, thick) in &[
+        (0.62, 0.30, 0.78, 0.08, 0.03),
+        (0.30, 0.24, 0.86, 0.06, 0.02),
+    ] {
+        let x0 = rear_x + le;
+        let rings: Vec<Vec<Vec3>> = (0..=8)
+            .map(|k| {
+                let y = -rw + 2.0 * rw * k as f32 / 8.0;
+                let u = (y.abs() / rw).powi(3);
+                let zl = g(z - droop * u);
+                let zt = zl + 0.06;
+                vec![
+                    v(x0, y, zl),
+                    v(x0 - chord, y, zt),
+                    v(x0 - chord, y, zt + thick),
+                    v(x0, y, zl + thick),
+                ]
+            })
+            .collect();
+        skin(&mut body, &rings, white, false);
+    }
+    for s in [-1.0f32, 1.0] {
+        let y = s * (rw + 0.01);
+        body.quad(
+            [
+                v(rear_x + 0.68, y, g(0.62)),
+                v(rear_x + 0.03, y, g(0.70)),
+                v(rear_x + 0.03, y, g(0.93)),
+                v(rear_x + 0.45, y, g(0.86)),
+            ],
+            white,
+        );
+    }
+    let x0 = rear_x + 0.4;
+    let rings: Vec<Vec<Vec3>> = [-0.42f32, 0.42]
+        .iter()
+        .map(|&y| {
+            vec![
+                v(x0, y, g(0.38)),
+                v(x0 - 0.22, y, g(0.42)),
+                v(x0 - 0.22, y, g(0.44)),
+                v(x0, y, g(0.40)),
+            ]
+        })
+        .collect();
+    skin(&mut trim, &rings, carbon, false);
+    // Swan-neck pylon from the gearbox up to the main plane.
+    beam(
         &mut trim,
-        v(wing_r + 0.2, -0.04, g(0.3)),
-        v(wing_r + 0.32, 0.04, g(0.84)),
+        v(ra - 0.35, 0.0, g(0.40)),
+        v(rear_x + 0.45, 0.0, g(0.80)),
+        Vec3::new(0.0, 0.03, 0.06),
         carbon,
     );
+
+    // Wishbones from the chassis and gearbox to the wheels.
+    let track_f = (half - d.tyre_width / 2.0 - 0.03).min(0.82);
+    for s in [-1.0f32, 1.0] {
+        let hub_f = fa;
+        let wy = s * (track_f - d.tyre_width * 0.5);
+        for (z_in, z_out) in [(0.48, 0.50), (0.24, 0.22)] {
+            for dx in [0.28f32, -0.28] {
+                beam(
+                    &mut trim,
+                    v(hub_f + dx, s * 0.2, g(z_in)),
+                    v(hub_f, wy, g(z_out)),
+                    Vec3::new(0.0, 0.03, 0.025),
+                    carbon,
+                );
+            }
+        }
+        let wy = s * (track_f - d.tyre_width * 0.55);
+        for (z_in, z_out) in [(0.44, 0.48), (0.22, 0.20)] {
+            for dx in [0.25f32, -0.2] {
+                beam(
+                    &mut trim,
+                    v(ra + dx, s * 0.14, g(z_in)),
+                    v(ra, wy, g(z_out)),
+                    Vec3::new(0.0, 0.03, 0.025),
+                    carbon,
+                );
+            }
+        }
+    }
     (body, trim)
+}
+
+/// A closed ring of `n` points round a superellipse in the y-z plane at `x`: exponent 2 is an ellipse, higher
+/// is boxier.
+fn superellipse(x: f32, cz: f32, hw: f32, hh: f32, n: usize, power: f32) -> Vec<Vec3> {
+    (0..n)
+        .map(|i| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let (c, s) = (a.cos(), a.sin());
+            let e = 2.0 / power;
+            Vec3::new(
+                x,
+                hw * c.signum() * c.abs().powf(e),
+                cz + hh * s.signum() * s.abs().powf(e),
+            )
+        })
+        .collect()
+}
+
+/// Join closed rings of points (each the same count) into a flat-shaded skin, its faces facing away from the
+/// rings' centres. `caps` closes both ends.
+fn skin(m: &mut MeshData, rings: &[Vec<Vec3>], color: [f32; 3], caps: bool) {
+    let centre = |r: &[Vec3]| r.iter().copied().sum::<Vec3>() / r.len() as f32;
+    for w in rings.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        let mid = (centre(a) + centre(b)) / 2.0;
+        let n = a.len();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let mut q = [a[i], a[j], b[j], b[i]];
+            let face = (q[1] - q[0]).cross(q[2] - q[0]) + (q[2] - q[0]).cross(q[3] - q[0]);
+            if face.dot((q[0] + q[1] + q[2] + q[3]) / 4.0 - mid) < 0.0 {
+                q.reverse();
+            }
+            m.quad(q, color);
+        }
+    }
+    if caps {
+        let (first, last) = (&rings[0], &rings[rings.len() - 1]);
+        let along = centre(last) - centre(first);
+        for (r, out) in [(first, -along), (last, along)] {
+            let c = centre(r);
+            for i in 0..r.len() {
+                let mut t = [c, r[i], r[(i + 1) % r.len()]];
+                if (t[1] - t[0]).cross(t[2] - t[0]).dot(out) < 0.0 {
+                    t.swap(1, 2);
+                }
+                m.tri(t, color);
+            }
+        }
+    }
+}
+
+/// A straight box from `a` to `b`, `size.y` wide and `size.z` tall across it (`size.x` adds to its length).
+fn beam(m: &mut MeshData, a: Vec3, b: Vec3, size: Vec3, color: [f32; 3]) {
+    let d = b - a;
+    let len = d.length() + size.x;
+    let rot = if d.length() < 1e-6 {
+        Quat::IDENTITY
+    } else {
+        Quat::from_rotation_arc(Vec3::X, d / d.length())
+    };
+    let n = m.vertices.len();
+    m.append(
+        &MeshData::unit_box(),
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(len.max(0.01), size.y, size.z),
+            rot,
+            (a + b) / 2.0,
+        ),
+    );
+    for vert in &mut m.vertices[n..] {
+        vert.color = color;
+    }
 }
 
 /// Where the front axle sits along the car, as a share of the front overhang plus wheelbase.
@@ -867,6 +1139,19 @@ pub fn car_items(d: &CarDims, pose: &CarPose, look: &CarLook, meshes: &CarMeshes
             model: m,
             color: [1.0, 1.0, 1.0, lit(1.0)],
         });
+        if formula {
+            // 18-inch wheel covers: flat dark discs over the spokes, leaving the rim's edge and the tyre showing.
+            let cover = Vec3::new(
+                d.tyre_radius * 1.3,
+                d.tyre_width + 0.012,
+                d.tyre_radius * 1.3,
+            );
+            items.push(DrawItem {
+                mesh: wheels,
+                model: body * Mat4::from_scale_rotation_translation(cover, rot, wp.centre),
+                color: [0.16, 0.16, 0.18, lit(1.0)],
+            });
+        }
     }
     if look.ghost {
         return items;
