@@ -53,3 +53,53 @@ fn problems_are_reported() {
     let p = t.problems();
     assert_eq!(p.len(), 3, "{p:?}");
 }
+
+fn custom(points: &[[f64; 2]]) -> apex_spec::Track {
+    let mut t = test_loop();
+    t.id = "custom".into();
+    t.control_points = points.to_vec();
+    t
+}
+
+#[test]
+fn a_figure_of_eight_runs_into_itself() {
+    let t = custom(&[
+        [0.0, 0.0],
+        [200.0, 200.0],
+        [400.0, 0.0],
+        [200.0, -200.0],
+        [0.0, 200.0],
+        [-200.0, 0.0],
+        [0.0, -200.0],
+    ]);
+    assert!(t.crossing().is_some());
+    assert!(
+        t.problems().iter().any(|p| p.contains("runs into itself")),
+        "{:?}",
+        t.problems()
+    );
+}
+
+#[test]
+fn a_tight_hairpin_is_not_a_crossing() {
+    // Long straights joined by hairpins of about 12 m radius.
+    let t = custom(&[
+        [0.0, 0.0],
+        [300.0, 0.0],
+        [312.0, 12.0],
+        [300.0, 24.0],
+        [0.0, 24.0],
+        [-12.0, 12.0],
+    ]);
+    assert!(t.crossing().is_none(), "{:?}", t.crossing());
+}
+
+#[test]
+fn a_tiny_circuit_is_too_short() {
+    let t = custom(&[[0.0, 0.0], [30.0, 0.0], [30.0, 30.0], [0.0, 30.0]]);
+    assert!(
+        t.problems().iter().any(|p| p.contains("at least 200 m")),
+        "{:?}",
+        t.problems()
+    );
+}

@@ -6,6 +6,8 @@ import { EngineAudio, type SoundProfile } from './audio';
 import { Ghost } from './ghost';
 import { LiveLine } from './racing-line';
 import { Garage, type Fitted } from './garage';
+import { TrackEditor } from './editor';
+import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -72,13 +74,17 @@ const LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks'];
 let screen = 'loading';
 let controlsReturn = 'title';
 
 function show(name: string) {
+  if (screen === 'tracks' && name !== 'tracks') leaveTracks();
+  const opening = name === 'tracks' && screen !== 'tracks';
   screen = name;
   for (const id of screens) $(id).hidden = id !== name && !(name === 'pause' && id === 'hud');
+  // After unhiding, so the editor can measure its canvas to frame the track.
+  if (opening) openTracks();
   if (name !== 'hud' && name !== 'pause') closeDrawers();
   const first = $(name).querySelector<HTMLElement>('.btn.primary, button:not([disabled])');
   if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
@@ -129,7 +135,7 @@ const garage = new Garage(garageCall, (f: Fitted) => {
   $('setup-car').textContent = f.buildId === 'stock' ? 'MX-5 (ND) 2.0' : 'MX-5 (ND) MODIFIED';
   try { game?.set_vehicle(vehicle); } catch (e) { console.warn('could not show this build:', e); }
   // Restart the demo car with the new build so its sound and behaviour match.
-  if (changed && !racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle });
+  if (changed && !racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
 });
 
 async function boot() {
@@ -154,6 +160,7 @@ async function boot() {
     };
     // Start a quiet demo session so the title screen has a car on track behind it.
     worker.postMessage({ type: 'start', mode: 'fun' });
+    void initTracks();
     garage.init().catch((e) => console.warn('garage unavailable:', e));
     show('title');
     requestAnimationFrame(loop);
@@ -227,7 +234,9 @@ window.addEventListener('keydown', (e) => {
     keys.add(k);
   } else if (screen === 'title' && k === 'Enter' && document.activeElement === document.body) {
     show('setup');
-  } else if ((screen === 'setup' || screen === 'controls' || screen === 'results' || screen === 'garage') && k === 'Escape') {
+  } else if (screen === 'tracks' && (k === 'Delete' || k === 'Backspace') && !(e.target instanceof HTMLInputElement)) {
+    editor.removeSelected();
+  } else if ((screen === 'setup' || screen === 'controls' || screen === 'results' || screen === 'garage' || screen === 'tracks') && k === 'Escape') {
     if (screen === 'controls') $('controls-back').click();
     else show('title');
   } else if (k === 'Escape') {
@@ -329,10 +338,10 @@ function startRace() {
   laps = [];
   steer = 0;
   if (settings.sound) void audio.start();
-  ghost.use(buildId, mode);
+  ghost.use(buildId, mode, trackKey);
   ghostClock = { lap: 0, lastT: 0, base: 0, start: 0 };
   game?.set_ghost(new Float32Array(0));
-  worker.postMessage({ type: 'start', mode, vehicle });
+  worker.postMessage({ type: 'start', mode, vehicle, track: trackJson });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
   $('p-mode').textContent = label;
@@ -359,7 +368,7 @@ function quit() {
   racing = false;
   paused = false;
   finished = false;
-  worker?.postMessage({ type: 'start', mode: 'fun', vehicle });
+  worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
   show('title');
 }
 
@@ -809,7 +818,7 @@ $('set-sound').addEventListener('change', () => {
   if (settings.sound) void audio.start();
 });
 $('clear-ghost').onclick = () => {
-  ghost.use(buildId, mode);
+  ghost.use(buildId, mode, trackKey);
   ghost.clear();
   $('clear-ghost').textContent = 'GHOST CLEARED';
 };
@@ -860,6 +869,205 @@ fileInput.onchange = () => {
   fileInput.value = '';
 };
 $('pause-btn').onclick = togglePause;
+
+// ---------- Tracks: pick, edit, save and share ----------
+
+/// The track being driven, as a track file; empty means the built-in test loop.
+let trackJson = '';
+/// The track layout's fingerprint for ghosts; empty for the test loop.
+let trackKey = '';
+let stockTracks: TrackFile[] = [];
+let savedTracks = loadSaved();
+/// The track open in the editor, and whether it is one of the built-in tracks (edits then make a copy).
+let editing: TrackFile | null = null;
+let editingOk = false;
+let tracksDirty = false;
+const editor = new TrackEditor($<HTMLCanvasElement>('t-canvas'));
+
+const isStock = (t: TrackFile) => stockTracks.some((s) => s.id === t.id);
+const currentId = () => store<string>('apex.track', '');
+
+async function checkTrack(t: TrackFile): Promise<{ ok: boolean; problems: string[]; length_m: number }> {
+  return JSON.parse(await garageCall('track-check', JSON.stringify(t)));
+}
+
+/// Drive on `t` from now on (the built-in test loop when it is the stock track).
+async function useTrack(t: TrackFile) {
+  const r = await checkTrack(t);
+  if (!r.ok) return false;
+  const stock = stockTracks[0] && t.id === stockTracks[0].id;
+  trackJson = stock ? '' : JSON.stringify(t);
+  trackKey = stock ? '' : shapeKey(t);
+  save('apex.track', t.id);
+  try { game?.set_track(JSON.stringify(t)); } catch (e) { console.warn('could not draw this track:', e); }
+  $('setup-track').textContent = t.name.toUpperCase();
+  $('setup-track-line').textContent = stock
+    ? 'About 1.1 km, 11 m wide, kerbs on every tight corner. Asphalt, kerbs and grass each grip differently.'
+    : `${(r.length_m / 1000).toFixed(2)} km, ${t.width_m} m wide, ${t.control_points.length} corners. Your track: kerbs go on the tight corners.`;
+  if (!racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+  return true;
+}
+
+async function initTracks() {
+  try {
+    stockTracks = JSON.parse(await garageCall('tracks')) as TrackFile[];
+    const id = currentId();
+    const pick = savedTracks.find((t) => t.id === id);
+    if (pick) await useTrack(pick);
+    const m = location.hash.match(/^#track=(.+)$/);
+    if (m) {
+      history.replaceState(null, '', location.pathname + location.search);
+      const t = await decodeShare(m[1]);
+      const have = savedTracks.find((s) => shapeKey(s) === shapeKey(t));
+      const add = have ?? t;
+      if (!have) { savedTracks.push(t); storeSaved(savedTracks); }
+      if (await useTrack(add)) {
+        editing = add;
+        trackNote = `Shared track "${add.name}" loaded. Press DRIVE THIS TRACK to race it.`;
+        show('tracks');
+      } else {
+        show('tracks');
+        setTrackStatus('That shared track has problems and cannot be driven.', true);
+      }
+    }
+  } catch (e) {
+    console.warn('tracks unavailable:', e);
+  }
+}
+
+function setTrackStatus(text: string, bad: boolean) {
+  const el = $('t-status');
+  el.textContent = text;
+  el.classList.toggle('bad', bad);
+}
+
+function openTracks() {
+  if (!editing) {
+    const id = currentId();
+    editing = savedTracks.find((t) => t.id === id) ?? stockTracks[0] ?? null;
+  }
+  fillTrackList();
+  if (editing) openInEditor(editing);
+}
+
+function leaveTracks() {
+  if (tracksDirty && editing && editingOk && editing.id === currentId()) void useTrack(editing);
+  tracksDirty = false;
+}
+
+function openInEditor(t: TrackFile) {
+  editing = t;
+  editor.open(isStock(t) ? structuredClone(t) : t);
+  $<HTMLInputElement>('t-name').value = t.name;
+  $<HTMLInputElement>('t-width').value = String(t.width_m);
+  $('t-width-val').textContent = `${t.width_m} M`;
+  $<HTMLButtonElement>('t-delete').disabled = isStock(t);
+  fillTrackList();
+  void validateEditing();
+}
+
+function fillTrackList() {
+  const list = $('t-list');
+  list.replaceChildren();
+  for (const t of [...stockTracks, ...savedTracks]) {
+    const b = el('button', 'chip-btn', t.name.toUpperCase() + (isStock(t) ? ' · BUILT IN' : ''));
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-pressed', String(t === editing));
+    b.onclick = () => openInEditor(t);
+    list.append(b);
+  }
+}
+
+let checkSeq = 0;
+/// Shown instead of the usual "ready" line after the next check, e.g. when a shared track was just loaded.
+let trackNote = '';
+async function validateEditing() {
+  const t = editing;
+  if (!t) return;
+  const seq = ++checkSeq;
+  const r = await checkTrack(t);
+  if (seq !== checkSeq) return;
+  editingOk = r.ok;
+  $<HTMLButtonElement>('t-drive').disabled = !r.ok;
+  $<HTMLButtonElement>('t-share').disabled = !r.ok;
+  if (r.ok) setTrackStatus(trackNote || `${(r.length_m / 1000).toFixed(2)} km round. Ready to drive.`, false);
+  else setTrackStatus(`Can't drive this yet: ${r.problems.join('; ')}.`, true);
+  trackNote = '';
+}
+
+/// An edit to a built-in track makes it your own copy first (the editor already holds a copy of it).
+function ownEditing(): TrackFile | null {
+  if (!editing || !editor.track) return null;
+  if (isStock(editing)) {
+    const copy = editor.track;
+    copy.id = `my-${Date.now().toString(36)}`;
+    copy.name = `${editing.name} (COPY)`;
+    savedTracks.push(copy);
+    editing = copy;
+    $<HTMLInputElement>('t-name').value = copy.name;
+    $<HTMLButtonElement>('t-delete').disabled = false;
+  }
+  return editing;
+}
+
+function trackEdited() {
+  storeSaved(savedTracks);
+  tracksDirty = true;
+  fillTrackList();
+  void validateEditing();
+}
+
+editor.onChange = () => {
+  ownEditing();
+  trackEdited();
+};
+$('t-name').oninput = () => {
+  const t = ownEditing();
+  if (!t) return;
+  t.name = $<HTMLInputElement>('t-name').value.trim() || 'MY TRACK';
+  trackEdited();
+};
+$('t-width').oninput = () => {
+  const t = ownEditing();
+  if (!t) return;
+  t.width_m = Number($<HTMLInputElement>('t-width').value);
+  $('t-width-val').textContent = `${t.width_m} M`;
+  editor.draw();
+  trackEdited();
+};
+$('t-new').onclick = () => {
+  const t = newTrack();
+  savedTracks.push(t);
+  storeSaved(savedTracks);
+  openInEditor(t);
+};
+$('t-remove').onclick = () => editor.removeSelected();
+$('t-start').onclick = () => editor.startHere();
+$('t-reverse').onclick = () => editor.reverse();
+$('t-fit').onclick = () => editor.fit();
+$('t-delete').onclick = () => {
+  if (!editing || isStock(editing)) return;
+  const gone = editing;
+  savedTracks = savedTracks.filter((t) => t !== gone);
+  storeSaved(savedTracks);
+  if (gone.id === currentId() && stockTracks[0]) void useTrack(stockTracks[0]);
+  if (stockTracks[0]) openInEditor(stockTracks[0]);
+};
+$('t-share').onclick = async () => {
+  if (!editing || !editingOk) return;
+  const link = await shareLink(editing);
+  try {
+    await navigator.clipboard.writeText(link);
+    setTrackStatus('Share link copied. Anyone who opens it gets this track.', false);
+  } catch {
+    setTrackStatus(`Share link: ${link}`, false);
+  }
+};
+$('t-drive').onclick = async () => {
+  if (!editing) return;
+  tracksDirty = false;
+  if (await useTrack(editing)) show('setup');
+};
 
 // ---------- Frame loop ----------
 

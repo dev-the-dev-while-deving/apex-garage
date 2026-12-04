@@ -48,7 +48,7 @@ transport, and the goal is that someone discovers a novel design that brings rea
 
 ### Step 3: Part kit and track editor
 - Downloadable kit: the spec format, worked examples, and instructions written for AI tools.
-- Sandbox track editor.
+- Sandbox track editor. Done in v0.5.
 
 ### Step 4: Racing, online and sharing
 - Real-time multiplayer races with a server that keeps cars in sync and prevents cheating.
@@ -62,7 +62,7 @@ Release milestones on top of the live game. They fill in Steps 2 to 4 above, in 
 - **v0.2 Feel and polish.** Done. Relaxation-length tyres (fixes creep on hills), suspension geometry (roll centres, anti-dive and anti-squat, camber), the MX-5's real body shape in pixel style, engine sound generated from each engine's layout and firing order with a swappable exhaust, and a ghost car of your best lap.
 - **v0.3 Garage and parts.** Done. A garage screen to swap parts per slot, with eleven engine types (inline-3 to V12, flat-four and flat-six, cross- and flat-plane V8, twin-rotor rotary) and five exhausts built in; part upload through the same validator; and the robot driver's figures (power, mass, 0-100, quarter mile, braking, cornering, squat and dive) and your best lap compared before and after. Each build keeps its own ghost.
 - **v0.4 Part kit.** Done. A downloadable kit (PART KIT in the garage) with the spec format, a JSON Schema and a table of every checked range (both generated from the validator), worked examples for every slot with the maths in their notes, the standard car, and instructions written for AI tools, so any AI can produce a valid part.
-- **v0.5 Sandbox tracks.** A track editor in the browser; save and share tracks.
+- **v0.5 Sandbox tracks.** Done. A track editor in the browser (drag, add and remove corners, width, start line, direction), tracks saved in the browser and shared by link with the whole track in the URL. The racing line, minimap and ghosts work on every track; ghosts are kept per layout. Elevation is not in yet (tracks are flat).
 - **v0.6 Online racing.** Real-time multiplayer by link, a server running the same Rust physics as referee, and leaderboards.
 - **v0.7 Community.** A sharing hub for cars, parts and tracks, and the fairness rules and classes (an open question below).
 - **v0.8 Efficiency challenges.** Energy-per-km leaderboards and physics validated against more real cars, so a design gain can be proven.

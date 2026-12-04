@@ -1,17 +1,17 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
-// Messages in: start (mode, optional vehicle JSON), controls, pause, reset, mode, telemetry, stop, and garage requests.
+// Messages in: start (mode, optional vehicle and track JSON), controls, pause, reset, mode, telemetry, stop, and garage requests.
 // Messages out: ready, state, telemetry, and garage answers (same id as the request).
-import init, { SimCore, parts_catalogue_json, stock_cars_json, part_changes_json, check_part_json, build_vehicle_json, performance_json } from './pkg/apex_web_sim.js';
+import init, { SimCore, parts_catalogue_json, stock_cars_json, part_changes_json, check_part_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json } from './pkg/apex_web_sim.js';
 
 type In =
-  | { type: 'start'; mode: string; vehicle?: string }
+  | { type: 'start'; mode: string; vehicle?: string; track?: string }
   | { type: 'controls'; throttle: number; brake: number; steer: number; handbrake: number; clutch: number; shiftUp: boolean; shiftDown: boolean }
   | { type: 'pause'; paused: boolean }
   | { type: 'reset' }
   | { type: 'mode'; mode: string }
   | { type: 'telemetry' }
   | { type: 'stop' }
-  | { type: 'garage'; id: number; op: 'catalogue' | 'cars' | 'changes' | 'check' | 'build' | 'performance'; a?: string; b?: string };
+  | { type: 'garage'; id: number; op: 'catalogue' | 'cars' | 'changes' | 'check' | 'build' | 'performance' | 'tracks' | 'track-check'; a?: string; b?: string };
 
 // The garage's calls: the parts catalogue, checking an uploaded part, fitting parts, and the comparison figures.
 function garage(op: string, a = '', b = ''): string {
@@ -22,6 +22,8 @@ function garage(op: string, a = '', b = ''): string {
     case 'check': return check_part_json(a);
     case 'build': return build_vehicle_json(a, b);
     case 'performance': return performance_json(a);
+    case 'tracks': return stock_tracks_json();
+    case 'track-check': return check_track_json(a);
   }
   throw new Error(`unknown garage call ${op}`);
 }
@@ -53,10 +55,10 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       clearTimeout(timer);
       core?.free();
       try {
-        core = new SimCore(m.mode, m.vehicle ?? '');
+        core = new SimCore(m.mode, m.vehicle ?? '', m.track ?? '');
       } catch (err) {
         ctx.postMessage({ type: 'error', message: String(err) });
-        core = new SimCore(m.mode, '');
+        core = new SimCore(m.mode, '', '');
       }
       paused = false;
       last = performance.now();

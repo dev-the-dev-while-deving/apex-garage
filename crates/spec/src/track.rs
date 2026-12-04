@@ -163,10 +163,56 @@ impl Track {
                 ));
             }
         }
-        if out.is_empty() && self.length() > 50_000.0 {
-            out.push("the circuit is longer than 50 km".into());
+        if out.is_empty() {
+            let len = self.length();
+            if len > 50_000.0 {
+                out.push("the circuit is longer than 50 km".into());
+            } else if len < 200.0 {
+                out.push(format!(
+                    "the circuit is {len:.0} m long; it needs at least 200 m"
+                ));
+            } else if let Some(at) = self.crossing() {
+                out.push(format!(
+                    "the track runs into itself about {at:.0} m from the start line"
+                ));
+            }
         }
         out
+    }
+
+    /// Where the circuit crosses or touches itself (asphalt plus kerbs), as a distance from the start line, m.
+    /// Two stretches count as touching when they are closer than the track's full width but far apart along the
+    /// track (more than three times that, which no single corner can do). `None` when the circuit is clear.
+    pub fn crossing(&self) -> Option<f64> {
+        let pts = self.centreline(2.0);
+        let n = pts.len();
+        let total = self.length();
+        let clear = self.width_m + 2.0 * self.kerb_width_m + 1.0;
+        let along = 3.0 * clear;
+        let cell = clear;
+        let key = |p: [f64; 2]| ((p[0] / cell).floor() as i64, (p[1] / cell).floor() as i64);
+        let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (i, p) in pts.iter().enumerate() {
+            grid.entry(key(p.pos)).or_default().push(i);
+        }
+        for i in 0..n {
+            let (cx, cy) = key(pts[i].pos);
+            for gx in cx - 1..=cx + 1 {
+                for gy in cy - 1..=cy + 1 {
+                    for &j in grid.get(&(gx, gy)).map_or(&[][..], |v| v.as_slice()) {
+                        if j <= i || dist(pts[i].pos, pts[j].pos) >= clear {
+                            continue;
+                        }
+                        let ds = (pts[j].s - pts[i].s).abs();
+                        if ds.min(total - ds) > along {
+                            return Some(pts[i].s);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Length of the centreline, m.

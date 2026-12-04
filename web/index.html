@@ -34,6 +34,7 @@
       <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
       <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">SWAP PARTS</span></button>
+      <button class="btn" data-go="tracks"><span>TRACKS</span><span class="hint">BUILD AND SHARE</span></button>
       <button class="btn" id="title-import"><span>IMPORT PART</span><span class="hint">.JSON FILE</span></button>
     </nav>
     <div class="car-card">
@@ -63,11 +64,12 @@
     </section>
     <div class="grid-2 grow">
       <section class="card row" aria-label="Track">
-        <svg id="setup-map" viewBox="0 0 100 100" width="200" height="150" role="img" aria-label="Map of the Garage Test Loop"></svg>
+        <svg id="setup-map" viewBox="0 0 100 100" width="200" height="150" role="img" aria-label="Map of the track"></svg>
         <div class="stack-8">
           <h2 class="label">TRACK</h2>
-          <span class="h2">GARAGE TEST LOOP</span>
-          <span class="body">About 1.1 km, 11 m wide, kerbs on every tight corner. Asphalt, kerbs and grass each grip differently.</span>
+          <span class="h2" id="setup-track">GARAGE TEST LOOP</span>
+          <span class="body" id="setup-track-line">About 1.1 km, 11 m wide, kerbs on every tight corner. Asphalt, kerbs and grass each grip differently.</span>
+          <button class="btn small" data-go="tracks">CHANGE TRACK</button>
         </div>
       </section>
       <section class="card stack-4" aria-label="Session">
@@ -225,6 +227,43 @@
           <button class="btn" id="g-stock">BACK TO STOCK</button>
           <button class="btn primary" id="g-fit" disabled>FIT PARTS</button>
         </div>
+      </section>
+    </div>
+  </div>
+</section>
+
+<!-- Track editor: pick, draw, save and share tracks -->
+<section id="tracks" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">TRACKS</h1>
+      <button class="btn small" id="t-new">NEW TRACK</button>
+    </header>
+    <div class="tracks grow">
+      <div class="t-canvas-wrap">
+        <canvas id="t-canvas" aria-label="Track editor: drag the corner points, grab the track to add a corner"></canvas>
+        <p class="t-help">Drag a corner to move it. Grab the track between corners to add one. Drag empty space to pan, scroll to zoom.</p>
+      </div>
+      <section class="card stack-12" aria-label="Track settings">
+        <div class="stack-4">
+          <h2 class="label">YOUR TRACKS</h2>
+          <div id="t-list" class="stack-4" role="radiogroup" aria-label="Tracks"></div>
+        </div>
+        <label class="stack-4"><span class="label">NAME</span><input id="t-name" class="text-input" maxlength="40"></label>
+        <label class="stack-4"><span class="label">WIDTH <span id="t-width-val"></span></span><input id="t-width" type="range" min="6" max="20" step="0.5"></label>
+        <div class="row gap-8 wrap">
+          <button class="btn small" id="t-remove">REMOVE CORNER</button>
+          <button class="btn small" id="t-start">START HERE</button>
+          <button class="btn small" id="t-reverse">REVERSE</button>
+          <button class="btn small" id="t-fit">FIT VIEW</button>
+        </div>
+        <p id="t-status" class="body" aria-live="polite"></p>
+        <div class="grid-2 push">
+          <button class="btn" id="t-share">SHARE LINK</button>
+          <button class="btn" id="t-delete">DELETE</button>
+        </div>
+        <button class="btn primary" id="t-drive">DRIVE THIS TRACK</button>
       </section>
     </div>
   </div>
