@@ -70,7 +70,10 @@ and conditions. The physics is tested against them.
 ## Files
 
 - `vehicles/mx5-nd2.json`: the standard car.
-- `parts/example-sticky-tyres.json`: an example upgrade part.
+- `parts/`: the parts built into the garage: `engine-*.json` (eleven engine types), `exhaust-*.json` (five
+  exhausts) and `example-sticky-tyres.json`. CI validates every one, and the tests fit each to the standard car and
+  run the robot driver. Their values are illustrative estimates of a typical engine or system of that kind, not of
+  any one production part.
 - `tracks/test-loop.json`: the test track.
 
 ## Tracks

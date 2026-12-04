@@ -1,0 +1,100 @@
+{
+  "format": "apex-part/0.2",
+  "id": "engine-i4-2000-hirev",
+  "name": "Inline-4 2.0 L high-rev",
+  "description": "Short-stroke four built to rev: less low-end, more top end, a hard metallic scream at 8,000+. Values are illustrative estimates.",
+  "component": {
+    "type": "engine",
+    "torque_curve": {
+      "points": [
+        [
+          900,
+          139.5
+        ],
+        [
+          1000,
+          141.9
+        ],
+        [
+          2000,
+          165.5
+        ],
+        [
+          3000,
+          187.0
+        ],
+        [
+          4000,
+          204.8
+        ],
+        [
+          5000,
+          217.5
+        ],
+        [
+          6000,
+          224.2
+        ],
+        [
+          6500,
+          225.0
+        ],
+        [
+          7000,
+          220.4
+        ],
+        [
+          8000,
+          201.3
+        ],
+        [
+          8800,
+          180.0
+        ]
+      ],
+      "est": "Generic shape for a naturally aspirated engine of this type, peaking at 225 Nm at 6500 rpm. Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "idle_rpm": {
+      "v": 900,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "redline_rpm": {
+      "v": 8800,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "inertia_kgm2": {
+      "v": 0.11,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "peak_efficiency": {
+      "v": 0.36,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "fuel_energy_mj_per_kg": {
+      "v": 43.4,
+      "est": "Typical lower heating value of petrol."
+    },
+    "mass_kg": {
+      "v": 120,
+      "est": "Dry mass with ancillaries; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "cylinders": {
+      "v": 4,
+      "est": "Defines the engine type."
+    },
+    "layout": {
+      "v": "inline",
+      "est": "Defines the engine type."
+    },
+    "firing_order": {
+      "v": [
+        1,
+        3,
+        4,
+        2
+      ],
+      "est": "A firing order commonly used for this layout."
+    }
+  },
+  "sources": []
+}

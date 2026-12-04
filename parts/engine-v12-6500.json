@@ -1,0 +1,123 @@
+{
+  "format": "apex-part/0.2",
+  "id": "engine-v12-6500",
+  "name": "V12 6.5 L (60°)",
+  "description": "Twelve cylinders, a pulse every 60°: a dense, smooth, operatic scream. Values are illustrative estimates.",
+  "component": {
+    "type": "engine",
+    "torque_curve": {
+      "points": [
+        [
+          900,
+          446.4
+        ],
+        [
+          1000,
+          453.7
+        ],
+        [
+          2000,
+          526.0
+        ],
+        [
+          3000,
+          592.6
+        ],
+        [
+          4000,
+          648.7
+        ],
+        [
+          5000,
+          690.3
+        ],
+        [
+          6000,
+          714.5
+        ],
+        [
+          6750,
+          720.0
+        ],
+        [
+          7000,
+          714.7
+        ],
+        [
+          8000,
+          660.4
+        ],
+        [
+          9000,
+          576.0
+        ]
+      ],
+      "est": "Generic shape for a naturally aspirated engine of this type, peaking at 720 Nm at 6750 rpm. Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "idle_rpm": {
+      "v": 900,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "redline_rpm": {
+      "v": 9000,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "inertia_kgm2": {
+      "v": 0.3,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "peak_efficiency": {
+      "v": 0.37,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "fuel_energy_mj_per_kg": {
+      "v": 43.4,
+      "est": "Typical lower heating value of petrol."
+    },
+    "mass_kg": {
+      "v": 260,
+      "est": "Dry mass with ancillaries; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "cylinders": {
+      "v": 12,
+      "est": "Defines the engine type."
+    },
+    "layout": {
+      "v": "v",
+      "est": "Defines the engine type."
+    },
+    "bank_angle_deg": {
+      "v": 60,
+      "est": "Usual bank angle for this layout."
+    },
+    "firing_order": {
+      "v": [
+        1,
+        7,
+        5,
+        11,
+        3,
+        9,
+        6,
+        12,
+        2,
+        8,
+        4,
+        10
+      ],
+      "est": "A firing order commonly used for this layout."
+    },
+    "left_bank": {
+      "v": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "est": "Cylinder numbering commonly used for this layout."
+    }
+  },
+  "sources": []
+}

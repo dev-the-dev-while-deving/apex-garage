@@ -1,0 +1,100 @@
+{
+  "format": "apex-part/0.2",
+  "id": "engine-v8-5000-crossplane",
+  "name": "V8 5.0 L cross-plane",
+  "description": "Muscle-car V8. Each bank fires unevenly, so with separate pipes per bank you hear the lumpy burble. Values are illustrative estimates.",
+  "component": {
+    "type": "engine",
+    "torque_curve": {
+      "points": [
+        [
+          650,
+          334.8
+        ],
+        [
+          1000,
+          364.0
+        ],
+        [
+          2000,
+          442.2
+        ],
+        [
+          3000,
+          502.8
+        ],
+        [
+          4000,
+          535.7
+        ],
+        [
+          4500,
+          540.0
+        ],
+        [
+          5000,
+          530.3
+        ],
+        [
+          6000,
+          489.8
+        ],
+        [
+          7000,
+          432.0
+        ]
+      ],
+      "est": "Generic shape for a naturally aspirated engine of this type, peaking at 540 Nm at 4500 rpm. Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "idle_rpm": {
+      "v": 650,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "redline_rpm": {
+      "v": 7000,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "inertia_kgm2": {
+      "v": 0.25,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "peak_efficiency": {
+      "v": 0.36,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "fuel_energy_mj_per_kg": {
+      "v": 43.4,
+      "est": "Typical lower heating value of petrol."
+    },
+    "mass_kg": {
+      "v": 200,
+      "est": "Dry mass with ancillaries; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "cylinders": {
+      "v": 8,
+      "est": "Defines the engine type."
+    },
+    "layout": {
+      "v": "v",
+      "est": "Defines the engine type."
+    },
+    "bank_angle_deg": {
+      "v": 90,
+      "est": "Usual bank angle for this layout."
+    },
+    "firing_order": {
+      "v": [
+        1,
+        8,
+        4,
+        3,
+        6,
+        5,
+        7,
+        2
+      ],
+      "est": "A firing order commonly used for this layout."
+    }
+  },
+  "sources": []
+}

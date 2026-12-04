@@ -1,0 +1,29 @@
+{
+  "format": "apex-part/0.2",
+  "id": "exhaust-unequal-headers",
+  "name": "Unequal-length headers",
+  "description": "Runners of different lengths so pulses arrive bunched: the off-beat burble, strongest on a flat-four. Values are illustrative estimates.",
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "unequal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 16,
+      "est": "Typical for this kind of system on a small car."
+    },
+    "torque_scale": {
+      "v": 0.99,
+      "est": "Typical gain or loss for this kind of system on a naturally aspirated engine, a few percent at most."
+    },
+    "sound": {
+      "loudness": 1.5,
+      "muffling": 0.5,
+      "resonance_hz": 90,
+      "crackle": 0.2,
+      "est": "Tuning values chosen by ear to match recordings of this kind of system."
+    }
+  },
+  "sources": []
+}

@@ -1,0 +1,120 @@
+{
+  "format": "apex-part/0.2",
+  "id": "engine-v10-5200",
+  "name": "V10 5.2 L",
+  "description": "Even-firing V10: a hard, sharp-edged howl that climbs to almost 9,000 rpm. Values are illustrative estimates.",
+  "component": {
+    "type": "engine",
+    "torque_curve": {
+      "points": [
+        [
+          900,
+          347.2
+        ],
+        [
+          1000,
+          353.2
+        ],
+        [
+          2000,
+          411.8
+        ],
+        [
+          3000,
+          465.4
+        ],
+        [
+          4000,
+          509.8
+        ],
+        [
+          5000,
+          541.4
+        ],
+        [
+          6000,
+          557.9
+        ],
+        [
+          6500,
+          560.0
+        ],
+        [
+          7000,
+          547.9
+        ],
+        [
+          8000,
+          496.9
+        ],
+        [
+          8700,
+          448.0
+        ]
+      ],
+      "est": "Generic shape for a naturally aspirated engine of this type, peaking at 560 Nm at 6500 rpm. Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "idle_rpm": {
+      "v": 900,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "redline_rpm": {
+      "v": 8700,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "inertia_kgm2": {
+      "v": 0.24,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "peak_efficiency": {
+      "v": 0.37,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "fuel_energy_mj_per_kg": {
+      "v": 43.4,
+      "est": "Typical lower heating value of petrol."
+    },
+    "mass_kg": {
+      "v": 220,
+      "est": "Dry mass with ancillaries; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "cylinders": {
+      "v": 10,
+      "est": "Defines the engine type."
+    },
+    "layout": {
+      "v": "v",
+      "est": "Defines the engine type."
+    },
+    "bank_angle_deg": {
+      "v": 90,
+      "est": "Usual bank angle for this layout."
+    },
+    "firing_order": {
+      "v": [
+        1,
+        6,
+        5,
+        10,
+        2,
+        7,
+        3,
+        8,
+        4,
+        9
+      ],
+      "est": "A firing order commonly used for this layout."
+    },
+    "left_bank": {
+      "v": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "est": "Cylinder numbering commonly used for this layout."
+    }
+  },
+  "sources": []
+}

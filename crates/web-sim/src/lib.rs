@@ -1,6 +1,7 @@
 //! The physics side of the browser game. It runs in a Web Worker, so rendering and the page never slow the
 //! simulation down. The page sends controls; the worker steps the physics and posts back [`Session::state`].
 
+pub mod garage;
 pub mod session;
 pub mod sound;
 
@@ -115,4 +116,40 @@ impl SimCore {
     pub fn laps(&self) -> Vec<f64> {
         self.session.completed_laps().to_vec()
     }
+}
+
+/// The built-in parts, as a JSON array of part files.
+#[wasm_bindgen]
+pub fn parts_catalogue_json() -> String {
+    format!("[{}]", garage::CATALOGUE.join(","))
+}
+
+/// Check an uploaded part file. Answers a report as JSON: `ok`, `errors`, `warnings`, and the part's id, name and
+/// slot when it could be read.
+#[wasm_bindgen]
+pub fn check_part_json(text: &str) -> String {
+    garage::check_part(text).to_string()
+}
+
+/// Fit parts (a JSON array of part files) to a vehicle (empty means the standard car) and answer the finished
+/// vehicle file as JSON.
+#[wasm_bindgen]
+pub fn build_vehicle_json(base: &str, parts: &str) -> Result<String, JsError> {
+    let base = if base.trim().is_empty() { MX5 } else { base };
+    let car = garage::build_vehicle(base, parts).map_err(|e| JsError::new(&e))?;
+    serde_json::to_string(&car).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// The garage's comparison figures for a vehicle file (empty means the standard car), as JSON.
+#[wasm_bindgen]
+pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    garage::performance(&car)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e.to_string()))
 }

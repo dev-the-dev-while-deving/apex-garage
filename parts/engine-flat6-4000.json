@@ -1,0 +1,114 @@
+{
+  "format": "apex-part/0.2",
+  "id": "engine-flat6-4000",
+  "name": "Flat-6 4.0 L",
+  "description": "High-revving boxer six: a hollow, rasping wail at the top. Values are illustrative estimates.",
+  "component": {
+    "type": "engine",
+    "torque_curve": {
+      "points": [
+        [
+          850,
+          288.3
+        ],
+        [
+          1000,
+          296.2
+        ],
+        [
+          2000,
+          347.9
+        ],
+        [
+          3000,
+          394.3
+        ],
+        [
+          4000,
+          431.3
+        ],
+        [
+          5000,
+          455.5
+        ],
+        [
+          6000,
+          464.9
+        ],
+        [
+          6100,
+          465.0
+        ],
+        [
+          7000,
+          448.9
+        ],
+        [
+          8000,
+          415.7
+        ],
+        [
+          9000,
+          372.0
+        ]
+      ],
+      "est": "Generic shape for a naturally aspirated engine of this type, peaking at 465 Nm at 6100 rpm. Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "idle_rpm": {
+      "v": 850,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "redline_rpm": {
+      "v": 9000,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "inertia_kgm2": {
+      "v": 0.18,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "peak_efficiency": {
+      "v": 0.38,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "fuel_energy_mj_per_kg": {
+      "v": 43.4,
+      "est": "Typical lower heating value of petrol."
+    },
+    "mass_kg": {
+      "v": 190,
+      "est": "Dry mass with ancillaries; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "cylinders": {
+      "v": 6,
+      "est": "Defines the engine type."
+    },
+    "layout": {
+      "v": "flat",
+      "est": "Defines the engine type."
+    },
+    "bank_angle_deg": {
+      "v": 180,
+      "est": "Usual bank angle for this layout."
+    },
+    "firing_order": {
+      "v": [
+        1,
+        6,
+        2,
+        4,
+        3,
+        5
+      ],
+      "est": "A firing order commonly used for this layout."
+    },
+    "left_bank": {
+      "v": [
+        1,
+        2,
+        3
+      ],
+      "est": "Cylinder numbering commonly used for this layout."
+    }
+  },
+  "sources": []
+}

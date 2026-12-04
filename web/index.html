@@ -33,13 +33,13 @@
       <button class="btn primary big" data-go="setup"><span>DRIVE</span><span class="hint">ENTER</span></button>
       <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
-      <button class="btn" disabled><span>GARAGE</span><span class="hint">STEP 2</span></button>
-      <button class="btn" disabled><span>IMPORT PART</span><span class="hint">STEP 2</span></button>
+      <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">SWAP PARTS</span></button>
+      <button class="btn" id="title-import"><span>IMPORT PART</span><span class="hint">.JSON FILE</span></button>
     </nav>
     <div class="car-card">
       <span class="label">YOUR CAR</span>
-      <span class="strong">MAZDA MX-5 (ND) 2.0</span>
-      <span class="body">184 PS · 205 Nm · 1,062 kg · 6-speed manual</span>
+      <span class="strong" id="car-name">MAZDA MX-5 (ND) 2.0</span>
+      <span class="body" id="car-line">184 PS · 205 Nm · 1,062 kg · 6-speed manual</span>
     </div>
   </div>
   <p class="tag" id="backend-tag">PROTOTYPE</p>
@@ -74,7 +74,7 @@
         <h2 class="label">SESSION</h2>
         <div class="kv"><span>TYPE</span><span class="accent">TIME TRIAL</span></div>
         <div class="kv"><span>LAPS</span><span>3</span></div>
-        <div class="kv"><span>CAR</span><span>MX-5 (ND) 2.0</span></div>
+        <div class="kv"><span>CAR</span><span id="setup-car">MX-5 (ND) 2.0</span></div>
         <div class="kv"><span>GEARBOX</span><span id="setup-gearbox">AUTOMATIC</span></div>
       </section>
     </div>
@@ -196,6 +196,37 @@
         <button class="btn" data-action="quit">MENU</button>
       </nav>
     </section>
+  </div>
+</section>
+
+<!-- 8. Garage: swap parts, import parts, compare before and after -->
+<section id="garage" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">GARAGE</h1>
+      <div class="row gap-8">
+        <button class="btn small" id="g-import">IMPORT PART</button>
+        <button class="btn small" id="g-kit" hidden>PART KIT</button>
+      </div>
+      <input type="file" id="g-file" accept=".json,application/json" multiple hidden>
+    </header>
+    <div class="grid-2 grow garage">
+      <section class="stack-14" aria-label="Parts">
+        <div id="g-slots" class="stack-14"></div>
+        <div id="g-report" class="card stack-8" hidden aria-live="polite"></div>
+      </section>
+      <section class="card stack-8" aria-label="Before and after">
+        <div class="bar"><h2 class="label">BEFORE AND AFTER</h2><span class="label" id="g-status"></span></div>
+        <div class="kv tight g-head"><span></span><span>FITTED</span><span>NEW</span><span>CHANGE</span></div>
+        <div id="g-compare" class="stack-0"></div>
+        <p class="body muted-text">Robot-driver runs in Realistic mode, the same tests the real-car validation uses. Best laps are kept per build.</p>
+        <div class="grid-2 push">
+          <button class="btn" id="g-stock">BACK TO STOCK</button>
+          <button class="btn primary" id="g-fit" disabled>FIT PARTS</button>
+        </div>
+      </section>
+    </div>
   </div>
 </section>
 

@@ -1,0 +1,98 @@
+{
+  "format": "apex-part/0.2",
+  "id": "engine-rotary-twin-1300",
+  "name": "Twin-rotor rotary 1.3 L",
+  "description": "Two-rotor Wankel: no valves, sharp exhaust ports opening straight into the pipe. A buzzy, high-pitched brap that revs to 9,000. Values are illustrative estimates.",
+  "component": {
+    "type": "engine",
+    "torque_curve": {
+      "points": [
+        [
+          850,
+          130.2
+        ],
+        [
+          1000,
+          134.2
+        ],
+        [
+          2000,
+          160.4
+        ],
+        [
+          3000,
+          183.2
+        ],
+        [
+          4000,
+          200.0
+        ],
+        [
+          5000,
+          208.9
+        ],
+        [
+          5500,
+          210.0
+        ],
+        [
+          6000,
+          207.7
+        ],
+        [
+          7000,
+          198.2
+        ],
+        [
+          8000,
+          184.6
+        ],
+        [
+          9000,
+          168.0
+        ]
+      ],
+      "est": "Generic shape for a naturally aspirated engine of this type, peaking at 210 Nm at 5500 rpm. Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "idle_rpm": {
+      "v": 850,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "redline_rpm": {
+      "v": 9000,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "inertia_kgm2": {
+      "v": 0.1,
+      "est": "Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "peak_efficiency": {
+      "v": 0.3,
+      "est": "Rotary engines burn less completely than piston engines; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "fuel_energy_mj_per_kg": {
+      "v": 43.4,
+      "est": "Typical lower heating value of petrol."
+    },
+    "mass_kg": {
+      "v": 100,
+      "est": "Dry mass with ancillaries; Illustrative engine of this type, not any specific production engine; value estimated from typical engines of the layout and size."
+    },
+    "cylinders": {
+      "v": 2,
+      "est": "Rotors, for a rotary. Defines the engine type."
+    },
+    "layout": {
+      "v": "rotary",
+      "est": "Defines the engine type."
+    },
+    "firing_order": {
+      "v": [
+        1,
+        2
+      ],
+      "est": "A firing order commonly used for this layout."
+    }
+  },
+  "sources": []
+}
