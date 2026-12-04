@@ -29,5 +29,6 @@
       "est": "A sequential dog-box shifts in tens of milliseconds; 0.08 s is typical for a road-going sequential."
     }
   },
+  "relative_to": "mazda-mx5-nd2-sport-6mt",
   "sources": []
 }

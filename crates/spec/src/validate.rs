@@ -425,6 +425,7 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             yaw_inertia_kgm2,
             roll_inertia_kgm2,
             pitch_inertia_kgm2,
+            ..
         } => {
             c.num(
                 p("roll_inertia_kgm2"),

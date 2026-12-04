@@ -19,6 +19,7 @@
       "est": "A 1.5-way clutch-type limited-slip diff with moderate preload: resists about a third of the wheel-speed difference. 0 is open, 1 is locked."
     }
   },
+  "relative_to": "mazda-mx5-nd2-sport-6mt",
   "sources": [
     {
       "id": "bofi-final-drive",

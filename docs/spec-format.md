@@ -97,3 +97,20 @@ A track file (`apex-track/0.1`) describes a closed circuit:
 The physics reads the same file for the ground under each wheel (asphalt, kerb or grass, each with its own
 grip and rolling resistance), and the renderer turns it into the track mesh. `Track::problems` lists anything
 that makes a track unusable, for player-made tracks later.
+
+## Upgrades: `relative_to`
+
+A part file may name the vehicle its values were written for with `"relative_to": "<vehicle id>"`. It is then an
+upgrade rather than a replacement: on any other car it makes the same change to that car's own component as it
+makes to the reference car's. Numbers change by the same ratio (stiffer springs, more brake torque), or by the
+same amount for signed values, positions and masses (lift areas, camber, roll centre, kilograms saved). Words and
+choices (a differential's kind) come from the part; `driven_axle` stays as the car has it, and a list of a
+different length (gear ratios on a car with more gears) is left alone. On the reference car itself the part's
+values apply exactly. All the built-in upgrades are written for the MX-5; engines and exhausts are whole units
+and replace what's fitted.
+
+## Body `style`
+
+Optional on `body`: `roadster` (default), `hatchback`, `coupe`, `mid_engine` or `formula`. Only the renderer
+reads it.
+

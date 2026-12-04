@@ -448,6 +448,10 @@
       "pitch_inertia_kgm2": {
         "v": 2460.0,
         "est": "Slightly below yaw inertia."
+      },
+      "style": {
+        "v": "mid_engine",
+        "est": "Drawing style for the renderer."
       }
     },
     {

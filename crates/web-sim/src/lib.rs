@@ -135,6 +135,19 @@ pub fn stock_cars_json() -> String {
     format!("[{}]", STOCK_CARS.join(","))
 }
 
+/// What a part changes on a vehicle (empty means the standard car): see [`garage::part_changes`].
+#[wasm_bindgen]
+pub fn part_changes_json(vehicle: &str, part: &str) -> Result<String, JsError> {
+    let base = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    garage::part_changes(base, part)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e))
+}
+
 /// The built-in parts, as a JSON array of part files.
 #[wasm_bindgen]
 pub fn parts_catalogue_json() -> String {

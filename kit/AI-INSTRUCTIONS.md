@@ -34,6 +34,13 @@ checks every file with a strict validator before it can be fitted, so follow the
 - `sources` lists every source a value cites: `{ "id": "short-id", "title": "...", "url": "https://..." }`
   (`url` and `note` optional). Leave it `[]` if every value is estimated.
 
+## Upgrade or replacement
+
+By default a part replaces the slot's component with exactly its values. To make an upgrade that works on any car,
+write the values for one car and add `"relative_to": "<that car's id>"` (for example
+`"mazda-mx5-nd2-sport-6mt"`): fitted to another car, the part makes the same change, by ratio for most numbers and
+by difference for masses, lift, camber and positions.
+
 ## Every number carries its provenance
 
 Each physical value is an object: `{ "v": <value>, <one provenance key> }`. The provenance key is exactly one of:

@@ -47,5 +47,6 @@
       "est": "Multi-link rear with moderate camber gain in bump; typical 0.5-0.8."
     }
   },
+  "relative_to": "mazda-mx5-nd2-sport-6mt",
   "sources": []
 }

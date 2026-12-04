@@ -54,6 +54,7 @@
       "est": "Stock 1400 kg m^2 scaled by the mass ratio (1022/1062), then 2% less because the bonnet and boot lid are far from the centre."
     }
   },
+  "relative_to": "mazda-mx5-nd2-sport-6mt",
   "sources": [
     {
       "id": "mazda-usa-2020",
