@@ -115,9 +115,10 @@ fn every_part_file_in_the_folder_is_in_the_catalogue() {
 
 #[test]
 fn the_part_kit_range_table_is_up_to_date() {
-    let mut reports = vec![apex_spec::validate_vehicle(
-        &apex_spec::parse_vehicle(MX5).unwrap(),
-    )];
+    let mut reports: Vec<_> = apex_web_sim::STOCK_CARS
+        .iter()
+        .map(|t| apex_spec::validate_vehicle(&apex_spec::parse_vehicle(t).unwrap()))
+        .collect();
     for text in garage::CATALOGUE {
         reports.push(apex_spec::validate_part(
             &apex_spec::parse_part(text).unwrap(),
