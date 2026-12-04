@@ -216,6 +216,15 @@
       </div>
       <input type="file" id="g-file" accept=".json,application/json" multiple hidden>
     </header>
+    <section id="g-show" class="g-show" aria-label="Car preview. Drag to turn the car.">
+      <div class="g-show-name stack-4"><span class="h2" id="g-show-name"></span><span class="label">DRAG TO TURN</span></div>
+      <div class="g-views row gap-8" role="group" aria-label="Camera">
+        <button class="chip-btn" data-yaw="-0.75" data-pitch="0.2">FRONT 3/4</button>
+        <button class="chip-btn" data-yaw="-1.5708" data-pitch="0.06">SIDE</button>
+        <button class="chip-btn" data-yaw="-2.35" data-pitch="0.2">REAR 3/4</button>
+        <button class="chip-btn" data-yaw="-1.5708" data-pitch="1.2">TOP</button>
+      </div>
+    </section>
     <div class="grid-2 grow garage">
       <section class="stack-14" aria-label="Parts">
         <div id="g-slots" class="stack-14"></div>
