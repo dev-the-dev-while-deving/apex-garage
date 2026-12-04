@@ -4,8 +4,8 @@
 //! passes the newest state to [`Game::set_state`] and calls [`Game::frame`] once per animation frame.
 
 use apex_render::{
-    car_items, scenery_items, track_mesh, Camera, CarDims, CarLook, CarMeshes, CarPose, DrawItem,
-    MeshId, Renderer, Scene, StyleDials, WheelPose, PRESETS,
+    car_items, racing_line_mesh, scenery_items, track_mesh, Camera, CarDims, CarLook, CarMeshes,
+    CarPose, DrawItem, MeshId, Renderer, Scene, StyleDials, WheelPose, PRESETS,
 };
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
@@ -42,6 +42,9 @@ pub struct World {
     /// The best-lap ghost's body position and rotation, when one is replaying.
     pub ghost: Option<(Vec3, Quat)>,
     pub ghost_look: CarLook,
+    /// The racing line painted on the track, and whether to draw it.
+    pub racing_line: Option<MeshId>,
+    pub show_racing_line: bool,
     pub camera: Camera,
     pub view: View,
     camera_ready: bool,
@@ -76,6 +79,8 @@ impl World {
                 ..Default::default()
             },
             look: CarLook::default(),
+            racing_line: None,
+            show_racing_line: false,
             pose,
             camera: Camera::default(),
             view: View::Chase,
@@ -97,6 +102,20 @@ impl World {
             self.pose.wheels = rest_wheels(&dims);
         }
         Ok(())
+    }
+
+    /// Paint the racing line from `[x, y, speed, phase, ...]` (see `apex-web-sim`'s `SimCore::racing_line`).
+    pub fn set_racing_line(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        points: &[f32],
+    ) {
+        let mesh = racing_line_mesh(points);
+        match self.racing_line {
+            Some(id) => renderer.replace_mesh(device, id, &mesh),
+            None => self.racing_line = Some(renderer.add_mesh(device, &mesh)),
+        }
     }
 
     /// Take the car's pose from the physics state array (see `apex-web-sim`'s `Session::state`).
@@ -159,6 +178,13 @@ impl World {
             model: Mat4::IDENTITY,
             color: [1.0; 4],
         });
+        if let (Some(mesh), true) = (self.racing_line, self.show_racing_line) {
+            items.push(DrawItem {
+                mesh,
+                model: Mat4::IDENTITY,
+                color: [1.0; 4],
+            });
+        }
         items.extend(self.scenery.iter().copied());
         let _ = renderer;
         items.extend(car_items(&self.dims, &self.pose, &self.look, &self.meshes));
@@ -325,6 +351,17 @@ impl Game {
                 Quat::from_xyzw(pose[3], pose[4], pose[5], pose[6]).normalize(),
             )
         });
+    }
+
+    /// Paint the racing line: `[x, y, speed, phase, ...]` from the physics worker.
+    pub fn set_racing_line(&mut self, points: &[f32]) {
+        self.world
+            .set_racing_line(&mut self.renderer, &self.device, points);
+    }
+
+    /// Show or hide the racing line.
+    pub fn show_racing_line(&mut self, show: bool) {
+        self.world.show_racing_line = show;
     }
 
     /// Switch to another vehicle file (JSON), e.g. the garage's current build.

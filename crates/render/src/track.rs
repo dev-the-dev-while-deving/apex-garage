@@ -246,3 +246,44 @@ pub fn scenery_items(track: &Track, boxes: MeshId, cones: MeshId) -> Vec<DrawIte
     });
     items
 }
+
+/// Colours of the racing line: accelerate, hold (at the cornering limit), brake.
+const LINE_GO: [f32; 3] = [0.55, 1.0, 0.2];
+const LINE_HOLD: [f32; 3] = [0.98, 0.78, 0.15];
+const LINE_BRAKE: [f32; 3] = [0.92, 0.15, 0.12];
+
+/// The racing line painted on the asphalt, from `[x, y, speed, phase, ...]` (phase 1 accelerate, 0 hold, -1 brake),
+/// as a closed loop. Drawn as short dashes so the track still reads underneath.
+pub fn racing_line_mesh(points: &[f32]) -> MeshData {
+    let mut m = MeshData::default();
+    let n = points.len() / 4;
+    if n < 3 {
+        return m;
+    }
+    let at = |i: usize| {
+        let o = (i % n) * 4;
+        (Vec3::new(points[o], points[o + 1], 0.035), points[o + 3])
+    };
+    let half = 0.35;
+    for i in 0..n {
+        // Every third segment is a gap.
+        if i % 3 == 2 {
+            continue;
+        }
+        let ((a, phase), (b, _), (c, _)) = (at(i + n - 1), at(i), at(i + 1));
+        let (p, q) = (b, c);
+        let d0 = (b - a).normalize_or_zero();
+        let d1 = (c - b).normalize_or_zero();
+        let l0 = Vec3::new(-d0.y, d0.x, 0.0) * half;
+        let l1 = Vec3::new(-d1.y, d1.x, 0.0) * half;
+        let col = if phase > 0.5 {
+            LINE_GO
+        } else if phase < -0.5 {
+            LINE_BRAKE
+        } else {
+            LINE_HOLD
+        };
+        m.quad([p - l0, q - l1, q + l1, p + l0], col);
+    }
+    m
+}

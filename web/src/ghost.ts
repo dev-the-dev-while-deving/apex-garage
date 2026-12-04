@@ -75,10 +75,12 @@ export class Ghost {
     }
   }
 
-  /// The ghost's pose at lap time `t`: [x y z qx qy qz qw], or an empty array when there is nothing to show.
+  /// The ghost's pose `t` seconds after it set off: [x y z qx qy qz qw], or an empty array when there is nothing
+  /// to show. It loops, so past the end of its lap it carries straight on into the next one.
   pose(t: number): Float32Array {
     const b = this.best;
-    if (!b || t <= 0 || t > b.time) return new Float32Array(0);
+    if (!b || t < 0 || b.time <= 0) return new Float32Array(0);
+    t %= b.time;
     const s = b.samples;
     // Samples are evenly spaced, so jump close and walk.
     let i = Math.min(s.length - 2, Math.max(0, Math.floor(t / STEP) - 1));

@@ -342,6 +342,13 @@ impl Renderer {
         MeshId(self.meshes.len() as u32 - 1)
     }
 
+    /// Replace an uploaded mesh's contents (the old buffers are freed).
+    pub fn replace_mesh(&mut self, device: &wgpu::Device, id: MeshId, data: &MeshData) {
+        let new = self.add_mesh(device, data);
+        let gpu = self.meshes.swap_remove(new.0 as usize);
+        self.meshes[id.0 as usize] = gpu;
+    }
+
     /// A 1 m cube centred on the origin.
     pub fn box_mesh(&self) -> MeshId {
         self.box_mesh

@@ -58,7 +58,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       }
       paused = false;
       last = performance.now();
-      ctx.postMessage({ type: 'ready', centreline: core.centreline(), sound: core.sound_profile_json() });
+      ctx.postMessage({ type: 'ready', centreline: core.centreline(), sound: core.sound_profile_json(), racingLine: core.racing_line() });
       tick();
       break;
     case 'controls':

@@ -113,6 +113,29 @@ impl SimCore {
             .collect()
     }
 
+    /// The racing line for this car as `[x, y, speed m/s, phase, ...]`, about every 2 m. Phase is 1 accelerate,
+    /// 0 hold (at the cornering limit), -1 brake. Empty if the car's limits can't be measured.
+    pub fn racing_line(&self) -> Vec<f32> {
+        use apex_sim::racing_line::{racing_line, CarLimits, Phase};
+        let Ok(track) = apex_spec::parse_track(TEST_LOOP) else {
+            return Vec::new();
+        };
+        let Ok(limits) = CarLimits::from_spec(self.session.spec()) else {
+            return Vec::new();
+        };
+        racing_line(&track, &limits)
+            .iter()
+            .flat_map(|p| {
+                let phase = match p.phase {
+                    Phase::Accelerate => 1.0,
+                    Phase::Hold => 0.0,
+                    Phase::Brake => -1.0,
+                };
+                [p.pos[0] as f32, p.pos[1] as f32, p.speed as f32, phase]
+            })
+            .collect()
+    }
+
     /// Completed lap times in seconds; negative means the lap didn't count (left the track or reset).
     pub fn laps(&self) -> Vec<f64> {
         self.session.completed_laps().to_vec()

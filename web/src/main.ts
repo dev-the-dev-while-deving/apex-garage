@@ -49,10 +49,11 @@ interface Settings {
   sound: boolean;
   volume: number;
   ghost: boolean;
+  line: boolean;
 }
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
-const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true });
+const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true });
 const saveSettings = () => save('apex.settings', settings);
 
 // ---------- State layout from the worker (see crates/web-sim/src/session.rs) ----------
@@ -177,6 +178,7 @@ function onWorker(e: MessageEvent) {
     else w?.ok(m.result);
   } else if (m.type === 'ready') {
     centreline = Array.from(m.centreline as Float32Array);
+    game?.set_racing_line(m.racingLine as Float32Array);
     drawMaps();
     if (m.sound) audio.setProfile(JSON.parse(m.sound) as SoundProfile);
     bakeSound(vehicle);
@@ -322,6 +324,7 @@ function startRace() {
   steer = 0;
   if (settings.sound) void audio.start();
   ghost.use(buildId, mode);
+  ghostClock = { lap: 0, lastT: 0, base: 0, start: 0 };
   game?.set_ghost(new Float32Array(0));
   worker.postMessage({ type: 'start', mode, vehicle });
   const label = mode.toUpperCase();
@@ -773,6 +776,7 @@ function syncSettings() {
   $('touch').hidden = !settings.touch;
   $<HTMLInputElement>('set-sound').checked = settings.sound;
   $<HTMLInputElement>('set-ghost').checked = settings.ghost;
+  $<HTMLInputElement>('set-line').checked = settings.line;
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
   audio.setVolume(settings.volume);
 }
@@ -803,7 +807,7 @@ $('clear-ghost').onclick = () => {
   ghost.clear();
   $('clear-ghost').textContent = 'GHOST CLEARED';
 };
-for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch'], ['set-sound', 'sound'], ['set-ghost', 'ghost']] as const) {
+for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch'], ['set-sound', 'sound'], ['set-ghost', 'ghost'], ['set-line', 'line']] as const) {
   $<HTMLInputElement>(id).onchange = (e) => {
     settings[key] = (e.target as HTMLInputElement).checked;
     saveSettings();
@@ -868,6 +872,25 @@ let fpsCount = 0;
 let fpsSince = lastFrame;
 let controlsSent = 0;
 
+/// The ghost runs on race time, not lap time, so it loops straight into its next lap instead of vanishing at the
+/// line while you are still finishing yours. A new ghost starts alongside you at the start of your next lap.
+let ghostClock = { lap: 0, lastT: 0, base: 0, start: 0 };
+let ghostBest: number | null = null;
+function ghostTime(lap: number, t: number): number {
+  const c = ghostClock;
+  if (lap !== c.lap) {
+    if (c.lap > 0) c.base += c.lastT;
+    c.lap = lap;
+  }
+  c.lastT = t;
+  const race = c.base + t;
+  if (ghost.bestTime !== ghostBest) {
+    ghostBest = ghost.bestTime;
+    c.start = race;
+  }
+  return race - c.start;
+}
+
 function loop(now: number) {
   requestAnimationFrame(loop);
   const dt = Math.min((now - lastFrame) / 1000, 0.1);
@@ -888,10 +911,11 @@ function loop(now: number) {
     if (screen === 'hud') updateHud(state, now);
     const driving = racing && !finished;
     audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound);
+    game.show_racing_line(settings.line && racing);
     if (driving && state[S.lap] > 0) {
       const t = state[S.lapTime];
       if (!paused) ghost.record(t, state);
-      game.set_ghost(settings.ghost ? ghost.pose(t) : new Float32Array(0));
+      game.set_ghost(settings.ghost ? ghost.pose(ghostTime(state[S.lap], t)) : new Float32Array(0));
     } else {
       game.set_ghost(new Float32Array(0));
     }
