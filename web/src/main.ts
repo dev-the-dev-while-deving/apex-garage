@@ -4,6 +4,7 @@ import { inject } from '@vercel/analytics';
 import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
 import { Ghost } from './ghost';
+import { LiveLine } from './racing-line';
 import { Garage, type Fitted } from './garage';
 
 // Initialize Vercel Web Analytics
@@ -182,7 +183,8 @@ function onWorker(e: MessageEvent) {
     else w?.ok(m.result);
   } else if (m.type === 'ready') {
     centreline = Array.from(m.centreline as Float32Array);
-    game?.set_racing_line(m.racingLine as Float32Array);
+    liveLine = new LiveLine(m.racingLine as Float32Array);
+    game?.set_racing_line(liveLine.points);
     drawMaps();
     if (m.sound) audio.setProfile(JSON.parse(m.sound) as SoundProfile);
     bakeSound(vehicle);
@@ -878,6 +880,9 @@ let controlsSent = 0;
 
 /// The ghost runs on race time, not lap time, so it loops straight into its next lap instead of vanishing at the
 /// line while you are still finishing yours. A new ghost starts alongside you at the start of your next lap.
+let liveLine: LiveLine | null = null;
+let lineAt = 0;
+
 let ghostClock = { lap: 0, lastT: 0, base: 0, start: 0 };
 let ghostBest: number | null = null;
 function ghostTime(lap: number, t: number): number {
@@ -916,6 +921,12 @@ function loop(now: number) {
     const driving = racing && !finished;
     audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound);
     game.show_racing_line(settings.line && racing);
+    // Recolour the line ahead about ten times a second as your speed changes.
+    if (settings.line && driving && liveLine && now - lineAt > 100) {
+      lineAt = now;
+      const pts = liveLine.update(state[0], state[1], Math.abs(state[S.speed]) / 3.6);
+      if (pts) game.set_racing_line(pts);
+    }
     if (driving && state[S.lap] > 0) {
       const t = state[S.lapTime];
       if (!paused) ghost.record(t, state);
