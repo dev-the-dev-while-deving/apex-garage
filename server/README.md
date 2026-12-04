@@ -30,6 +30,13 @@ Open the game with `?server=http://localhost:8787` to use a local server.
 
 ## Deploying
 
+GitHub Actions deploys it (`.github/workflows/deploy-server.yml`) whenever `main` changes the server or the
+physics, once the repository has a `CLOUDFLARE_API_TOKEN` secret: a Cloudflare API token made from the
+"Edit Cloudflare Workers" template. It can also be run by hand from the Actions tab. The address is
+`https://apex-garage-online.<your workers.dev subdomain>.workers.dev`.
+
+By hand instead:
+
 ```sh
 npx wrangler login     # once, with the Cloudflare account
 npm run deploy         # prints the address, e.g. https://apex-garage-online.<account>.workers.dev
