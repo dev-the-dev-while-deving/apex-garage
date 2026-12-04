@@ -28,8 +28,8 @@ Every run uses Realistic mode (no driver assists) on flat, dry asphalt at sea le
 | Quarter-mile trap speed | 157.7 km/h |
 | 100-0 km/h braking distance | 40.3 m (peak 1.06 g) |
 | Max steady lateral acceleration at 60 km/h | 0.99 g |
-| Body roll in steady cornering | 2.3 °/g |
-| Understeer gradient (positive understeers) | 0.72 °/g |
+| Body roll in steady cornering | 2.2 °/g |
+| Understeer gradient (positive understeers) | 0.45 °/g |
 | Squat under full-throttle launch | 1.48° |
 | Dive under threshold braking | 2.36° |
 

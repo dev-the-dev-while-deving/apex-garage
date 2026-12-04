@@ -1,0 +1,19 @@
+{
+  "format": "apex-part/0.2",
+  "id": "brakes-big-front",
+  "name": "Big brake kit (front)",
+  "description": "Four-piston calipers and 330 mm discs. More torque for the same pedal and less fade. Fitted alone it moves the brake balance forward, so without ABS the fronts lock sooner and stops get longer: fit the rear kit too. Values are illustrative estimates.",
+  "component": {
+    "type": "brakes",
+    "axle": "front",
+    "disc_diameter_mm": {
+      "v": 330,
+      "est": "A common big-brake size that fits 17-inch wheels."
+    },
+    "max_torque_nm": {
+      "v": 4250,
+      "est": "Brake torque = 2 x pad friction x clamp force x effective radius. The bigger disc raises the effective radius about 1.2 times (135 vs 112 mm) and track pads raise friction from about 0.38 to 0.45, so about 1.42 times stock (3,000 Nm). Stops only get shorter where the tyres were not already the limit; it mostly moves brake balance forward."
+    }
+  },
+  "sources": []
+}

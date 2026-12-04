@@ -25,6 +25,15 @@ pub const CATALOGUE: &[&str] = &[
     include_str!("../../../parts/exhaust-true-dual.json"),
     include_str!("../../../parts/exhaust-quiet-touring.json"),
     include_str!("../../../parts/example-sticky-tyres.json"),
+    include_str!("../../../parts/coilovers-front.json"),
+    include_str!("../../../parts/coilovers-rear.json"),
+    include_str!("../../../parts/lsd-clutch.json"),
+    include_str!("../../../parts/brakes-big-front.json"),
+    include_str!("../../../parts/brakes-big-rear.json"),
+    include_str!("../../../parts/aero-kit.json"),
+    include_str!("../../../parts/gearbox-close-ratio.json"),
+    include_str!("../../../parts/steering-quick-rack.json"),
+    include_str!("../../../parts/body-lightweight.json"),
 ];
 
 fn issues(r: &Report, severity: Severity) -> Vec<Value> {

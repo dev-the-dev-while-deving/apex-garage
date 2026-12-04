@@ -1,0 +1,1268 @@
+{
+  "$defs": {
+    "Axle": {
+      "description": "Which axle an axle-mounted component belongs to.",
+      "enum": [
+        "front",
+        "rear"
+      ],
+      "type": "string"
+    },
+    "Component": {
+      "description": "One component. Serialized with a `\"type\"` key, e.g. `{\"type\": \"engine\", ...}`.",
+      "oneOf": [
+        {
+          "description": "Combustion engine. `torque_curve` is `[rpm, Nm]` at full throttle.",
+          "properties": {
+            "bank_angle_deg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Angle between the cylinder banks of a V engine, degrees."
+            },
+            "cylinders": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Number of cylinders (rotors for a rotary). Shapes the engine sound."
+            },
+            "firing_angles_deg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q5"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Crank angle, degrees over the 720° four-stroke cycle, at which each cylinder in `firing_order` fires.\nLeave it out for an evenly firing engine. Needed for odd-firing engines (cross-plane V8 banks, old V6s,\nbig-bang motors)."
+            },
+            "firing_order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q4"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Firing order, cylinder numbers from 1. For V and flat engines, odd-numbered cylinders are on the\nleft bank and even-numbered on the right unless `left_bank` says otherwise."
+            },
+            "fuel_energy_mj_per_kg": {
+              "$ref": "#/$defs/Q",
+              "description": "Fuel energy per kilogram."
+            },
+            "idle_rpm": {
+              "$ref": "#/$defs/Q"
+            },
+            "inertia_kgm2": {
+              "$ref": "#/$defs/Q",
+              "description": "Rotating inertia of crank, flywheel and clutch."
+            },
+            "layout": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q3"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cylinder layout. Shapes the engine sound."
+            },
+            "left_bank": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q4"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cylinders on the left bank, for V and flat engines whose numbering is not odd-left, even-right."
+            },
+            "mass_kg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "peak_efficiency": {
+              "$ref": "#/$defs/Q",
+              "description": "Best brake thermal efficiency: share of fuel energy turned into work."
+            },
+            "redline_rpm": {
+              "$ref": "#/$defs/Q"
+            },
+            "torque_curve": {
+              "$ref": "#/$defs/Curve"
+            },
+            "type": {
+              "const": "engine",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "torque_curve",
+            "idle_rpm",
+            "redline_rpm",
+            "inertia_kgm2",
+            "peak_efficiency",
+            "fuel_energy_mj_per_kg"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Gearbox. Forward ratios from first gear up.",
+          "properties": {
+            "efficiency": {
+              "$ref": "#/$defs/Q",
+              "description": "Share of power that reaches the output shaft."
+            },
+            "gear_ratios": {
+              "$ref": "#/$defs/Q5"
+            },
+            "reverse_ratio": {
+              "$ref": "#/$defs/Q"
+            },
+            "shift_time_s": {
+              "$ref": "#/$defs/Q"
+            },
+            "type": {
+              "const": "transmission",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "gear_ratios",
+            "reverse_ratio",
+            "efficiency",
+            "shift_time_s"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Final drive and differential.",
+          "properties": {
+            "driven_axle": {
+              "$ref": "#/$defs/Axle"
+            },
+            "final_drive": {
+              "$ref": "#/$defs/Q"
+            },
+            "kind": {
+              "$ref": "#/$defs/Q6"
+            },
+            "locking": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How strongly a limited-slip diff resists wheel speed difference, 0 (open) to 1 (locked)."
+            },
+            "type": {
+              "const": "differential",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "final_drive",
+            "kind",
+            "driven_axle"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Tyre and wheel assembly for one axle (both sides).",
+          "properties": {
+            "aspect_pct": {
+              "$ref": "#/$defs/Q"
+            },
+            "axle": {
+              "$ref": "#/$defs/Axle"
+            },
+            "camber_stiffness_ratio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Camber stiffness as a share of cornering stiffness: how much sideways force leaning the wheel one\nradian gives, compared with one radian of slip angle. Road tyres are around 0.05 to 0.15. Defaults to 0.1."
+            },
+            "load_sensitivity": {
+              "$ref": "#/$defs/Q",
+              "description": "How fast grip per newton falls as load rises: mu = peak_mu x (1 - load_sensitivity x (load - nominal) / nominal)."
+            },
+            "nominal_load_n": {
+              "$ref": "#/$defs/Q",
+              "description": "Load at which `peak_mu` applies, per tyre."
+            },
+            "peak_mu": {
+              "$ref": "#/$defs/Q",
+              "description": "Peak friction coefficient on dry asphalt, cornering (lateral)."
+            },
+            "peak_mu_long": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Peak friction coefficient under braking and acceleration. Road tyres usually grip 5-15% more this\nway than in cornering. Defaults to `peak_mu`."
+            },
+            "relaxation_length_lat_m": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Distance the tyre rolls while its cornering force builds up (lateral relaxation length). Defaults to\n0.4 m."
+            },
+            "relaxation_length_long_m": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Distance the tyre rolls while its braking or driving force builds up (longitudinal relaxation\nlength). Also sets how stiffly a stopped tyre holds the car. Defaults to 0.15 m."
+            },
+            "rim_in": {
+              "$ref": "#/$defs/Q"
+            },
+            "rolling_resistance": {
+              "$ref": "#/$defs/Q"
+            },
+            "shape": {
+              "$ref": "#/$defs/TyreShape"
+            },
+            "type": {
+              "const": "tyre",
+              "type": "string"
+            },
+            "wheel_inertia_kgm2": {
+              "$ref": "#/$defs/Q",
+              "description": "Rotating inertia of one wheel, tyre and brake disc."
+            },
+            "width_mm": {
+              "$ref": "#/$defs/Q"
+            }
+          },
+          "required": [
+            "type",
+            "axle",
+            "width_mm",
+            "aspect_pct",
+            "rim_in",
+            "peak_mu",
+            "rolling_resistance",
+            "wheel_inertia_kgm2",
+            "nominal_load_n",
+            "load_sensitivity",
+            "shape"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Suspension for one axle. Rates are measured at the wheel (wheel rates), per side.",
+          "properties": {
+            "anti_pitch_pct": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Anti-dive (front) or anti-squat (rear), percent: the share of the pitch load transfer that goes through\nthe links instead of the springs, for braking (front) or driving (rear) force on this axle.\nDefaults to 0."
+            },
+            "anti_roll_bar_n_per_m": {
+              "$ref": "#/$defs/Q",
+              "description": "Anti-roll bar rate at the wheel: extra force per metre of left/right compression difference."
+            },
+            "axle": {
+              "$ref": "#/$defs/Axle"
+            },
+            "damper_bump_ns_per_m": {
+              "$ref": "#/$defs/Q",
+              "description": "Damping when the wheel moves up into the body."
+            },
+            "damper_rebound_ns_per_m": {
+              "$ref": "#/$defs/Q",
+              "description": "Damping when the wheel moves down away from the body."
+            },
+            "design": {
+              "$ref": "#/$defs/Q7"
+            },
+            "roll_camber": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How far the wheel leans with the body as it rolls, degrees of wheel lean per degree of roll: 1 leans\nfully with the body, 0 stays upright (good camber recovery). Defaults to 1."
+            },
+            "roll_centre_height_m": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Roll centre height above the ground. Cornering force is passed into the body here, so a higher roll\ncentre means less body roll and more jacking. Defaults to 0 (forces act at the ground)."
+            },
+            "spring_rate_n_per_m": {
+              "$ref": "#/$defs/Q"
+            },
+            "static_camber_deg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Static camber, degrees. Negative leans the top of the wheel in. Defaults to 0."
+            },
+            "travel_m": {
+              "$ref": "#/$defs/Q",
+              "description": "Total wheel travel from full droop to the bump stop."
+            },
+            "type": {
+              "const": "suspension",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "axle",
+            "design",
+            "spring_rate_n_per_m",
+            "damper_bump_ns_per_m",
+            "damper_rebound_ns_per_m",
+            "anti_roll_bar_n_per_m",
+            "travel_m"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Brakes for one axle (both sides).",
+          "properties": {
+            "axle": {
+              "$ref": "#/$defs/Axle"
+            },
+            "disc_diameter_mm": {
+              "$ref": "#/$defs/Q"
+            },
+            "max_torque_nm": {
+              "$ref": "#/$defs/Q",
+              "description": "Maximum braking torque for the whole axle."
+            },
+            "type": {
+              "const": "brakes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "axle",
+            "disc_diameter_mm",
+            "max_torque_nm"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Steering system.",
+          "properties": {
+            "lock_to_lock_turns": {
+              "$ref": "#/$defs/Q"
+            },
+            "ratio": {
+              "$ref": "#/$defs/Q"
+            },
+            "type": {
+              "const": "steering",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "ratio",
+            "lock_to_lock_turns"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Body and mass properties of the complete vehicle.",
+          "properties": {
+            "cg_height_m": {
+              "$ref": "#/$defs/Q"
+            },
+            "front_weight_share": {
+              "$ref": "#/$defs/Q",
+              "description": "Share of mass on the front axle, 0 to 1."
+            },
+            "height_m": {
+              "$ref": "#/$defs/Q"
+            },
+            "length_m": {
+              "$ref": "#/$defs/Q"
+            },
+            "mass_kg": {
+              "$ref": "#/$defs/Q"
+            },
+            "pitch_inertia_kgm2": {
+              "$ref": "#/$defs/Q"
+            },
+            "roll_inertia_kgm2": {
+              "$ref": "#/$defs/Q"
+            },
+            "track_front_m": {
+              "$ref": "#/$defs/Q"
+            },
+            "track_rear_m": {
+              "$ref": "#/$defs/Q"
+            },
+            "type": {
+              "const": "body",
+              "type": "string"
+            },
+            "wheelbase_m": {
+              "$ref": "#/$defs/Q"
+            },
+            "width_m": {
+              "$ref": "#/$defs/Q"
+            },
+            "yaw_inertia_kgm2": {
+              "$ref": "#/$defs/Q"
+            }
+          },
+          "required": [
+            "type",
+            "mass_kg",
+            "front_weight_share",
+            "cg_height_m",
+            "wheelbase_m",
+            "track_front_m",
+            "track_rear_m",
+            "length_m",
+            "width_m",
+            "height_m",
+            "yaw_inertia_kgm2",
+            "roll_inertia_kgm2",
+            "pitch_inertia_kgm2"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Aerodynamics. Lift areas are lift coefficient times area; negative means downforce.",
+          "properties": {
+            "drag_coefficient": {
+              "$ref": "#/$defs/Q"
+            },
+            "frontal_area_m2": {
+              "$ref": "#/$defs/Q"
+            },
+            "lift_area_front_m2": {
+              "$ref": "#/$defs/Q"
+            },
+            "lift_area_rear_m2": {
+              "$ref": "#/$defs/Q"
+            },
+            "type": {
+              "const": "aero",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "drag_coefficient",
+            "frontal_area_m2",
+            "lift_area_front_m2",
+            "lift_area_rear_m2"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Exhaust system, from the manifold back. Optional: a car without one uses a stock-sounding default.",
+          "properties": {
+            "header": {
+              "$ref": "#/$defs/Q8",
+              "description": "Header design. Unequal-length headers on a flat or V engine give the off-beat rumble."
+            },
+            "mass_kg": {
+              "$ref": "#/$defs/Q",
+              "description": "Mass of the whole system. Fitting a lighter or heavier exhaust changes the car's mass by the difference."
+            },
+            "sound": {
+              "$ref": "#/$defs/ExhaustSound"
+            },
+            "torque_scale": {
+              "$ref": "#/$defs/Q",
+              "description": "Engine torque at every rpm is multiplied by this. 1.0 for the stock system; a freer-flowing system\ngives a little more, a restrictive one less."
+            },
+            "type": {
+              "const": "exhaust",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "header",
+            "mass_kg",
+            "torque_scale",
+            "sound"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Curve": {
+      "description": "A curve of `[x, y]` points with one provenance for the whole curve.",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "points": {
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "points"
+      ],
+      "type": "object"
+    },
+    "DiffKind": {
+      "description": "Differential type.",
+      "enum": [
+        "open",
+        "limited_slip",
+        "locked"
+      ],
+      "type": "string"
+    },
+    "EngineLayout": {
+      "description": "Cylinder layout.",
+      "enum": [
+        "inline",
+        "v",
+        "flat",
+        "rotary"
+      ],
+      "type": "string"
+    },
+    "ExhaustSound": {
+      "description": "How an exhaust sounds. One provenance covers the block, since these are tuning values, usually estimated\nfrom recordings.",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "crackle": {
+          "description": "Pops and crackles on a closed throttle at high rpm, 0 (none) to 1 (lots).",
+          "format": "double",
+          "type": "number"
+        },
+        "loudness": {
+          "description": "Loudness relative to the stock MX-5 system, 0.2 to 4.",
+          "format": "double",
+          "type": "number"
+        },
+        "muffling": {
+          "description": "How much the silencers soften the sound, 0 (straight pipe) to 1 (very quiet).",
+          "format": "double",
+          "type": "number"
+        },
+        "resonance_hz": {
+          "description": "Main pipe resonance in hertz: the drone you hear at cruise. Longer, wider pipes are lower.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "loudness",
+        "muffling",
+        "resonance_hz",
+        "crackle"
+      ],
+      "type": "object"
+    },
+    "HeaderKind": {
+      "description": "Exhaust header design.",
+      "oneOf": [
+        {
+          "const": "equal_length",
+          "description": "Equal-length runners: pulses arrive evenly spaced.",
+          "type": "string"
+        },
+        {
+          "const": "unequal_length",
+          "description": "Unequal-length runners: pulses arrive bunched, giving a burble.",
+          "type": "string"
+        },
+        {
+          "const": "dual_separate",
+          "description": "Each bank has its own pipe all the way out (no crossover), so each bank's firing rhythm is heard separately.",
+          "type": "string"
+        }
+      ]
+    },
+    "Q": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Q2": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Q3": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "$ref": "#/$defs/EngineLayout"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Q4": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Q5": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Q6": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "$ref": "#/$defs/DiffKind"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Q7": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Q8": {
+      "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "$ref": "#/$defs/HeaderKind"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "description": "A reference for published or measured values.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "TyreShape": {
+      "description": "Magic-formula tyre shape factors `[B, C, E]` for longitudinal and lateral force.",
+      "oneOf": [
+        {
+          "description": "Published by a manufacturer or reputable reference. Holds a source id from the file's `sources`.",
+          "properties": {
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Measured by someone (test rig, track test, telemetry). Holds a source id.",
+          "properties": {
+            "measured": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "measured"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Estimated. Holds the reasoning, so others can check or improve it.",
+          "properties": {
+            "est": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "est"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "lat_bce": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "long_bce": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "long_bce",
+        "lat_bce"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A part file: one component on its own, the unit players upload and swap.",
+  "properties": {
+    "component": {
+      "$ref": "#/$defs/Component"
+    },
+    "description": {
+      "default": "",
+      "type": "string"
+    },
+    "format": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "sources": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Source"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "format",
+    "id",
+    "name",
+    "component"
+  ],
+  "title": "Apex Garage part file (apex-part/0.2)",
+  "type": "object"
+}

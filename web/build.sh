@@ -24,4 +24,5 @@ fi
 npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/*
 npx esbuild src/sim-worker.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/sim-worker.js" --external:./pkg/*
 cp index.html style.css "$OUT/"
+node make-kit.mjs "$OUT/apex-part-kit.zip"
 echo "built $(du -sh "$OUT" | cut -f1) into web/$OUT"

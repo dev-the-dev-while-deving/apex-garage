@@ -270,7 +270,10 @@ pub fn cornering(
     let mut throttle: f64 = 0.3;
     let level_roll = world.vehicle(id).pitch_roll_deg().1;
     // Sums for the roll and understeer fits, between 0.2 and 0.6 g: roll per g and extra steer per g.
+    // Only on the way up: once the car has passed 0.6 g it may be sliding, and readings back inside the band
+    // would measure the slide, not the steady-state balance.
     let (mut n_fit, mut roll_per_g, mut steer_per_g) = (0usize, 0.0, 0.0);
+    let mut past_band = false;
     while t < 30.0 {
         let v = world.vehicle(id);
         let err = target - v.forward_speed();
@@ -297,7 +300,8 @@ pub fn cornering(
         if history.len() == window {
             out.max_lateral_g = out.max_lateral_g.max(sum / window as f64);
         }
-        if (0.2..0.6).contains(&lat) {
+        past_band |= lat >= 0.6;
+        if !past_band && (0.2..0.6).contains(&lat) {
             // The car turns left, so it rolls right: the left side rises (positive roll).
             let roll = v.pitch_roll_deg().1 - level_roll;
             // Front road-wheel angle, the average of the two fronts, against the Ackermann angle for this turn.
