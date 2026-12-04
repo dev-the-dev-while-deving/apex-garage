@@ -252,6 +252,9 @@ pub enum Component {
         yaw_inertia_kgm2: Q,
         roll_inertia_kgm2: Q,
         pitch_inertia_kgm2: Q,
+        /// Body shape the renderer draws. Left out, a roadster.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<Q<BodyStyle>>,
     },
     /// Aerodynamics. Lift areas are lift coefficient times area; negative means downforce.
     Aero {
@@ -279,6 +282,22 @@ pub enum Component {
         torque_scale: Q,
         sound: ExhaustSound,
     },
+}
+
+/// Body shape, for drawing the car.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyStyle {
+    /// Open two-seater with a long bonnet and short tail.
+    Roadster,
+    /// Tall five-door with the roof running to a blunt tail.
+    Hatchback,
+    /// Front-engined coupe with a long bonnet and a fastback roof.
+    Coupe,
+    /// Mid-engined coupe: short nose, cabin forward, engine behind the seats.
+    MidEngine,
+    /// Open-wheel single-seater with wings.
+    Formula,
 }
 
 /// Cylinder layout.
@@ -433,6 +452,107 @@ pub struct Vehicle {
 }
 
 impl Vehicle {
+    /// Turn an upgrade part (one with `relative_to`) into the component it makes on this car: each number changes
+    /// by the same ratio it changes the reference car's component (or by the same amount, for signed values,
+    /// positions and masses), and words and choices are taken from the part. A list of a different length from
+    /// the reference car's (gear ratios on a car with more gears) is left as this car has it. On the reference car
+    /// itself this gives exactly the part's values. Parts without `relative_to` come back unchanged.
+    pub fn adapt_part(&self, part: &Part, reference: &Vehicle) -> Part {
+        let slot = part.component.slot();
+        let (Some(car), Some(refc)) = (self.component(&slot), reference.component(&slot)) else {
+            return part.clone();
+        };
+        if part.relative_to.is_none() {
+            return part.clone();
+        }
+        let to = |c: &Component| serde_json::to_value(c).expect("component serializes");
+        let (pv, cv, rv) = (to(&part.component), to(car), to(refc));
+        // Start from this car's component, so fields the part doesn't mention stay as the car has them.
+        let mut out = cv.clone();
+        let o = out.as_object_mut().expect("component is an object");
+        for (k, p) in pv.as_object().expect("object") {
+            o.insert(k.clone(), p.clone());
+            let (Some(c), Some(r)) = (cv.get(k), rv.get(k)) else {
+                continue;
+            };
+            if c == r && !KEEP_FIELDS.contains(&k.as_str()) {
+                // This car has the reference car's value: the part's own value and provenance apply as they are.
+                continue;
+            }
+            if KEEP_FIELDS.contains(&k.as_str()) {
+                o.insert(k.clone(), c.clone());
+                continue;
+            }
+            let (Some(pn), Some(cn), Some(rn)) = (p.get("v"), c.get("v"), r.get("v")) else {
+                continue;
+            };
+            let add = ADD_FIELDS.contains(&k.as_str());
+            let one = |p: f64, c: f64, r: f64| {
+                if !add && r > 0.0 && p > 0.0 && c > 0.0 {
+                    c * p / r
+                } else {
+                    c + (p - r)
+                }
+            };
+            let v = match (pn, cn, rn) {
+                (
+                    serde_json::Value::Number(p),
+                    serde_json::Value::Number(c),
+                    serde_json::Value::Number(r),
+                ) => {
+                    let (p, c, r) = (
+                        p.as_f64().unwrap(),
+                        c.as_f64().unwrap(),
+                        r.as_f64().unwrap(),
+                    );
+                    if (p - r).abs() < 1e-12 {
+                        cn.clone()
+                    } else {
+                        serde_json::json!(one(p, c, r))
+                    }
+                }
+                (
+                    serde_json::Value::Array(p),
+                    serde_json::Value::Array(c),
+                    serde_json::Value::Array(r),
+                ) => {
+                    let nums = |a: &Vec<serde_json::Value>| {
+                        a.iter().map(|x| x.as_f64()).collect::<Option<Vec<f64>>>()
+                    };
+                    match (nums(p), nums(c), nums(r)) {
+                        (Some(p), Some(c), Some(r)) if p.len() == r.len() && c.len() == r.len() => {
+                            serde_json::json!(p
+                                .iter()
+                                .zip(&c)
+                                .zip(&r)
+                                .map(|((p, c), r)| one(*p, *c, *r))
+                                .collect::<Vec<_>>())
+                        }
+                        _ => cn.clone(),
+                    }
+                }
+                _ => continue,
+            };
+            if &v == cn && pn != cn {
+                // A list this car can't take (different length): keep the car's own, with its own provenance.
+                o.insert(k.clone(), c.clone());
+                continue;
+            }
+            let why = match p.get("est").or(p.get("src")) {
+                Some(serde_json::Value::String(e)) => format!(
+                    "{e} Adapted from {}: the same {} as on that car.",
+                    part.relative_to.as_deref().unwrap_or(""),
+                    if add { "change" } else { "ratio" }
+                ),
+                _ => "Adapted from the part's reference car.".into(),
+            };
+            o.insert(k.clone(), serde_json::json!({ "v": v, "est": why }));
+        }
+        let mut adapted = part.clone();
+        adapted.component = serde_json::from_value(out).expect("adapted component keeps its shape");
+        adapted
+    }
+
     /// The component in a slot, if present.
     pub fn component(&self, slot: &str) -> Option<&Component> {
         self.components.iter().find(|c| c.slot() == slot)
@@ -492,6 +612,28 @@ pub struct Part {
     #[serde(default)]
     pub description: String,
     pub component: Component,
+    /// The id of the vehicle this part's values were written for. When set, the part is an upgrade rather than a
+    /// replacement: fitted to any car, it makes the same change to that car's own component as it makes to the
+    /// reference car's (see [`Vehicle::adapt_part`]). Left out, the part's values are used as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_to: Option<String>,
     #[serde(default)]
     pub sources: Vec<Source>,
 }
+
+/// Fields an upgrade changes by adding its difference rather than by scaling: signed values, positions, and
+/// masses (a lighter panel saves the same kilograms on any car).
+const ADD_FIELDS: &[&str] = &[
+    "lift_area_front_m2",
+    "lift_area_rear_m2",
+    "static_camber_deg",
+    "roll_centre_height_m",
+    "anti_pitch_pct",
+    "roll_camber",
+    "cg_height_m",
+    "front_weight_share",
+    "mass_kg",
+];
+
+/// Fields an upgrade never changes: they describe the car, not the part.
+const KEEP_FIELDS: &[&str] = &["driven_axle", "axle", "type"];

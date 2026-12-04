@@ -22,5 +22,6 @@
       "est": "Rear wing: about 430 N (44 kg) of downforce at 160 km/h, from 1/2 x 1.225 x 44.4^2 x 0.35. More at the rear than the front so the car stays stable at speed."
     }
   },
+  "relative_to": "mazda-mx5-nd2-sport-6mt",
   "sources": []
 }

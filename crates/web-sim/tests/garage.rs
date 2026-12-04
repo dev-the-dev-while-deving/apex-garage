@@ -132,3 +132,117 @@ fn the_part_kit_range_table_is_up_to_date() {
         "kit/RANGES.md is out of date: regenerate it with the command at its top"
     );
 }
+
+/// A component's numbers and choices without their provenance notes.
+fn strip(v: Value) -> Value {
+    match v {
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .filter(|(k, _)| k != "est" && k != "src" && k != "measured")
+                .map(|(k, v)| (k, strip(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// Every built-in part on every stock car: the build passes the validator, the part changes the parameters the
+/// physics drives with (not just the file), and a driving session uses exactly those parameters.
+#[test]
+fn every_part_reaches_the_physics_on_every_stock_car() {
+    use apex_sim::VehicleParams;
+    let track = apex_spec::parse_track(apex_web_sim::TEST_LOOP).unwrap();
+    for base in apex_web_sim::STOCK_CARS {
+        let stock = VehicleParams::from_spec(&apex_spec::parse_vehicle(base).unwrap()).unwrap();
+        for text in garage::CATALOGUE {
+            let id = serde_json::from_str::<Value>(text).unwrap()["id"].clone();
+            let car = garage::build_vehicle(base, &format!("[{text}]"))
+                .unwrap_or_else(|e| panic!("{id} on {}: {e}", stock.name));
+            let fitted = VehicleParams::from_spec(&car).unwrap();
+            // A part may leave the physics alone only where it matches what the car already has.
+            let same_slot = serde_json::from_str::<apex_spec::Part>(text)
+                .unwrap()
+                .component
+                .slot();
+            let values = |c: Option<&apex_spec::Component>| strip(serde_json::to_value(c).unwrap());
+            let unchanged = values(
+                apex_spec::parse_vehicle(base)
+                    .unwrap()
+                    .component(&same_slot),
+            ) == values(car.component(&same_slot));
+            assert!(
+                fitted != stock || unchanged,
+                "{id} on {}: the part changed nothing the physics reads",
+                stock.name
+            );
+            let session = apex_web_sim::Session::new(car, &track, apex_sim::Mode::Fun).unwrap();
+            let driving = &session.world().vehicles()[0].params;
+            assert_eq!(
+                driving, &fitted,
+                "{id} on {}: the session drives different numbers",
+                stock.name
+            );
+        }
+    }
+}
+
+/// An upgrade written for the standard car keeps its exact values there, and makes the same kind of change on
+/// another car instead of turning it into the standard car.
+#[test]
+fn upgrades_adapt_to_the_car_they_are_fitted_to() {
+    let mx5 = garage::build_vehicle(MX5, &format!("[{}]", part("body-lightweight"))).unwrap();
+    let want: apex_spec::Part = serde_json::from_str(part("body-lightweight")).unwrap();
+    assert_eq!(mx5.component("body"), Some(&want.component));
+
+    let lfa = apex_web_sim::STOCK_CARS[5];
+    let stock = apex_spec::parse_vehicle(lfa).unwrap();
+    let light = garage::build_vehicle(lfa, &format!("[{}]", part("body-lightweight"))).unwrap();
+    let mass = |v: &apex_spec::Vehicle| match v.component("body") {
+        Some(apex_spec::Component::Body {
+            mass_kg,
+            wheelbase_m,
+            ..
+        }) => (mass_kg.v, wheelbase_m.v),
+        _ => unreachable!(),
+    };
+    let (m0, wb0) = mass(&stock);
+    let (m1, wb1) = mass(&light);
+    assert!((m0 - m1 - 40.0).abs() < 1e-6, "40 kg lighter: {m0} -> {m1}");
+    assert_eq!(wb0, wb1, "keeps its own wheelbase");
+
+    // A limited-slip diff on the front-drive hot hatch keeps it front-drive and keeps its final drive.
+    let gti = apex_web_sim::STOCK_CARS[1];
+    let car = garage::build_vehicle(gti, &format!("[{}]", part("lsd-clutch"))).unwrap();
+    match car.component("differential") {
+        Some(apex_spec::Component::Differential {
+            driven_axle,
+            final_drive,
+            ..
+        }) => {
+            assert_eq!(*driven_axle, apex_spec::Axle::Front);
+            assert!((final_drive.v - 4.17).abs() < 1e-9);
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// The garage lists what a part changes, adapted to the car it goes on.
+#[test]
+fn part_changes_lists_before_and_after_on_this_car() {
+    let gt = apex_web_sim::STOCK_CARS[4];
+    let rows = garage::part_changes(gt, part("brakes-big-front")).unwrap();
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["field"] == "max_torque_nm")
+        .expect("brake torque changes");
+    let (b, a) = (
+        row["before"].as_f64().unwrap(),
+        row["after"].as_f64().unwrap(),
+    );
+    assert!(
+        (b - 4200.0).abs() < 1e-9 && (a / b - 4250.0 / 3000.0).abs() < 1e-9,
+        "{row}"
+    );
+}

@@ -3,7 +3,7 @@
 //! through the worker and the tests can call them directly.
 
 use apex_sim::{validation, ParamsError, VehicleParams};
-use apex_spec::{Part, Report, Severity, Vehicle};
+use apex_spec::{Component, Part, Report, Severity, Vehicle};
 use serde_json::{json, Value};
 
 /// Every part that ships with the game. Kept in `parts/`, checked by the validator in CI and by the tests.
@@ -79,6 +79,62 @@ pub fn check_part(text: &str) -> Value {
     v
 }
 
+/// What a part changes on a car: each number of the part's slot that differs, with the car's value before and
+/// after (after adapting an upgrade to this car), as JSON `[{field, before, after}]`. Lists (gear ratios) are
+/// summed up by their first and last entries.
+pub fn part_changes(base: &str, part: &str) -> Result<Value, String> {
+    let car = apex_spec::parse_vehicle(base).map_err(|e| e.to_string())?;
+    let part: Part = apex_spec::parse_part(part).map_err(|e| e.to_string())?;
+    let part = match part.relative_to.as_deref().and_then(stock_car) {
+        Some(reference) => car.adapt_part(&part, &reference),
+        None => part,
+    };
+    let slot = part.component.slot();
+    let before = car
+        .component(&slot)
+        .map(|c| serde_json::to_value(c).expect("serializes"))
+        .unwrap_or(Value::Null);
+    let after = serde_json::to_value(&part.component).expect("serializes");
+    let mut out = Vec::new();
+    let Some(fields) = after.as_object() else {
+        return Ok(json!(out));
+    };
+    for (k, a) in fields {
+        let b = before
+            .get(k)
+            .and_then(|q| q.get("v"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let a = a.get("v").cloned().unwrap_or(Value::Null);
+        if a == b || a.is_null() {
+            continue;
+        }
+        out.push(json!({ "field": k, "before": b, "after": a }));
+    }
+    // Mass moves with the engine and exhaust.
+    let fitted = {
+        let mut c = car.clone();
+        c.fit(&part);
+        c
+    };
+    if let (Some(Component::Body { mass_kg: m0, .. }), Some(Component::Body { mass_kg: m1, .. })) =
+        (car.component("body"), fitted.component("body"))
+    {
+        if slot != "body" && (m0.v - m1.v).abs() > 1e-6 {
+            out.push(json!({ "field": "car mass_kg", "before": m0.v, "after": m1.v }));
+        }
+    }
+    Ok(json!(out))
+}
+
+/// A stock car by id.
+fn stock_car(id: &str) -> Option<Vehicle> {
+    crate::STOCK_CARS
+        .iter()
+        .filter_map(|t| apex_spec::parse_vehicle(t).ok())
+        .find(|v| v.id == id)
+}
+
 /// Fit parts to a base vehicle, in order, and check the result. `parts` is a JSON array of part files (objects).
 /// Fails if a part or the finished car does not pass the validator.
 pub fn build_vehicle(base: &str, parts: &str) -> Result<Vehicle, String> {
@@ -90,6 +146,11 @@ pub fn build_vehicle(base: &str, parts: &str) -> Result<Vehicle, String> {
         if let Some(e) = r.errors().next() {
             return Err(format!("{}: {} {}", part.id, e.path, e.message));
         }
+        // An upgrade written for another car makes the same change to this car's own component.
+        let part = match part.relative_to.as_deref().and_then(stock_car) {
+            Some(reference) => car.adapt_part(&part, &reference),
+            None => part,
+        };
         car.fit(&part);
     }
     let r = apex_spec::validate_vehicle(&car);
