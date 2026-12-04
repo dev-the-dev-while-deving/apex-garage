@@ -13,6 +13,10 @@
 //!   (`dual_separate`) has a collector and tail per bank.
 //! - The intake: the piston draws air in during the intake stroke through a runner and an air box; that noise
 //!   passes the throttle, so it grows with load.
+//! - Nothing in a real engine repeats exactly: combustion pressure varies cycle to cycle (more at idle and light
+//!   throttle), the gas flow carries turbulent noise, the valves clatter as they seat, and the sound reaches you
+//!   with reflections off the road and the car's body. Every pipe loses a little at each reflection, more at high
+//!   frequencies, so no pipe mode rings on as a whine.
 //! - What you hear is the radiated sound, proportional to the rate of change of the volume flow out of each
 //!   opening (a pulsating sphere), with the muffler's losses on the tail.
 //!
@@ -26,7 +30,7 @@ use std::f64::consts::{PI, TAU};
 /// position in the engine cycle rather than by sample.
 pub const RATE: f64 = 48_000.0;
 /// Engine cycles in every loop. All loops hold the same number of cycles, so they stay in step when crossfaded.
-pub const CYCLES: u32 = 6;
+pub const CYCLES: u32 = 8;
 /// Throttle positions baked: closed (overrun), half, full.
 pub const LOADS: [f64; 3] = [0.0, 0.5, 1.0];
 /// Engine speeds baked, spread evenly in ratio from just under idle to just past the redline.
@@ -37,6 +41,16 @@ const WARM_CYCLES: u32 = 3;
 const SEAM_S: f64 = 0.004;
 /// How much of each loop's level difference to remove: 0.4 turns a 40 dB range into 24 dB.
 pub const LEVEL_COMPRESSION: f64 = 0.4;
+/// Est. turbulence: broadband noise riding on the gas flow through the valves, out of the tail pipe and into
+/// the intake, as a fraction of that flow.
+const VALVE_TURBULENCE: f64 = 0.04;
+const JET_TURBULENCE: f64 = 0.1;
+const INTAKE_TURBULENCE: f64 = 0.06;
+/// Est. valvetrain clatter (valves seating, about 2.6 kHz and 6.5 kHz panel and head ringing), as a level below
+/// the exhaust at the redline, dB.
+const VALVETRAIN_DB: f64 = -26.0;
+/// Est. where you hear it from: the road reflects the sound 1.3 ms later at 0.55, the car's body 4.7 ms later at 0.25.
+const REFLECTIONS: [(f64, f64); 2] = [(0.0013, 0.55), (0.0047, 0.25)];
 /// Integration steps per sample for the cylinder gas.
 const SUBSTEPS: usize = 2;
 
@@ -70,7 +84,7 @@ const UNEQUAL_EXTRA_M: f64 = 0.5;
 const TAIL_RADIUS_M: f64 = 0.03;
 /// Est. intake runner plus air box path, m, and the air filter's low-pass corner, Hz.
 const INTAKE_M: f64 = 0.45;
-const AIR_FILTER_HZ: f64 = 1800.0;
+const AIR_FILTER_HZ: f64 = 900.0;
 /// Est. cylinder pressure and temperature when the exhaust valve opens: closed throttle (no fuel on overrun) to
 /// full load.
 const P_EVO_CLOSED: f64 = 0.45 * P_ATM;
@@ -153,6 +167,74 @@ impl Lp {
     }
 }
 
+/// Turbulence: noise whose spectrum falls above about 700 Hz, like the eddies in a gas jet, scaled back to unit
+/// standard deviation.
+struct Turbulence {
+    lp: [Lp; 2],
+    gain: f64,
+}
+
+impl Turbulence {
+    const CORNER_HZ: f64 = 700.0;
+    fn new() -> Self {
+        Turbulence {
+            lp: [Lp::new(Self::CORNER_HZ), Lp::new(Self::CORNER_HZ)],
+            gain: 1.0,
+        }
+        .calibrated()
+    }
+    /// Measure the filtered noise's level once and scale it back to 1.
+    fn calibrated(mut self) -> Self {
+        let mut seed = 7u32;
+        let mut sum = 0.0;
+        let n = 48_000;
+        for _ in 0..n {
+            let mut u = 0.0;
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                u += seed as f64 / 4_294_967_296.0;
+            }
+            let y = self.run((u - 1.5) * 2.0);
+            sum += y * y;
+        }
+        self.gain = (n as f64 / sum).sqrt();
+        self.lp = [Lp::new(Self::CORNER_HZ), Lp::new(Self::CORNER_HZ)];
+        self
+    }
+    fn run(&mut self, x: f64) -> f64 {
+        let once = self.lp[0].run(x);
+        self.lp[1].run(once) * self.gain
+    }
+}
+
+/// A two-pole resonator (rings when struck), unity gain at its peak.
+struct Resonator {
+    a1: f64,
+    a2: f64,
+    g: f64,
+    y1: f64,
+    y2: f64,
+}
+
+impl Resonator {
+    fn new(hz: f64, q: f64) -> Self {
+        let r = (-PI * hz / q / RATE).exp();
+        Resonator {
+            a1: 2.0 * r * (TAU * hz / RATE).cos(),
+            a2: -r * r,
+            g: 1.0 - r,
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+    fn run(&mut self, x: f64) -> f64 {
+        let y = self.g * x + self.a1 * self.y1 + self.a2 * self.y2;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+}
+
 /// An open pipe end: low frequencies reflect inverted, high frequencies radiate. Answers the reflected wave and
 /// the volume flow leaving the pipe.
 struct OpenEnd {
@@ -228,6 +310,8 @@ struct Cylinder {
     trim: f64,
     runner_out: Line,
     runner_back: Line,
+    wall: Lp,
+    turb: Turbulence,
     collector: usize,
 }
 
@@ -237,6 +321,7 @@ struct Collector {
     end: OpenEnd,
     muffler: [Lp; 2],
     last_flow: f64,
+    turb: Turbulence,
     pan: (f64, f64),
 }
 
@@ -332,6 +417,8 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         seed as f64 / 4_294_967_296.0
     };
+    // Roughly normal, mean 0, standard deviation 1 (sum of three uniforms).
+    let mut gauss = move || (rand() + rand() + rand() - 1.5) * 2.0;
     let vd = p.cylinder_litres / 1000.0;
     let bore = (4.0 * vd / PI).cbrt();
     let valve_dia = VALVE_DIA_PER_BORE * bore;
@@ -373,6 +460,7 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
             end: OpenEnd::new(TAIL_RADIUS_M, C_EXHAUST, 0.05 + 0.25 * p.muffling),
             muffler: [Lp::new(muffler_hz), Lp::new(muffler_hz)],
             last_flow: 0.0,
+            turb: Turbulence::new(),
             pan: match (twin, k) {
                 (false, _) => (1.0, 1.0),
                 (true, 0) => (1.0, 0.45),
@@ -402,6 +490,8 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
                 trim: 1.0 + 0.03 * (i as f64 * 2.399 + q.cylinder as f64).sin(),
                 runner_out: Line::new(length, C_EXHAUST),
                 runner_back: Line::new(length, C_EXHAUST),
+                wall: Lp::new(3500.0),
+                turb: Turbulence::new(),
                 collector: if twin && q.bank == 1 { 1 } else { 0 },
             }
         })
@@ -410,9 +500,14 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
     let mut intake_back = Line::new(INTAKE_M, C_AIR);
     let intake_area = PI / 4.0 * (0.06f64).powi(2);
     let z_intake = 1.2 * C_AIR / intake_area;
-    let mut intake_end = OpenEnd::new(0.03, C_AIR, 0.1);
+    let mut intake_end = OpenEnd::new(0.03, C_AIR, 0.35);
     let mut air_filter = [Lp::new(AIR_FILTER_HZ), Lp::new(AIR_FILTER_HZ)];
     let mut intake_last = 0.0;
+    let mut intake_wall = Lp::new(1200.0);
+    let mut intake_turb = Turbulence::new();
+    let mut clatter = 0.0;
+    let mut ring = [Resonator::new(2600.0, 6.0), Resonator::new(6500.0, 9.0)];
+    let mut mech = Vec::with_capacity(len * 2);
     // The throttle plate passes more of the intake noise the wider it opens.
     let intake_gain = 0.08 + 0.92 * load;
     let mut smooth = [Lp::new(14_000.0), Lp::new(14_000.0)];
@@ -422,7 +517,11 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
     let warm = (len as f64 * WARM_CYCLES as f64 / CYCLES as f64).round() as usize;
     let seam = (SEAM_S * RATE) as usize;
     let total = warm + len + seam;
-    let roughness = p.roughness * (1.0 - (rpm - p.idle_rpm) / 2500.0).max(0.15);
+    // Cycle-to-cycle variation of combustion (coefficient of variation of the pressure): a few percent at full load,
+    // more at light load and near idle, more again for a rough-running engine.
+    let idle_ness = (1.0 - (rpm - p.idle_rpm) / 2000.0).clamp(0.0, 1.0);
+    let cov = ((0.025 + 0.4 * p.roughness) * (1.0 + 1.5 * (1.0 - load)) * (1.0 + 0.6 * idle_ness))
+        .min(0.25);
     let p_evo = P_EVO_CLOSED + (P_EVO_FULL - P_EVO_CLOSED) * load;
     let t_evo = T_EVO_CLOSED + (T_EVO_FULL - T_EVO_CLOSED) * load;
     let rho_pipe = P_ATM / (R_GAS * T_PIPE);
@@ -449,7 +548,7 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
                     if !c.open {
                         // The exhaust valve opens on fresh burnt gas. Combustion varies a little cycle to cycle.
                         c.open = true;
-                        let pe = p_evo * c.trim * (1.0 + roughness * (2.0 * rand() - 1.0));
+                        let pe = p_evo * c.trim * (1.0 + cov * gauss()).max(0.3);
                         let v = m.volume(at);
                         c.mass = pe * v / (R_GAS * t_evo);
                         c.p_ref = pe;
@@ -516,11 +615,19 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
                     c.mass = (c.mass - mdot * dt).max(1e-9);
                     flow_sum += u;
                 } else {
+                    if c.open {
+                        // The exhaust valve seats.
+                        clatter += (rpm / p.redline_rpm).powi(2) * (0.7 + 0.6 * rand());
+                    }
                     c.open = false;
                     c.flow = 0.0;
                 }
                 // Intake: the descending piston draws air through the open intake valve.
                 let xi = (at - IVO_DEG).rem_euclid(m.p.cycle_deg);
+                if xi < INTAKE_OPEN_DEG && xi + deg_per_sample / SUBSTEPS as f64 >= INTAKE_OPEN_DEG
+                {
+                    clatter += (rpm / p.redline_rpm).powi(2) * (0.7 + 0.6 * rand());
+                }
                 if xi < INTAKE_OPEN_DEG {
                     let dv = (m.volume(at + 0.5) - m.volume(at - 0.5)) * rpm * 6.0;
                     intake_flow +=
@@ -528,7 +635,10 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
                 }
             }
             let u = flow_sum / SUBSTEPS as f64;
-            c.runner_out.push(0.98 * incoming + z_runner * u);
+            let u = u * (1.0 + VALVE_TURBULENCE * c.turb.run(gauss()));
+            // A closed valve reflects, losing a little, more at high frequencies (wall and valve-seat losses).
+            let reflected = c.wall.run(incoming) * 0.94;
+            c.runner_out.push(reflected + z_runner * u);
         }
         // Collector junctions: waves scatter by pipe area.
         for (i, c) in cylinders.iter().enumerate() {
@@ -556,6 +666,9 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
             let arrive = col.tail_out.out();
             let (reflected, flow) = col.end.run(arrive, z_collector);
             col.tail_back.push(reflected);
+            // Jet noise from the tail pipe grows steeply with the gas speed.
+            let speed = (flow.abs() / (m.collector_area * 60.0)).min(1.5);
+            let flow = flow + flow.abs() * JET_TURBULENCE * speed * col.turb.run(gauss());
             let once = col.muffler[0].run(flow);
             let muffled = col.muffler[1].run(once) * m.muffler_gain;
             // Radiated pressure follows the rate of change of the flow out of the pipe.
@@ -566,7 +679,8 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
         }
         // Intake runner: closed at the valves with the piston drawing air, open at the air box.
         let incoming = intake_back.out();
-        intake_out.push(0.95 * incoming - z_intake * intake_flow);
+        let intake_flow = intake_flow * (1.0 + INTAKE_TURBULENCE * intake_turb.run(gauss()));
+        intake_out.push(intake_wall.run(incoming) * 0.75 - z_intake * intake_flow);
         let (reflected, flow) = intake_end.run(intake_out.out(), z_intake);
         intake_back.push(reflected);
         let once = air_filter[0].run(flow);
@@ -575,18 +689,45 @@ fn render(p: &SoundProfile, rpm: f64, load: f64, len: usize, mut seed: u32) -> C
         intake_last = filtered;
         l += radiated;
         r += radiated;
-        left.push(smooth[0].run(l) as f32);
-        right.push(smooth[1].run(r) as f32);
+        left.push(smooth[0].run(l));
+        right.push(smooth[1].run(r));
+        mech.push(ring[0].run(clatter) + 0.6 * ring[1].run(clatter));
+        clatter = 0.0;
     }
+    // Valvetrain clatter at its level under the exhaust, growing with engine speed.
+    let level =
+        |x: &[f64]| (x[warm..warm + len].iter().map(|v| v * v).sum::<f64>() / len as f64).sqrt();
+    let mech_gain = if level(&mech) > 0.0 {
+        level(&left).max(level(&right)) * 10f64.powf(VALVETRAIN_DB / 20.0) / level(&mech)
+            * (0.3 + 0.7 * (rpm / p.redline_rpm).min(1.0))
+    } else {
+        0.0
+    };
+    for (i, x) in mech.iter().enumerate() {
+        left[i] += x * mech_gain;
+        right[i] += x * mech_gain;
+    }
+    // Reflections off the road and the car's body on the way to the listener.
+    let reflect = |x: &[f64]| -> Vec<f64> {
+        let mut y = x.to_vec();
+        for &(delay, gain) in &REFLECTIONS {
+            let d = (delay * RATE).round() as usize;
+            for i in d..x.len() {
+                y[i] += gain * x[i - d];
+            }
+        }
+        y
+    };
+    let (left, right) = (reflect(&left), reflect(&right));
     // Keep `len` samples after the warm-up, and fade what comes after the loop into its start, so it joins up.
     let mut cell = Cell {
-        left: left[warm..warm + len].to_vec(),
-        right: right[warm..warm + len].to_vec(),
+        left: left[warm..warm + len].iter().map(|&x| x as f32).collect(),
+        right: right[warm..warm + len].iter().map(|&x| x as f32).collect(),
     };
     for i in 0..seam {
         let t = i as f32 / seam as f32;
-        cell.left[i] = cell.left[i] * t + left[warm + len + i] * (1.0 - t);
-        cell.right[i] = cell.right[i] * t + right[warm + len + i] * (1.0 - t);
+        cell.left[i] = cell.left[i] * t + left[warm + len + i] as f32 * (1.0 - t);
+        cell.right[i] = cell.right[i] * t + right[warm + len + i] as f32 * (1.0 - t);
     }
     cell
 }

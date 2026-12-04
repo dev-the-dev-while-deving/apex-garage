@@ -79,8 +79,20 @@ fn an_inline_four_repeats_at_its_firing_interval() {
     // The middle speed at full load. Four cylinders fire every half turn: four pulses per 720° cycle.
     let c = &b.cells[LOADS.len() + LOADS.len() - 1];
     let per_cycle = c.left.len() / CYCLES as usize;
-    let firing = autocorr(&c.left, per_cycle / 4);
-    let off_beat = autocorr(&c.left, per_cycle / 8);
+    // Look below about 600 Hz, where the pulses are; above it is mostly turbulence and valvetrain noise.
+    let a = (-std::f64::consts::TAU * 600.0 / RATE).exp() as f32;
+    let mut y = 0.0;
+    let mut low = Vec::with_capacity(c.left.len());
+    for pass in 0..2 {
+        for &x in &c.left {
+            y = x + a * (y - x);
+            if pass == 1 {
+                low.push(y);
+            }
+        }
+    }
+    let firing = autocorr(&low, per_cycle / 4);
+    let off_beat = autocorr(&low, per_cycle / 8);
     assert!(
         firing > 0.5,
         "correlation one firing interval apart: {firing}"

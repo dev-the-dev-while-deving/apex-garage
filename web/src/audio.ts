@@ -57,7 +57,11 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.profile = null;
     this.rpm = 0; this.throttle = 0; this.on = 0;
     this.targetRpm = 0; this.targetThrottle = 0; this.targetOn = 0; this.volume = 0.8;
-    this.phase = 0; // engine cycles into the loop
+    // Playback shuffles whole engine cycles: each loop holds several different cycles (combustion varies), and at
+    // every cycle boundary the next one is picked at random, crossfading from the natural continuation, so the
+    // sound never repeats exactly.
+    this.phase = 0; // 0 to 1 through the current cycle
+    this.cur = 0; this.prev = 0; this.fade = 0; this.fadeLen = 1;
     this.pop = 0; this.popTone = new Biquad();
     this.seed = 12345;
     this.port.onmessage = (e) => {
@@ -109,6 +113,8 @@ class EngineProcessor extends AudioWorkletProcessor {
       [b.cells[(i + 1) * b.nl + j + 1], fr * fl],
     ].filter((v) => v[1] > 1e-4);
     const step = rpm / 60 * 360 / b.cycleDeg / sr;
+    // Crossfade over 3 ms, or a third of a cycle at high revs.
+    const fadeLen = Math.max(8, Math.min(0.003 * sr, 0.33 / Math.max(step, 1e-6)));
     const p = this.profile;
     const redline = p ? p.redline_rpm : 7000;
     const popRate = (p ? p.crackle : 0) * 25 * (this.throttle < 0.08 && rpm > Math.max(3000, 0.45 * redline) ? 1 : 0);
@@ -117,14 +123,30 @@ class EngineProcessor extends AudioWorkletProcessor {
     const cycles = b.cycles;
     for (let s = 0; s < n; s++) {
       this.phase += step;
-      if (this.phase >= cycles) this.phase -= cycles;
-      const at = this.phase / cycles;
+      if (this.phase >= 1) {
+        this.phase -= 1;
+        this.prev = (this.cur + 1) % cycles;
+        let next = (this.rand() * cycles) | 0;
+        if (next === this.prev) next = (next + 1 + ((this.rand() * (cycles - 1)) | 0)) % cycles;
+        this.cur = next;
+        this.fade = this.fadeLen = fadeLen;
+      }
+      const at = (this.cur + this.phase) / cycles;
+      const mix = this.fade > 0 ? this.fade / this.fadeLen : 0;
+      const atPrev = (this.prev + this.phase) / cycles;
+      if (this.fade > 0) this.fade--;
       let l = 0, r = 0;
       for (let v = 0; v < voices.length; v++) {
         const c = voices[v][0], w = voices[v][1];
-        const x = at * c.len, k = x | 0, f = x - k, k1 = k + 1 < c.len ? k + 1 : 0;
-        l += w * (c.l[k] + (c.l[k1] - c.l[k]) * f);
-        r += w * (c.r[k] + (c.r[k1] - c.r[k]) * f);
+        let x = at * c.len, k = x | 0, f = x - k, k1 = k + 1 < c.len ? k + 1 : 0;
+        let sl = c.l[k] + (c.l[k1] - c.l[k]) * f, sr2 = c.r[k] + (c.r[k1] - c.r[k]) * f;
+        if (mix > 0) {
+          x = atPrev * c.len; k = x | 0; f = x - k; k1 = k + 1 < c.len ? k + 1 : 0;
+          sl += mix * (c.l[k] + (c.l[k1] - c.l[k]) * f - sl);
+          sr2 += mix * (c.r[k] + (c.r[k1] - c.r[k]) * f - sr2);
+        }
+        l += w * sl;
+        r += w * sr2;
       }
       // Overrun pops from unburnt fuel in the exhaust: random, so not baked.
       if (popRate > 0 && this.rand() < popRate / sr) this.pop = 0.6 + 0.8 * this.rand();
