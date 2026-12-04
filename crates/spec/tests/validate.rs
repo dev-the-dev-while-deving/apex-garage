@@ -256,3 +256,15 @@ fn engine_layout_is_checked() {
     let r = validate_vehicle(&v);
     assert!(r.errors().any(|i| i.path.contains("firing_order")));
 }
+
+#[test]
+fn the_part_kit_schema_is_up_to_date() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../kit/part.schema.json");
+    let have: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        have,
+        apex_spec::part_schema(),
+        "regenerate with: cargo run -p apex-spec --example part_schema > kit/part.schema.json"
+    );
+}

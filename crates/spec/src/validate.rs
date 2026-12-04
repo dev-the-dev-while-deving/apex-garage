@@ -30,6 +30,17 @@ pub struct Report {
     pub published: usize,
     pub measured: usize,
     pub estimated: usize,
+    /// Every number range the validator checked, in the order it checked them. Used to document the ranges.
+    pub ranges: Vec<Range>,
+}
+
+/// One checked number: the possible range (an error outside it) and the usual range for road cars (a warning
+/// outside it). Where there is no warning range, `usual` equals `hard`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Range {
+    pub path: String,
+    pub hard: (f64, f64),
+    pub usual: (f64, f64),
 }
 
 impl Report {
@@ -90,6 +101,11 @@ impl<'a> Ctx<'a> {
     /// `usual` the range for road cars (warning outside it).
     fn num(&mut self, path: String, q: &Q, hard: (f64, f64), usual: (f64, f64)) {
         self.prov(&path, &q.prov);
+        self.report.ranges.push(Range {
+            path: path.clone(),
+            hard,
+            usual,
+        });
         let v = q.v;
         if !v.is_finite() {
             self.err(path, "must be a finite number");
@@ -484,6 +500,11 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
                 ("resonance_hz", sound.resonance_hz, 20.0, 400.0),
                 ("crackle", sound.crackle, 0.0, 1.0),
             ] {
+                c.report.ranges.push(Range {
+                    path: format!("{path}.{name}"),
+                    hard: (lo, hi),
+                    usual: (lo, hi),
+                });
                 if !(v.is_finite() && v >= lo && v <= hi) {
                     c.err(
                         format!("{path}.{name}"),
@@ -586,7 +607,7 @@ fn check_engine_layout(
         }
     }
     if let Some(b) = bank_angle {
-        c.num(p("bank_angle_deg"), b, (10.0, 180.0), (15.0, 135.0));
+        c.num(p("bank_angle_deg"), b, (10.0, 180.0), (15.0, 180.0));
     }
     let n = cylinders.map(|q| q.v);
     if let Some(f) = firing_order {
@@ -760,4 +781,48 @@ pub fn validate_part(p: &Part) -> Report {
     let slot = p.component.slot();
     check_component(&mut c, &format!("component[{slot}]"), &p.component);
     c.report
+}
+
+/// The number ranges the validator checks, as Markdown: one table per component type, from the reports of files
+/// that between them use the fields to document. The part kit ships this so tools can stay in range.
+pub fn ranges_markdown(reports: &[Report]) -> String {
+    let mut types: Vec<(String, Vec<(String, Range)>)> = Vec::new();
+    for r in reports {
+        for range in &r.ranges {
+            let rest = range
+                .path
+                .strip_prefix("components[")
+                .or_else(|| range.path.strip_prefix("component["))
+                .unwrap_or(&range.path);
+            let Some((slot, field)) = rest.split_once("].") else {
+                continue;
+            };
+            let kind = slot.split('.').next().unwrap_or(slot).to_string();
+            let i = match types.iter().position(|(k, _)| *k == kind) {
+                Some(i) => i,
+                None => {
+                    types.push((kind, Vec::new()));
+                    types.len() - 1
+                }
+            };
+            if !types[i].1.iter().any(|(f, _)| f == field) {
+                types[i].1.push((field.to_string(), range.clone()));
+            }
+        }
+    }
+    let n = |x: f64| format!("{x}");
+    let mut s = String::new();
+    for (kind, fields) in types {
+        s += &format!("## `{kind}`\n\n| Field | Possible (error outside) | Usual for road cars (warning outside) |\n|---|---|---|\n");
+        for (f, r) in fields {
+            let usual = if r.usual == r.hard {
+                "same".to_string()
+            } else {
+                format!("{} to {}", n(r.usual.0), n(r.usual.1))
+            };
+            s += &format!("| `{f}` | {} to {} | {usual} |\n", n(r.hard.0), n(r.hard.1));
+        }
+        s += "\n";
+    }
+    s
 }

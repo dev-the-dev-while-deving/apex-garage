@@ -67,13 +67,21 @@ and conditions. The physics is tested against them.
 - **Warnings**: possible but unusual for a road car, worth a second look (a 5,000 kg car, a 1,500 kW engine).
 - **Provenance summary**: how many values are published, measured or estimated.
 
+`apex-validate --ranges FILE...` prints every range it checked across the files as Markdown (this is how
+`kit/RANGES.md` is made).
+
 ## Files
 
 - `vehicles/mx5-nd2.json`: the standard car.
 - `parts/`: the parts built into the garage: `engine-*.json` (eleven engine types), `exhaust-*.json` (five
   exhausts) and `example-sticky-tyres.json`. CI validates every one, and the tests fit each to the standard car and
   run the robot driver. Their values are illustrative estimates of a typical engine or system of that kind, not of
-  any one production part.
+  any one production part. There is at least one for every slot: coilovers, a limited-slip diff, big brakes,
+  an aero kit, a close-ratio gearbox, a quick steering rack and lightweight body panels as well as the engines and
+  exhausts.
+- `kit/`: the part kit players download from the garage (`web/make-kit.mjs` zips it with this file, the standard
+  car and `parts/`). `kit/RANGES.md` and `kit/part.schema.json` are generated from the validator; the tests fail
+  when they are out of date, and each file says how to regenerate it.
 - `tracks/test-loop.json`: the test track.
 
 ## Tracks

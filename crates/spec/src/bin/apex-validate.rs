@@ -1,16 +1,24 @@
 //! Check vehicle and part files: `apex-validate FILE...`
 //! Prints errors, warnings and how many values are published, measured or estimated.
 //! Exits with status 1 if any file has errors.
+//! `apex-validate --ranges FILE...` instead prints the number ranges checked across the files, as Markdown.
 
-use apex_spec::{parse_part, parse_vehicle, validate_part, validate_vehicle, Report, Severity};
+use apex_spec::{
+    parse_part, parse_vehicle, ranges_markdown, validate_part, validate_vehicle, Report, Severity,
+};
 
 fn main() {
-    let files: Vec<String> = std::env::args().skip(1).collect();
+    let mut files: Vec<String> = std::env::args().skip(1).collect();
+    let ranges = files.first().is_some_and(|f| f == "--ranges");
+    if ranges {
+        files.remove(0);
+    }
     if files.is_empty() {
-        eprintln!("usage: apex-validate FILE...");
+        eprintln!("usage: apex-validate [--ranges] FILE...");
         std::process::exit(2);
     }
     let mut failed = false;
+    let mut reports = Vec::new();
     for file in &files {
         let text = match std::fs::read_to_string(file) {
             Ok(t) => t,
@@ -28,14 +36,20 @@ fn main() {
         };
         match report {
             Ok(r) => {
-                print_report(file, &r);
+                if !ranges {
+                    print_report(file, &r);
+                }
                 failed |= !r.is_ok();
+                reports.push(r);
             }
             Err(e) => {
                 println!("{file}: {e}");
                 failed = true;
             }
         }
+    }
+    if ranges {
+        print!("{}", ranges_markdown(&reports));
     }
     std::process::exit(if failed { 1 } else { 0 });
 }

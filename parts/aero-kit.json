@@ -1,0 +1,26 @@
+{
+  "format": "apex-part/0.2",
+  "id": "aero-kit",
+  "name": "Aero kit: splitter and wing",
+  "description": "Front splitter and rear wing: real downforce from about 100 km/h, so more grip in fast corners, paid for with drag on the straights. Values are illustrative estimates.",
+  "component": {
+    "type": "aero",
+    "drag_coefficient": {
+      "v": 0.42,
+      "est": "A splitter and a wing add drag: about +0.04 on the drag coefficient is typical for a mild kit."
+    },
+    "frontal_area_m2": {
+      "v": 1.81,
+      "est": "Width x height x 0.85."
+    },
+    "lift_area_front_m2": {
+      "v": -0.15,
+      "est": "Splitter: lift coefficient x area (negative is downforce). Downforce = 1/2 x air density x speed^2 x 0.15: about 180 N (18 kg) at 160 km/h."
+    },
+    "lift_area_rear_m2": {
+      "v": -0.35,
+      "est": "Rear wing: about 430 N (44 kg) of downforce at 160 km/h, from 1/2 x 1.225 x 44.4^2 x 0.35. More at the rear than the front so the car stays stable at speed."
+    }
+  },
+  "sources": []
+}

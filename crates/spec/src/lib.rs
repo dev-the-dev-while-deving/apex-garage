@@ -11,7 +11,9 @@ mod validate;
 
 pub use model::*;
 pub use track::*;
-pub use validate::{validate_part, validate_vehicle, Issue, Report, Severity};
+pub use validate::{
+    ranges_markdown, validate_part, validate_vehicle, Issue, Range, Report, Severity,
+};
 
 /// Version tag every vehicle file must carry.
 pub const FORMAT: &str = "apex-vehicle/0.2";
@@ -48,4 +50,17 @@ pub fn parse_track(json: &str) -> Result<Track, LoadError> {
 /// Parse a part file. Shape errors are reported here; value checks are done by [`validate_part`].
 pub fn parse_part(json: &str) -> Result<Part, LoadError> {
     serde_json::from_str(json).map_err(LoadError::Parse)
+}
+
+/// JSON Schema for part files, for tools that write parts (shipped in the part kit). It describes the shape only;
+/// the validator also checks ranges and consistency.
+pub fn part_schema() -> serde_json::Value {
+    let mut s = serde_json::to_value(schemars::schema_for!(Part)).unwrap_or_default();
+    if let Some(o) = s.as_object_mut() {
+        o.insert(
+            "title".into(),
+            "Apex Garage part file (apex-part/0.2)".into(),
+        );
+    }
+    s
 }
