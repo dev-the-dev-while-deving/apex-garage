@@ -19,6 +19,9 @@ pub struct Pulse {
     pub bank: i8,
     /// Cylinder number, from 1.
     pub cylinder: u32,
+    /// How much of `angle` is the lag an unequal-length header adds, degrees. The baked sound undoes it and
+    /// models the longer runner itself.
+    pub lag_deg: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +130,7 @@ impl SoundProfile {
                         0
                     },
                     cylinder: c,
+                    lag_deg: lag,
                 }
             })
             .collect();

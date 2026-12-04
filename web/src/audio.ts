@@ -1,7 +1,8 @@
-// Engine sound, synthesised live from the engine itself. The physics worker hands over a sound profile
-// (crates/web-sim/src/sound.rs): when each cylinder's exhaust pulse fires in the cycle, which pipe it goes down,
-// and how the exhaust shapes it. An AudioWorklet turns that plus the engine speed and throttle into sound, so
-// an inline-4, a cross-plane V8, a V10 and a rotary each come out with their own beat.
+// Engine sound. A physical model of the engine's breathing (crates/web-sim/src/bake.rs) is baked once per engine
+// and exhaust, in the sound worker, into short seamless loops over a grid of engine speeds and throttle positions.
+// While driving, an AudioWorklet just crossfades the four nearest loops. Every loop holds the same number of
+// engine cycles and they are all read at the same point in the cycle, so they stay in step and the crossfade is
+// clean, and playing them faster or slower follows the engine speed exactly.
 
 export interface SoundProfile {
   layout: string;
@@ -24,16 +25,11 @@ export interface SoundProfile {
 const WORKLET = String.raw`
 const TAU = Math.PI * 2;
 
-// RBJ band-pass (constant 0 dB peak gain) and low-pass biquads, transposed direct form II.
 class Biquad {
   constructor() { this.b0 = 0; this.b1 = 0; this.b2 = 0; this.a1 = 0; this.a2 = 0; this.z1 = 0; this.z2 = 0; }
   bandpass(f, q, sr) {
     const w = TAU * Math.min(f, sr * 0.45) / sr, a = Math.sin(w) / (2 * q), c = Math.cos(w), n = 1 + a;
     this.b0 = a / n; this.b1 = 0; this.b2 = -a / n; this.a1 = -2 * c / n; this.a2 = (1 - a) / n;
-  }
-  lowpass(f, q, sr) {
-    const w = TAU * Math.min(f, sr * 0.45) / sr, a = Math.sin(w) / (2 * q), c = Math.cos(w), n = 1 + a;
-    this.b0 = (1 - c) / 2 / n; this.b1 = (1 - c) / n; this.b2 = this.b0; this.a1 = -2 * c / n; this.a2 = (1 - a) / n;
   }
   run(x) {
     const y = this.b0 * x + this.z1;
@@ -43,36 +39,54 @@ class Biquad {
   }
 }
 
-// One exhaust pipe: pulses excite it, a body resonance and the pipe resonance colour it, the silencer low-passes it.
-class Pipe {
-  constructor() { this.env = 0; this.noiseMix = 0.3; this.body = new Biquad(); this.pipe = new Biquad(); this.muff = new Biquad(); }
+// Where a value sits on a grid: the index below it and how far towards the next, clamped to the ends.
+function place(grid, v, log) {
+  const n = grid.length;
+  if (v <= grid[0]) return [0, 0];
+  if (v >= grid[n - 1]) return [n - 2, 1];
+  let i = 0;
+  while (grid[i + 1] < v) i++;
+  const f = log ? Math.log(v / grid[i]) / Math.log(grid[i + 1] / grid[i]) : (v - grid[i]) / (grid[i + 1] - grid[i]);
+  return [i, f];
 }
 
 class EngineProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
+    this.bank = null;
     this.profile = null;
     this.rpm = 0; this.throttle = 0; this.on = 0;
     this.targetRpm = 0; this.targetThrottle = 0; this.targetOn = 0; this.volume = 0.8;
-    this.theta = 0;
-    this.pipes = [new Pipe(), new Pipe(), new Pipe()]; // left bank, collector, right bank
-    this.trim = [];
+    // Playback shuffles whole engine cycles: each loop holds several different cycles (combustion varies), and at
+    // every cycle boundary the next one is picked at random, crossfading from the natural continuation, so the
+    // sound never repeats exactly.
+    this.phase = 0; // 0 to 1 through the current cycle
+    this.cur = 0; this.prev = 0; this.fade = 0; this.fadeLen = 1;
     this.pop = 0; this.popTone = new Biquad();
-    this.intake = new Biquad();
     this.seed = 12345;
     this.port.onmessage = (e) => {
       const m = e.data;
-      if (m.profile) {
-        this.profile = m.profile;
-        // Each cylinder breathes a little differently: a fixed few-percent trim gives an engine its character.
-        this.trim = m.profile.pulses.map((p, i) => 1 + 0.05 * Math.sin(i * 2.399 + p.cylinder));
-        this.pulses = m.profile.pulses.slice().sort((a, b) => a.angle - b.angle);
-      }
+      if (m.bank) this.bank = this.unpack(m.bank);
+      if (m.profile) this.profile = m.profile;
       if (m.rpm !== undefined) this.targetRpm = m.rpm;
       if (m.throttle !== undefined) this.targetThrottle = m.throttle;
       if (m.on !== undefined) this.targetOn = m.on ? 1 : 0;
       if (m.volume !== undefined) this.volume = m.volume;
     };
+  }
+  // See Bank::to_flat in bake.rs.
+  unpack(f) {
+    let k = 0;
+    const cycles = f[k++], cycleDeg = f[k++], nr = f[k++], nl = f[k++];
+    const rpms = Array.from(f.subarray(k, k + nr)); k += nr;
+    const loads = Array.from(f.subarray(k, k + nl)); k += nl;
+    const cells = [];
+    for (let i = 0; i < nr * nl; i++) {
+      const len = f[k++];
+      cells.push({ len, l: f.subarray(k, k + len), r: f.subarray(k + len, k + 2 * len) });
+      k += 2 * len;
+    }
+    return { cycles, cycleDeg, rpms, loads, cells, nl };
   }
   rand() {
     this.seed = (this.seed * 1664525 + 1013904223) >>> 0;
@@ -82,67 +96,64 @@ class EngineProcessor extends AudioWorkletProcessor {
     const out = outputs[0];
     const left = out[0], right = out[1] || out[0];
     const n = left.length;
-    const p = this.profile;
-    if (!p) { left.fill(0); if (right !== left) right.fill(0); return true; }
+    const b = this.bank;
+    if (!b) { left.fill(0); if (right !== left) right.fill(0); return true; }
     const sr = sampleRate;
-    // Smooth the control values once per block.
     this.rpm += (this.targetRpm - this.rpm) * 0.35;
     this.throttle += (this.targetThrottle - this.throttle) * 0.3;
     this.on += (this.targetOn - this.on) * 0.08;
     const rpm = Math.max(this.rpm, 0);
-    const load = this.throttle;
-    const rev = Math.min(rpm / p.redline_rpm, 1.2);
-    // Bigger cylinders: slower, deeper pulses.
-    const size = Math.sqrt(p.cylinder_litres / 0.5);
-    const tau = (0.0006 + 0.0024 * (1 - p.sharpness)) * size;
-    const decay = Math.exp(-1 / (tau * sr));
-    const bodyHz = 260 / size;
-    const cutoff = (500 + 6500 * Math.pow(1 - p.muffling, 1.5)) * (0.6 + 0.6 * rev) * (0.7 + 0.3 * load);
-    for (const pipe of this.pipes) {
-      pipe.body.bandpass(bodyHz, 1.2, sr);
-      pipe.pipe.bandpass(p.resonance_hz * (0.9 + 0.2 * rev), 4, sr);
-      pipe.muff.lowpass(cutoff, 0.7, sr);
-    }
+    // The four loops around this speed and throttle, and how much of each.
+    const [i, fr] = place(b.rpms, rpm, true);
+    const [j, fl] = place(b.loads, this.throttle, false);
+    const voices = [
+      [b.cells[i * b.nl + j], (1 - fr) * (1 - fl)],
+      [b.cells[i * b.nl + j + 1], (1 - fr) * fl],
+      [b.cells[(i + 1) * b.nl + j], fr * (1 - fl)],
+      [b.cells[(i + 1) * b.nl + j + 1], fr * fl],
+    ].filter((v) => v[1] > 1e-4);
+    const step = rpm / 60 * 360 / b.cycleDeg / sr;
+    // Crossfade over 3 ms, or a third of a cycle at high revs.
+    const fadeLen = Math.max(8, Math.min(0.003 * sr, 0.33 / Math.max(step, 1e-6)));
+    const p = this.profile;
+    const redline = p ? p.redline_rpm : 7000;
+    const popRate = (p ? p.crackle : 0) * 25 * (this.throttle < 0.08 && rpm > Math.max(3000, 0.45 * redline) ? 1 : 0);
     this.popTone.bandpass(900, 0.8, sr);
-    this.intake.bandpass(1800 + 2500 * rev, 0.9, sr);
-    const degPerSample = rpm / 60 * 360 / sr;
-    const roughness = p.roughness * Math.max(0.15, 1 - (rpm - p.idle_rpm) / 2500);
-    const pulseAmp = 0.25 + 0.75 * load;
-    const popRate = p.crackle * 25 * (load < 0.08 && rpm > Math.max(3000, 0.45 * p.redline_rpm) ? 1 : 0);
-    const gain = this.volume * this.on * p.loudness * 0.6;
-    const cycle = p.cycle_deg;
-    for (let i = 0; i < n; i++) {
-      const before = this.theta;
-      this.theta += degPerSample;
-      const wrapped = this.theta >= cycle;
-      if (wrapped) this.theta -= cycle;
-      // Fire every pulse whose angle the crank passed this sample.
-      for (let k = 0; k < this.pulses.length; k++) {
-        const a = this.pulses[k].angle;
-        const crossed = wrapped ? (a > before || a <= this.theta) : (a > before && a <= this.theta);
-        if (crossed) {
-          const pipe = this.pipes[this.pulses[k].bank + 1];
-          pipe.env += pulseAmp * this.trim[k] * (1 + roughness * (this.rand() * 2 - 1));
-        }
+    const gain = this.volume * this.on * (p ? p.loudness : 1) * 1.6;
+    const cycles = b.cycles;
+    for (let s = 0; s < n; s++) {
+      this.phase += step;
+      if (this.phase >= 1) {
+        this.phase -= 1;
+        this.prev = (this.cur + 1) % cycles;
+        let next = (this.rand() * cycles) | 0;
+        if (next === this.prev) next = (next + 1 + ((this.rand() * (cycles - 1)) | 0)) % cycles;
+        this.cur = next;
+        this.fade = this.fadeLen = fadeLen;
       }
+      const at = (this.cur + this.phase) / cycles;
+      const mix = this.fade > 0 ? this.fade / this.fadeLen : 0;
+      const atPrev = (this.prev + this.phase) / cycles;
+      if (this.fade > 0) this.fade--;
       let l = 0, r = 0;
-      for (let b = 0; b < 3; b++) {
-        const pipe = this.pipes[b];
-        const noise = this.rand() * 2 - 1;
-        const x = pipe.env * (1 - pipe.noiseMix + pipe.noiseMix * noise);
-        pipe.env *= decay;
-        const s = pipe.muff.run(x * 0.6 + pipe.body.run(x) * 1.6 + pipe.pipe.run(x) * 1.2);
-        if (b === 0) { l += 0.8 * s; r += 0.35 * s; }
-        else if (b === 2) { l += 0.35 * s; r += 0.8 * s; }
-        else { l += s; r += s; }
+      for (let v = 0; v < voices.length; v++) {
+        const c = voices[v][0], w = voices[v][1];
+        let x = at * c.len, k = x | 0, f = x - k, k1 = k + 1 < c.len ? k + 1 : 0;
+        let sl = c.l[k] + (c.l[k1] - c.l[k]) * f, sr2 = c.r[k] + (c.r[k1] - c.r[k]) * f;
+        if (mix > 0) {
+          x = atPrev * c.len; k = x | 0; f = x - k; k1 = k + 1 < c.len ? k + 1 : 0;
+          sl += mix * (c.l[k] + (c.l[k1] - c.l[k]) * f - sl);
+          sr2 += mix * (c.r[k] + (c.r[k1] - c.r[k]) * f - sr2);
+        }
+        l += w * sl;
+        r += w * sr2;
       }
-      // Intake roar under load, and overrun pops from unburnt fuel in the exhaust.
-      const hiss = this.intake.run(this.rand() * 2 - 1) * 0.08 * load * rev;
+      // Overrun pops from unburnt fuel in the exhaust: random, so not baked.
       if (popRate > 0 && this.rand() < popRate / sr) this.pop = 0.6 + 0.8 * this.rand();
-      const pop = this.pop > 0.001 ? this.popTone.run((this.rand() * 2 - 1) * this.pop) * 2.5 : 0;
+      const pop = this.pop > 0.001 ? this.popTone.run((this.rand() * 2 - 1) * this.pop) * 0.6 : 0;
       this.pop *= 0.996;
-      left[i] = Math.tanh((l + hiss + pop) * gain);
-      right[i] = Math.tanh((r + hiss + pop) * gain);
+      left[s] = Math.tanh((l + pop) * gain);
+      right[s] = Math.tanh((r + pop) * gain);
     }
     return true;
   }
@@ -155,6 +166,7 @@ export class EngineAudio {
   private node: AudioWorkletNode | null = null;
   private starting: Promise<void> | null = null;
   private profile: SoundProfile | null = null;
+  private bank: Float32Array | null = null;
   private volume = 0.8;
 
   /// Must be called from a user gesture (a click or key press) the first time, as browsers require.
@@ -176,6 +188,7 @@ export class EngineAudio {
       node.connect(ctx.destination);
       this.node = node;
       if (this.profile) node.port.postMessage({ profile: this.profile });
+      if (this.bank) node.port.postMessage({ bank: this.bank });
       node.port.postMessage({ volume: this.volume });
       await ctx.resume();
     })().catch((e) => console.warn('engine sound unavailable:', e));
@@ -185,6 +198,12 @@ export class EngineAudio {
   setProfile(p: SoundProfile) {
     this.profile = p;
     this.node?.port.postMessage({ profile: p });
+  }
+
+  /// The baked loops from the sound worker (see `bake_engine_sound`).
+  setBank(b: Float32Array) {
+    this.bank = b;
+    this.node?.port.postMessage({ bank: b });
   }
 
   setVolume(v: number) {

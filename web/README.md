@@ -6,9 +6,13 @@ The playable game. Plain TypeScript and DOM for the screens, two WebAssembly mod
 - `apex_web_sim` (`crates/web-sim`): the physics, in a Web Worker (`src/sim-worker.ts`), so drawing never slows it.
 
 `src/main.ts` runs the screens, input (keyboard, gamepad, touch), the HUD and the frame loop.
-`src/audio.ts` synthesises the engine sound in an AudioWorklet, from the sound profile the physics worker works
-out from the engine and exhaust (`crates/web-sim/src/sound.rs`): each cylinder's exhaust pulse fires at its point
-in the cycle and goes down its pipe, so the firing order and layout give each engine its own beat.
+`src/sound-worker.ts` bakes the engine sound whenever the car changes (`crates/web-sim/src/bake.rs`): a physical
+model of each cylinder blowing down through its exhaust valve into its own runner, the collector, the tail pipe and
+muffler, and the intake, run over a grid of engine speeds and throttle positions and saved as short seamless loops.
+It keeps the last few bakes. `src/audio.ts` plays them in an AudioWorklet by crossfading the four nearest loops,
+all kept in step by engine cycle, so driving costs almost nothing. The timing of each cylinder's pulse comes from
+the firing order and layout (`crates/web-sim/src/sound.rs`), so each engine has its own beat. To listen to a bake
+outside the game: `cargo run --release -p apex-web-sim --example bake_wav -- [part files…] out-dir`.
 `src/ghost.ts` records each lap and replays the best valid one as a see-through ghost car, stored per car build
 and mode in the browser.
 `src/garage.ts` is the garage screen. It sends its work to the physics worker, which has the validator and the
