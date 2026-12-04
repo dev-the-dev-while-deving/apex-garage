@@ -437,6 +437,15 @@ impl Endless {
         v.into_iter().map(|n| n.d).min_by(f64::total_cmp)
     }
 
+    /// Distance from the road's centreline and the road's height there, for the closest road within `reach`.
+    pub fn road_near(&self, x: f64, y: f64, reach: f64) -> Option<(f64, f64)> {
+        let mut v = Vec::new();
+        self.near(x, y, reach, &mut v);
+        v.into_iter()
+            .min_by(|a, b| a.d.total_cmp(&b.d))
+            .map(|n| (n.d, n.z))
+    }
+
     /// Distance along the road of the closest road point within `reach` of `(x, y)`.
     pub fn locate(&self, x: f64, y: f64, reach: f64) -> Option<f64> {
         let mut v = Vec::new();

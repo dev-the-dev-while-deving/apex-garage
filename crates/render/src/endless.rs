@@ -82,17 +82,23 @@ pub fn land_tile(e: &Endless, ix: i32, iy: i32, cell: f64) -> MeshData {
     let mut m = MeshData::default();
     let n = (TILE / cell) as usize;
     let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
-    // Sink the land a little under the road (more on coarse grids, whose triangles span further), so the
-    // asphalt never shows land through it.
-    let sink_reach = EDGE + cell;
+    // Keep the land under the road. A grid triangle that reaches over the asphalt has all its corners within
+    // EDGE + 1.5 cells of the centreline, so those corners are held at or below the road's height, a little
+    // lower on coarse grids. Otherwise a coarse triangle from a bank could cover the road.
+    let reach = EDGE + 1.5 * cell;
     let z: Vec<f64> = (0..=n)
         .flat_map(|j| (0..=n).map(move |i| (i, j)))
         .map(|(i, j)| {
             let (x, y) = (x0 + i as f64 * cell, y0 + j as f64 * cell);
-            let sink = e.distance_to_road(x, y, sink_reach).map_or(0.0, |d| {
-                (0.15 + 0.1 * (cell - 4.0)) * (1.0 - ((d - EDGE) / cell).clamp(0.0, 1.0))
-            });
-            e.height(x, y) - sink
+            let h = e.height(x, y);
+            match e.road_near(x, y, reach) {
+                Some((d, road)) => {
+                    let sink = (0.15 + 0.1 * (cell - 4.0))
+                        * (1.0 - ((d - EDGE) / (1.5 * cell)).clamp(0.0, 1.0));
+                    h.min(road) - sink.max(0.05)
+                }
+                None => h,
+            }
         })
         .collect();
     let at = |i: usize, j: usize| {
@@ -287,6 +293,13 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
     m
 }
 
+/// The road samples of chunk `k`, or `None` unless the whole chunk is generated.
+pub fn chunk_points(road: &Endless, k: u64) -> Option<Vec<RoadPoint>> {
+    (0..=CHUNK)
+        .map(|i| road.at((k * CHUNK as u64 + i as u64) as f64 * STEP))
+        .collect()
+}
+
 struct Tile {
     mesh: MeshId,
     cell: f64,
@@ -361,16 +374,16 @@ impl EndlessScene {
                 self.free.push(id);
             }
         }
+        // Every chunk in view is generated in full before it is built: a chunk built while the road ahead was
+        // still being generated would stay short, leaving a gap in the asphalt.
+        self.road.ensure(((hi + 1) * CHUNK as u64) as f64 * STEP);
         for k in lo..=hi {
             if self.chunks.contains_key(&k) || k * (CHUNK as u64) < first {
                 continue;
             }
-            let pts: Vec<RoadPoint> = (0..=CHUNK)
-                .filter_map(|i| self.road.at((k * CHUNK as u64 + i as u64) as f64 * STEP))
-                .collect();
-            if pts.len() < 2 {
+            let Some(pts) = chunk_points(&self.road, k) else {
                 continue;
-            }
+            };
             let mesh = road_mesh(&pts);
             let id = self.upload(renderer, device, &mesh);
             self.chunks.insert(k, id);
@@ -441,5 +454,53 @@ impl EndlessScene {
     /// Distance along the road of the car, m.
     pub fn distance(&self) -> f64 {
         self.s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn road_chunks_are_whole_or_not_built() {
+        let mut e = Endless::new(3);
+        e.ensure(1000.0);
+        let last = (1000.0 / STEP) as u64 / CHUNK as u64;
+        assert_eq!(chunk_points(&e, last - 1).map(|p| p.len()), Some(CHUNK + 1));
+        e.trim(0.0);
+        // The chunk the generator is part way through is refused, not built short.
+        let partial = (e.road().back().unwrap().s / STEP) as u64 / CHUNK as u64;
+        assert!(chunk_points(&e, partial).is_none());
+    }
+
+    #[test]
+    fn land_never_covers_the_road_at_any_detail() {
+        let mut e = Endless::new(2024);
+        e.ensure(12_000.0);
+        e.ensure_x(e.road().back().unwrap().pos[0] + 400.0);
+        for cell in [4.0, 8.0, 16.0] {
+            for s in (200..11_000).step_by(300) {
+                let p = e.at(s as f64).unwrap();
+                let (ix, iy) = (
+                    (p.pos[0] / TILE).floor() as i32,
+                    (p.pos[1] / TILE).floor() as i32,
+                );
+                let m = land_tile(&e, ix, iy, cell);
+                // Every land triangle whose middle is on the asphalt is below the road there.
+                for t in m.indices.chunks(3) {
+                    let c = t.iter().fold(Vec3::ZERO, |a, &i| {
+                        a + Vec3::from(m.vertices[i as usize].pos)
+                    }) / 3.0;
+                    if let Some((d, z)) = e.road_near(c.x as f64, c.y as f64, ROAD_WIDTH / 2.0) {
+                        let _ = d;
+                        assert!(
+                            (c.z as f64) < z + 0.01,
+                            "cell {cell}: land {:.2} m above the road at s {s}",
+                            c.z as f64 - z
+                        );
+                    }
+                }
+            }
+        }
     }
 }
