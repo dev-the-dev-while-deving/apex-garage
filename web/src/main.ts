@@ -1,9 +1,13 @@
 // The page: screens, input, the HUD, and the frame loop. The physics runs in sim-worker.ts; the renderer is
 // the apex-web wasm module. Everything here is plain DOM, so menus cost nothing while driving.
+import { inject } from '@vercel/analytics';
 import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
 import { Ghost } from './ghost';
 import { Garage, type Fitted } from './garage';
+
+// Initialize Vercel Web Analytics
+inject();
 
 // ---------- Small helpers ----------
 
