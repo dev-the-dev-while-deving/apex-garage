@@ -88,3 +88,50 @@ fn reset_puts_the_car_on_track_and_voids_the_lap() {
     assert_eq!(st[38], 0.0, "lap no longer counts");
     assert!(st[27].abs() < 1.0, "at rest after reset");
 }
+
+/// A player-made track (an oval with a chicane), as the editor would save it.
+const CUSTOM: &str = r#"{"format":"apex-track/0.1","id":"custom-oval","name":"Oval","width_m":12,
+"control_points":[[0,0],[150,0],[220,40],[220,120],[150,160],[90,150],[60,170],[0,160],[-70,120],[-70,40]],
+"scenery":{"trees":120,"seed":3}}"#;
+
+#[test]
+fn a_custom_track_is_driven_and_timed() {
+    let track = apex_web_sim::load_track(CUSTOM).unwrap();
+    let mut s = Session::new(apex_spec::parse_vehicle(MX5).unwrap(), &track, Mode::Fun).unwrap();
+    let mut index = 0;
+    let mut t = 0.0;
+    while s.completed_laps().is_empty() && t < 200.0 {
+        let c = robot(&s, &mut index);
+        s.set_controls(c);
+        s.step(1.0 / 60.0);
+        t += 1.0 / 60.0;
+    }
+    assert_eq!(s.completed_laps().len(), 1, "a lap in {t:.0} s");
+    assert!(s.completed_laps()[0] > 0.0, "the lap counted");
+    // The racing line is worked out for this track, not the test loop.
+    let limits = apex_sim::racing_line::CarLimits::from_spec(s.spec()).unwrap();
+    let line = apex_sim::racing_line::racing_line(&track, &limits);
+    assert!(!line.is_empty());
+    let len = track.length();
+    let covered: f64 = line
+        .windows(2)
+        .map(|w| (w[1].pos[0] - w[0].pos[0]).hypot(w[1].pos[1] - w[0].pos[1]))
+        .sum();
+    assert!(
+        (covered - len).abs() < 0.15 * len,
+        "line {covered:.0} m vs track {len:.0} m"
+    );
+}
+
+#[test]
+fn broken_tracks_are_refused_with_reasons() {
+    assert!(
+        apex_web_sim::load_track("").is_ok(),
+        "empty means the test loop"
+    );
+    let e = apex_web_sim::load_track(r#"{"format":"apex-track/0.1","id":"x","name":"x","width_m":2,"control_points":[[0,0],[1,0],[1,1]]}"#).unwrap_err();
+    assert!(e.contains("width_m") && e.contains("control points"), "{e}");
+    let r = apex_web_sim::check_track(CUSTOM);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["length_m"].as_f64().unwrap() > 500.0);
+}

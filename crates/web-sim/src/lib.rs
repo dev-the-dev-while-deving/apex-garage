@@ -29,22 +29,24 @@ pub const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
 #[wasm_bindgen]
 pub struct SimCore {
     session: Session,
+    track: apex_spec::Track,
 }
 
 #[wasm_bindgen]
 impl SimCore {
     /// `mode` is "realistic", "fun" or "sandbox". `vehicle` is a vehicle file (JSON); empty means the standard car.
+    /// `track` is a track file (JSON); empty means the test loop. A track with problems is refused.
     #[wasm_bindgen(constructor)]
-    pub fn new(mode: &str, vehicle: &str) -> Result<SimCore, JsError> {
+    pub fn new(mode: &str, vehicle: &str, track: &str) -> Result<SimCore, JsError> {
         let text = if vehicle.trim().is_empty() {
             MX5
         } else {
             vehicle
         };
         let spec = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
-        let track = apex_spec::parse_track(TEST_LOOP).map_err(|e| JsError::new(&e.to_string()))?;
+        let track = load_track(track).map_err(|e| JsError::new(&e))?;
         let session = Session::new(spec, &track, parse_mode(mode)).map_err(|e| JsError::new(&e))?;
-        Ok(SimCore { session })
+        Ok(SimCore { session, track })
     }
 
     /// Driver inputs. `clutch` below 0 leaves the clutch to the automatic clutch. Shift requests are one-shot.
@@ -127,13 +129,10 @@ impl SimCore {
     /// 0 hold (at the cornering limit), -1 brake. Empty if the car's limits can't be measured.
     pub fn racing_line(&self) -> Vec<f32> {
         use apex_sim::racing_line::{racing_line, CarLimits, Phase};
-        let Ok(track) = apex_spec::parse_track(TEST_LOOP) else {
-            return Vec::new();
-        };
         let Ok(limits) = CarLimits::from_spec(self.session.spec()) else {
             return Vec::new();
         };
-        racing_line(&track, &limits)
+        racing_line(&self.track, &limits)
             .iter()
             .flat_map(|p| {
                 let phase = match p.phase {
@@ -150,6 +149,46 @@ impl SimCore {
     pub fn laps(&self) -> Vec<f64> {
         self.session.completed_laps().to_vec()
     }
+}
+
+/// A track file (empty means the test loop), refused if it has problems.
+pub fn load_track(text: &str) -> Result<apex_spec::Track, String> {
+    let text = if text.trim().is_empty() {
+        TEST_LOOP
+    } else {
+        text
+    };
+    let track = apex_spec::parse_track(text).map_err(|e| e.to_string())?;
+    let problems = track.problems();
+    if problems.is_empty() {
+        Ok(track)
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// Check a track file for the editor. Answers JSON: `ok`, `problems` (readable messages) and `length_m`.
+pub fn check_track(text: &str) -> serde_json::Value {
+    match apex_spec::parse_track(text) {
+        Err(e) => serde_json::json!({ "ok": false, "problems": [e.to_string()], "length_m": 0.0 }),
+        Ok(t) => {
+            let problems = t.problems();
+            let length = if problems.is_empty() { t.length() } else { 0.0 };
+            serde_json::json!({ "ok": problems.is_empty(), "problems": problems, "length_m": length })
+        }
+    }
+}
+
+/// See [`check_track`].
+#[wasm_bindgen]
+pub fn check_track_json(text: &str) -> String {
+    check_track(text).to_string()
+}
+
+/// The built-in tracks, as a JSON array of track files.
+#[wasm_bindgen]
+pub fn stock_tracks_json() -> String {
+    format!("[{}]", TEST_LOOP)
 }
 
 /// The stock cars, as a JSON array of vehicle files.

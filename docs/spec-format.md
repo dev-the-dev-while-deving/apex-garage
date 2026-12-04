@@ -96,7 +96,14 @@ A track file (`apex-track/0.1`) describes a closed circuit:
 
 The physics reads the same file for the ground under each wheel (asphalt, kerb or grass, each with its own
 grip and rolling resistance), and the renderer turns it into the track mesh. `Track::problems` lists anything
-that makes a track unusable, for player-made tracks later.
+that makes a track unusable: a bad width, fewer than 4 points or points closer than 2 m, a circuit shorter than
+200 m or longer than 50 km, or one that runs into itself (two stretches closer than the full width of asphalt
+and kerbs while far apart along the track). The game refuses such a track and the editor shows the reasons.
+
+Players make tracks in the browser (TRACKS on the title screen). Saved tracks live in the browser's storage, and
+a share link carries the whole track in the URL after `#track=`: `[name, width, kerb width, scenery seed, x0, y0,
+x1, y1, ...]` with points in half metres, as JSON, deflated and base64url-encoded (`z` prefix; `j` when the
+browser cannot deflate). No server is involved. Ghosts are kept per track layout.
 
 ## Upgrades: `relative_to`
 

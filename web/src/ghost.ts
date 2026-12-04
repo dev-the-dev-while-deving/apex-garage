@@ -19,9 +19,10 @@ export class Ghost {
   private current: Sample[] = [];
   private lastT = -1;
 
-  /// Switch to the ghost for a car build and mode (loads it from storage).
-  use(build: string, mode: string) {
-    this.key = `${KEY}${build}.${mode}`;
+  /// Switch to the ghost for a car build, mode and track layout (loads it from storage). The test loop has no
+  /// track key, so ghosts recorded before custom tracks existed still load.
+  use(build: string, mode: string, track = '') {
+    this.key = `${KEY}${build}.${mode}${track ? `.${track}` : ''}`;
     this.current = [];
     this.lastT = -1;
     try {

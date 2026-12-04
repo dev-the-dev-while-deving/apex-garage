@@ -104,6 +104,18 @@ impl World {
         Ok(())
     }
 
+    /// Lay out a different track (from the editor or a shared link): rebuilds the ground and scenery.
+    pub fn set_track(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        track: &apex_spec::Track,
+    ) {
+        renderer.replace_mesh(device, self.track, &track_mesh(track));
+        self.scenery = scenery_items(track, renderer.box_mesh(), renderer.cone_mesh());
+        self.camera_ready = false;
+    }
+
     /// Paint the racing line from `[x, y, speed, phase, ...]` (see `apex-web-sim`'s `SimCore::racing_line`).
     pub fn set_racing_line(
         &mut self,
@@ -362,6 +374,18 @@ impl Game {
     /// Show or hide the racing line.
     pub fn show_racing_line(&mut self, show: bool) {
         self.world.show_racing_line = show;
+    }
+
+    /// Switch to another track file (JSON). The physics worker must be restarted on the same track.
+    pub fn set_track(&mut self, json: &str) -> Result<(), JsError> {
+        let track = apex_spec::parse_track(json).map_err(|e| JsError::new(&e.to_string()))?;
+        let problems = track.problems();
+        if !problems.is_empty() {
+            return Err(JsError::new(&problems.join("; ")));
+        }
+        self.world
+            .set_track(&mut self.renderer, &self.device, &track);
+        Ok(())
     }
 
     /// Switch to another vehicle file (JSON), e.g. the garage's current build.
