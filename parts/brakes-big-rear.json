@@ -1,0 +1,19 @@
+{
+  "format": "apex-part/0.2",
+  "id": "brakes-big-rear",
+  "name": "Big brake kit (rear)",
+  "description": "Rear half of the big brake kit. With both fitted the brake balance stays where Mazda set it. Values are illustrative estimates.",
+  "component": {
+    "type": "brakes",
+    "axle": "rear",
+    "disc_diameter_mm": {
+      "v": 300,
+      "est": "Rear disc that pairs with the 330 mm front kit."
+    },
+    "max_torque_nm": {
+      "v": 1420,
+      "est": "Scaled 1.42 times like the front kit (stock 1,000 Nm), so front to rear stays about 3 to 1, as Mazda set it."
+    }
+  },
+  "sources": []
+}

@@ -96,3 +96,38 @@ fn each_engine_type_has_its_own_beat() {
         "twin-rotor fires twice per output-shaft turn"
     );
 }
+
+#[test]
+fn every_part_file_in_the_folder_is_in_the_catalogue() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../parts");
+    let n = std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "json")
+        })
+        .count();
+    assert_eq!(n, garage::CATALOGUE.len());
+}
+
+#[test]
+fn the_part_kit_range_table_is_up_to_date() {
+    let mut reports = vec![apex_spec::validate_vehicle(
+        &apex_spec::parse_vehicle(MX5).unwrap(),
+    )];
+    for text in garage::CATALOGUE {
+        reports.push(apex_spec::validate_part(
+            &apex_spec::parse_part(text).unwrap(),
+        ));
+    }
+    let want = apex_spec::ranges_markdown(&reports);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../kit/RANGES.md");
+    let have = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        have.ends_with(&want),
+        "kit/RANGES.md is out of date: regenerate it with the command at its top"
+    );
+}

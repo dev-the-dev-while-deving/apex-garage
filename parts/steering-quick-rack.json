@@ -1,0 +1,18 @@
+{
+  "format": "apex-part/0.2",
+  "id": "steering-quick-rack",
+  "name": "Quick steering rack",
+  "description": "Less steering-wheel movement for the same turn, so the car reacts faster to your hands. Values are illustrative estimates.",
+  "component": {
+    "type": "steering",
+    "ratio": {
+      "v": 12.5,
+      "est": "Quicker rack: 12.5 degrees of steering wheel per degree of road wheel instead of 15.5."
+    },
+    "lock_to_lock_turns": {
+      "v": 2.2,
+      "est": "Keeps about the same maximum wheel angle: 2.2 / 2 x 360 / 12.5 = 31.7 degrees (stock: 2.7 / 2 x 360 / 15.5 = 31.4 degrees)."
+    }
+  },
+  "sources": []
+}

@@ -1,0 +1,51 @@
+{
+  "format": "apex-part/0.2",
+  "id": "coilovers-front",
+  "name": "Coilovers (front)",
+  "description": "Stiffer, lower front suspension for track days: less roll and dive, a firmer ride. Spring and damper rates worked out from a target ride frequency. Values are illustrative estimates.",
+  "component": {
+    "type": "suspension",
+    "axle": "front",
+    "design": {
+      "v": "Height-adjustable coilovers with stiffer springs and adjustable monotube dampers",
+      "est": "Defines the part."
+    },
+    "spring_rate_n_per_m": {
+      "v": 46000,
+      "est": "Wheel rate for a 2.2 Hz ride frequency: k = m (2 pi f)^2 with m = 241 kg sprung mass per corner (1,062 kg x 0.52 / 2 minus about 35 kg unsprung). Stock is about 1.63 Hz; track cars run 2 to 3 Hz."
+    },
+    "damper_bump_ns_per_m": {
+      "v": 2000,
+      "est": "30% of critical damping: c = 0.3 x 2 sqrt(k m) = 0.3 x 6661 Ns/m."
+    },
+    "damper_rebound_ns_per_m": {
+      "v": 3300,
+      "est": "50% of critical damping: c = 0.5 x 2 sqrt(k m) = 0.5 x 6661 Ns/m. Rebound is usually 1.5 to 2 times bump."
+    },
+    "anti_roll_bar_n_per_m": {
+      "v": 15000,
+      "est": "Front bar sized for mild understeer, as on the stock car."
+    },
+    "travel_m": {
+      "v": 0.15,
+      "est": "Lowered about 30 mm, which takes 50 mm off the usable travel (shorter-stroke dampers)."
+    },
+    "roll_centre_height_m": {
+      "v": 0.03,
+      "est": "Lowering a double-wishbone front by 30 mm drops the roll centre by roughly the same amount or more; 70 mm stock minus 40 mm."
+    },
+    "anti_pitch_pct": {
+      "v": 20,
+      "est": "Anti-dive typical of a road-car double wishbone, 10-30%. Needs measurement."
+    },
+    "static_camber_deg": {
+      "v": -1.5,
+      "est": "A common track alignment: more negative camber so the tyre stands flatter when the body rolls."
+    },
+    "roll_camber": {
+      "v": 0.7,
+      "est": "Unequal-length double wishbones recover about a third of body roll as camber; typical 0.6-0.8."
+    }
+  },
+  "sources": []
+}
