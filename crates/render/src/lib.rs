@@ -19,7 +19,7 @@ pub use mesh::{MeshData, Vertex};
 pub use renderer::{FrameInfo, Renderer};
 pub use scene::{Camera, DrawItem, MeshId, Scene};
 pub use style::{StyleDials, MAX_PALETTE, PRESETS};
-pub use track::{scenery_items, track_mesh};
+pub use track::{racing_line_mesh, scenery_items, track_mesh};
 
 /// Re-exported so callers use the same wgpu version as the renderer.
 pub use wgpu;

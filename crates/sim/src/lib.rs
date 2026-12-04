@@ -19,6 +19,7 @@ pub mod ground;
 pub mod mode;
 pub mod params;
 pub mod powertrain;
+pub mod racing_line;
 pub mod rigid;
 pub mod telemetry;
 pub mod tyre;
