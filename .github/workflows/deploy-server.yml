@@ -1,0 +1,37 @@
+name: Deploy online server
+# Deploys server/ (the online racing server) to Cloudflare when main changes the server or the physics it runs.
+# Needs the repository secret CLOUDFLARE_API_TOKEN (an "Edit Cloudflare Workers" token); skipped without it.
+on:
+  push:
+    branches: [main]
+    paths: ['server/**', 'crates/**', 'vehicles/**', 'tracks/**', 'Cargo.lock']
+  workflow_dispatch:
+concurrency: deploy-server
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for the Cloudflare token
+        id: token
+        run: echo "ok=$([ -n "$CLOUDFLARE_API_TOKEN" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.token.outputs.ok == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - if: steps.token.outputs.ok == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: steps.token.outputs.ok == 'true'
+        name: Build and deploy
+        run: |
+          bash web/vercel-install.sh
+          cd server
+          npm ci
+          bash build.sh
+          npx wrangler deploy
+      - if: steps.token.outputs.ok != 'true'
+        run: echo "::notice::CLOUDFLARE_API_TOKEN is not set, so the online server was not deployed."

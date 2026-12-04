@@ -21,7 +21,9 @@ if command -v wasm-opt >/dev/null; then
   for f in "$OUT"/pkg/*.wasm; do wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int "$f" -o "$f"; done
 fi
 
-npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/*
+# APEX_SERVER is the online racing server's address (see server/README.md); empty leaves online racing off.
+npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/* \
+  --define:__APEX_SERVER__="\"${APEX_SERVER:-}\""
 for w in sim-worker sound-worker; do
   npx esbuild src/$w.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/$w.js" --external:./pkg/*
 done

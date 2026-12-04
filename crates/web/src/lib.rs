@@ -42,6 +42,8 @@ pub struct World {
     /// The best-lap ghost's body position and rotation, when one is replaying.
     pub ghost: Option<(Vec3, Quat)>,
     pub ghost_look: CarLook,
+    /// Other players' cars in an online race: position, rotation and paint. Drawn with this car's shape.
+    pub others: Vec<(Vec3, Quat, [f32; 3])>,
     /// The racing line painted on the track, and whether to draw it.
     pub racing_line: Option<MeshId>,
     pub show_racing_line: bool,
@@ -79,6 +81,7 @@ impl World {
                 ..Default::default()
             },
             look: CarLook::default(),
+            others: Vec::new(),
             racing_line: None,
             show_racing_line: false,
             pose,
@@ -208,6 +211,19 @@ impl World {
                 ground_z: 0.0,
             };
             items.extend(car_items(&self.dims, &pose, &self.ghost_look, &self.meshes));
+        }
+        for &(position, rotation, paint) in &self.others {
+            let pose = CarPose {
+                position,
+                rotation,
+                wheels: rest_wheels(&self.dims),
+                ground_z: 0.0,
+            };
+            let look = CarLook {
+                paint,
+                ..Default::default()
+            };
+            items.extend(car_items(&self.dims, &pose, &look, &self.meshes));
         }
         Scene {
             camera: self.camera,
@@ -363,6 +379,20 @@ impl Game {
                 Quat::from_xyzw(pose[3], pose[4], pose[5], pose[6]).normalize(),
             )
         });
+    }
+
+    /// Place the other players' cars: 10 numbers each, `[x, y, z, qx, qy, qz, qw, r, g, b]`. Empty hides them.
+    pub fn set_others(&mut self, cars: &[f32]) {
+        self.world.others = cars
+            .chunks_exact(10)
+            .map(|c| {
+                (
+                    Vec3::new(c[0], c[1], c[2]),
+                    Quat::from_xyzw(c[3], c[4], c[5], c[6]).normalize(),
+                    [c[7], c[8], c[9]],
+                )
+            })
+            .collect();
     }
 
     /// Paint the racing line: `[x, y, speed, phase, ...]` from the physics worker.
