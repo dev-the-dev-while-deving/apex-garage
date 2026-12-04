@@ -1,13 +1,13 @@
 //! Turns a track file into a static mesh (grass, asphalt, kerbs, start line) and scenery items (trees, stands).
 
-use apex_spec::Track;
+use apex_spec::{Terrain, Track};
 use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::MeshData;
 use crate::scene::{DrawItem, MeshId};
 
 /// Corners tighter than this radius get kerbs (matches the physics).
-pub const KERB_RADIUS: f64 = 160.0;
+pub const KERB_RADIUS: f64 = apex_spec::KERB_RADIUS;
 
 const GRASS_A: [f32; 3] = [0.30, 0.55, 0.25];
 const GRASS_B: [f32; 3] = [0.27, 0.50, 0.22];
@@ -23,7 +23,8 @@ pub fn track_mesh(track: &Track) -> MeshData {
     if n < 3 {
         return m;
     }
-    // Grass: mown stripes around the whole circuit.
+    // Grass: mown stripes around the whole circuit. On a hilly track the land near it is a height grid that
+    // follows the same terrain the physics drives on, and flat stripes cover the rest.
     let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
     for p in &pts {
         x0 = x0.min(p.pos[0]);
@@ -32,30 +33,62 @@ pub fn track_mesh(track: &Track) -> MeshData {
         y1 = y1.max(p.pos[1]);
     }
     let margin = 1200.0;
-    let stripe = 8.0;
-    let (gx0, gx1) = (
-        ((x0 - margin) / stripe).floor() as i32,
-        ((x1 + margin) / stripe).ceil() as i32,
-    );
-    let (gy0, gy1) = ((y0 - margin) as f32, (y1 + margin) as f32);
-    for i in gx0..gx1 {
-        let (a, b) = (i as f32 * stripe as f32, (i + 1) as f32 * stripe as f32);
-        let col = if i % 2 == 0 { GRASS_A } else { GRASS_B };
-        m.quad(
-            [
-                Vec3::new(a, gy0, 0.0),
-                Vec3::new(b, gy0, 0.0),
-                Vec3::new(b, gy1, 0.0),
-                Vec3::new(a, gy1, 0.0),
-            ],
-            col,
+    let terrain = Terrain::new(track);
+    if terrain.is_hilly() {
+        let reach = track.width_m / 2.0 + track.kerb_width_m + apex_spec::SPREAD + 8.0;
+        let cell = 4.0;
+        let snap = |v: f64, up: bool| {
+            if up {
+                (v / 8.0).ceil() * 8.0
+            } else {
+                (v / 8.0).floor() * 8.0
+            }
+        };
+        let (hx0, hx1, hy0, hy1) = (
+            snap(x0 - reach, false),
+            snap(x1 + reach, true),
+            snap(y0 - reach, false),
+            snap(y1 + reach, true),
         );
+        let (nx, ny) = (((hx1 - hx0) / cell) as usize, ((hy1 - hy0) / cell) as usize);
+        // Sink the land a little under the road, so the asphalt (a separate surface) never shows grass through.
+        let edge = track.width_m / 2.0 + track.kerb_width_m;
+        let z: Vec<f32> = (0..=ny)
+            .flat_map(|j| (0..=nx).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let (x, y) = (hx0 + i as f64 * cell, hy0 + j as f64 * cell);
+                let sink = terrain
+                    .offset(x, y)
+                    .map_or(0.0, |d| 0.15 * (1.0 - ((d - edge) / 3.0).clamp(0.0, 1.0)));
+                (terrain.height(x, y) - sink) as f32
+            })
+            .collect();
+        for j in 0..ny {
+            for i in 0..nx {
+                let v = |a: usize, b: usize| {
+                    Vec3::new(
+                        (hx0 + a as f64 * cell) as f32,
+                        (hy0 + b as f64 * cell) as f32,
+                        z[b * (nx + 1) + a],
+                    )
+                };
+                let col = if (i / 2) % 2 == 0 { GRASS_A } else { GRASS_B };
+                m.quad([v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j + 1)], col);
+            }
+        }
+        let (ox0, ox1, oy0, oy1) = (x0 - margin, x1 + margin, y0 - margin, y1 + margin);
+        stripes(&mut m, ox0, ox1, oy0, hy0);
+        stripes(&mut m, ox0, ox1, hy1, oy1);
+        stripes(&mut m, ox0, hx0, hy0, hy1);
+        stripes(&mut m, hx1, ox1, hy0, hy1);
+    } else {
+        stripes(&mut m, x0 - margin, x1 + margin, y0 - margin, y1 + margin);
     }
     let hw = (track.width_m / 2.0) as f32;
     let kw = track.kerb_width_m as f32;
     let at = |i: usize| {
         let p = pts[i % n];
-        let pos = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0);
+        let pos = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32);
         let left = Vec3::new(-p.dir[1] as f32, p.dir[0] as f32, 0.0);
         (pos, left, p.curvature.abs() > 1.0 / KERB_RADIUS)
     };
@@ -101,7 +134,8 @@ pub fn track_mesh(track: &Track) -> MeshData {
     }
     // Chequered start line across the track at the first point.
     let (p, l, _) = at(0);
-    let fwd = Vec3::new(l.y, -l.x, 0.0);
+    let g = pts[0].grade as f32;
+    let fwd = Vec3::new(l.y, -l.x, g).normalize();
     let cells = 12;
     for c in 0..cells {
         for r in 0..2 {
@@ -128,9 +162,37 @@ pub fn track_mesh(track: &Track) -> MeshData {
     m
 }
 
+/// Flat mown stripes (8 m wide, along y) covering a rectangle at ground level.
+fn stripes(m: &mut MeshData, x0: f64, x1: f64, y0: f64, y1: f64) {
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let stripe = 8.0;
+    let (y0, y1) = (y0 as f32, y1 as f32);
+    for i in (x0 / stripe).floor() as i32..(x1 / stripe).ceil() as i32 {
+        let a = (i as f64 * stripe).max(x0) as f32;
+        let b = ((i + 1) as f64 * stripe).min(x1) as f32;
+        let col = if i.rem_euclid(2) == 0 {
+            GRASS_A
+        } else {
+            GRASS_B
+        };
+        m.quad(
+            [
+                Vec3::new(a, y0, 0.0),
+                Vec3::new(b, y0, 0.0),
+                Vec3::new(b, y1, 0.0),
+                Vec3::new(a, y1, 0.0),
+            ],
+            col,
+        );
+    }
+}
+
 /// Trees, a grandstand and a start gantry, placed from the track's scenery seed.
 pub fn scenery_items(track: &Track, boxes: MeshId, cones: MeshId) -> Vec<DrawItem> {
     let pts = track.centreline(2.0);
+    let terrain = Terrain::new(track);
     let mut items = Vec::new();
     if pts.len() < 3 {
         return items;
@@ -168,7 +230,7 @@ pub fn scenery_items(track: &Track, boxes: MeshId, cones: MeshId) -> Vec<DrawIte
         let h = 5.0 + next() as f32 * 6.0;
         let r = h * (0.35 + next() as f32 * 0.15);
         let shade = 0.8 + next() as f32 * 0.3;
-        let pos = Vec3::new(x as f32, y as f32, 0.0);
+        let pos = Vec3::new(x as f32, y as f32, terrain.height(x, y) as f32);
         items.push(DrawItem {
             mesh: boxes,
             model: Mat4::from_scale_rotation_translation(
@@ -195,8 +257,9 @@ pub fn scenery_items(track: &Track, boxes: MeshId, cones: MeshId) -> Vec<DrawIte
     let left = Vec3::new(-fwd.y, fwd.x, 0.0);
     let yaw = fwd.y.atan2(fwd.x);
     let rot = Quat::from_rotation_z(yaw);
-    let base = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0)
+    let mut base = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0)
         + left * (track.width_m as f32 / 2.0 + 12.0);
+    base.z = terrain.height(base.x as f64, base.y as f64) as f32;
     for step in 0..4 {
         let s = step as f32;
         items.push(DrawItem {
@@ -223,7 +286,7 @@ pub fn scenery_items(track: &Track, boxes: MeshId, cones: MeshId) -> Vec<DrawIte
         color: [0.85, 0.2, 0.15, 1.0],
     });
     let hw = track.width_m as f32 / 2.0 + 1.5;
-    let line = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0);
+    let line = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32);
     for s in [-1.0f32, 1.0] {
         items.push(DrawItem {
             mesh: boxes,
@@ -253,8 +316,9 @@ const LINE_HOLD: [f32; 3] = [0.98, 0.78, 0.15];
 const LINE_BRAKE: [f32; 3] = [0.92, 0.15, 0.12];
 
 /// The racing line painted on the asphalt, from `[x, y, speed, phase, ...]` (phase 1 accelerate, 0 hold, -1 brake),
-/// as a closed loop. Drawn as short dashes so the track still reads underneath.
-pub fn racing_line_mesh(points: &[f32]) -> MeshData {
+/// as a closed loop, lying on the road surface `height(x, y)`. Drawn as short dashes so the track still reads
+/// underneath.
+pub fn racing_line_mesh(points: &[f32], height: impl Fn(f32, f32) -> f32) -> MeshData {
     let mut m = MeshData::default();
     let n = points.len() / 4;
     if n < 3 {
@@ -262,7 +326,8 @@ pub fn racing_line_mesh(points: &[f32]) -> MeshData {
     }
     let at = |i: usize| {
         let o = (i % n) * 4;
-        (Vec3::new(points[o], points[o + 1], 0.035), points[o + 3])
+        let (x, y) = (points[o], points[o + 1]);
+        (Vec3::new(x, y, height(x, y) + 0.035), points[o + 3])
     };
     let half = 0.35;
     for i in 0..n {
@@ -274,8 +339,8 @@ pub fn racing_line_mesh(points: &[f32]) -> MeshData {
         let (p, q) = (b, c);
         let d0 = (b - a).normalize_or_zero();
         let d1 = (c - b).normalize_or_zero();
-        let l0 = Vec3::new(-d0.y, d0.x, 0.0) * half;
-        let l1 = Vec3::new(-d1.y, d1.x, 0.0) * half;
+        let l0 = Vec3::new(-d0.y, d0.x, 0.0).normalize_or_zero() * half;
+        let l1 = Vec3::new(-d1.y, d1.x, 0.0).normalize_or_zero() * half;
         let col = if phase > 0.5 {
             LINE_GO
         } else if phase < -0.5 {

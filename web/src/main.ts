@@ -1057,6 +1057,19 @@ $('t-width').oninput = () => {
   editor.draw();
   trackEdited();
 };
+// Hills: the selected corner's height. The road is level across and follows a smooth curve through the heights.
+const heightLabel = (h: number) => `${h > 0 ? '+' : ''}${h} M`;
+editor.onSelect = (i) => {
+  const input = $<HTMLInputElement>('t-height');
+  input.disabled = i < 0;
+  input.value = String(editor.selectedHeight());
+  $('t-height-val').textContent = i < 0 ? 'PICK A CORNER' : heightLabel(editor.selectedHeight());
+};
+$('t-height').oninput = () => {
+  const h = Number($<HTMLInputElement>('t-height').value);
+  $('t-height-val').textContent = heightLabel(h);
+  editor.setHeight(h);
+};
 $('t-new').onclick = () => {
   const t = newTrack();
   savedTracks.push(t);

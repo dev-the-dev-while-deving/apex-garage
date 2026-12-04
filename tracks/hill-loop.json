@@ -1,0 +1,26 @@
+{
+  "format": "apex-track/0.1",
+  "id": "hill-loop",
+  "name": "Hill Loop",
+  "description": "A rolling circuit for testing hills: a climb to a blind crest, a plunging downhill into a compression, and a hairpin on the slope.",
+  "width_m": 11.0,
+  "kerb_width_m": 0.9,
+  "control_points": [
+    [0, 0, 0],
+    [150, 0, 0],
+    [280, 10, 4],
+    [380, 60, 11],
+    [420, 160, 18],
+    [380, 260, 20],
+    [280, 300, 14],
+    [180, 280, 5],
+    [120, 220, 1],
+    [60, 250, 4],
+    [-20, 280, 9],
+    [-110, 240, 8],
+    [-150, 150, 3],
+    [-120, 60, 0],
+    [-60, 10, 0]
+  ],
+  "scenery": { "trees": 260, "seed": 11 }
+}

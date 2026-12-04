@@ -34,6 +34,8 @@ impl View {
 /// The renderer plus what it draws, independent of the browser so it can be tested natively.
 pub struct World {
     pub track: MeshId,
+    /// The track's ground heights, for laying the racing line and the cars' shadows on hills.
+    pub terrain: apex_spec::Terrain,
     pub scenery: Vec<DrawItem>,
     pub dims: CarDims,
     pub meshes: CarMeshes,
@@ -71,6 +73,7 @@ impl World {
         };
         Ok(Self {
             track: track_id,
+            terrain: apex_spec::Terrain::new(&track),
             scenery,
             dims,
             meshes,
@@ -116,6 +119,7 @@ impl World {
     ) {
         renderer.replace_mesh(device, self.track, &track_mesh(track));
         self.scenery = scenery_items(track, renderer.box_mesh(), renderer.cone_mesh());
+        self.terrain = apex_spec::Terrain::new(track);
         self.camera_ready = false;
     }
 
@@ -126,7 +130,8 @@ impl World {
         device: &wgpu::Device,
         points: &[f32],
     ) {
-        let mesh = racing_line_mesh(points);
+        let ter = &self.terrain;
+        let mesh = racing_line_mesh(points, |x, y| ter.height(x as f64, y as f64) as f32);
         match self.racing_line {
             Some(id) => renderer.replace_mesh(device, id, &mesh),
             None => self.racing_line = Some(renderer.add_mesh(device, &mesh)),
@@ -139,6 +144,7 @@ impl World {
             return;
         }
         self.pose.position = Vec3::new(s[0], s[1], s[2]);
+        self.pose.ground_z = self.ground_z(self.pose.position);
         self.pose.rotation = Quat::from_xyzw(s[3], s[4], s[5], s[6]).normalize();
         for i in 0..4 {
             let o = 7 + i * 5;
@@ -148,6 +154,10 @@ impl World {
                 steer: s[o + 4],
             };
         }
+    }
+
+    fn ground_z(&self, p: Vec3) -> f32 {
+        self.terrain.height(p.x as f64, p.y as f64) as f32
     }
 
     fn target_camera(&self) -> Camera {
@@ -208,7 +218,7 @@ impl World {
                 position,
                 rotation,
                 wheels: rest_wheels(&self.dims),
-                ground_z: 0.0,
+                ground_z: self.ground_z(position),
             };
             items.extend(car_items(&self.dims, &pose, &self.ghost_look, &self.meshes));
         }
@@ -217,7 +227,7 @@ impl World {
                 position,
                 rotation,
                 wheels: rest_wheels(&self.dims),
-                ground_z: 0.0,
+                ground_z: self.ground_z(position),
             };
             let look = CarLook {
                 paint,

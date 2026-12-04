@@ -1,12 +1,15 @@
 // The track editor: a top-down canvas where you drag corner points, add them by grabbing the track between two
 // points, and remove them. The smooth centreline is the same Catmull-Rom curve the physics and renderer use.
 
-import type { TrackFile } from './tracks';
+import type { Corner, TrackFile } from './tracks';
 
 type Pt = [number, number];
 
+/// Highest and lowest a corner may be raised or lowered, m (the physics also limits the slope to 30%).
+export const MAX_HEIGHT = 40;
+
 /// The smoothed centreline through the control points, about every `step` metres along each span.
-export function smooth(cp: Pt[], step = 3): Pt[] {
+export function smooth(cp: readonly (readonly number[])[], step = 3): Pt[] {
   const n = cp.length;
   const out: Pt[] = [];
   if (n < 3) return out;
@@ -31,6 +34,8 @@ export class TrackEditor {
   selected = -1;
   /// Called after every edit (drag finished, point added or removed).
   onChange: () => void = () => {};
+  /// Called when the selected corner changes (-1 for none).
+  onSelect: (i: number) => void = () => {};
   private scale = 1;
   private cx = 0;
   private cy = 0;
@@ -58,7 +63,7 @@ export class TrackEditor {
   /// Edit a track (a copy is not made: edits change it in place). Frames the whole track.
   open(t: TrackFile) {
     this.track = t;
-    this.selected = -1;
+    this.select(-1);
     this.fit();
   }
 
@@ -74,12 +79,34 @@ export class TrackEditor {
     this.draw();
   }
 
+  /// Height of the selected corner, m (0 when none is selected).
+  selectedHeight(): number {
+    const p = this.track?.control_points[this.selected];
+    return p?.[2] ?? 0;
+  }
+
+  /// Raise or lower the selected corner.
+  setHeight(h: number) {
+    const t = this.track;
+    if (!t || this.selected < 0) return;
+    const [x, y] = t.control_points[this.selected];
+    const z = Math.max(-MAX_HEIGHT, Math.min(MAX_HEIGHT, Math.round(h * 10) / 10));
+    t.control_points[this.selected] = z ? [x, y, z] : [x, y];
+    this.draw();
+    this.onChange();
+  }
+
+  private select(i: number) {
+    this.selected = i;
+    this.onSelect(i);
+  }
+
   /// Remove the selected corner (a circuit keeps at least 4).
   removeSelected() {
     const t = this.track;
     if (!t || this.selected < 0 || t.control_points.length <= 4) return;
     t.control_points.splice(this.selected, 1);
-    this.selected = -1;
+    this.select(-1);
     this.draw();
     this.onChange();
   }
@@ -89,7 +116,7 @@ export class TrackEditor {
     const t = this.track;
     if (!t || this.selected <= 0) return;
     t.control_points = [...t.control_points.slice(this.selected), ...t.control_points.slice(0, this.selected)];
-    this.selected = 0;
+    this.select(0);
     this.draw();
     this.onChange();
   }
@@ -100,7 +127,7 @@ export class TrackEditor {
     if (!t) return;
     const [first, ...rest] = t.control_points;
     t.control_points = [first, ...rest.reverse()];
-    this.selected = -1;
+    this.select(-1);
     this.draw();
     this.onChange();
   }
@@ -134,7 +161,7 @@ export class TrackEditor {
       if (d < bestD) { best = i; bestD = d; }
     });
     if (best >= 0) {
-      this.selected = best;
+      this.select(best);
       this.drag = { kind: 'point', i: best };
       this.draw();
       return;
@@ -142,14 +169,17 @@ export class TrackEditor {
     // The track between two corners: add a corner there.
     const hit = this.segmentAt(e.offsetX, e.offsetY);
     if (hit >= 0) {
-      pts.splice(hit + 1, 0, this.toWorld(e.offsetX, e.offsetY).map((v) => Math.round(v * 2) / 2) as Pt);
-      this.selected = hit + 1;
+      const [x, y] = this.toWorld(e.offsetX, e.offsetY).map((v) => Math.round(v * 2) / 2);
+      // A new corner starts at the height between its neighbours.
+      const z = Math.round((((pts[hit][2] ?? 0) + (pts[(hit + 1) % pts.length][2] ?? 0)) / 2) * 10) / 10;
+      pts.splice(hit + 1, 0, z ? [x, y, z] : [x, y]);
+      this.select(hit + 1);
       this.drag = { kind: 'point', i: hit + 1 };
       this.moved = true;
       this.draw();
       return;
     }
-    this.selected = -1;
+    this.select(-1);
     this.drag = { kind: 'pan', x: e.offsetX, y: e.offsetY, cx: this.cx, cy: this.cy };
     this.draw();
   }
@@ -182,8 +212,9 @@ export class TrackEditor {
     if (!d || !t) return;
     this.moved = true;
     if (d.kind === 'point') {
-      const [x, y] = this.toWorld(e.offsetX, e.offsetY);
-      t.control_points[d.i] = [Math.round(x * 2) / 2, Math.round(y * 2) / 2];
+      const [x, y] = this.toWorld(e.offsetX, e.offsetY).map((v) => Math.round(v * 2) / 2);
+      const z = t.control_points[d.i][2];
+      t.control_points[d.i] = (z ? [x, y, z] : [x, y]) as Corner;
     } else {
       this.cx = d.cx - (e.offsetX - d.x) / this.scale;
       this.cy = d.cy + (e.offsetY - d.y) / this.scale;
@@ -262,7 +293,9 @@ export class TrackEditor {
       g.lineWidth = 3;
       g.beginPath(); g.moveTo(...base); g.lineTo(...tip); g.stroke();
     }
-    // Corner points.
+    // Corner points, with their height when they are raised or lowered.
+    g.font = '600 11px Inter, sans-serif';
+    g.textBaseline = 'middle';
     cp.forEach((p, i) => {
       const [sx, sy] = this.toScreen(p[0], p[1]);
       g.fillStyle = i === this.selected ? '#ffd23f' : i === 0 ? '#fff' : '#111';
@@ -270,6 +303,16 @@ export class TrackEditor {
       g.lineWidth = 2;
       g.fillRect(sx - 6, sy - 6, 12, 12);
       g.strokeRect(sx - 6, sy - 6, 12, 12);
+      const z = p[2] ?? 0;
+      if (z || i === this.selected) {
+        const text = `${z > 0 ? '+' : ''}${z} m`;
+        const w = g.measureText(text).width + 8;
+        g.fillStyle = z > 0 ? 'rgba(150,80,20,0.85)' : z < 0 ? 'rgba(30,70,150,0.85)' : 'rgba(0,0,0,0.6)';
+        g.fillRect(sx + 9, sy - 8, w, 16);
+        g.fillStyle = '#fff';
+        g.fillText(text, sx + 13, sy);
+      }
     });
+    g.textBaseline = 'alphabetic';
   }
 }

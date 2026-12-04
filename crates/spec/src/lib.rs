@@ -6,10 +6,12 @@
 //! the unit players upload. Tracks have their own format (`apex-track/0.1`). See `docs/spec-format.md`.
 
 mod model;
+mod terrain;
 mod track;
 mod validate;
 
 pub use model::*;
+pub use terrain::{Patch, Terrain, KERB_RADIUS, SPREAD};
 pub use track::*;
 pub use validate::{
     ranges_markdown, validate_part, validate_vehicle, Issue, Range, Report, Severity,
