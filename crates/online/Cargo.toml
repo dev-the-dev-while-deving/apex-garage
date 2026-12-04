@@ -10,10 +10,9 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+apex-sim.workspace = true
 apex-spec.workspace = true
 apex-web-sim = { path = "../web-sim" }
 serde_json.workspace = true
 wasm-bindgen = "0.2.130"
 
-[dev-dependencies]
-apex-sim.workspace = true

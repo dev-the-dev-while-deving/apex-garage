@@ -49,6 +49,7 @@ pub fn robot(s: &Session, index: &mut usize) -> u32 {
 pub fn drive(laps: usize) -> (Vec<u32>, Vec<f64>) {
     let track = apex_spec::parse_track(TEST_LOOP).unwrap();
     let mut s = Session::new(apex_spec::parse_vehicle(MX5).unwrap(), &track, Mode::Fun).unwrap();
+    s.grid_slot(0);
     let (mut index, mut inputs) = (0, Vec::new());
     while s.completed_laps().len() < laps && inputs.len() < 30_000 {
         let i = robot(&s, &mut index);

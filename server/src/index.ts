@@ -197,7 +197,8 @@ export class Room extends DurableObject<Env> {
     this.phase = 'countdown';
     this.startAt = Date.now() + COUNTDOWN_MS;
     this.firstFinish = 0;
-    this.broadcast({ t: 'go', in: COUNTDOWN_MS });
+    // Grid order: each browser starts its car in the same place the referee does.
+    this.broadcast({ t: 'go', in: COUNTDOWN_MS, grid: Array.from(this.referee!.grid()) });
     this.broadcastRoom();
     this.stopTimer();
     this.timer = setInterval(() => this.tick(), 100);
@@ -223,12 +224,22 @@ export class Room extends DurableObject<Env> {
     const list = Array.isArray(m.i) ? m.i.slice(0, 500).map((v: unknown) => Number(v) >>> 0) : [];
     // Nobody can drive faster than the clock: allow half a second of slack for jittery connections.
     const maxTick = Math.max(0, Math.floor((Date.now() - this.startAt) / TICK_MS) + 50);
-    const laps = JSON.parse(this.referee.inputs(p.id, from, Uint32Array.from(list), maxTick)) as {
-      id: number; lap: number; time: number; valid: boolean; finished: boolean;
-    }[];
+    // The referee steps every car together as far as everyone's inputs allow, so these inputs can complete other
+    // players' laps too, and contacts push cars: each pushed player's browser replays the push (see online.ts).
+    const out = JSON.parse(this.referee.inputs(p.id, from, Uint32Array.from(list), maxTick)) as {
+      laps: { id: number; lap: number; time: number; valid: boolean; finished: boolean }[];
+      kicks: { id: number; tick: number; k: number[] }[];
+    };
+    for (const k of out.kicks) {
+      const who = this.players.find((q) => q.id === k.id);
+      if (who) send(who.ws, { t: 'kick', tick: k.tick, k: k.k });
+    }
+    const laps = out.laps;
     for (const l of laps) {
-      this.broadcast({ t: 'lap', id: p.id, name: p.name, lap: l.lap, time: l.time, valid: l.valid, finished: l.finished });
-      if (l.valid) void this.record(p, l.time);
+      const who = this.players.find((q) => q.id === l.id);
+      if (!who) continue;
+      this.broadcast({ t: 'lap', id: who.id, name: who.name, lap: l.lap, time: l.time, valid: l.valid, finished: l.finished });
+      if (l.valid) void this.record(who, l.time);
       if (l.finished && !this.firstFinish) this.firstFinish = Date.now();
     }
     if (laps.some((l) => l.finished) && this.referee.all_finished()) this.finish();

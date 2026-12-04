@@ -56,6 +56,7 @@ pub struct WheelState {
     pub deflection: Deflection,
 }
 
+#[derive(Clone, Debug)]
 pub struct Vehicle {
     pub params: VehicleParams,
     pub mode: Mode,
@@ -258,7 +259,17 @@ impl Vehicle {
     /// Close to zero means energy is neither created nor lost unaccounted.
     pub fn energy_balance_error(&self, env: &Environment) -> f64 {
         let delta = self.mechanical_energy(env) - self.energy_start;
-        delta - (self.energy.crank_work_j - self.energy.losses_j())
+        delta - (self.energy.crank_work_j - self.energy.losses_j() + self.energy.contact_j)
+    }
+
+    /// Apply a contact with another car (see [`crate::contact`]), booking the work it does.
+    pub fn apply_kick(&mut self, k: &crate::contact::Kick, env: &Environment) {
+        let before = self.body.kinetic_energy() + self.params.mass * env.gravity * self.body.pos.z;
+        self.body.pos += k.dpos;
+        self.body.vel += k.dvel;
+        self.body.ang_vel += k.dang;
+        let after = self.body.kinetic_energy() + self.params.mass * env.gravity * self.body.pos.z;
+        self.energy.contact_j += after - before;
     }
 
     /// One fixed physics step.
