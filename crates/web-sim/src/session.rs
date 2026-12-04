@@ -1,11 +1,26 @@
-//! A driving session on a track: the physics world, lap timing and the numbers the HUD shows.
+//! A driving session on a track (or the endless road): the physics world, lap timing and the numbers the HUD shows.
 //! Plain Rust so it can be tested natively; `lib.rs` wraps it for JavaScript.
 
-use apex_sim::{Controls, Environment, Mode, TrackGround, VehicleId, World};
-use apex_spec::{CentrePoint, Track, Vehicle};
+use std::sync::{Arc, RwLock};
+
+use apex_sim::{Controls, EndlessGround, Environment, Mode, TrackGround, VehicleId, World};
+use apex_spec::{CentrePoint, Endless, Track, Vehicle};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 48;
+pub const STATE_LEN: usize = 50;
+
+/// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
+const ENDLESS_AHEAD: f64 = 1500.0;
+const ENDLESS_BEHIND: f64 = 2500.0;
+
+/// Endless mode: the generated road and how far along it the car has got.
+struct EndlessRun {
+    road: Arc<RwLock<Endless>>,
+    /// Distance along the road of the car, m.
+    s: f64,
+    /// Furthest the car has been along the road, m.
+    furthest: f64,
+}
 
 pub struct Session {
     world: World,
@@ -26,6 +41,7 @@ pub struct Session {
     lap_valid: bool,
     top_speed_kmh: f64,
     fuel_before_reset_l: f64,
+    endless: Option<EndlessRun>,
 }
 
 pub fn parse_mode(name: &str) -> Mode {
@@ -68,7 +84,80 @@ impl Session {
             lap_valid: true,
             top_speed_kmh: 0.0,
             fuel_before_reset_l: 0.0,
+            endless: None,
         })
+    }
+
+    /// A session on the endless road generated from `seed`. No laps: the HUD counts distance instead.
+    pub fn new_endless(spec: Vehicle, seed: u64, mode: Mode) -> Result<Self, String> {
+        let mut road = Endless::new(seed);
+        road.ensure(ENDLESS_AHEAD);
+        let start = road.at(20.0).ok_or("no road")?;
+        let road = Arc::new(RwLock::new(road));
+        let mut world = World::new(
+            Box::new(EndlessGround::new(road.clone())),
+            Environment::default(),
+        );
+        let car = world
+            .add_spec(
+                &spec,
+                mode,
+                start.pos[0],
+                start.pos[1],
+                start.dir[1].atan2(start.dir[0]),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            world,
+            car,
+            spec,
+            mode,
+            line: Vec::new(),
+            half_width: apex_spec::endless::ROAD_WIDTH / 2.0,
+            index: 0,
+            spin: [0.0; 4],
+            controls: Controls::default(),
+            lap: 0,
+            lap_start: 0.0,
+            best: None,
+            last: None,
+            laps: Vec::new(),
+            lap_valid: true,
+            top_speed_kmh: 0.0,
+            fuel_before_reset_l: 0.0,
+            endless: Some(EndlessRun {
+                road,
+                s: 20.0,
+                furthest: 20.0,
+            }),
+        })
+    }
+
+    /// Distance along the endless road, m (`None` on a circuit).
+    pub fn road_distance(&self) -> Option<f64> {
+        self.endless.as_ref().map(|e| e.s)
+    }
+
+    /// The endless road's point `s` metres from the start, if it is generated (`None` on a circuit).
+    pub fn road_point(&self, s: f64) -> Option<apex_spec::endless::RoadPoint> {
+        let run = self.endless.as_ref()?;
+        run.road.read().ok()?.at(s)
+    }
+
+    /// Follow the car along the endless road, generate more ahead of it and forget what is far behind.
+    fn endless_progress(&mut self) {
+        let p = self.world.vehicle(self.car).body.pos;
+        let Some(run) = self.endless.as_mut() else {
+            return;
+        };
+        let found = run.road.read().ok().and_then(|r| r.locate(p.x, p.y, 200.0));
+        if let Some(s) = found {
+            run.s = s;
+            run.furthest = run.furthest.max(s);
+        }
+        let mut r = run.road.write().unwrap_or_else(|e| e.into_inner());
+        r.ensure(run.furthest + ENDLESS_AHEAD);
+        r.trim(run.s.min(run.furthest) - ENDLESS_BEHIND);
     }
 
     pub fn mode(&self) -> Mode {
@@ -92,7 +181,11 @@ impl Session {
             self.spin[i] = (self.spin[i] + w.omega * dt) % std::f64::consts::TAU;
         }
         self.top_speed_kmh = self.top_speed_kmh.max(v.speed() * 3.6);
-        self.track_progress();
+        if self.endless.is_some() {
+            self.endless_progress();
+        } else {
+            self.track_progress();
+        }
     }
 
     /// Follow the car along the centreline and time laps at the start line.
@@ -141,6 +234,14 @@ impl Session {
     pub fn reset_to_track(&mut self) {
         let fuel = self.world.vehicle(self.car).energy.fuel_litres();
         self.fuel_before_reset_l += fuel;
+        if let Some(run) = &self.endless {
+            let p = run.road.read().ok().and_then(|r| r.at(run.s));
+            if let Some(c) = p {
+                self.world
+                    .place_vehicle(self.car, c.pos[0], c.pos[1], c.dir[1].atan2(c.dir[0]));
+            }
+            return;
+        }
         let c = self.line[self.index];
         self.world
             .place_vehicle(self.car, c.pos[0], c.pos[1], c.dir[1].atan2(c.dir[0]));
@@ -170,6 +271,9 @@ impl Session {
 
     /// How far round the current lap the car is, 0 to 1.
     pub fn progress(&self) -> f64 {
+        if self.line.is_empty() {
+            return 0.0;
+        }
         self.index as f64 / self.line.len() as f64
     }
 
@@ -206,6 +310,8 @@ impl Session {
     /// | 45 | ABS active (1/0) |
     /// | 46 | traction control cutting power (1/0) |
     /// | 47 | redline rpm |
+    /// | 48 | endless road: distance along it, m (-1 on a circuit) |
+    /// | 49 | endless road: furthest reached, m (-1 on a circuit) |
     pub fn state(&self) -> [f32; STATE_LEN] {
         let v = self.world.vehicle(self.car);
         let t = v.telemetry();
@@ -266,6 +372,8 @@ impl Session {
             0.0
         };
         s[47] = v.params.engine.redline_rpm as f32;
+        s[48] = self.endless.as_ref().map_or(-1.0, |e| e.s as f32);
+        s[49] = self.endless.as_ref().map_or(-1.0, |e| e.furthest as f32);
         s
     }
 }

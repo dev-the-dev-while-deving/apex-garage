@@ -31,6 +31,7 @@
     </div>
     <nav class="menu" aria-label="Main menu">
       <button class="btn primary big" data-go="setup"><span>DRIVE</span><span class="hint">ENTER</span></button>
+      <button class="btn" id="title-endless"><span>ENDLESS</span><span class="hint">NEVER-ENDING ROAD</span></button>
       <button class="btn" data-go="online"><span>ONLINE</span><span class="hint">RACE FRIENDS</span></button>
       <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
@@ -75,8 +76,8 @@
       </section>
       <section class="card stack-4" aria-label="Session">
         <h2 class="label">SESSION</h2>
-        <div class="kv"><span>TYPE</span><span class="accent">TIME TRIAL</span></div>
-        <div class="kv"><span>LAPS</span><span>3</span></div>
+        <div class="kv"><span>TYPE</span><span class="accent" id="setup-type">TIME TRIAL</span></div>
+        <div class="kv"><span id="setup-laps-label">LAPS</span><span id="setup-laps">3</span></div>
         <div class="kv"><span>CAR</span><span id="setup-car">MX-5 (ND) 2.0</span></div>
         <div class="kv"><span>GEARBOX</span><span id="setup-gearbox">AUTOMATIC</span></div>
       </section>
@@ -90,11 +91,11 @@
 <!-- 3. Race HUD -->
 <section id="hud" class="screen hud" hidden>
   <div class="hud-tl">
-    <div class="box"><span class="label">LAP</span><span class="num-l"><span id="hud-lap">-</span><span class="dim small-num" id="hud-laps">/3</span></span></div>
+    <div class="box"><span class="label" id="hud-lap-label">LAP</span><span class="num-l"><span id="hud-lap">-</span><span class="dim small-num" id="hud-laps">/3</span></span></div>
     <div class="box stack-4"><span class="num-m" id="hud-time">0:00.00</span><span class="label" id="hud-best">BEST -</span><span class="good small" id="hud-delta"></span></div>
   </div>
   <div class="hud-tr">
-    <div class="box map"><svg id="hud-map" viewBox="0 0 100 100" width="140" height="100" role="img" aria-label="Minimap"></svg></div>
+    <div class="box map" id="hud-map-box"><svg id="hud-map" viewBox="0 0 100 100" width="140" height="100" role="img" aria-label="Minimap"></svg></div>
     <button class="box icon-btn" id="pause-btn" aria-label="Pause"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="5" height="16" fill="currentColor"/><rect x="12" y="2" width="5" height="16" fill="currentColor"/></svg></button>
   </div>
   <div class="hud-bl box stack-8">
@@ -135,8 +136,8 @@
     </nav>
     <div class="stack-12 pad alt">
       <span class="label">THIS SESSION</span>
-      <div class="kv line"><span>LAP</span><span class="strong" id="p-lap">-</span></div>
-      <div class="kv line"><span>BEST LAP</span><span class="strong" id="p-best">-</span></div>
+      <div class="kv line"><span id="p-lap-label">LAP</span><span class="strong" id="p-lap">-</span></div>
+      <div class="kv line"><span id="p-best-label">BEST LAP</span><span class="strong" id="p-best">-</span></div>
       <div class="kv line"><span>TOP SPEED</span><span class="strong" id="p-top">-</span></div>
       <div class="kv line"><span>FUEL USED</span><span class="strong" id="p-fuel">-</span></div>
       <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>

@@ -29,7 +29,9 @@ pub mod world;
 
 pub use controls::Controls;
 pub use energy::EnergyLedger;
-pub use ground::{FlatGround, Ground, GroundHit, HeightFnGround, Surface, TrackGround};
+pub use ground::{
+    EndlessGround, FlatGround, Ground, GroundHit, HeightFnGround, Surface, TrackGround,
+};
 pub use mode::{Mode, ModeSettings};
 pub use params::{ParamsError, VehicleParams};
 pub use telemetry::Telemetry;
