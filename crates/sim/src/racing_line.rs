@@ -120,23 +120,35 @@ pub fn racing_line(track: &Track, limits: &CarLimits) -> Vec<LinePoint> {
         .map(|i| (raw[(i + n - 1) % n] + 2.0 * raw[i] + raw[(i + 1) % n]) / 4.0)
         .collect();
     let ds: Vec<f64> = (0..n).map(|i| dist(pos[i], pos[(i + 1) % n])).collect();
+    // Hills: how much of the car's weight presses it into the road at speed `v` (less over a crest, more in a
+    // dip, a little less on any slope), and the pull of gravity along the road.
+    let load = |v: f64, i: usize| {
+        let c = &centre[i];
+        let cos = 1.0 / (1.0 + c.grade * c.grade).sqrt();
+        (cos + v * v * c.vertical_curvature / G).max(0.05)
+    };
+    let downhill = |i: usize| {
+        let g = centre[i].grade;
+        -G * g / (1.0 + g * g).sqrt()
+    };
 
     // Cornering limit at each point (downforce raises it with speed, so iterate a few times).
     let v_cap = 120.0;
-    let corner_limit = |kp: f64| {
+    let corner_limit = |i: usize| {
         let mut v = v_cap;
-        for _ in 0..8 {
-            v = (limits.lateral * limits.grip_scale(v) / kp.abs().max(1e-6))
+        for _ in 0..12 {
+            v = (limits.lateral * limits.grip_scale(v) * load(v, i) / kappa[i].abs().max(1e-6))
                 .sqrt()
                 .min(v_cap);
         }
         v
     };
-    let vmax: Vec<f64> = kappa.iter().map(|&kp| corner_limit(kp)).collect();
-    // What is left of the grip for speeding up or slowing down at speed `v` (friction circle).
+    let vmax: Vec<f64> = (0..n).map(corner_limit).collect();
+    // What is left of the grip for speeding up or slowing down at speed `v` (friction circle), as a share of the
+    // flat-ground grip.
     let spare = |v: f64, i: usize| {
         let lat = v * v * kappa[i].abs();
-        let cap = limits.lateral * limits.grip_scale(v);
+        let cap = limits.lateral * limits.grip_scale(v) * load(v, i);
         (1.0 - (lat / cap).powi(2)).max(0.0).sqrt()
     };
 
@@ -150,15 +162,21 @@ pub fn racing_line(track: &Track, limits: &CarLimits) -> Vec<LinePoint> {
         let j = (i + 1) % n;
         let v = fwd[i];
         let power = limits.wheel_power / (limits.mass * v.max(1.0));
-        let a = (limits.traction * limits.grip_scale(v)).min(power) * spare(v, i) - limits.drag(v);
-        fwd[j] = fwd[j].min((v * v + 2.0 * a.max(0.0) * ds[i]).sqrt());
+        let a = (limits.traction * limits.grip_scale(v) * load(v, i)).min(power) * spare(v, i)
+            - limits.drag(v)
+            + downhill(i);
+        // On the flat a car at its top speed holds it; uphill it can slow.
+        let a = a.max(downhill(i).min(0.0));
+        fwd[j] = fwd[j].min((v * v + 2.0 * a * ds[i]).max(1.0).sqrt());
     }
     let mut speed = fwd.clone();
     for step in 0..2 * n {
         let j = (start + 2 * n - step) % n;
         let i = (j + n - 1) % n;
         let v = speed[j];
-        let a = limits.braking * limits.grip_scale(v) * spare(v, j) + limits.drag(v);
+        let a = (limits.braking * limits.grip_scale(v) * load(v, j) * spare(v, j) + limits.drag(v)
+            - downhill(j))
+        .max(0.5);
         speed[i] = speed[i].min((v * v + 2.0 * a * ds[i]).sqrt());
     }
 
@@ -350,5 +368,26 @@ mod tests {
             line.iter().map(|p| p.speed).sum::<f64>() / line.len() as f64
         };
         assert!(avg(&fast) > avg(&base) * 1.08);
+    }
+
+    #[test]
+    fn hills_change_the_speeds() {
+        let (car, _) = load();
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let hilly = apex_spec::parse_track(
+            &std::fs::read_to_string(format!("{root}/tracks/hill-loop.json")).unwrap(),
+        )
+        .unwrap();
+        let mut flat = hilly.clone();
+        flat.heights_m.clear();
+        let limits = CarLimits::from_spec(&car).unwrap();
+        let (h, f) = (racing_line(&hilly, &limits), racing_line(&flat, &limits));
+        assert_eq!(h.len(), f.len());
+        let centre = hilly.centreline(SPACING);
+        // Slower than flat somewhere on the climb or over the crest, quicker somewhere downhill.
+        let slower = (0..h.len()).any(|i| centre[i].grade > 0.03 && h[i].speed < f[i].speed - 1.0);
+        let quicker =
+            (0..h.len()).any(|i| centre[i].grade < -0.03 && h[i].speed > f[i].speed + 1.0);
+        assert!(slower && quicker, "slower {slower} quicker {quicker}");
     }
 }

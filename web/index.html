@@ -283,7 +283,7 @@
     <div class="tracks grow">
       <div class="t-canvas-wrap">
         <canvas id="t-canvas" aria-label="Track editor: drag the corner points, grab the track to add a corner"></canvas>
-        <p class="t-help">Drag a corner to move it. Grab the track between corners to add one. Drag empty space to pan, scroll to zoom.</p>
+        <p class="t-help">Drag a corner to move it. Grab the track between corners to add one. Pick a corner to raise or lower it for hills. Drag empty space to pan, scroll to zoom.</p>
       </div>
       <section class="card stack-12" aria-label="Track settings">
         <div class="stack-4">
@@ -292,6 +292,7 @@
         </div>
         <label class="stack-4"><span class="label">NAME</span><input id="t-name" class="text-input" maxlength="40"></label>
         <label class="stack-4"><span class="label">WIDTH <span id="t-width-val"></span></span><input id="t-width" type="range" min="6" max="20" step="0.5"></label>
+        <label class="stack-4"><span class="label">CORNER HEIGHT <span id="t-height-val">PICK A CORNER</span></span><input id="t-height" type="range" min="-40" max="40" step="0.5" value="0" disabled></label>
         <div class="row gap-8 wrap">
           <button class="btn small" id="t-remove">REMOVE CORNER</button>
           <button class="btn small" id="t-start">START HERE</button>

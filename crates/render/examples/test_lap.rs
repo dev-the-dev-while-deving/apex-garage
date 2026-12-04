@@ -56,7 +56,7 @@ impl Robot {
         let k = (0..look as usize)
             .map(|i| self.line[(self.index + i) % n].curvature.abs())
             .fold(0.0, f64::max);
-        let limit = (0.85 * 9.81 / k.max(1e-4)).sqrt().min(45.0);
+        let limit = (0.7 * 9.81 / k.max(1e-4)).sqrt().min(45.0);
         let err = limit - speed;
         Controls {
             throttle: (err * 0.4).clamp(0.0, 1.0),
@@ -90,7 +90,7 @@ fn pose(world: &World, car: VehicleId, spin: &[f32; 4]) -> CarPose {
             b.rot.w as f32,
         ),
         wheels,
-        ground_z: 0.0,
+        ground_z: world.ground.sample(b.pos.x, b.pos.y).height as f32,
     }
 }
 
@@ -116,10 +116,15 @@ fn main() {
         &std::fs::read_to_string(root.join("vehicles/mx5-nd2.json")).unwrap(),
     )
     .unwrap();
-    let track = apex_spec::parse_track(
-        &std::fs::read_to_string(root.join("tracks/test-loop.json")).unwrap(),
-    )
-    .unwrap();
+    let track =
+        apex_spec::parse_track(
+            // APEX_TRACK picks another track file, e.g. tracks/hill-loop.json.
+            &std::fs::read_to_string(root.join(
+                std::env::var("APEX_TRACK").unwrap_or_else(|_| "tracks/test-loop.json".into()),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
 
     let mut gpu = Headless::new().expect("no GPU adapter found");
     eprintln!(

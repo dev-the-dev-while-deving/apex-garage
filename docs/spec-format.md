@@ -82,7 +82,7 @@ and conditions. The physics is tested against them.
 - `kit/`: the part kit players download from the garage (`web/make-kit.mjs` zips it with this file, the standard
   car and `parts/`). `kit/RANGES.md` and `kit/part.schema.json` are generated from the validator; the tests fail
   when they are out of date, and each file says how to regenerate it.
-- `tracks/test-loop.json`: the test track.
+- `tracks/test-loop.json`: the test track. `tracks/hill-loop.json`: a hilly test track.
 
 ## Tracks
 
@@ -90,19 +90,23 @@ A track file (`apex-track/0.1`) describes a closed circuit:
 
 - `width_m`: asphalt width.
 - `kerb_width_m`: kerb width outside each edge on corners tighter than 160 m radius (default 0.9 m).
-- `control_points`: `[x, y]` points in metres, in driving order. The centreline is a smooth curve through
-  them; the start line is at the first point, facing the second.
+- `control_points`: `[x, y]` or `[x, y, height]` points in metres, in driving order. The centreline is a smooth
+  curve through them (heights included); the start line is at the first point, facing the second. A height is
+  above the surrounding ground level (0 m), from -200 to 200 m; a point without one is at 0. The road is level
+  across its width. Beyond the kerbs the land eases back to ground level over 60 m, so a raised road sits on a
+  hill and a lowered one runs through a cutting (`apex_spec::Terrain`, shared by the physics and the renderer).
 - `scenery`: how many trees to scatter, and the seed that places them, so the file stays small.
 
 The physics reads the same file for the ground under each wheel (asphalt, kerb or grass, each with its own
 grip and rolling resistance), and the renderer turns it into the track mesh. `Track::problems` lists anything
 that makes a track unusable: a bad width, fewer than 4 points or points closer than 2 m, a circuit shorter than
 200 m or longer than 50 km, or one that runs into itself (two stretches closer than the full width of asphalt
-and kerbs while far apart along the track). The game refuses such a track and the editor shows the reasons.
+and kerbs while far apart along the track), or a slope steeper than 30%. The game refuses such a track and the editor shows the reasons.
 
 Players make tracks in the browser (TRACKS on the title screen). Saved tracks live in the browser's storage, and
 a share link carries the whole track in the URL after `#track=`: `[name, width, kerb width, scenery seed, x0, y0,
-x1, y1, ...]` with points in half metres, as JSON, deflated and base64url-encoded (`z` prefix; `j` when the
+x1, y1, ...]` with points in half metres, plus, for a hilly track, one last element listing the corner heights
+in tenths of a metre (older links have none and read as flat), as JSON, deflated and base64url-encoded (`z` prefix; `j` when the
 browser cannot deflate). No server is involved. Ghosts are kept per track layout.
 
 ## Upgrades: `relative_to`

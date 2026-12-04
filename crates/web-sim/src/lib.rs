@@ -25,6 +25,7 @@ pub const STOCK_CARS: &[&str] = &[
     include_str!("../../../vehicles/f1-2025.json"),
 ];
 pub const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
+pub const HILL_LOOP: &str = include_str!("../../../tracks/hill-loop.json");
 
 /// One driving session, for JavaScript.
 #[wasm_bindgen]
@@ -208,7 +209,7 @@ pub fn check_track_json(text: &str) -> String {
 /// The built-in tracks, as a JSON array of track files.
 #[wasm_bindgen]
 pub fn stock_tracks_json() -> String {
-    format!("[{}]", TEST_LOOP)
+    format!("[{TEST_LOOP},{HILL_LOOP}]")
 }
 
 /// The stock cars, as a JSON array of vehicle files.

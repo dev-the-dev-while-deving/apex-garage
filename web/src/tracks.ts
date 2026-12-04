@@ -8,9 +8,12 @@ export interface TrackFile {
   description?: string;
   width_m: number;
   kerb_width_m?: number;
-  control_points: [number, number][];
+  /// [x, y] or [x, y, height above the surrounding ground]; all in metres.
+  control_points: Corner[];
   scenery?: { trees: number; seed: number };
 }
+
+export type Corner = [number, number] | [number, number, number];
 
 export const FORMAT = 'apex-track/0.1';
 const SAVED = 'apex.tracks';
@@ -52,7 +55,8 @@ export function storeSaved(list: TrackFile[]) {
 // ---------- Share links ----------
 
 // The link holds [name, width, kerb, seed, x0, y0, x1, y1, ...] with points in half metres, deflated when the
-// browser can, then base64url. 'z' marks deflated, 'j' plain.
+// browser can, then base64url. 'z' marks deflated, 'j' plain. A hilly track adds one last element, the list of
+// corner heights in tenths of a metre; links from before hills have none and read as flat.
 
 function b64url(bytes: Uint8Array): string {
   let s = '';
@@ -72,7 +76,9 @@ async function pipe(bytes: Uint8Array, stream: CompressionStream | Decompression
 
 export async function encodeShare(t: TrackFile): Promise<string> {
   const flat = t.control_points.flatMap(([x, y]) => [Math.round(x * 2), Math.round(y * 2)]);
-  const json = JSON.stringify([t.name, t.width_m, t.kerb_width_m ?? 0.9, t.scenery?.seed ?? 0, ...flat]);
+  const heights = t.control_points.map((p) => Math.round((p[2] ?? 0) * 10));
+  const hills = heights.some((h) => h !== 0) ? [heights] : [];
+  const json = JSON.stringify([t.name, t.width_m, t.kerb_width_m ?? 0.9, t.scenery?.seed ?? 0, ...flat, ...hills]);
   const raw = new TextEncoder().encode(json);
   if (typeof CompressionStream === 'undefined') return `j${b64url(raw)}`;
   return `z${b64url(await pipe(raw, new CompressionStream('deflate-raw')))}`;
@@ -83,10 +89,14 @@ export async function decodeShare(code: string): Promise<TrackFile> {
   const bytes = unb64url(code.slice(1));
   const raw = code[0] === 'z' ? await pipe(bytes, new DecompressionStream('deflate-raw')) : bytes;
   const a = JSON.parse(new TextDecoder().decode(raw));
+  const heights: unknown[] = Array.isArray(a) && Array.isArray(a[a.length - 1]) ? a.pop() : [];
   if (!Array.isArray(a) || a.length < 12 || (a.length - 4) % 2 !== 0) throw new Error('this track link is damaged');
   const [name, width, kerb, seed] = a;
-  const pts: [number, number][] = [];
-  for (let i = 4; i < a.length; i += 2) pts.push([Number(a[i]) / 2, Number(a[i + 1]) / 2]);
+  const pts: Corner[] = [];
+  for (let i = 4; i < a.length; i += 2) {
+    const [x, y, h] = [Number(a[i]) / 2, Number(a[i + 1]) / 2, Number(heights[(i - 4) / 2] ?? 0) / 10];
+    pts.push(h ? [x, y, h] : [x, y]);
+  }
   const t: TrackFile = {
     format: FORMAT,
     id: '',

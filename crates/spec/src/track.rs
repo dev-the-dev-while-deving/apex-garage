@@ -5,10 +5,15 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Steepest slope a track may have, rise over run. Real circuits top out near 20% (Eau Rouge, the Corkscrew is
+/// about 18%); 30% leaves room for silly Sandbox hills without cars sliding back down.
+pub const MAX_GRADE: f64 = 0.30;
+
 /// Version tag every track file must carry.
 pub const TRACK_FORMAT: &str = "apex-track/0.1";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "TrackFile", into = "TrackFile")]
 pub struct Track {
     pub format: String,
     pub id: String,
@@ -22,9 +27,84 @@ pub struct Track {
     pub kerb_width_m: f64,
     /// Corner points of the circuit in metres, in driving order. The centreline is a smooth curve through them
     /// (Catmull-Rom). The start line is at the first point, driving towards the second.
+    /// In the file each point is `[x, y]` or `[x, y, height]`; the heights are kept in `heights_m`.
     pub control_points: Vec<[f64; 2]>,
-    #[serde(default)]
+    /// Height of each control point above the surrounding ground, m (missing points are at 0). The road follows
+    /// a smooth curve through them, level across its width. Empty for a flat track.
+    pub heights_m: Vec<f64>,
     pub scenery: Scenery,
+}
+
+/// The track as it is written in a file: points carry an optional third number, their height. Files without
+/// heights (every track before hills) read as flat, and flat tracks are written without them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TrackFile {
+    format: String,
+    id: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    width_m: f64,
+    #[serde(default = "default_kerb")]
+    kerb_width_m: f64,
+    control_points: Vec<Vec<f64>>,
+    #[serde(default)]
+    scenery: Scenery,
+}
+
+impl From<TrackFile> for Track {
+    fn from(f: TrackFile) -> Self {
+        let pick = |p: &Vec<f64>, i: usize| p.get(i).copied().unwrap_or(f64::NAN);
+        let mut heights_m: Vec<f64> = f
+            .control_points
+            .iter()
+            .map(|p| p.get(2).copied().unwrap_or(0.0))
+            .collect();
+        if heights_m.iter().all(|&h| h == 0.0) {
+            heights_m.clear();
+        }
+        Track {
+            format: f.format,
+            id: f.id,
+            name: f.name,
+            description: f.description,
+            width_m: f.width_m,
+            kerb_width_m: f.kerb_width_m,
+            // A point with fewer than two numbers becomes NaN, which `problems` reports.
+            control_points: f
+                .control_points
+                .iter()
+                .map(|p| [pick(p, 0), pick(p, 1)])
+                .collect(),
+            heights_m,
+            scenery: f.scenery,
+        }
+    }
+}
+
+impl From<Track> for TrackFile {
+    fn from(t: Track) -> Self {
+        let hilly = t.is_hilly();
+        TrackFile {
+            control_points: (0..t.control_points.len())
+                .map(|i| {
+                    let [x, y] = t.control_points[i];
+                    if hilly {
+                        vec![x, y, t.height(i)]
+                    } else {
+                        vec![x, y]
+                    }
+                })
+                .collect(),
+            format: t.format,
+            id: t.id,
+            name: t.name,
+            description: t.description,
+            width_m: t.width_m,
+            kerb_width_m: t.kerb_width_m,
+            scenery: t.scenery,
+        }
+    }
 }
 
 /// Decoration placed procedurally from a seed, so a track file stays small.
@@ -50,9 +130,25 @@ pub struct CentrePoint {
     pub s: f64,
     /// Signed curvature, 1/m (positive turns left).
     pub curvature: f64,
+    /// Height of the road, m.
+    pub z: f64,
+    /// Slope along the road, rise over run (positive climbs).
+    pub grade: f64,
+    /// Vertical curvature, 1/m: d²z/ds², positive in a dip (compression), negative over a crest.
+    pub vertical_curvature: f64,
 }
 
 impl Track {
+    /// Height of control point `i`, m.
+    pub fn height(&self, i: usize) -> f64 {
+        self.heights_m.get(i).copied().unwrap_or(0.0)
+    }
+
+    /// Whether any point is off the ground level.
+    pub fn is_hilly(&self) -> bool {
+        self.heights_m.iter().any(|&h| h != 0.0)
+    }
+
     /// The centreline sampled about every `spacing` metres, closed (the last point connects back to the first).
     pub fn centreline(&self, spacing: f64) -> Vec<CentrePoint> {
         let cp = &self.control_points;
@@ -61,8 +157,10 @@ impl Track {
             return Vec::new();
         }
         let at = |i: isize| cp[i.rem_euclid(n as isize) as usize];
+        let zat = |i: isize| self.height(i.rem_euclid(n as isize) as usize);
         // Dense Catmull-Rom sampling, then resample at even spacing.
         let mut dense: Vec<[f64; 2]> = Vec::new();
+        let mut dense_z: Vec<f64> = Vec::new();
         for i in 0..n as isize {
             let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
             let seg = ((p2[0] - p1[0]).hypot(p2[1] - p1[1]) / 0.5).ceil().max(1.0) as usize;
@@ -76,6 +174,7 @@ impl Track {
                         + (3.0 * b - a - 3.0 * c + d) * t3)
                 };
                 dense.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+                dense_z.push(f(zat(i - 1), zat(i), zat(i + 1), zat(i + 2)));
             }
         }
         let total: f64 = (0..dense.len())
@@ -84,6 +183,7 @@ impl Track {
         let count = (total / spacing.max(0.1)).round().max(3.0) as usize;
         let step = total / count as f64;
         let mut pts = Vec::with_capacity(count);
+        let mut zs = Vec::with_capacity(count);
         let (mut seg, mut seg_start) = (0usize, 0.0);
         for k in 0..count {
             let s = k as f64 * step;
@@ -93,7 +193,9 @@ impl Track {
             }
             let (a, b) = (dense[seg], dense[(seg + 1) % dense.len()]);
             let t = (s - seg_start) / dist(a, b).max(1e-9);
+            let (za, zb) = (dense_z[seg], dense_z[(seg + 1) % dense.len()]);
             pts.push(([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], s));
+            zs.push(za + (zb - za) * t);
         }
         let m = pts.len();
         (0..m)
@@ -115,11 +217,15 @@ impl Track {
                     da += std::f64::consts::TAU;
                 }
                 let curvature = da / (0.5 * (dist(p, c) + dist(c, nx))).max(1e-9);
+                let (zp, zc, zn) = (zs[(i + m - 1) % m], zs[i], zs[(i + 1) % m]);
                 CentrePoint {
                     pos: pts[i].0,
                     dir,
                     s: pts[i].1,
                     curvature,
+                    z: zc,
+                    grade: (zn - zp) / (2.0 * step),
+                    vertical_curvature: (zn - 2.0 * zc + zp) / (step * step),
                 }
             })
             .collect()
@@ -163,6 +269,19 @@ impl Track {
                 ));
             }
         }
+        for (i, &h) in self.heights_m.iter().enumerate() {
+            if !h.is_finite() || h.abs() > 200.0 {
+                out.push(format!(
+                    "control point {i} height {h} is outside -200 to 200 m"
+                ));
+            }
+        }
+        if self.heights_m.len() > n {
+            out.push(format!(
+                "{} heights for {n} control points",
+                self.heights_m.len()
+            ));
+        }
         if out.is_empty() {
             let len = self.length();
             if len > 50_000.0 {
@@ -174,6 +293,17 @@ impl Track {
             } else if let Some(at) = self.crossing() {
                 out.push(format!(
                     "the track runs into itself about {at:.0} m from the start line"
+                ));
+            } else if let Some(p) = self
+                .centreline(2.0)
+                .iter()
+                .find(|p| p.grade.abs() > MAX_GRADE)
+            {
+                out.push(format!(
+                    "the road is steeper than {:.0}% about {:.0} m from the start line ({:.0}%)",
+                    MAX_GRADE * 100.0,
+                    p.s,
+                    p.grade.abs() * 100.0
                 ));
             }
         }

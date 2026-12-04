@@ -298,7 +298,11 @@ impl RaceReferee {
 #[wasm_bindgen]
 pub fn track_key(track: &str) -> Result<String, JsError> {
     let t = apex_web_sim::load_track(track).map_err(|e| JsError::new(&e))?;
-    let text = format!("{}|{}|{:?}", t.width_m, t.kerb_width_m, t.control_points);
+    let mut text = format!("{}|{}|{:?}", t.width_m, t.kerb_width_m, t.control_points);
+    // Hills make a different layout; flat tracks keep the keys (and leaderboards) they had before hills.
+    if t.is_hilly() {
+        text += &format!("|{:?}", t.heights_m);
+    }
     // FNV-1a, 64-bit.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.bytes() {

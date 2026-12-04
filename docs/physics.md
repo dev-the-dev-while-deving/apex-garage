@@ -27,7 +27,7 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 | Module | What it does | How later releases extend it |
 |---|---|---|
 | `world` | Owns the ground, air and vehicles. Fixed 1 ms substeps with an accumulator, so results are the same at any frame rate and on any machine. | Multiplayer runs the same `World` on the server; replays store only controls. |
-| `ground` | `trait Ground { fn sample(x, y) -> GroundHit }`: height, normal and surface (grip, rolling resistance). `FlatGround`, `HeightFnGround` and `TrackGround` (asphalt, kerbs and grass laid out from a track file) included. | Track meshes and heightfields from the track editor implement `Ground`. Wet or dirty surfaces are new `Surface` values. |
+| `ground` | `trait Ground { fn sample(x, y) -> GroundHit }`: height, normal and surface (grip, rolling resistance). `FlatGround`, `HeightFnGround` and `TrackGround` (asphalt, kerbs, grass and hills laid out from a track file by `apex_spec::Terrain`) included. On hills the suspension rays meet the sloped ground, so grade, crests (lighter) and compressions (heavier) come from the same model as everything else; gravity's work shows in the energy books as potential energy. | Track meshes and heightfields from the track editor implement `Ground`. Wet or dirty surfaces are new `Surface` values. |
 | `rigid` | 6-degree-of-freedom rigid body, semi-implicit Euler. | Shared by any vehicle kind. |
 | `params` | Converts a spec into the numbers the physics reads. Sandbox mode edits these live. | A new component type in the spec gets a params struct here. |
 | `vehicle` | The car: suspension, tyres, powertrain, brakes, steering, aero, assists. | See "Adding to the model" below. |
