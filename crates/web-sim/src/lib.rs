@@ -1,6 +1,7 @@
 //! The physics side of the browser game. It runs in a Web Worker, so rendering and the page never slow the
 //! simulation down. The page sends controls; the worker steps the physics and posts back [`Session::state`].
 
+pub mod bake;
 pub mod garage;
 pub mod session;
 pub mod sound;
@@ -152,4 +153,19 @@ pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
     garage::performance(&car)
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Bake the engine sound for a vehicle file (empty means the standard car): see [`bake::Bank::to_flat`].
+/// Empty if the car has no engine.
+#[wasm_bindgen]
+pub fn bake_engine_sound(vehicle: &str) -> Result<Vec<f32>, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(sound::SoundProfile::from_spec(&car)
+        .map(|p| bake::bake(&p).to_flat())
+        .unwrap_or_default())
 }

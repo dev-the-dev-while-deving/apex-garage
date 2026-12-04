@@ -22,14 +22,16 @@ if command -v wasm-opt >/dev/null; then
 fi
 
 npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/*
-npx esbuild src/sim-worker.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/sim-worker.js" --external:./pkg/*
+for w in sim-worker sound-worker; do
+  npx esbuild src/$w.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/$w.js" --external:./pkg/*
+done
 cp index.html style.css "$OUT/"
 # Give the WebAssembly modules a folder named after their contents, so a browser that cached an older build can
 # never pair new page code with old modules (vercel.json lets these folders be cached for good).
 HASH=$(cat "$OUT"/pkg/* | sha256sum | cut -c1-10)
 mv "$OUT/pkg" "$OUT/pkg-$HASH"
-sed -i "s#\./pkg/#./pkg-$HASH/#g" "$OUT/main.js" "$OUT/sim-worker.js"
+sed -i "s#\./pkg/#./pkg-$HASH/#g" "$OUT/main.js" "$OUT/sim-worker.js" "$OUT/sound-worker.js"
 sed -i "s#\"pkg/#\"pkg-$HASH/#g" "$OUT/index.html"
-grep -q "pkg-$HASH/" "$OUT/main.js" && grep -q "pkg-$HASH/" "$OUT/sim-worker.js" || { echo "pkg rename missed an import" >&2; exit 1; }
+grep -q "pkg-$HASH/" "$OUT/main.js" && grep -q "pkg-$HASH/" "$OUT/sim-worker.js" && grep -q "pkg-$HASH/" "$OUT/sound-worker.js" || { echo "pkg rename missed an import" >&2; exit 1; }
 node make-kit.mjs "$OUT/apex-part-kit.zip"
 echo "built $(du -sh "$OUT" | cut -f1) into web/$OUT"

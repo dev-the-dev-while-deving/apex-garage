@@ -94,6 +94,16 @@ let buildId = 'stock';
 /// The fitted car's vehicle file; empty until the garage has built it (the worker then uses the standard car).
 let vehicle = '';
 
+// The engine sound is baked from the car in its own worker, whenever the car changes.
+let soundWorker: Worker | null = null;
+let bakeSeq = 0;
+let bakedFor: string | null = null;
+function bakeSound(v: string) {
+  if (!soundWorker || v === bakedFor) return;
+  bakedFor = v;
+  soundWorker.postMessage({ id: ++bakeSeq, vehicle: v });
+}
+
 // Garage requests go to the physics worker, which has the validator and the physics.
 let garageSeq = 0;
 const garageWaiting = new Map<number, { ok: (s: string) => void; fail: (e: Error) => void }>();
@@ -131,6 +141,11 @@ async function boot() {
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
     worker.onerror = (e) => fail(`The physics worker stopped: ${e.message}`);
+    soundWorker = new Worker(new URL('./sound-worker.js', import.meta.url), { type: 'module' });
+    soundWorker.onmessage = (e) => {
+      if (e.data.error) console.warn('engine sound bake failed:', e.data.error);
+      else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
+    };
     // Start a quiet demo session so the title screen has a car on track behind it.
     worker.postMessage({ type: 'start', mode: 'fun' });
     garage.init().catch((e) => console.warn('garage unavailable:', e));
@@ -164,6 +179,7 @@ function onWorker(e: MessageEvent) {
     centreline = Array.from(m.centreline as Float32Array);
     drawMaps();
     if (m.sound) audio.setProfile(JSON.parse(m.sound) as SoundProfile);
+    bakeSound(vehicle);
   } else if (m.type === 'telemetry') {
     laps = m.laps;
     const t = JSON.parse(m.json);
