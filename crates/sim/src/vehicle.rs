@@ -727,8 +727,18 @@ impl Vehicle {
         let q = 0.5 * env.air_density * vx * vx;
         let front = body.to_world(DVec3::new(p.cg_to_front, 0.0, 0.0));
         let rear = body.to_world(DVec3::new(-p.cg_to_rear, 0.0, 0.0));
-        body.apply_force_at(up * q * p.aero.lift_area_front, front);
-        body.apply_force_at(up * q * p.aero.lift_area_rear, rear);
+        // Ground effect: each axle's lift area changes with that axle's ride height.
+        let extra = |a: usize| {
+            0.5 * (self.wheels[2 * a].compression + self.wheels[2 * a + 1].compression)
+                - p.aero.static_compression[a]
+        };
+        let lift_f = up * q * p.aero.lift_area_front * p.aero.ground_effect(extra(0));
+        let lift_r = up * q * p.aero.lift_area_rear * p.aero.ground_effect(extra(1));
+        // Lift does work only as the body moves up or down; book it so the energy books still close.
+        self.energy.aero_lift_j -=
+            (lift_f.dot(body.point_velocity(front)) + lift_r.dot(body.point_velocity(rear))) * dt;
+        body.apply_force_at(lift_f, front);
+        body.apply_force_at(lift_r, rear);
 
         body.integrate(dt);
         self.energy.distance_m += (body.vel - DVec3::Z * body.vel.z).length() * dt;

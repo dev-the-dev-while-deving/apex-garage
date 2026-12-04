@@ -3,7 +3,7 @@
 Every number the validator checks, with the range it accepts and the range usual for road cars. A value outside
 the first range is an error and the part is rejected; outside the second it is a warning, and the part is still
 accepted. Generated from the validator; regenerate with
-`cargo run -p apex-spec --bin apex-validate -- --ranges vehicles/mx5-nd2.json parts/*.json`.
+`cargo run -p apex-spec --bin apex-validate -- --ranges vehicles/mx5-nd2.json vehicles/hot-hatch-gti-mk8.json vehicles/rotary-rx8.json vehicles/flat6-cayman-gt4.json vehicles/v8-gt-amg-gt.json vehicles/v10-supercar-lfa.json vehicles/f1-2025.json parts/*.json`.
 
 Other rules: see "Rules the validator checks" in AI-INSTRUCTIONS.md.
 
@@ -104,6 +104,8 @@ Other rules: see "Rules the validator checks" in AI-INSTRUCTIONS.md.
 | `frontal_area_m2` | 0.1 to 20 | 1.6 to 3 |
 | `lift_area_front_m2` | -20 to 5 | -1.5 to 0.5 |
 | `lift_area_rear_m2` | -20 to 5 | -1.5 to 0.5 |
+| `ride_height_m` | 0.005 to 0.5 | 0.02 to 0.2 |
+| `ride_height_gain` | 0 to 3 | 0 to 1.5 |
 
 ## `exhaust`
 

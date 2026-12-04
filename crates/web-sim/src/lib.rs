@@ -13,6 +13,16 @@ pub use session::{parse_mode, Session, STATE_LEN};
 
 /// The standard car and the test track, built in.
 pub const MX5: &str = include_str!("../../../vehicles/mx5-nd2.json");
+/// Every car the garage offers as a starting point, the standard car first.
+pub const STOCK_CARS: &[&str] = &[
+    MX5,
+    include_str!("../../../vehicles/hot-hatch-gti-mk8.json"),
+    include_str!("../../../vehicles/rotary-rx8.json"),
+    include_str!("../../../vehicles/flat6-cayman-gt4.json"),
+    include_str!("../../../vehicles/v8-gt-amg-gt.json"),
+    include_str!("../../../vehicles/v10-supercar-lfa.json"),
+    include_str!("../../../vehicles/f1-2025.json"),
+];
 pub const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
 
 /// One driving session, for JavaScript.
@@ -117,6 +127,12 @@ impl SimCore {
     pub fn laps(&self) -> Vec<f64> {
         self.session.completed_laps().to_vec()
     }
+}
+
+/// The stock cars, as a JSON array of vehicle files.
+#[wasm_bindgen]
+pub fn stock_cars_json() -> String {
+    format!("[{}]", STOCK_CARS.join(","))
 }
 
 /// The built-in parts, as a JSON array of part files.

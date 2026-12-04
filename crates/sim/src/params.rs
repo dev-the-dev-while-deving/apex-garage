@@ -171,6 +171,28 @@ pub struct AeroParams {
     pub drag_area: f64,
     pub lift_area_front: f64,
     pub lift_area_rear: f64,
+    /// Static ride height the lift areas apply at, m (0 when there is no ground effect).
+    pub ride_height: f64,
+    /// Fractional change in downforce per fraction of ride height lost.
+    pub ride_height_gain: f64,
+    /// Static suspension compression at the front and rear axle, m: ride height changes are measured from here.
+    pub static_compression: [f64; 2],
+}
+
+impl AeroParams {
+    /// Multiplier on an axle's lift area for the given suspension compression beyond static, m.
+    /// Downforce rises as the floor nears the ground, then the floor stalls below 30% of the static height.
+    pub fn ground_effect(&self, extra_compression: f64) -> f64 {
+        if self.ride_height <= 0.0 || self.ride_height_gain == 0.0 {
+            return 1.0;
+        }
+        let h = ((self.ride_height - extra_compression) / self.ride_height).clamp(0.0, 2.0);
+        let mut m = 1.0 + self.ride_height_gain * (1.0 - h);
+        if h < 0.3 {
+            m -= 3.0 * self.ride_height_gain * (0.3 - h);
+        }
+        m.max(0.3)
+    }
 }
 
 /// Everything the physics needs, derived from a spec.
@@ -237,12 +259,30 @@ impl VehicleParams {
         } => (mass_kg.v, front_weight_share.v, cg_height_m.v, wheelbase_m.v, track_front_m.v, track_rear_m.v, yaw_inertia_kgm2.v, roll_inertia_kgm2.v, pitch_inertia_kgm2.v));
         let max_steer = get!(v, "steering", Component::Steering { ratio, lock_to_lock_turns } =>
             lock_to_lock_turns.v / 2.0 * std::f64::consts::TAU / ratio.v);
-        let aero = get!(v, "aero", Component::Aero { drag_coefficient, frontal_area_m2, lift_area_front_m2, lift_area_rear_m2 } => AeroParams {
+        let aero = get!(v, "aero", Component::Aero { drag_coefficient, frontal_area_m2, lift_area_front_m2, lift_area_rear_m2, ride_height_m, ride_height_gain } => AeroParams {
             drag_area: drag_coefficient.v * frontal_area_m2.v,
             lift_area_front: lift_area_front_m2.v,
             lift_area_rear: lift_area_rear_m2.v,
+            ride_height: ride_height_m.as_ref().map_or(0.0, |q| q.v),
+            ride_height_gain: ride_height_gain.as_ref().map_or(0.0, |q| q.v),
+            static_compression: [0.0; 2],
         });
 
+        let mut aero = aero;
+        for (i, share) in [front_share, 1.0 - front_share].into_iter().enumerate() {
+            let spring = match v.component(if i == 0 {
+                "suspension.front"
+            } else {
+                "suspension.rear"
+            }) {
+                Some(Component::Suspension {
+                    spring_rate_n_per_m,
+                    ..
+                }) => spring_rate_n_per_m.v,
+                _ => 1.0,
+            };
+            aero.static_compression[i] = mass * 9.81 * share / 2.0 / spring;
+        }
         let cg_to_front = wheelbase * (1.0 - front_share);
         let cg_to_rear = wheelbase * front_share;
 

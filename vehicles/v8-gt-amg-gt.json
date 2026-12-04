@@ -1,0 +1,512 @@
+{
+  "format": "apex-vehicle/0.2",
+  "id": "v8-gt-amg-gt",
+  "name": "Twin-turbo V8 GT (AMG GT specs)",
+  "kind": "car",
+  "description": "Front-mid-engined, rear-drive grand tourer built from the published specifications of the 2015 Mercedes-AMG GT (C190): 4.0-litre twin-turbo hot-vee V8, rear transaxle with a 7-speed dual-clutch gearbox. Generic name and shape; the numbers are the real car's.",
+  "components": [
+    {
+      "type": "engine",
+      "torque_curve": {
+        "points": [
+          [
+            700,
+            378
+          ],
+          [
+            1000,
+            420
+          ],
+          [
+            1600,
+            600
+          ],
+          [
+            5000,
+            600
+          ],
+          [
+            6000,
+            541
+          ],
+          [
+            6500,
+            490
+          ],
+          [
+            7000,
+            430
+          ]
+        ],
+        "est": "Turbo plateau anchored to the published 600 Nm from 1,600 to 5,000 rpm and 340 kW at 6,000 rpm (source wp-amg-gt); turbo lag is not modelled."
+      },
+      "idle_rpm": {
+        "v": 700,
+        "est": "Typical warm idle for this engine."
+      },
+      "redline_rpm": {
+        "v": 7000,
+        "est": "M178 rev limit as commonly reported; needs a primary source."
+      },
+      "inertia_kgm2": {
+        "v": 0.22,
+        "est": "Typical crank, flywheel and clutch inertia for an engine of this size."
+      },
+      "peak_efficiency": {
+        "v": 0.37,
+        "est": "Modern twin-turbo direct-injection V8; comparable engines reach 0.36 to 0.38."
+      },
+      "fuel_energy_mj_per_kg": {
+        "v": 43.4,
+        "est": "Typical lower heating value of petrol."
+      },
+      "mass_kg": {
+        "v": 209,
+        "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
+      },
+      "cylinders": {
+        "v": 8,
+        "src": "wp-amg-gt"
+      },
+      "layout": {
+        "v": "v",
+        "src": "wp-amg-gt"
+      },
+      "bank_angle_deg": {
+        "v": 90,
+        "src": "wp-amg-gt"
+      },
+      "firing_order": {
+        "v": [
+          1,
+          5,
+          4,
+          8,
+          6,
+          3,
+          7,
+          2
+        ],
+        "est": "Mercedes cross-plane V8 firing order (M178/M177 family); needs a primary source."
+      },
+      "left_bank": {
+        "v": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "est": "Odd/even split as usually numbered for this layout."
+      }
+    },
+    {
+      "type": "transmission",
+      "gear_ratios": {
+        "v": [
+          3.4,
+          2.19,
+          1.63,
+          1.29,
+          1.03,
+          0.84,
+          0.63
+        ],
+        "est": "Commonly reported AMG Speedshift DCT 7G ratios; needs a primary source."
+      },
+      "reverse_ratio": {
+        "v": 2.86,
+        "est": "Commonly reported AMG Speedshift DCT 7G ratios; needs a primary source."
+      },
+      "efficiency": {
+        "v": 0.95,
+        "est": "Typical for this gearbox type."
+      },
+      "shift_time_s": {
+        "v": 0.1,
+        "est": "Dual-clutch shift."
+      }
+    },
+    {
+      "type": "differential",
+      "final_drive": {
+        "v": 3.67,
+        "est": "Commonly reported final drive; needs a primary source."
+      },
+      "kind": {
+        "v": "limited_slip",
+        "est": "Mechanical rear limited-slip differential in the transaxle."
+      },
+      "driven_axle": "rear",
+      "locking": {
+        "v": 0.4,
+        "est": "Typical locking for this kind of limited-slip differential."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "front",
+      "width_mm": {
+        "v": 255,
+        "src": "wp-amg-gt"
+      },
+      "aspect_pct": {
+        "v": 35,
+        "src": "wp-amg-gt"
+      },
+      "rim_in": {
+        "v": 19,
+        "src": "wp-amg-gt"
+      },
+      "peak_mu": {
+        "v": 1.0,
+        "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.3,
+        "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
+      },
+      "rolling_resistance": {
+        "v": 0.011,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.3,
+        "est": "19-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 3700,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.15,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          14.0,
+          1.55,
+          0.2
+        ],
+        "lat_bce": [
+          11.0,
+          1.45,
+          -0.3
+        ],
+        "est": "Same shape as the standard car's summer tyres: longitudinal peak near 12% slip, lateral near 9 degrees. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "tyre",
+      "axle": "rear",
+      "width_mm": {
+        "v": 295,
+        "src": "wp-amg-gt"
+      },
+      "aspect_pct": {
+        "v": 35,
+        "src": "wp-amg-gt"
+      },
+      "rim_in": {
+        "v": 19,
+        "src": "wp-amg-gt"
+      },
+      "peak_mu": {
+        "v": 1.0,
+        "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
+      },
+      "peak_mu_long": {
+        "v": 1.3,
+        "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
+      },
+      "rolling_resistance": {
+        "v": 0.011,
+        "est": "Typical for this kind of tyre."
+      },
+      "wheel_inertia_kgm2": {
+        "v": 1.5,
+        "est": "19-inch wheel, tyre and brake disc."
+      },
+      "nominal_load_n": {
+        "v": 4200,
+        "est": "Roughly the static load per tyre on this car."
+      },
+      "load_sensitivity": {
+        "v": 0.15,
+        "est": "Grip per newton falls this share when load doubles from nominal; racing slicks are more load-sensitive than road tyres."
+      },
+      "shape": {
+        "long_bce": [
+          14.0,
+          1.55,
+          0.2
+        ],
+        "lat_bce": [
+          11.0,
+          1.45,
+          -0.3
+        ],
+        "est": "Same shape as the standard car's summer tyres: longitudinal peak near 12% slip, lateral near 9 degrees. Needs tyre test data."
+      },
+      "relaxation_length_long_m": {
+        "v": 0.15,
+        "est": "Typical for this tyre's construction (Pacejka, Tire and Vehicle Dynamics). Needs tyre test data."
+      },
+      "relaxation_length_lat_m": {
+        "v": 0.45,
+        "est": "About 0.7 times the tyre's circumference divided by pi, less for a stiff low-profile tyre. Needs tyre test data."
+      },
+      "camber_stiffness_ratio": {
+        "v": 0.1,
+        "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "front",
+      "design": {
+        "v": "Double wishbone with aluminium arms",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 40400.0,
+        "est": "Wheel rate giving about 1.7 Hz ride frequency on the front corner mass (355 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 2270.0,
+        "est": "About 30% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 3780.0,
+        "est": "About 50% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 30000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.18,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.06,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 25,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -1.0,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.7,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "suspension",
+      "axle": "rear",
+      "design": {
+        "v": "Double wishbone with aluminium arms",
+        "est": "Layout as commonly described for this car."
+      },
+      "spring_rate_n_per_m": {
+        "v": 51500.0,
+        "est": "Wheel rate giving about 1.8 Hz ride frequency on the rear corner mass (403 kg). Needs a primary source."
+      },
+      "damper_bump_ns_per_m": {
+        "v": 2730.0,
+        "est": "About 30% of critical damping."
+      },
+      "damper_rebound_ns_per_m": {
+        "v": 4560.0,
+        "est": "About 50% of critical damping."
+      },
+      "anti_roll_bar_n_per_m": {
+        "v": 15000,
+        "est": "Sized for the balance this kind of car is known for. Needs a primary source."
+      },
+      "travel_m": {
+        "v": 0.18,
+        "est": "Typical total wheel travel for this kind of car."
+      },
+      "roll_centre_height_m": {
+        "v": 0.1,
+        "est": "Typical for this suspension layout. Needs measurement."
+      },
+      "anti_pitch_pct": {
+        "v": 35,
+        "est": "Typical anti-dive (front) or anti-squat (rear) for this layout. Needs measurement."
+      },
+      "static_camber_deg": {
+        "v": -1.5,
+        "est": "Typical factory alignment for this kind of car."
+      },
+      "roll_camber": {
+        "v": 0.7,
+        "est": "Typical camber recovery for this layout."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "front",
+      "disc_diameter_mm": {
+        "v": 360,
+        "est": "Typical for this car."
+      },
+      "max_torque_nm": {
+        "v": 4200,
+        "est": "Enough to lock this axle at about 1.2 g with weight transfer, fronts first. Needs a primary source."
+      }
+    },
+    {
+      "type": "brakes",
+      "axle": "rear",
+      "disc_diameter_mm": {
+        "v": 360,
+        "est": "Typical for this car."
+      },
+      "max_torque_nm": {
+        "v": 1900,
+        "est": "Enough to lock this axle at about 1.2 g with weight transfer, fronts first. Needs a primary source."
+      }
+    },
+    {
+      "type": "steering",
+      "ratio": {
+        "v": 12.5,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "lock_to_lock_turns": {
+        "v": 2.2,
+        "est": "Typical for this car; needs a primary source."
+      }
+    },
+    {
+      "type": "body",
+      "mass_kg": {
+        "v": 1615,
+        "est": "Published DIN kerb weight 1,540 kg plus a 75 kg driver, for comparison with the standard car's EU-style figure. Needs a primary source."
+      },
+      "front_weight_share": {
+        "v": 0.47,
+        "src": "wp-amg-gt"
+      },
+      "cg_height_m": {
+        "v": 0.46,
+        "est": "Typical for this kind of car; needs measurement."
+      },
+      "wheelbase_m": {
+        "v": 2.63,
+        "src": "wp-amg-gt"
+      },
+      "track_front_m": {
+        "v": 1.68,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "track_rear_m": {
+        "v": 1.647,
+        "est": "Typical for this car; needs a primary source."
+      },
+      "length_m": {
+        "v": 4.546,
+        "src": "wp-amg-gt"
+      },
+      "width_m": {
+        "v": 1.939,
+        "src": "wp-amg-gt"
+      },
+      "height_m": {
+        "v": 1.288,
+        "src": "wp-amg-gt"
+      },
+      "yaw_inertia_kgm2": {
+        "v": 2960.0,
+        "est": "mass x (length^2 + width^2) / 12 x 0.9, mass concentrated between the axles."
+      },
+      "roll_inertia_kgm2": {
+        "v": 550.0,
+        "est": "mass x (width^2 + height^2) / 12 x 0.75."
+      },
+      "pitch_inertia_kgm2": {
+        "v": 2810.0,
+        "est": "Slightly below yaw inertia."
+      }
+    },
+    {
+      "type": "aero",
+      "drag_coefficient": {
+        "v": 0.36,
+        "est": "Typical for a GT with an active rear spoiler at speed; needs a primary source."
+      },
+      "frontal_area_m2": {
+        "v": 2.05,
+        "est": "Width x height x 0.82."
+      },
+      "lift_area_front_m2": {
+        "v": 0.02,
+        "est": "Typical for a GT with an active rear spoiler at speed; needs a primary source."
+      },
+      "lift_area_rear_m2": {
+        "v": -0.04,
+        "est": "Typical for a GT with an active rear spoiler at speed; needs a primary source."
+      }
+    },
+    {
+      "type": "exhaust",
+      "header": {
+        "v": "equal_length",
+        "est": "As fitted from the factory."
+      },
+      "mass_kg": {
+        "v": 28,
+        "est": "Typical for this car's stock system."
+      },
+      "torque_scale": {
+        "v": 1.0,
+        "est": "Reference: the stock system defines the published torque curve."
+      },
+      "sound": {
+        "loudness": 1.3,
+        "muffling": 0.45,
+        "resonance_hz": 75,
+        "crackle": 0.5,
+        "est": "Estimated from recordings: a deep cross-plane V8 with strong overrun crackle in sport mode."
+      }
+    }
+  ],
+  "reference_performance": [
+    {
+      "metric": "zero_to_100_kmh_s",
+      "v": 4.0,
+      "src": "wp-amg-gt",
+      "conditions": "Manufacturer figure, AMG GT (base), 2015."
+    },
+    {
+      "metric": "top_speed_kmh",
+      "v": 304,
+      "src": "wp-amg-gt",
+      "conditions": "Manufacturer figure, AMG GT (base), 2015."
+    }
+  ],
+  "sources": [
+    {
+      "id": "wp-amg-gt",
+      "title": "Wikipedia: Mercedes-AMG GT (C190 specifications)",
+      "url": "https://en.wikipedia.org/wiki/Mercedes-AMG_GT"
+    }
+  ]
+}

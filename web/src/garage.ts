@@ -10,6 +10,13 @@ export interface PartFile {
   component: { type: string; axle?: string };
 }
 
+/// A stock car (see docs/spec-format.md). Only the fields the garage reads.
+interface CarFile {
+  id: string;
+  name: string;
+  description?: string;
+}
+
 /// One part in the garage, built in or imported, with its file text.
 interface Entry {
   part: PartFile;
@@ -123,6 +130,9 @@ export interface Fitted {
 
 export class Garage {
   private entries = new Map<string, Entry>();
+  private cars: { car: CarFile; text: string }[] = [];
+  private car: string = load('apex.car', '');
+  private pendingCar = '';
   private fitted: Build = load('apex.build', {});
   private pending: Build = {};
   private perf = new Map<string, Promise<Perf>>();
@@ -134,6 +144,9 @@ export class Garage {
 
   /// Load the catalogue and any imported parts, then report the fitted build.
   async init() {
+    this.cars = (JSON.parse(await this.call('cars')) as CarFile[]).map((car) => ({ car, text: JSON.stringify(car) }));
+    if (!this.cars.some((c) => c.car.id === this.car)) this.car = this.cars[0]?.car.id ?? '';
+    this.pendingCar = this.car;
     const builtIn = JSON.parse(await this.call('catalogue')) as PartFile[];
     for (const p of builtIn) this.entries.set(p.id, { part: p, text: JSON.stringify(p), imported: false });
     const imported = load<Record<string, string>>('apex.parts', {});
@@ -151,14 +164,28 @@ export class Garage {
     await this.report();
   }
 
-  private key = (b: Build) => JSON.stringify(Object.entries(b).sort());
+  /// Builds are keyed by car and parts. The standard car keeps the plain key so its saved ghosts still match.
+  private key = (b: Build, car = this.carOf(b)) => JSON.stringify(Object.entries(b).sort()) + (car === this.cars[0]?.car.id ? '' : `@${car}`);
+
+  /// Which car a build is on: the pending build is on the pending car.
+  private carOf(b: Build): string {
+    return b === this.pending ? this.pendingCar : this.car;
+  }
+
+  private carText(id: string): string {
+    return this.cars.find((c) => c.car.id === id)?.text ?? '';
+  }
+
+  private carName(id: string): string {
+    return this.cars.find((c) => c.car.id === id)?.car.name ?? 'Car';
+  }
 
   private vehicleFor(b: Build): Promise<string> {
     const k = this.key(b);
     let v = this.vehicles.get(k);
     if (!v) {
       const parts = Object.values(b).map((id) => this.entries.get(id)!.text);
-      v = this.call('build', '', `[${parts.join(',')}]`);
+      v = this.call('build', this.carText(this.carOf(b)), `[${parts.join(',')}]`);
       this.vehicles.set(k, v);
       v.catch(() => this.vehicles.delete(k));
     }
@@ -177,7 +204,9 @@ export class Garage {
   }
 
   private async idFor(b: Build): Promise<string> {
-    return Object.keys(b).length ? hashId(await this.vehicleFor(b)) : 'stock';
+    if (Object.keys(b).length) return hashId(await this.vehicleFor(b));
+    const car = this.carOf(b);
+    return car === this.cars[0]?.car.id ? 'stock' : `stock-${car}`;
   }
 
   private nameOf(b: Build): string {
@@ -192,7 +221,7 @@ export class Garage {
     this.onFit({
       vehicle,
       buildId: await this.idFor(this.fitted),
-      name: Object.keys(this.fitted).length ? 'MX-5 (ND) · MODIFIED' : 'MAZDA MX-5 (ND) 2.0',
+      name: this.carName(this.car).toUpperCase() + (Object.keys(this.fitted).length ? ' · MODIFIED' : ''),
       summary: `${ps} PS · ${Math.round(p.peak_torque_nm)} Nm · ${Math.round(p.mass_kg).toLocaleString('en')} kg · ${this.nameOf(this.fitted)}`,
     });
   }
@@ -200,6 +229,7 @@ export class Garage {
   /// Draw the garage screen.
   open() {
     this.pending = { ...this.fitted };
+    this.pendingCar = this.car;
     this.render();
   }
 
@@ -212,6 +242,24 @@ export class Garage {
   private render() {
     const host = document.getElementById('g-slots')!;
     host.replaceChildren();
+    if (this.cars.length > 1) {
+      const card = el('div', 'card stack-8');
+      card.append(el('h2', 'label', 'CAR'));
+      const opts = el('div', 'slot-opts');
+      opts.setAttribute('role', 'radiogroup');
+      opts.setAttribute('aria-label', 'Car');
+      for (const { car } of this.cars) {
+        const b = el('button', 'chip-btn', car.name.toUpperCase());
+        b.setAttribute('aria-pressed', String(this.pendingCar === car.id));
+        b.onclick = () => {
+          this.pendingCar = car.id;
+          this.render();
+        };
+        opts.append(b);
+      }
+      card.append(opts, el('p', 'body', this.cars.find((c) => c.car.id === this.pendingCar)?.car.description ?? ''));
+      host.append(card);
+    }
     for (const slot of this.slots()) {
       const card = el('div', 'card stack-8');
       card.append(el('h2', 'label', SLOT_LABELS[slot] ?? slot.toUpperCase()));
@@ -251,6 +299,7 @@ export class Garage {
     const status = document.getElementById('g-status')!;
     const fitBtn = document.getElementById('g-fit') as HTMLButtonElement;
     const same = this.key(this.pending) === this.key(this.fitted);
+    fitBtn.textContent = this.pendingCar === this.car ? 'FIT PARTS' : 'TAKE THIS CAR';
     fitBtn.disabled = true;
     status.textContent = 'TESTING…';
     try {
@@ -293,7 +342,9 @@ export class Garage {
   /// Fit the new build.
   async fit() {
     this.fitted = { ...this.pending };
+    this.car = this.pendingCar;
     keep('apex.build', this.fitted);
+    keep('apex.car', this.car);
     await this.report();
     this.render();
   }

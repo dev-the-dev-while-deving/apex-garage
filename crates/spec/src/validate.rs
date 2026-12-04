@@ -518,7 +518,20 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             frontal_area_m2,
             lift_area_front_m2,
             lift_area_rear_m2,
+            ride_height_m,
+            ride_height_gain,
         } => {
+            match (ride_height_m, ride_height_gain) {
+                (Some(h), Some(g)) => {
+                    c.num(p("ride_height_m"), h, (0.005, 0.5), (0.02, 0.2));
+                    c.num(p("ride_height_gain"), g, (0.0, 3.0), (0.0, 1.5));
+                }
+                (None, None) => {}
+                _ => c.err(
+                    p("ride_height_m"),
+                    "ride_height_m and ride_height_gain go together",
+                ),
+            }
             c.num(
                 p("drag_coefficient"),
                 drag_coefficient,

@@ -259,6 +259,14 @@ pub enum Component {
         frontal_area_m2: Q,
         lift_area_front_m2: Q,
         lift_area_rear_m2: Q,
+        /// Static ride height at which the lift areas apply, m. Give it with `ride_height_gain` for a car whose
+        /// floor and wings work close to the ground.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ride_height_m: Option<Q>,
+        /// Ground effect: fractional change in downforce per fraction of ride height lost. 0.5 means downforce
+        /// rises 50% when the ride height halves. The floor stalls below 30% of the static ride height.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ride_height_gain: Option<Q>,
     },
     /// Exhaust system, from the manifold back. Optional: a car without one uses a stock-sounding default.
     Exhaust {

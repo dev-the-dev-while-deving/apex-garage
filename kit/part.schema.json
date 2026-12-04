@@ -507,6 +507,28 @@
             "lift_area_rear_m2": {
               "$ref": "#/$defs/Q"
             },
+            "ride_height_gain": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ground effect: fractional change in downforce per fraction of ride height lost. 0.5 means downforce\nrises 50% when the ride height halves. The floor stalls below 30% of the static ride height."
+            },
+            "ride_height_m": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Static ride height at which the lift areas apply, m. Give it with `ride_height_gain` for a car whose\nfloor and wings work close to the ground."
+            },
             "type": {
               "const": "aero",
               "type": "string"

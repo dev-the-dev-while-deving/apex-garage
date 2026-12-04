@@ -44,7 +44,7 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 3. **Assists.** ABS, traction control and stability control (Fun mode) adjust brake and throttle.
 4. **Powertrain.** Engine torque comes from the full-throttle curve and an engine-braking friction model. The clutch is either locked, where the engine's inertia joins the driven wheels, or slipping, where it transmits up to its capacity with the torque following the slip direction. The gearbox and final drive apply their efficiency. The differential is open, limited-slip or locked.
 5. **Wheels.** Slip comes from each tyre's deflection state (relaxation lengths, below), and camber adds to the slip angle. Each wheel's spin is solved implicitly against the tyre's slip stiffness, with drive, rolling resistance and the brake (a friction brake that can hold the wheel but never reverse it) all in the same solve. This keeps stiff tyres stable at 1 ms. The tyre force is limited by the friction ellipse.
-6. **Body.** Gravity, ground reactions, tyre forces at the contact patches, aero drag and per-axle lift move the body.
+6. **Body.** Gravity, ground reactions, tyre forces at the contact patches, aero drag and per-axle lift move the body. With ground effect (below), each axle's lift follows its ride height.
 7. **Energy.** Every flow is booked (below).
 
 Conventions: z up; the body frame has x forward, y left, origin at the centre of gravity; SI units; wheel order FL, FR, RL, RR; steering +1 is full left.
@@ -91,10 +91,21 @@ the tyres and the energy books still close.
 The validation report gives the results: body roll per g, the understeer gradient, squat when launching and dive
 when braking.
 
+## Aero: ground effect
+
+A car whose floor and wings work close to the ground (the F1 car) gives a static `ride_height_m` and a
+`ride_height_gain`. Each axle's ride height is measured from its suspension compression: as downforce squashes
+the car, the floor gets closer to the ground and makes more downforce, by `1 + gain x (share of ride height
+lost)`. Below 30% of the static height the floor stalls and downforce falls away, which is what makes real
+ground-effect cars bounce (porpoising) on soft springs. Stiff springs, as on the real cars, keep it in check.
+
+Lift does work only while the body rises or settles. That work is booked as `aero_lift_j` so the energy books
+still close; over a run it is close to zero.
+
 ## Energy accounting
 
 The ledger records fuel burned, crank work, and these losses: clutch slip, gearbox and differential, tyre slip,
-rolling resistance, aero drag, brakes and dampers. The vehicle's mechanical energy is motion (including the
+rolling resistance, aero drag, work against aero lift, brakes and dampers. The vehicle's mechanical energy is motion (including the
 spinning wheels and engine), height, and energy stored in springs and anti-roll bars. It must change by exactly
 crank work minus losses. `Vehicle::energy_balance_error` reports the difference. The validation runs close
 within 0.15%, and the tests fail above 0.5%.
@@ -145,8 +156,12 @@ These live in code and should become spec fields when a car needs different valu
 - **Wheel and unsprung mass.** Wheels are massless apart from spin inertia, and their mass is part of the body. Wheel hop isn't modelled.
 - **Suspension geometry.** Roll centres, anti-dive and anti-squat are fixed values, not worked out from link positions, so they don't move as the suspension travels. Camber follows body roll linearly; bump camber, toe change and bump steer aren't modelled.
 - **Tyres.** No temperature, wear, pressure or aligning torque yet. Camber adds thrust but doesn't yet change peak grip.
-- **Rolling resistance** doesn't rise with speed. Aero is drag plus two lift areas, with no yaw or ride-height sensitivity.
+- **Rolling resistance** doesn't rise with speed. Aero has no yaw sensitivity.
 - **Engine.** No turbo lag or thermal model. Fuel use is a single efficiency map shape.
+- **Hybrid.** The F1 car's MGU-K is folded into its torque curve and assumed always available: no energy store,
+  deployment limits or regenerative braking yet.
+- **Aero.** Downforce is split between the axles in fixed shares, with no pitch sensitivity beyond each axle's
+  own ride height, and no DRS.
 
 ## Adding to the model
 

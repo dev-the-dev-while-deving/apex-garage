@@ -26,6 +26,10 @@ pub struct EnergyLedger {
     pub tyre_slip_j: f64,
     pub rolling_j: f64,
     pub aero_drag_j: f64,
+    /// Work done against aero lift and downforce as the body rises and settles. Signed, and close to zero
+    /// over a run: it is energy stored in and given back by the springs.
+    #[serde(default)]
+    pub aero_lift_j: f64,
     pub brakes_j: f64,
     pub dampers_j: f64,
     pub distance_m: f64,
@@ -39,6 +43,7 @@ impl EnergyLedger {
             + self.tyre_slip_j
             + self.rolling_j
             + self.aero_drag_j
+            + self.aero_lift_j
             + self.brakes_j
             + self.dampers_j
     }
