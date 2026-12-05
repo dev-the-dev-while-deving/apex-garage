@@ -253,6 +253,9 @@ pub struct VehicleParams {
     pub aero: AeroParams,
     /// Body outline for contacts with other cars and barriers.
     pub footprint: crate::contact::Footprint,
+    /// Height of the roof above the centre of gravity, m: the top of the box the body touches the ground with
+    /// when the car rolls over.
+    pub roof_above_cg: f64,
 }
 
 macro_rules! get {
@@ -438,6 +441,10 @@ impl VehicleParams {
             corners: corners.try_into().expect("four corners"),
             max_steer,
             aero,
+            roof_above_cg: match v.component("body") {
+                Some(Component::Body { height_m, .. }) => (height_m.v - cg_height).max(0.3),
+                _ => 1.2 - cg_height,
+            },
             // Without body dimensions, a box just round the wheels.
             footprint: crate::contact::Footprint::from_spec(v).unwrap_or(
                 crate::contact::Footprint {

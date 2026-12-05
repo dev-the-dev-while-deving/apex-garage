@@ -36,6 +36,9 @@ pub struct EnergyLedger {
     /// Work done on the car by bumping into other cars (signed: a push from behind adds energy).
     #[serde(default)]
     pub contact_j: f64,
+    /// The body itself touching the ground (a roll-over, a hard landing): scraping and impacts.
+    #[serde(default)]
+    pub body_ground_j: f64,
 }
 
 impl EnergyLedger {
@@ -49,6 +52,7 @@ impl EnergyLedger {
             + self.aero_lift_j
             + self.brakes_j
             + self.dampers_j
+            + self.body_ground_j
     }
 
     pub fn fuel_litres(&self) -> f64 {

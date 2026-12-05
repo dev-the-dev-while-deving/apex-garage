@@ -87,3 +87,33 @@ fn reset_puts_the_car_back_on_the_road() {
     let q = s.road_point(s.road_distance().unwrap()).unwrap();
     assert!((q.pos[0] - p.x).hypot(q.pos[1] - p.y) < 1.0);
 }
+
+#[test]
+fn flat_out_off_the_road_the_car_crashes_but_never_breaks() {
+    // Full throttle, no steering: the car leaves the road, crosses open land, takes off over crests and
+    // rolls. Its body must land on the ground (not fall through it) and the numbers must stay real.
+    let spec = apex_spec::parse_vehicle(MX5).unwrap();
+    for seed in [1u64, 7] {
+        let mut s = Session::new_endless(spec.clone(), seed, Mode::Fun).unwrap();
+        s.set_controls(Controls {
+            throttle: 1.0,
+            ..Default::default()
+        });
+        for i in 0..(120 * 100) {
+            s.step(0.01);
+            let v = &s.world().vehicles()[0];
+            let p = v.body.pos;
+            assert!(
+                p.is_finite() && v.body.vel.is_finite(),
+                "seed {seed}: broke at step {i}"
+            );
+            let ground = s.world().ground.sample(p.x, p.y).height;
+            assert!(
+                p.z > ground - 1.0,
+                "seed {seed}: fell through the ground at step {i} ({:.1} m below)",
+                ground - p.z
+            );
+            assert!(v.speed() < 120.0, "seed {seed}: flung off at step {i}");
+        }
+    }
+}
