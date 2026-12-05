@@ -28,11 +28,13 @@ import { TrackEditor } from './editor';
 import { Governor, pixelFloor, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
+import { TapeDeck } from './tape.ts';
 import { skyFor, advanceClock, weatherFade, stepWetness, type Sky } from './journey.ts';
 import {
   OnlineRoom, newRoomCode, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
 } from './online';
+import { SpeedLines } from './speed-fx.ts';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
 import {
   type RaceSetup, type Assists, type Standings, type Format, type Grid, DEFAULT_SETUP, FORMATS, R, PHASE, LearnedCache,
@@ -115,15 +117,18 @@ const saveSettings = () => save('apex.settings', settings);
 const menuAudio = new MenuAudio();
 /// Endless mode's adaptive music (shares the menu sound's audio context).
 const driveMusic = new DriveMusic();
+/// The endless road's tape deck (top right): CC0 songs and the generated score, play/pause, next, stop.
+const tapeDeck = new TapeDeck(driveMusic, $('hud-tape'), (t) => save('apex.tape', t));
+tapeDeck.tape.load(store('apex.tape', {}));
 /// Screens where the menu music plays: everywhere but on track.
 const QUIET = new Set(['loading', 'hud', 'pause', 'replay', 'photo']);
 function updateMenuAudio() {
   menuAudio.setSfx(settings.sound);
   menuAudio.setMusicVolume(settings.music);
   menuAudio.setMusic(settings.sound && !QUIET.has(screen));
-  driveMusic.setVolume(settings.music);
-  driveMusic.duck(screen !== 'hud');
-  if (!settings.sound) driveMusic.stop();
+  tapeDeck.setVolume(settings.music);
+  tapeDeck.duck(screen !== 'hud');
+  if (!settings.sound) tapeDeck.mute();
 }
 for (const ev of ['pointerdown', 'keydown'] as const) {
   window.addEventListener(ev, () => { menuAudio.unlock(); driveMusic.attach(menuAudio.context); updateMenuAudio(); }, { capture: true, passive: true });
@@ -297,6 +302,7 @@ garage.onPreviewCar = (car, name) => {
   ($('g-prev') as HTMLButtonElement).disabled = ($('g-next') as HTMLButtonElement).disabled = at.count < 2;
   if (screen === 'garage') showPreview();
 };
+garage.onFocus = (part) => game?.focus_showroom(part);
 function showPreview() {
   if (!game || !previewCar) return;
   try { game.set_showroom(previewCar); } catch (e) { console.warn('could not show this car:', e); }
@@ -445,6 +451,8 @@ window.addEventListener('keydown', (e) => {
       if (k === 'KeyR') resetCar();
       if (k === 'KeyL') toggleDrawer('look');
       if (k === 'KeyT') toggleDrawer('telemetry');
+      if (endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
+      if (endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
     keys.add(k);
@@ -647,7 +655,7 @@ function startEndless() {
   journey.wet = wetness();
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
-  if (settings.sound) driveMusic.start(endlessSeed, 0);
+  tapeDeck.start(endlessSeed, 0, settings.sound);
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
@@ -668,7 +676,7 @@ function startEndless() {
 function leaveEndless() {
   if (endlessSeed === null) return;
   endlessSeed = null;
-  driveMusic.stop();
+  tapeDeck.eject();
   game?.clear_endless();
   applyConditions();
   $('hud-lap-label').textContent = 'LAP';
@@ -704,7 +712,7 @@ function updateEndlessHud(s: Float32Array) {
     flash(`${endlessMilestone / 1000} KM · KEEP GOING`, 2000);
     endlessMilestone += 5000;
   }
-  driveMusic.update(Math.abs(s[S.speed]), endlessBiome);
+  tapeDeck.update(Math.abs(s[S.speed]), endlessBiome);
   updateJourney(s);
 }
 
@@ -2843,7 +2851,9 @@ function loop(now: number) {
       try { updateHud(state, now); } catch (e) { if (!hudFault) { hudFault = true; console.error('HUD update failed', e); } }
     }
     const driving = racing && !finished;
-    audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound);
+    const mps = Math.abs(state[S.speed]) / 3.6;
+    audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound, mps);
+    speedLines.update(mps, Math.min(dt, 0.1), driving && !paused && screen === 'hud' && settings.effects >= 1);
     game.show_racing_line(settings.line && racing);
     // Recolour the line ahead about ten times a second as your speed changes.
     if (settings.line && driving && liveLine && now - lineAt > 100) {
@@ -2996,6 +3006,8 @@ function showGarageTab(tab: string) {
   for (const b of all('[data-gtab]')) b.setAttribute('aria-selected', String(b.dataset.gtab === tab));
   for (const p of all('[data-gpanel]')) p.hidden = p.dataset.gpanel !== tab;
   $('g-saved').textContent = '';
+  // Leaving the upgrades closes any part that was open, so the camera backs out to the whole car.
+  if (tab !== 'parts') garage.openItem('');
   if (tab === 'paint') fillPaint();
   if (tab === 'dyno') void refreshDyno();
   if (tab === 'builds') fillCollection();
@@ -3503,6 +3515,7 @@ let framesOthers: Float32Array = EMPTY;
 /// The replay viewer, or (live) watching an online race you are not in.
 interface Viewer { t: number; playing: boolean; speed: number; cam: number; car: number; inT: number | null; outT: number | null; back: string; live?: boolean }
 let viewer: Viewer | null = null;
+const speedLines = new SpeedLines($('speed-fx') as HTMLCanvasElement);
 interface Photo { yaw: number; pitch: number; dist: number; car: number; back: 'pause' | 'replay' }
 let photo: Photo | null = null;
 let photoShot = false;
@@ -3854,6 +3867,8 @@ if (new URLSearchParams(location.search).has('test')) {
     remoteCars: () => (room ? [...room.cars].map(([id, c]) => ({ id, vehicle: c.vehicle.length, look: c.look })) : []),
     otherCarsKey: () => otherCarsKey,
     state: () => state && [state[S.speed], state[S.throttle], state[S.brake], state[S.gear], state[S.simTime]],
+    pose: () => state && [state[0], state[1], state[3], state[4], state[5], state[6]],
+    aim: (ahead: number) => (state && game ? [...game.endless_aim(state[0], state[1], ahead)] : []),
   };
 }
 

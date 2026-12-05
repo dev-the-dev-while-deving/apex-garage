@@ -372,14 +372,13 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
     const OUT: f64 = EDGE + 0.9;
     let cube = MeshData::unit_box();
     for (i, p) in pts.iter().enumerate().step_by(2) {
-        if !matches!(e.biome(p.pos[0]), Biome::Ghat | Biome::Pass) {
-            continue;
-        }
+        let mountain = matches!(e.biome(p.pos[0]), Biome::Ghat | Biome::Pass);
         let left = [-p.dir[1], p.dir[0]];
         for side in [-1.0, 1.0] {
             let at = |o: f64| e.land(p.pos[0] + left[0] * o * side, p.pos[1] + left[1] * o * side);
-            // Only where the land falls away beyond the road.
-            if at(14.0) > p.z - 3.0 {
+            // Only where the land falls away beyond the road; elsewhere, marker posts.
+            if !mountain || at(14.0) > p.z - 3.0 {
+                marker_post(e, p, side, m);
                 continue;
             }
             let k = (p.s / STEP).round() as i64 + i as i64;
@@ -409,6 +408,53 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
             }
         }
     }
+}
+
+/// Spacing of the marker posts along the road, m (a multiple of 2 * STEP).
+const POST_EVERY: f64 = 20.0;
+
+/// A white marker post with a reflector beside the road every [`POST_EVERY`] m, as on country roads. Posts
+/// passing at a steady rhythm are one of the clearest cues of speed: at 100 km/h about one and a half go by a
+/// second, at 200 km/h about three. Only scenery: the physics does not know about them.
+fn marker_post(e: &Endless, p: &RoadPoint, side: f64, m: &mut MeshData) {
+    let k = (p.s / STEP).round() as i64;
+    if k.rem_euclid((POST_EVERY / STEP) as i64) != 0 {
+        return;
+    }
+    const OUT: f64 = EDGE + 1.0;
+    let left = [-p.dir[1], p.dir[0]];
+    let (x, y) = (
+        p.pos[0] + left[0] * OUT * side,
+        p.pos[1] + left[1] * OUT * side,
+    );
+    let ground = e.land(x, y).min(p.z + 0.5).max(p.z - 1.5) as f32;
+    let yaw = Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32);
+    let cube = MeshData::unit_box();
+    let mut add = |size: Vec3, z: f32, col: [f32; 3]| {
+        let t = Mat4::from_scale_rotation_translation(
+            size,
+            yaw,
+            Vec3::new(x as f32, y as f32, ground + z),
+        );
+        let start = m.vertices.len();
+        m.append(&cube, t);
+        for v in &mut m.vertices[start..] {
+            v.color = [
+                v.color[0] * col[0],
+                v.color[1] * col[1],
+                v.color[2] * col[2],
+            ];
+        }
+    };
+    add(Vec3::new(0.14, 0.14, 1.0), 0.5, [0.95, 0.95, 0.92]);
+    add(Vec3::new(0.15, 0.15, 0.16), 0.86, [0.12, 0.12, 0.12]);
+    // Amber on the right of the road, white on the left (as in most of Europe), facing the traffic.
+    let glint = if side < 0.0 {
+        [1.0, 0.62, 0.12]
+    } else {
+        [0.98, 0.98, 0.98]
+    };
+    add(Vec3::new(0.16, 0.1, 0.08), 0.86, glint);
 }
 
 /// The road samples of chunk `k`, or `None` unless the whole chunk is generated.

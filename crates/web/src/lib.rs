@@ -169,6 +169,10 @@ struct Motion {
     long_s: f32,
     lat_s: f32,
     kick: f32,
+    /// Where the followed car was last frame: the eased camera moves with it first, so easing only smooths turns
+    /// and bumps. Easing world positions instead left the camera trailing by speed / rate, about 8 m extra at
+    /// 200 km/h, so the car shrank and the world seemed to crawl the faster you went.
+    anchor: Vec3,
 }
 
 /// Glowing head and tail lamps for a simple body at `p`, `q`.
@@ -226,20 +230,124 @@ pub struct Showroom {
     pub idle: f32,
     /// Where the car should appear: centre x, centre y, width and height as shares of the screen (y down).
     pub frame: [f32; 4],
+    /// The close-up the camera is in: the point it looks at (car frame, m) and how close it is (1 = whole
+    /// car), easing towards `focus_to`.
+    pub focus: (Vec3, f32),
+    pub focus_to: (Vec3, f32),
+    /// The view angle the camera is swinging to (yaw, pitch), when it was set by a close-up.
+    pub view_to: Option<(f32, f32)>,
+    /// A close-up is held: the car does not spin by itself.
+    pub held: bool,
+    /// The part in close-up ("" for the whole car).
+    pub part: String,
+}
+
+/// Where each part sits on a car and the angle to see it from: (point, yaw, pitch, closeness).
+/// Points are in the car's frame (x forward from the centre of gravity, z up, the ground at -cg_height).
+fn part_view(d: &CarDims, part: &str) -> Option<(Vec3, f32, f32, f32)> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let g = -d.cg_height;
+    let front = d.cg_to_front;
+    let rear = front - d.wheelbase;
+    let nose = front + (d.length - d.wheelbase) * 0.5;
+    let tail = nose - d.length;
+    let side = d.width * 0.5;
+    let wheel = Vec3::new(front, side, g + d.tyre_radius);
+    let mid_engine = d.detailed == Some(apex_render::bodies::Detailed::FlatSix);
+    Some(match part {
+        "engine" if mid_engine => (
+            Vec3::new(rear + 0.55, 0.0, g + d.height * 0.75),
+            PI - 0.6,
+            0.45,
+            0.72,
+        ),
+        "engine" => (
+            Vec3::new(front - 0.3, 0.0, g + d.height * 0.62),
+            0.6,
+            0.42,
+            0.72,
+        ),
+        "bonnet" => (
+            Vec3::new(front - 0.2, 0.0, g + d.height * 0.65),
+            0.4,
+            0.5,
+            0.6,
+        ),
+        "tyres" | "wheels" | "brakes" => (wheel, 1.2, 0.1, 0.42),
+        "arches" => (wheel + Vec3::Z * 0.1, 0.95, 0.18, 0.5),
+        "suspension" => (wheel - Vec3::Z * 0.05, FRAC_PI_2 - 0.15, 0.04, 0.45),
+        "splitter" => (Vec3::new(nose - 0.1, 0.0, g + 0.18), 0.35, 0.12, 0.5),
+        "wing" => (
+            Vec3::new(tail + 0.4, 0.0, g + d.height * 0.95),
+            PI - 0.6,
+            0.3,
+            0.62,
+        ),
+        "roof" => (
+            Vec3::new(rear + 0.3, 0.0, g + d.height),
+            PI - 0.45,
+            0.55,
+            0.6,
+        ),
+        "diffuser" => (Vec3::new(tail + 0.1, 0.0, g + 0.25), PI - 0.3, 0.1, 0.55),
+        "exhaust" => (Vec3::new(tail + 0.1, 0.0, g + 0.3), PI - 0.45, 0.14, 0.55),
+        "skirts" => (
+            Vec3::new((front + rear) * 0.5, side, g + 0.2),
+            FRAC_PI_2,
+            0.14,
+            0.72,
+        ),
+        _ => return None,
+    })
 }
 
 impl Showroom {
-    fn camera(&self, aspect: f32, fov_deg: f32) -> Camera {
-        let d = &self.dims;
-        let centre = Vec3::new(
+    /// The point the camera looks at when it shows the whole car.
+    fn whole(d: &CarDims) -> Vec3 {
+        Vec3::new(
             d.cg_to_front - d.wheelbase / 2.0,
             0.0,
             d.height * 0.42 - d.cg_height,
-        );
+        )
+    }
+
+    /// Move the camera in on a part (see [`part_view`]); an unknown part or "" goes back to the whole car.
+    pub fn focus_part(&mut self, part: &str) {
+        self.part = part.to_string();
+        match part_view(&self.dims, part) {
+            Some((point, yaw, pitch, close)) => {
+                self.focus_to = (point, close);
+                // Swing the short way round to the part's angle.
+                let turn = (yaw - self.yaw).rem_euclid(std::f32::consts::TAU);
+                let turn = if turn > std::f32::consts::PI {
+                    turn - std::f32::consts::TAU
+                } else {
+                    turn
+                };
+                self.view_to = Some((self.yaw + turn, pitch));
+                self.held = true;
+            }
+            None => {
+                self.focus_to = (Self::whole(&self.dims), 1.0);
+                self.view_to = None;
+                self.held = false;
+                self.idle = 0.0;
+            }
+        }
+    }
+
+    fn camera(&self, aspect: f32, fov_deg: f32) -> Camera {
+        let d = &self.dims;
+        let whole = Self::whole(d);
+        let (point, close) = self.focus;
+        // How far into a close-up the camera is, 0 (whole car) to 1.
+        let t = ((1.0 - close) / 0.6).clamp(0.0, 1.0);
+        let centre = whole.lerp(point, t);
         let tan = (fov_deg.to_radians() / 2.0).tan();
         let [cx, cy, bw, bh] = self.frame;
         let reach = d.length.max(2.5) * 0.5;
-        let dist = (reach / (bw.max(0.05) * tan * aspect)).max(reach * 0.7 / (bh.max(0.05) * tan));
+        let dist =
+            (reach / (bw.max(0.05) * tan * aspect)).max(reach * 0.7 / (bh.max(0.05) * tan)) * close;
         let dir = Vec3::new(
             self.pitch.cos() * self.yaw.cos(),
             self.pitch.cos() * self.yaw.sin(),
@@ -620,9 +728,14 @@ impl World {
         let fwd = self.pose.rotation * Vec3::X;
         let flat = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X);
         let pos = self.pose.position;
+        // The camera stretches back as speed builds (up to about 3.5 m at 250 km/h) and a little more while the
+        // car is pulling hard, and sits a little lower, so more of the ground rushing past is in view. A chosen
+        // amount: the old easing let it fall back by speed / rate, which grew without limit.
+        let low = (self.motion.speed / 70.0).clamp(0.0, 1.0);
+        let pull = 3.5 * low.powf(1.5) + 1.2 * self.motion.long_s.clamp(0.0, 1.0);
         match self.view {
-            View::Chase => Camera::chase(pos, flat, 7.5, 2.6),
-            View::Far => Camera::chase(pos, flat, 13.0, 5.0),
+            View::Chase => Camera::chase(pos, flat, 7.5 + pull, 2.6 - 0.45 * low),
+            View::Far => Camera::chase(pos, flat, 13.0 + 1.4 * pull, 5.0 - 0.8 * low),
             View::Bonnet => {
                 let up = self.pose.rotation * Vec3::Z;
                 let eye = pos + fwd * 0.2 + up * (1.05 - self.dims.cg_height + 0.25);
@@ -663,14 +776,16 @@ impl World {
         let k = 1.0 - (-dt * 4.0).exp();
         m.long_s += (m.long.clamp(-1.5, 1.5) - m.long_s) * k;
         m.lat_s += (m.lat.clamp(-1.5, 1.5) - m.lat_s) * k;
-        // Wider with speed (up to about 12% at 200 km/h) and a kick under hard acceleration.
-        let fast = (m.speed / 55.0).clamp(0.0, 1.0);
-        let kick_target = 0.12 * fast * fast + 0.05 * m.long_s.clamp(0.0, 1.0);
+        // Wider with speed (at full strength up to 30% at 250 km/h, 18% at the default) and a kick under hard
+        // acceleration. It starts early, so even town speeds open the view a little.
+        let fast = (m.speed / 70.0).clamp(0.0, 1.0);
+        let kick_target = 0.3 * fast.powf(1.4) + 0.06 * m.long_s.clamp(0.0, 1.0);
         m.kick += (kick_target - m.kick) * (1.0 - (-dt * 2.5).exp());
         let inside = matches!(self.view, View::Bonnet | View::Cockpit);
         let fov = 1.0 + fx.fov_kick * m.kick * if inside { 0.6 } else { 1.0 };
         // Shake: a buzz that grows with speed and road texture, and jolts from bumps and kerbs.
-        let texture = (0.002 * fast + 0.01 * m.road.min(0.5)) * if inside { 1.5 } else { 1.0 };
+        let texture =
+            (0.004 * fast * fast + 0.01 * m.road.min(0.5)) * if inside { 1.5 } else { 1.0 };
         let jolt = 0.02 * m.bump.abs().min(2.0);
         let amp = fx.shake * (texture + jolt);
         let t = m.t;
@@ -698,6 +813,17 @@ impl World {
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
         let (shake, fov) = self.camera_fx(dt);
+        // Carry the eased camera along with the car it follows (see `Motion::anchor`).
+        let anchor = match self.rig {
+            Rig::Follow { car, .. } => self.car_at(car).0,
+            _ => self.pose.position,
+        };
+        let moved = anchor - self.motion.anchor;
+        self.motion.anchor = anchor;
+        if self.camera_ready && moved.length_squared() < 400.0 {
+            self.camera.eye += moved;
+            self.camera.target += moved;
+        }
         if let Some(target) = self.rig_camera() {
             // Replays, spectating and photos: no shake; the TV and orbit cameras are placed, not eased.
             let snap = !self.camera_ready || !matches!(self.rig, Rig::Follow { .. });
@@ -847,14 +973,30 @@ impl World {
         } else {
             CarMeshes::new(renderer, device, &dims)
         };
-        self.showroom = Some(Showroom {
+        let (focus, held, part) = self
+            .showroom
+            .as_ref()
+            .map_or(((Showroom::whole(&dims), 1.0), false, String::new()), |s| {
+                (s.focus, s.held, s.part.clone())
+            });
+        let mut room = Showroom {
             dims,
             meshes,
             yaw,
             pitch,
             idle: 10.0,
             frame,
-        });
+            focus,
+            focus_to: focus,
+            view_to: None,
+            held,
+            part: String::new(),
+        };
+        // A new build of the same close-up stays on its part (the new car may be a different size).
+        if held {
+            room.focus_part(&part);
+        }
+        self.showroom = Some(room);
         Ok(())
     }
 
@@ -864,14 +1006,26 @@ impl World {
             s.yaw -= dx;
             s.pitch = (s.pitch + dy).clamp(0.02, 1.3);
             s.idle = 0.0;
+            s.view_to = None;
         }
     }
 
     fn update_showroom(&mut self, dt: f32) {
         if let Some(s) = &mut self.showroom {
             s.idle += dt;
-            if s.idle > 2.5 {
+            if s.idle > 2.5 && !s.held {
                 s.yaw += dt * 0.35;
+            }
+            // Ease into a close-up (or back out) over about half a second.
+            let k = 1.0 - (-dt * 6.0).exp();
+            s.focus.0 = s.focus.0.lerp(s.focus_to.0, k);
+            s.focus.1 += (s.focus_to.1 - s.focus.1) * k;
+            if let Some((yaw, pitch)) = s.view_to {
+                s.yaw += (yaw - s.yaw) * k;
+                s.pitch += (pitch - s.pitch) * k;
+                if (yaw - s.yaw).abs() < 1e-3 && (pitch - s.pitch).abs() < 1e-3 {
+                    s.view_to = None;
+                }
             }
         }
     }
@@ -896,12 +1050,12 @@ impl World {
             color,
         };
         let mut items = vec![
-            floor(Vec3::new(400.0, 400.0, 0.1), -0.06, [0.09, 0.1, 0.13, 1.0]),
-            // The turntable: a low plinth just bigger than the car.
+            floor(Vec3::new(400.0, 400.0, 0.1), -0.06, [0.16, 0.18, 0.23, 1.0]),
+            // The turntable: a low plinth just bigger than the car, lit like a studio floor.
             floor(
                 Vec3::new(d.length + 1.0, d.width + 1.0, 0.04),
                 -0.02,
-                [0.16, 0.18, 0.22, 1.0],
+                [0.32, 0.35, 0.42, 1.0],
             ),
         ];
         items.extend(car_items(d, &pose, &self.look, &s.meshes));
@@ -1240,6 +1394,18 @@ impl Game {
         self.world.endless.as_ref().map_or(-1, |e| e.biome() as i32)
     }
 
+    /// Endless mode: the road point `ahead` metres on from the one nearest `(x, y)`, as `[x, y]` (empty off the
+    /// road or off Endless mode). For test drivers and demo clips that steer along the road.
+    pub fn endless_aim(&self, x: f32, y: f32, ahead: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        e.road
+            .locate(x as f64, y as f64, 30.0)
+            .and_then(|s| e.road.at(s + ahead as f64))
+            .map_or(Vec::new(), |p| vec![p.pos[0] as f32, p.pos[1] as f32])
+    }
+
     /// Name of a biome by index, for the HUD.
     pub fn biome_name(index: u32) -> String {
         apex_spec::Biome::ALL
@@ -1277,6 +1443,14 @@ impl Game {
             s.yaw = yaw;
             s.pitch = pitch.clamp(0.02, 1.3);
             s.idle = 0.0;
+        }
+    }
+
+    /// Move the turntable camera in on one part of the car ("engine", "tyres", "wing", ...), or back out to the
+    /// whole car with "".
+    pub fn focus_showroom(&mut self, part: &str) {
+        if let Some(s) = &mut self.world.showroom {
+            s.focus_part(part);
         }
     }
 
@@ -1325,11 +1499,19 @@ impl Game {
         let scene = self.world.scene(&self.renderer);
         // The garage is indoors: a dark backdrop and no haze, in whatever look the player picked.
         let indoor;
-        let style = if self.world.showroom.is_some() {
+        let style = if let Some(room) = &self.world.showroom {
+            // A studio key light that follows the camera (from above, a little to its left), so the side of
+            // the car you look at is always lit, with plenty of fill and a touch more colour.
             indoor = StyleDials {
-                sky_top: "#0e1116".into(),
-                sky_horizon: "#1c2230".into(),
+                sky_top: "#1a2130".into(),
+                sky_horizon: "#3a4458".into(),
                 fog_density: 0.0,
+                sun_azimuth_deg: room.yaw.to_degrees() + 35.0,
+                sun_elevation_deg: 48.0,
+                sun_color: "#fffaf0".into(),
+                ambient: self.style.ambient.max(0.62),
+                saturation: self.style.saturation.max(1.0) + 0.15,
+                contrast: self.style.contrast.max(1.0) + 0.05,
                 ..self.style.clone()
             };
             &indoor
