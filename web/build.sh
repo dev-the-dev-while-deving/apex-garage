@@ -17,8 +17,19 @@ for crate in apex_web apex_web_sim; do
 done
 # Type declarations for the TypeScript checker (src/pkg is generated, not committed).
 mkdir -p src/pkg && cp "$OUT"/pkg/*.d.ts src/pkg/ && rm "$OUT"/pkg/*.d.ts
+# Smaller, faster modules where binaryen's wasm-opt is installed (vercel-install.sh fetches it). The features are
+# the ones rustc's wasm32 target emits. A module wasm-opt cannot handle ships as built rather than failing the build.
 if command -v wasm-opt >/dev/null; then
-  for f in "$OUT"/pkg/*.wasm; do wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int "$f" -o "$f"; done
+  for f in "$OUT"/pkg/*.wasm; do
+    if wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
+        --enable-reference-types --enable-multivalue "$f" -o "$f.opt"; then
+      echo "wasm-opt: $(basename "$f") $(stat -c%s "$f") -> $(stat -c%s "$f.opt") bytes"
+      mv "$f.opt" "$f"
+    else
+      echo "wasm-opt failed on $(basename "$f"); shipping it unoptimised" >&2
+      rm -f "$f.opt"
+    fi
+  done
 fi
 
 # APEX_SERVER is the online racing server's address (see server/README.md); empty leaves online racing off.

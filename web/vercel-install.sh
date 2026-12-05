@@ -16,4 +16,15 @@ if [ "$("$TOOLS/wasm-bindgen" --version 2>/dev/null | cut -d' ' -f2)" != "$BINDG
     | tar xz -C /tmp
   cp "/tmp/wasm-bindgen-$BINDGEN-x86_64-unknown-linux-musl/wasm-bindgen" "$TOOLS/"
 fi
+# binaryen's wasm-opt makes the modules smaller and faster; build.sh uses it when it is on PATH. Optional: if the
+# download fails the build goes ahead with unoptimised modules.
+BINARYEN=133
+if ! "$TOOLS/wasm-opt" --version 2>/dev/null | grep -q "version $BINARYEN"; then
+  if curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/binaryen-version_$BINARYEN-x86_64-linux.tar.gz" \
+      | tar xz -C /tmp; then
+    cp "/tmp/binaryen-version_$BINARYEN/bin/wasm-opt" "$TOOLS/"
+  else
+    echo "binaryen download failed; building without wasm-opt" >&2
+  fi
+fi
 cd "$(dirname "$0")" && npm ci
