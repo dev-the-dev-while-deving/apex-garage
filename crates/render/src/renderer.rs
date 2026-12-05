@@ -487,14 +487,19 @@ impl Renderer {
             sun_color: [sun_color[0], sun_color[1], sun_color[2], style.ambient],
             fog: [horizon[0], horizon[1], horizon[2], style.fog_density],
             lamp_pos: match scene.lamp {
-                Some(l) => [l.position.x, l.position.y, l.position.z, LAMP_STRENGTH],
+                Some(l) => [
+                    l.position.x,
+                    l.position.y,
+                    l.position.z,
+                    LAMP_STRENGTH * l.strength,
+                ],
                 None => [0.0; 4],
             },
             lamp_dir: match scene.lamp {
                 Some(l) => [l.direction.x, l.direction.y, l.direction.z, LAMP_RANGE],
                 None => [0.0, 0.0, -1.0, 1.0],
             },
-            extra: [atmo.wet, atmo.night, 0.0, 0.0],
+            extra: [atmo.wet, atmo.night, atmo.step_dither, 0.0],
             liveries: {
                 let mut l = [[[0.0; 4]; 5]; crate::livery::MAX_LIVERIES];
                 for (dst, src) in l.iter_mut().zip(&scene.liveries) {
