@@ -27,7 +27,7 @@ pub use car::{
 };
 pub use endless::EndlessScene;
 pub use livery::{Livery, LiveryGpu, Pattern, MAX_LIVERIES};
-pub use mesh::{MeshData, Vertex};
+pub use mesh::{MeshData, Rim, Vertex};
 pub use renderer::{FrameInfo, Renderer};
 pub use scene::{Camera, DrawItem, Lamp, MeshId, Scene};
 pub use style::{StyleDials, MAX_PALETTE, PRESETS};
