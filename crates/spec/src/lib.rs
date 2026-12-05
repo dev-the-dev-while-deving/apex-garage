@@ -9,12 +9,14 @@ pub mod endless;
 mod model;
 mod terrain;
 mod track;
+mod upgrade;
 mod validate;
 
 pub use endless::{Biome, Endless};
 pub use model::*;
 pub use terrain::{Patch, Terrain, KERB_RADIUS, SPREAD};
 pub use track::*;
+pub use upgrade::{parse_upgrade, validate_upgrade, Change, Look, Upgrade, UPGRADE_FORMAT};
 pub use validate::{
     ranges_markdown, validate_part, validate_vehicle, Issue, Range, Report, Severity,
 };

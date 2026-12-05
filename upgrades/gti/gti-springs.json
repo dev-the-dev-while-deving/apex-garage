@@ -1,0 +1,65 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gti-springs",
+  "name": "Lowering springs",
+  "description": "Shorter, stiffer springs on the stock dampers: the body sits 25 mm lower and rolls less. Values are estimates.",
+  "category": "suspension",
+  "group": "suspension",
+  "fits": [
+    "hot-hatch-gti-mk8"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "cg_height_m",
+      "add": -0.02125,
+      "est": "Lowering springs: the sprung mass, about 85% of the car, drops 25 mm, so the centre of gravity drops about 21 mm."
+    },
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "add": -0.02,
+      "est": "Lowering springs: a lower nose seals the underbody a little: about -0.02 m2."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "spring_rate_n_per_m",
+      "scale": 1.25,
+      "est": "Lowering springs: springs 1.25 times stock, as typical for a 25 mm drop that must not bottom out."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "travel_m",
+      "add": -0.025,
+      "est": "Lowering springs: lowering by 25 mm takes about that much off the bump travel."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "roll_centre_height_m",
+      "add": -0.025,
+      "est": "Lowering springs: on these linkages the roll centre drops by about as much as the body."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "spring_rate_n_per_m",
+      "scale": 1.25,
+      "est": "Lowering springs: springs 1.25 times stock, as typical for a 25 mm drop that must not bottom out."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "travel_m",
+      "add": -0.025,
+      "est": "Lowering springs: lowering by 25 mm takes about that much off the bump travel."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "roll_centre_height_m",
+      "add": -0.025,
+      "est": "Lowering springs: on these linkages the roll centre drops by about as much as the body."
+    }
+  ],
+  "look": {
+    "ride_mm": -25
+  },
+  "sources": []
+}

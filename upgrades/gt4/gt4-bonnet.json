@@ -1,0 +1,32 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-bonnet",
+  "name": "Vented carbon bonnet",
+  "description": "A carbon-fibre bonnet with heat-extraction vents, lighter than the stock panel. Values are estimates.",
+  "category": "body",
+  "group": "bonnet",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -3,
+      "front_share": 1.120773,
+      "est": "Carbon bonnet: 3 kg lighter than the stock panel, typical of carbon replacements. Its weight sits -0.30 m behind the front axle, so 112% of the change lands on the front wheels."
+    },
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "add": -0.02,
+      "est": "Bonnet vents: lift coefficient x area of -0.02 m2 (negative is downforce), about 2 kg of front downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.02."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "bonnet-vented"
+    ]
+  },
+  "sources": []
+}

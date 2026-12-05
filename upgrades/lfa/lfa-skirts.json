@@ -1,0 +1,38 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "lfa-skirts",
+  "name": "Side skirts",
+  "description": "Carbon side skirts that stop air spilling under the sills. Values are estimates.",
+  "category": "aero",
+  "group": "skirts",
+  "fits": [
+    "v10-supercar-lfa"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "add": -0.02,
+      "est": "Side skirts: lift coefficient x area of -0.02 m2 (negative is downforce), about 2 kg of front downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.02."
+    },
+    {
+      "slot": "aero",
+      "field": "lift_area_rear_m2",
+      "add": -0.02,
+      "est": "Side skirts: lift coefficient x area of -0.02 m2 (negative is downforce), about 2 kg of rear downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.02."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 2.5,
+      "front_share": 0.5,
+      "est": "Side skirts: +2.5 kg for the part and its mounts. Its weight sits 1.30 m behind the front axle, so 50% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "skirts"
+    ]
+  },
+  "sources": []
+}

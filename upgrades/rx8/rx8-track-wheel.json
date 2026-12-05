@@ -1,0 +1,72 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "rx8-track-wheel",
+  "name": "17-inch track wheel",
+  "description": "Light white mesh wheels with wider, taller track tyres. Values are estimates.",
+  "category": "wheels",
+  "group": "wheels",
+  "fits": [
+    "rotary-rx8"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "rim_in",
+      "set": 17,
+      "est": "17-inch track wheel: 17-inch rims."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "aspect_pct",
+      "set": 50,
+      "est": "17-inch track wheel: profile chosen to keep the tyre's 660 mm overall diameter on the new rim."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "width_mm",
+      "set": 235,
+      "est": "17-inch track wheel: 235 mm tyres."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.84,
+      "est": "17-inch track wheel: Lightweight 17s save about 2.4 kg a corner. Wheel and tyre inertia scales with the mass at the rim, 0.84 of stock."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "rim_in",
+      "set": 17,
+      "est": "17-inch track wheel: 17-inch rims."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "aspect_pct",
+      "set": 50,
+      "est": "17-inch track wheel: profile chosen to keep the tyre's 660 mm overall diameter on the new rim."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "width_mm",
+      "set": 235,
+      "est": "17-inch track wheel: 235 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.84,
+      "est": "17-inch track wheel: Lightweight 17s save about 2.4 kg a corner. Wheel and tyre inertia scales with the mass at the rim, 0.84 of stock."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -9.6,
+      "front_share": 0.5,
+      "est": "17-inch track wheel: -2.4 kg per wheel, four wheels, split evenly between the axles."
+    }
+  ],
+  "look": {
+    "rim": "mesh-white"
+  },
+  "sources": []
+}

@@ -22,6 +22,44 @@ pub struct CarDims {
     pub style: apex_spec::BodyStyle,
     /// The detailed body for a stock car, when there is one (see [`crate::bodies`]).
     pub detailed: Option<Detailed>,
+    /// The fitted upgrades' looks: kit pieces, rims, ride height and wheel spacing.
+    pub fitted: Fitted,
+}
+
+/// What the fitted upgrades change about how the car looks (from the vehicle's `looks`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fitted {
+    /// Kit pieces drawn, as bits over [`crate::bodies::kit_pieces`] for the car.
+    pub pieces: u64,
+    /// Rim design, as 1 + its index in [`crate::bodies::RIMS`] (0 = the car's own).
+    pub rim: u8,
+    /// Body height change, mm (negative is lower).
+    pub ride_mm: i16,
+    /// Each wheel moved out by this much, mm.
+    pub track_mm: i16,
+}
+
+impl Fitted {
+    /// The looks a vehicle's fitted upgrades give a detailed body.
+    pub fn from_spec(spec: &apex_spec::Vehicle, which: Option<Detailed>) -> Self {
+        let mut f = Self::default();
+        let kit = which.map_or(&[][..], crate::bodies::kit_pieces);
+        for l in &spec.looks {
+            for p in &l.pieces {
+                if let Some(i) = kit.iter().position(|(n, _)| n == p) {
+                    f.pieces |= 1 << i;
+                }
+            }
+            if let Some(r) = &l.rim {
+                if let Some(i) = crate::bodies::RIMS.iter().position(|(n, _)| n == r) {
+                    f.rim = i as u8 + 1;
+                }
+            }
+            f.ride_mm += l.ride_mm.round() as i16;
+            f.track_mm += l.track_mm.round() as i16;
+        }
+        f
+    }
 }
 
 /// One wheel, in the car's body frame (x forward, y left, z up, origin at the centre of gravity).
@@ -70,6 +108,7 @@ impl CarDims {
                 .as_ref()
                 .map_or(apex_spec::BodyStyle::Roadster, |q| q.v),
             detailed: Detailed::for_vehicle(&spec.id),
+            fitted: Fitted::from_spec(spec, Detailed::for_vehicle(&spec.id)),
         })
     }
 }
@@ -134,7 +173,13 @@ impl CarMeshes {
         Self {
             boxes: renderer.box_mesh(),
             wheels: match d.detailed {
-                Some(which) => renderer.add_mesh(device, &MeshData::rim_wheel(&which.rim())),
+                Some(which) => {
+                    let rim = match d.fitted.rim {
+                        0 => which.rim(),
+                        i => crate::bodies::RIMS[i as usize - 1].1,
+                    };
+                    renderer.add_mesh(device, &MeshData::rim_wheel(&rim))
+                }
                 None => renderer.wheel_mesh(),
             },
             body: renderer.add_mesh(device, &body),
@@ -713,12 +758,13 @@ pub fn car_mesh_data(d: &CarDims) -> (MeshData, MeshData, Option<MeshData>) {
             &bodies::Placement {
                 front_axle: d.cg_to_front,
                 wheelbase: d.wheelbase,
-                ground: -d.cg_height,
+                ground: -d.cg_height + d.fitted.ride_mm as f32 / 1000.0,
                 length: d.length,
                 width: d.width,
                 height: d.height,
                 tyre_radius: d.tyre_radius,
             },
+            d.fitted.pieces,
         );
         return (m.body, m.trim, Some(m.lamps));
     }

@@ -1,0 +1,38 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "amg-wing",
+  "name": "Two-tier pedestal wing",
+  "description": "A two-element wing on pedestals, in place of the stock pop-up spoiler. Values are estimates.",
+  "category": "aero",
+  "group": "wing",
+  "fits": [
+    "v8-gt-amg-gt"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_rear_m2",
+      "add": -0.5,
+      "est": "Two-tier wing: lift coefficient x area of -0.50 m2 (negative is downforce), about 62 kg of rear downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.50."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.04,
+      "est": "Two-tier wing: +0.040 on the drag coefficient, typical of the drag a device this size adds for its downforce (lift-to-drag around 6)."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 5.0,
+      "front_share": -0.292776,
+      "est": "Two-tier wing: +5.0 kg for the part and its mounts. Its weight sits 3.40 m behind the front axle, so -29% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "wing-twin"
+    ]
+  },
+  "sources": []
+}

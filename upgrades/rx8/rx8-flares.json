@@ -1,0 +1,63 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "rx8-flares",
+  "name": "Wide arches",
+  "description": "Wide arches 30 mm a side, with wider tyres underneath: a wider track and more rubber on the road. Values are estimates.",
+  "category": "body",
+  "group": "arches",
+  "fits": [
+    "rotary-rx8"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "track_front_m",
+      "add": 0.06,
+      "est": "Wide arches: wheels spaced out 30 mm each side to fill them."
+    },
+    {
+      "slot": "body",
+      "field": "track_rear_m",
+      "add": 0.06,
+      "est": "Wide arches: wheels spaced out 30 mm each side to fill them."
+    },
+    {
+      "slot": "aero",
+      "field": "frontal_area_m2",
+      "add": 0.021,
+      "est": "Wide arches: 60 mm of extra width over the wheels, about 0.35 m tall."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.008,
+      "est": "Wide arches: wider, more exposed wheels add a little drag."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "width_mm",
+      "set": 245,
+      "est": "Wide arches: 245 mm tyres to fill the arches."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "width_mm",
+      "set": 245,
+      "est": "Wide arches: 245 mm tyres to fill the arches."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 6,
+      "front_share": 0.5,
+      "est": "Wide arches: 6 kg for the panels and the wider tyres. Its weight sits 1.35 m behind the front axle, so 50% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "flares"
+    ],
+    "track_mm": 30
+  },
+  "sources": []
+}

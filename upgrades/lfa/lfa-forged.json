@@ -1,0 +1,36 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "lfa-forged",
+  "name": "20-inch forged ten-spoke",
+  "description": "Lighter forged ten-spokes in silver. Values are estimates.",
+  "category": "wheels",
+  "group": "wheels",
+  "fits": [
+    "v10-supercar-lfa"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.93,
+      "est": "20-inch forged ten-spoke: Lighter forged rims save about 1.2 kg a corner. Wheel and tyre inertia scales with the mass at the rim, 0.93 of stock."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.93,
+      "est": "20-inch forged ten-spoke: Lighter forged rims save about 1.2 kg a corner. Wheel and tyre inertia scales with the mass at the rim, 0.93 of stock."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -4.8,
+      "front_share": 0.5,
+      "est": "20-inch forged ten-spoke: -1.2 kg per wheel, four wheels, split evenly between the axles."
+    }
+  ],
+  "look": {
+    "rim": "forged10"
+  },
+  "sources": []
+}

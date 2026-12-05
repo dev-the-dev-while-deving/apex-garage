@@ -13,8 +13,11 @@ from the inner to the outer end, pinch rounds the ends), "side" strips seen from
 import os
 import sys
 
+import bpy
+
 sys.path.insert(0, os.path.dirname(__file__))
 from carmodel import Car  # noqa: E402
+from kit import Kit, build_piece  # noqa: E402
 
 MX5 = dict(
     id="mx5", length=3.915, width=1.735, height=1.23, front_overhang=0.79, wheelbase=2.31, tyre_r=0.308,
@@ -65,6 +68,17 @@ MX5 = dict(
     ],
     mirror=(1.88, 0.875),
     exhausts=[(0.50, 0.25, 0.045), (-0.50, 0.25, 0.045)],
+    kit={
+        "exhaust-stock": ("exhaust", dict(tips=[(0.50, 0.25, 0.045), (-0.50, 0.25, 0.045)])),
+        "splitter-lip": ("splitter", dict(proud=0.03, depth=0.2, lip=True)),
+        "ducktail": ("ducktail", dict(lift=0.045)),
+        "wing-gt": ("wing", dict(chord=0.24, span=0.86, rise=0.20, angle=9, mount="swan")),
+        "diffuser": ("diffuser", dict(fins=4, rise=0.14)),
+        "bonnet-carbon": ("bonnet", dict(vents=1)),
+        "flares": ("flares", dict(flare=0.035, rivets=True, cls="Paint")),
+        "skirts": ("skirts", dict()),
+        "exhaust-centre": ("exhaust", dict(tips=[(0.07, 0.24, 0.05), (-0.07, 0.24, 0.05)], cls="Satin")),
+    },
 )
 
 GTI = dict(
@@ -115,6 +129,16 @@ GTI = dict(
     mirror=(1.64, 1.02),
     exhausts=[(0.55, 0.30, 0.045), (0.64, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.64, 0.30, 0.045)],
     boxes=[((3.88, 4.14), (-0.70, 0.70), (1.37, 1.41), "Paint")],
+    kit={
+        "exhaust-stock": ("exhaust", dict(tips=[(0.55, 0.30, 0.045), (0.64, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.64, 0.30, 0.045)])),
+        "roof-stock": ("box", dict(boxes=[((3.88, 4.14), (-0.70, 0.70), (1.37, 1.41), "Paint")])),
+        "splitter-cs": ("splitter", dict(proud=0.05, depth=0.28, canards=1)),
+        "roof-cs": ("roof_spoiler", dict(chord=0.34, drop=0.07)),
+        "diffuser": ("diffuser", dict(fins=5, rise=0.15)),
+        "skirts": ("skirts", dict()),
+        "bonnet-carbon": ("bonnet", dict()),
+        "exhaust-ti": ("exhaust", dict(tips=[(0.52, 0.29, 0.052), (0.66, 0.29, 0.052), (-0.52, 0.29, 0.052), (-0.66, 0.29, 0.052)], cls="Satin")),
+    },
 )
 
 RX8 = dict(
@@ -161,6 +185,16 @@ RX8 = dict(
     ],
     mirror=(1.95, 1.02),
     exhausts=[(0.50, 0.30, 0.048), (-0.50, 0.30, 0.048)],
+    kit={
+        "exhaust-stock": ("exhaust", dict(tips=[(0.50, 0.30, 0.048), (-0.50, 0.30, 0.048)])),
+        "splitter-lip": ("splitter", dict(proud=0.03, depth=0.22, lip=True)),
+        "wing-r": ("wing", dict(chord=0.22, span=0.84, rise=0.13, angle=7, mount="pedestal", plate=0.09)),
+        "diffuser": ("diffuser", dict(fins=4, rise=0.13)),
+        "skirts": ("skirts", dict()),
+        "bonnet-vented": ("bonnet", dict(vents=2)),
+        "flares": ("flares", dict(flare=0.03)),
+        "exhaust-oval": ("exhaust", dict(tips=[(0.46, 0.30, 0.05), (-0.46, 0.30, 0.05)], oval=1.6, cls="Satin")),
+    },
 )
 
 GT4 = dict(
@@ -216,6 +250,22 @@ GT4 = dict(
         ((4.10, 4.18), (-0.34, -0.30), (0.90, 1.15), "Carbon"),
         ((-0.03, 0.30), (-0.82, 0.82), (0.10, 0.125), "Carbon"),
     ],
+    kit={
+        "exhaust-stock": ("exhaust", dict(tips=[(0.10, 0.29, 0.05), (-0.10, 0.29, 0.05)])),
+        "wing-stock": ("box", dict(boxes=[
+            ((4.05, 4.36), (-0.80, 0.80), (1.14, 1.18), "Carbon"),
+            ((4.00, 4.38), (0.80, 0.84), (1.04, 1.20), "Carbon"),
+            ((4.00, 4.38), (-0.84, -0.80), (1.04, 1.20), "Carbon"),
+            ((4.10, 4.18), (0.30, 0.34), (0.90, 1.15), "Carbon"),
+            ((4.10, 4.18), (-0.34, -0.30), (0.90, 1.15), "Carbon")])),
+        "splitter-stock": ("box", dict(boxes=[((-0.03, 0.30), (-0.82, 0.82), (0.10, 0.125), "Carbon")])),
+        "wing-cs": ("wing", dict(x=3.98, chord=0.34, span=0.96, rise=0.30, angle=11, mount="swan", elements=2, plate=0.2)),
+        "splitter-cs": ("splitter", dict(proud=0.09, depth=0.32, canards=2)),
+        "diffuser": ("diffuser", dict(fins=6, rise=0.18, length=0.65)),
+        "skirts": ("skirts", dict()),
+        "bonnet-vented": ("bonnet", dict(vents=1)),
+        "exhaust-ti": ("exhaust", dict(tips=[(0.09, 0.30, 0.062), (-0.09, 0.30, 0.062)], cls="Satin")),
+    },
 )
 
 AMG = dict(
@@ -266,6 +316,17 @@ AMG = dict(
     mirror=(2.00, 1.04),
     exhausts=[(0.55, 0.30, 0.045), (0.66, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.66, 0.30, 0.045)],
     boxes=[((4.30, 4.50), (-0.74, 0.74), (0.965, 1.005), "Paint")],
+    kit={
+        "exhaust-stock": ("exhaust", dict(tips=[(0.55, 0.30, 0.045), (0.66, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.66, 0.30, 0.045)])),
+        "wing-stock": ("box", dict(boxes=[((4.30, 4.50), (-0.74, 0.74), (0.965, 1.005), "Paint")])),
+        "wing-twin": ("wing", dict(chord=0.32, span=0.92, rise=0.26, angle=10, mount="pedestal", elements=2, plate=0.2)),
+        "splitter-cs": ("splitter", dict(proud=0.08, depth=0.30, canards=1)),
+        "diffuser": ("diffuser", dict(fins=6, rise=0.17, length=0.6)),
+        "skirts": ("skirts", dict()),
+        "bonnet-vented": ("bonnet", dict(vents=2)),
+        "flares": ("flares", dict(flare=0.035)),
+        "exhaust-ti": ("exhaust", dict(tips=[(0.10, 0.30, 0.055), (-0.10, 0.30, 0.055)], cls="Satin")),
+    },
 )
 
 LFA = dict(
@@ -321,6 +382,16 @@ LFA = dict(
         ((4.22, 4.45), (-0.78, 0.78), (0.98, 1.01), "Carbon"),
         ((-0.03, 0.30), (-0.84, 0.84), (0.09, 0.115), "Carbon"),
     ],
+    kit={
+        "exhaust-stock": ("exhaust", dict(tips=[(0.0, 0.44, 0.045), (0.08, 0.36, 0.045), (-0.08, 0.36, 0.045)])),
+        "wing-stock": ("box", dict(boxes=[((4.22, 4.45), (-0.78, 0.78), (0.98, 1.01), "Carbon")])),
+        "splitter-stock": ("box", dict(boxes=[((-0.03, 0.30), (-0.84, 0.84), (0.09, 0.115), "Carbon")])),
+        "wing-ring": ("wing", dict(chord=0.30, span=0.9, rise=0.24, angle=12, mount="pedestal", plate=0.16)),
+        "splitter-ring": ("splitter", dict(proud=0.09, depth=0.32, canards=1)),
+        "diffuser": ("diffuser", dict(fins=5, rise=0.18, length=0.6)),
+        "skirts": ("skirts", dict()),
+        "exhaust-ti": ("exhaust", dict(tips=[(0.0, 0.45, 0.055), (0.10, 0.36, 0.05), (-0.10, 0.36, 0.05)], cls="Satin")),
+    },
 )
 
 ALL = {c["id"]: c for c in (MX5, GTI, RX8, GT4, AMG, LFA)}
@@ -337,10 +408,59 @@ if __name__ == "__main__":
         i = args.index("--preview")
         prev = args[i + 1]
         del args[i:i + 2]
+    look = None
+    if "--look" in args:
+        # Preview with these kit pieces fitted (comma-separated; "+lower=0.03" drops the body, "+track=0.03"
+        # pushes the wheels out).
+        i = args.index("--look")
+        look = args[i + 1].split(",")
+        del args[i:i + 2]
+    listing = {}
     for name in args or list(ALL):
         car = Car(ALL[name])
         parts = car.build()
         nv, nt = car.export(parts, f"{out}/{name}.mesh")
         print(f"{name}: {nv} vertices, {nt} triangles")
+        kit = Kit(car, parts[0])
+        pieces = {}
+        os.makedirs(f"{out}/kit", exist_ok=True)
+        for piece, spec in car.d.get("kit", {}).items():
+            ob = build_piece(kit, spec)
+            pieces[piece] = ob
+            nv, nt = car.export([ob], f"{out}/kit/{name}-{piece}.mesh")
+            print(f"  {piece}: {nv} vertices, {nt} triangles")
+            listing.setdefault(name, []).append(piece)
         if prev:
-            car.preview(prev, name)
+            opts = dict(track=0.0, lower=0.0)
+            if True:
+                look = look or []
+                fitted = [p for p in look if not p.startswith("+")]
+                for p in look:
+                    if p.startswith("+"):
+                        k, v = p[1:].split("=")
+                        opts[k] = float(v)
+                groups = {p.split("-")[0] for p in fitted}
+                for piece, ob in pieces.items():
+                    if piece in fitted or (piece.endswith("-stock") and piece.split("-")[0] not in groups):
+                        continue
+                    bpy.data.objects.remove(ob)
+                for ob in list(bpy.context.scene.objects):
+                    ob.location.z -= opts["lower"]
+            car.preview(prev, name + ("-kit" if any(not p.startswith("+") for p in look) else ""), track=opts["track"])
+
+    if not args and out == "crates/render/assets":
+        # The game's table of kit pieces, so the renderer compiles every piece in.
+        variant = dict(mx5="Roadster", gti="HotHatch", rx8="Rotary", gt4="FlatSix", amg="V8Gt", lfa="V10")
+        lines = ["// Generated by tools/blender/cars.py: each stock car's kit pieces (see kit.py).",
+                 "use crate::bodies::Detailed;", "",
+                 "/// A car's kit pieces by name, with their meshes.",
+                 "pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {",
+                 "    match which {"]
+        for name, pieces in listing.items():
+            lines.append(f"        Detailed::{variant[name]} => &[")
+            for p in pieces:
+                lines.append(f'            ("{p}", include_bytes!("../assets/kit/{name}-{p}.mesh")),')
+            lines.append("        ],")
+        lines += ["    }", "}"]
+        with open("crates/render/src/kit_list.rs", "w") as f:
+            f.write("\n".join(lines) + "\n")

@@ -1,0 +1,38 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "rx8-lip",
+  "name": "Front lip",
+  "description": "A flexible rubber lip under the front bumper. Values are estimates.",
+  "category": "aero",
+  "group": "splitter",
+  "fits": [
+    "rotary-rx8"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "add": -0.04,
+      "est": "Front lip: lift coefficient x area of -0.04 m2 (negative is downforce), about 5 kg of front downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.04."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.003,
+      "est": "Front lip: +0.003 on the drag coefficient, typical of the drag a device this size adds for its downforce (lift-to-drag around 7)."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 1.5,
+      "front_share": 1.296296,
+      "est": "Front lip: +1.5 kg for the part and its mounts. Its weight sits -0.80 m behind the front axle, so 130% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "splitter-lip"
+    ]
+  },
+  "sources": []
+}

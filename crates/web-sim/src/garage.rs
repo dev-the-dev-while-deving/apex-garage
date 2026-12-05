@@ -36,6 +36,28 @@ pub const CATALOGUE: &[&str] = &[
     include_str!("../../../parts/body-lightweight.json"),
 ];
 
+include!("upgrades_list.rs");
+
+/// The upgrades that fit a car, as JSON objects (the files themselves), in catalogue order.
+pub fn upgrades_for(car_id: &str) -> Vec<Value> {
+    UPGRADES
+        .iter()
+        .filter_map(|t| serde_json::from_str::<Value>(t).ok())
+        .filter(|u| {
+            u["fits"]
+                .as_array()
+                .is_some_and(|f| f.is_empty() || f.iter().any(|x| x == car_id))
+        })
+        .collect()
+}
+
+/// Whether a JSON file is an upgrade (rather than a part).
+fn is_upgrade(v: &Value) -> bool {
+    v["format"]
+        .as_str()
+        .is_some_and(|f| f.starts_with("apex-upgrade/"))
+}
+
 fn issues(r: &Report, severity: Severity) -> Vec<Value> {
     r.issues
         .iter()
@@ -84,6 +106,11 @@ pub fn check_part(text: &str) -> Value {
 /// summed up by their first and last entries.
 pub fn part_changes(base: &str, part: &str) -> Result<Value, String> {
     let car = apex_spec::parse_vehicle(base).map_err(|e| e.to_string())?;
+    if let Ok(v) = serde_json::from_str::<Value>(part) {
+        if is_upgrade(&v) {
+            return upgrade_changes(&car, v);
+        }
+    }
     let part: Part = apex_spec::parse_part(part).map_err(|e| e.to_string())?;
     let part = match part.relative_to.as_deref().and_then(stock_car) {
         Some(reference) => car.adapt_part(&part, &reference),
@@ -127,6 +154,35 @@ pub fn part_changes(base: &str, part: &str) -> Result<Value, String> {
     Ok(json!(out))
 }
 
+/// What an upgrade changes on a car: every changed number, as `[{field, before, after}]` with the slot in front
+/// of the field ("aero lift_area_rear_m2").
+fn upgrade_changes(car: &Vehicle, v: Value) -> Result<Value, String> {
+    let u: apex_spec::Upgrade = serde_json::from_value(v).map_err(|e| format!("upgrade: {e}"))?;
+    let mut after = car.clone();
+    after.apply_upgrade(&u)?;
+    let mut out = Vec::new();
+    for c in &after.components {
+        let slot = c.slot();
+        let a = serde_json::to_value(c).expect("serializes");
+        let b = car
+            .component(&slot)
+            .map(|c| serde_json::to_value(c).expect("serializes"))
+            .unwrap_or(Value::Null);
+        let Some(fields) = a.as_object() else {
+            continue;
+        };
+        for (k, av) in fields {
+            let (Some(x), y) = (av.get("v"), b.get(k).and_then(|q| q.get("v"))) else {
+                continue;
+            };
+            if Some(x) != y {
+                out.push(json!({ "field": format!("{} {k}", slot.replace('.', " ")), "before": y.cloned().unwrap_or(Value::Null), "after": x }));
+            }
+        }
+    }
+    Ok(json!(out))
+}
+
 /// A stock car by id.
 fn stock_car(id: &str) -> Option<Vehicle> {
     crate::STOCK_CARS
@@ -140,7 +196,23 @@ fn stock_car(id: &str) -> Option<Vehicle> {
 pub fn build_vehicle(base: &str, parts: &str) -> Result<Vehicle, String> {
     let mut car = apex_spec::parse_vehicle(base).map_err(|e| e.to_string())?;
     let list: Vec<Value> = serde_json::from_str(parts).map_err(|e| format!("parts list: {e}"))?;
+    let mut groups: Vec<String> = Vec::new();
     for p in list {
+        if is_upgrade(&p) {
+            let u: apex_spec::Upgrade =
+                serde_json::from_value(p).map_err(|e| format!("upgrade: {e}"))?;
+            let r = apex_spec::validate_upgrade(&u);
+            if let Some(e) = r.errors().next() {
+                return Err(format!("{}: {} {}", u.id, e.path, e.message));
+            }
+            // One per group, so two wings never add their downforce together.
+            if groups.contains(&u.group) {
+                return Err(format!("two upgrades in the {} group", u.group));
+            }
+            groups.push(u.group.clone());
+            car.apply_upgrade(&u)?;
+            continue;
+        }
         let part: Part = serde_json::from_value(p).map_err(|e| format!("part: {e}"))?;
         let r = apex_spec::validate_part(&part);
         if let Some(e) = r.errors().next() {

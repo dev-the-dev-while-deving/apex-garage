@@ -844,7 +844,8 @@ fn rest_wheels(d: &CarDims) -> [WheelPose; 4] {
         spin: 0.0,
         steer: 0.0,
     };
-    let (front, rear, half) = (d.cg_to_front, d.cg_to_front - d.wheelbase, d.width * 0.43);
+    let half = d.width * 0.43 + d.fitted.track_mm as f32 / 1000.0;
+    let (front, rear) = (d.cg_to_front, d.cg_to_front - d.wheelbase);
     [
         wheel(front, half),
         wheel(front, -half),

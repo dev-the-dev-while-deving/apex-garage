@@ -386,7 +386,7 @@ impl Component {
     }
 }
 
-fn provenance_note(p: &Provenance) -> String {
+pub(crate) fn provenance_note(p: &Provenance) -> String {
     match p {
         Provenance::Published(s) => format!("Published value (source {s})"),
         Provenance::Measured(s) => format!("Measured value (source {s})"),
@@ -457,6 +457,9 @@ pub struct Vehicle {
     pub reference_performance: Vec<Reference>,
     #[serde(default)]
     pub sources: Vec<Source>,
+    /// What the fitted upgrades look like, one per group (see [`crate::Upgrade`]). Stock cars have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<crate::Look>,
 }
 
 impl Vehicle {

@@ -1,0 +1,72 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "mx5-forged",
+  "name": "17-inch forged six-spoke",
+  "description": "Bronze forged six-spokes, an inch bigger with lower-profile tyres. Values are estimates.",
+  "category": "wheels",
+  "group": "wheels",
+  "fits": [
+    "mazda-mx5-nd2-sport-6mt"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "rim_in",
+      "set": 17,
+      "est": "17-inch forged six-spoke: 17-inch rims."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "aspect_pct",
+      "set": 40,
+      "est": "17-inch forged six-spoke: profile chosen to keep the tyre's 601 mm overall diameter on the new rim."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "width_mm",
+      "set": 205,
+      "est": "17-inch forged six-spoke: 205 mm tyres."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.92,
+      "est": "17-inch forged six-spoke: Forged rims are about 1 kg lighter a corner than the stock cast 16s, despite the extra inch. Wheel and tyre inertia scales with the mass at the rim, 0.92 of stock."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "rim_in",
+      "set": 17,
+      "est": "17-inch forged six-spoke: 17-inch rims."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "aspect_pct",
+      "set": 40,
+      "est": "17-inch forged six-spoke: profile chosen to keep the tyre's 601 mm overall diameter on the new rim."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "width_mm",
+      "set": 205,
+      "est": "17-inch forged six-spoke: 205 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.92,
+      "est": "17-inch forged six-spoke: Forged rims are about 1 kg lighter a corner than the stock cast 16s, despite the extra inch. Wheel and tyre inertia scales with the mass at the rim, 0.92 of stock."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -4.0,
+      "front_share": 0.5,
+      "est": "17-inch forged six-spoke: -1.0 kg per wheel, four wheels, split evenly between the axles."
+    }
+  ],
+  "look": {
+    "rim": "forged6-bronze"
+  },
+  "sources": []
+}

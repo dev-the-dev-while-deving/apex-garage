@@ -1,0 +1,40 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "mx5-exhaust",
+  "name": "Centre-exit titanium",
+  "description": "Twin titanium tips in the middle of the bumper, a harder, rasping four-cylinder note. Values are estimates.",
+  "category": "exhaust",
+  "group": "exhaust",
+  "fits": [
+    "mazda-mx5-nd2-sport-6mt"
+  ],
+  "changes": [],
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "equal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 11,
+      "est": "Centre-exit titanium: thin-wall titanium or stainless saves about 7 kg over the stock system."
+    },
+    "torque_scale": {
+      "v": 1.02,
+      "est": "Centre-exit titanium: freer flow, typically a 2% gain on a naturally aspirated engine."
+    },
+    "sound": {
+      "loudness": 1.5,
+      "muffling": 0.4,
+      "resonance_hz": 95,
+      "crackle": 0.3,
+      "est": "Centre-exit titanium: tuned by ear from the stock note: louder by x1.50, less muffled, more overrun crackle, as recordings of sport systems on this kind of engine sound."
+    }
+  },
+  "look": {
+    "pieces": [
+      "exhaust-centre"
+    ]
+  },
+  "sources": []
+}

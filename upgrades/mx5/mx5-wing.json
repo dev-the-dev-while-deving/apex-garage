@@ -1,0 +1,38 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "mx5-wing",
+  "name": "Swan-neck GT wing",
+  "description": "A single-element carbon wing hung from swan-neck stands, for real rear downforce on track. Values are estimates.",
+  "category": "aero",
+  "group": "wing",
+  "fits": [
+    "mazda-mx5-nd2-sport-6mt"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_rear_m2",
+      "add": -0.32,
+      "est": "GT wing: lift coefficient x area of -0.32 m2 (negative is downforce), about 39 kg of rear downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.32."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.035,
+      "est": "GT wing: +0.035 on the drag coefficient, typical of the drag a device this size adds for its downforce (lift-to-drag around 5)."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 6.0,
+      "front_share": -0.277056,
+      "est": "GT wing: +6.0 kg for the part and its mounts. Its weight sits 2.95 m behind the front axle, so -28% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "wing-gt"
+    ]
+  },
+  "sources": []
+}

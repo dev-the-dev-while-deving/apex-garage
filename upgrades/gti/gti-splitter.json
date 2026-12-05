@@ -1,0 +1,38 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gti-splitter",
+  "name": "Splitter with canards",
+  "description": "A carbon splitter with one dive plane a side. Values are estimates.",
+  "category": "aero",
+  "group": "splitter",
+  "fits": [
+    "hot-hatch-gti-mk8"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "add": -0.14,
+      "est": "Splitter and canards: lift coefficient x area of -0.14 m2 (negative is downforce), about 17 kg of front downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.14."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.012,
+      "est": "Splitter and canards: +0.012 on the drag coefficient, typical of the drag a device this size adds for its downforce (lift-to-drag around 5)."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 3.0,
+      "front_share": 1.285063,
+      "est": "Splitter and canards: +3.0 kg for the part and its mounts. Its weight sits -0.75 m behind the front axle, so 129% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "splitter-cs"
+    ]
+  },
+  "sources": []
+}

@@ -1,0 +1,38 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-diffuser",
+  "name": "Rear diffuser",
+  "description": "A carbon diffuser with vertical strakes: it speeds the air out from under the car. Values are estimates.",
+  "category": "aero",
+  "group": "diffuser",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_rear_m2",
+      "add": -0.08,
+      "est": "Rear diffuser: lift coefficient x area of -0.08 m2 (negative is downforce), about 10 kg of rear downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.08."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": -0.003,
+      "est": "Rear diffuser: -0.003 on the drag coefficient, typical of the drag a device this size adds for its downforce (lift-to-drag around 14)."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 3,
+      "front_share": -0.281804,
+      "est": "Rear diffuser: +3.0 kg for the part and its mounts. Its weight sits 3.18 m behind the front axle, so -28% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "diffuser"
+    ]
+  },
+  "sources": []
+}

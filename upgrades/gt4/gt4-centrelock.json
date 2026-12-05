@@ -1,0 +1,36 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-centrelock",
+  "name": "20-inch centre-lock forged",
+  "description": "Forged ten-spokes with a single centre-lock nut. Values are estimates.",
+  "category": "wheels",
+  "group": "wheels",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.9,
+      "est": "20-inch centre-lock forged: Forged centre-lock rims are about 1.7 kg lighter a corner. Wheel and tyre inertia scales with the mass at the rim, 0.90 of stock."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.9,
+      "est": "20-inch centre-lock forged: Forged centre-lock rims are about 1.7 kg lighter a corner. Wheel and tyre inertia scales with the mass at the rim, 0.90 of stock."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -6.8,
+      "front_share": 0.5,
+      "est": "20-inch centre-lock forged: -1.7 kg per wheel, four wheels, split evenly between the axles."
+    }
+  ],
+  "look": {
+    "rim": "centrelock10"
+  },
+  "sources": []
+}

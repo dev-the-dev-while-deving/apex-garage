@@ -396,7 +396,8 @@ class Car:
             for p in m.data.polygons:
                 p.material_index = mi("Paint") if p.center.x < mx - 0.03 else mi("Dark")
             objs.append(m)
-        for y, z, r in self.d.get("exhausts", []):
+        # Exhausts and boxes (stock wings, lips) are kit pieces now (kit.py), so upgrades can replace them.
+        for y, z, r in ([] if "kit" in self.d else self.d.get("exhausts", [])):
             bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=r, depth=0.14,
                                                 location=(self.L - 0.04, y, z), rotation=(0, math.pi / 2, 0))
             p = bpy.context.active_object
@@ -404,7 +405,7 @@ class Car:
             for f in p.data.polygons:
                 f.material_index = mi("Chrome") if abs(f.normal.x) < 0.5 else mi("Under")
             objs.append(p)
-        for (x0, x1), (y0, y1), (z0, z1), cls in self.d.get("boxes", []):
+        for (x0, x1), (y0, y1), (z0, z1), cls in ([] if "kit" in self.d else self.d.get("boxes", [])):
             bpy.ops.mesh.primitive_cube_add(size=1, location=((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2))
             b = bpy.context.active_object
             b.scale = (x1 - x0, y1 - y0, z1 - z0)
@@ -452,11 +453,11 @@ class Car:
             f.write(struct.pack(f"<{len(idx)}H", *idx))
         return len(verts), len(idx) // 3
 
-    def preview(self, out_dir, tag):
+    def preview(self, out_dir, tag, track=0.0, views=("side", "front", "qf", "qr")):
         for x in (self.FA, self.RA):
             for sd in (1, -1):
                 bpy.ops.mesh.primitive_cylinder_add(vertices=40, radius=self.TR, depth=0.22,
-                                                    location=(x, sd * (self.HW - 0.13), self.TR),
+                                                    location=(x, sd * (self.HW - 0.13 + track), self.TR),
                                                     rotation=(math.pi / 2, 0, 0))
                 bpy.context.active_object.data.materials.append(bpy.data.materials["Soft"])
         scene = bpy.context.scene
@@ -483,12 +484,16 @@ class Car:
             "side": ((cx, -12, 0.65), (math.pi / 2, 0, 0), self.L * 1.12),
             "front": ((-12, 0, 0.65), (math.pi / 2, 0, -math.pi / 2), self.W * 1.35),
         }.items():
+            if k not in views:
+                continue
             cam.location, cam.rotation_euler, cam.data.ortho_scale = loc, rot, s
             scene.render.filepath = f"{out_dir}/{tag}-{k}.png"
             bpy.ops.render.render(write_still=True)
         cam.data.type = "PERSP"
         cam.data.lens = 50
         for k, pos in {"qf": (-3.3, -4.8, 2.1), "qr": (self.L + 3.1, -4.6, 2.1)}.items():
+            if k not in views:
+                continue
             cam.location = pos
             cam.rotation_euler = (Vector((cx, 0, 0.6)) - Vector(pos)).to_track_quat("-Z", "Y").to_euler()
             scene.render.filepath = f"{out_dir}/{tag}-{k}.png"

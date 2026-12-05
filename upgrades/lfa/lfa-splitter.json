@@ -1,0 +1,38 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "lfa-splitter",
+  "name": "Ring-package splitter",
+  "description": "A deeper splitter with canards. Values are estimates.",
+  "category": "aero",
+  "group": "splitter",
+  "fits": [
+    "v10-supercar-lfa"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "add": -0.14,
+      "est": "Splitter and canards: lift coefficient x area of -0.14 m2 (negative is downforce), about 17 kg of front downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.14."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.012,
+      "est": "Splitter and canards: +0.012 on the drag coefficient, typical of the drag a device this size adds for its downforce (lift-to-drag around 6)."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 2.0,
+      "front_share": 1.326296,
+      "est": "Splitter and canards: +2.0 kg for the part and its mounts. Its weight sits -0.85 m behind the front axle, so 133% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "splitter-ring"
+    ]
+  },
+  "sources": []
+}

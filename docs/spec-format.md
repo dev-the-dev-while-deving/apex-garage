@@ -120,6 +120,26 @@ different length (gear ratios on a car with more gears) is left alone. On the re
 values apply exactly. All the built-in upgrades are written for the MX-5; engines and exhausts are whole units
 and replace what's fitted.
 
+## Per-car upgrades (`apex-upgrade/0.1`)
+
+Files in `upgrades/<car>/` are written by `tools/upgrades.py` (edit that, then run it). An upgrade is made for
+particular cars (`fits`, vehicle ids) and, unlike a part, changes some of the car's own values instead of
+replacing a whole component:
+
+- `changes`: `{slot, field, add | scale | set, est | src}`. Every change says why (`est`) or cites a source; the
+  changed value becomes an estimate whose note keeps the car's own provenance and adds the upgrade's reason. A
+  change to `body.mass_kg` can give `front_share`, the share of the added mass on the front axle, so the weight
+  distribution moves too.
+- `component` (optional): replaces the car's component in that slot, as a part would (an exhaust system).
+- `category` (where the garage lists it) and `group` (one upgrade per group: a car carries one wing).
+- `look`: what shows on the car. `pieces` name the car's kit pieces (modelled in `tools/blender/kit.py`, listed per
+  car in `tools/blender/cars.py` `kit=`); a piece named `<group>-stock` is the car's own and is hidden when an
+  upgrade fits a piece of that group. `rim` names a rim design (`crates/render/src/bodies.rs` `RIMS`), `ride_mm`
+  lowers the body, `track_mm` moves the wheels out.
+
+A built car records its fitted looks in the vehicle file's `looks`, so the renderer draws the same car the
+physics drives, in the garage and on track.
+
 ## Body `style`
 
 Optional on `body`: `roadster` (default), `hatchback`, `coupe`, `mid_engine` or `formula`. Only the renderer

@@ -1,0 +1,40 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-exhaust",
+  "name": "Titanium centre twin",
+  "description": "Two big titanium tips in the middle, and a sharper flat-six howl. Values are estimates.",
+  "category": "exhaust",
+  "group": "exhaust",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [],
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "equal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 11,
+      "est": "Titanium centre twin: thin-wall titanium or stainless saves about 9 kg over the stock system."
+    },
+    "torque_scale": {
+      "v": 1.02,
+      "est": "Titanium centre twin: freer flow, typically a 2% gain on a naturally aspirated engine."
+    },
+    "sound": {
+      "loudness": 1.62,
+      "muffling": 0.4,
+      "resonance_hz": 120,
+      "crackle": 0.35,
+      "est": "Titanium centre twin: tuned by ear from the stock note: louder by x1.35, less muffled, more overrun crackle, as recordings of sport systems on this kind of engine sound."
+    }
+  },
+  "look": {
+    "pieces": [
+      "exhaust-ti"
+    ]
+  },
+  "sources": []
+}

@@ -1,0 +1,26 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gti-bonnet",
+  "name": "Carbon bonnet",
+  "description": "A carbon-fibre bonnet, lighter than the stock panel. Values are estimates.",
+  "category": "body",
+  "group": "bonnet",
+  "fits": [
+    "hot-hatch-gti-mk8"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -9,
+      "front_share": 1.114025,
+      "est": "Carbon bonnet: 9 kg lighter than the stock panel, typical of carbon replacements. Its weight sits -0.30 m behind the front axle, so 111% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "bonnet-carbon"
+    ]
+  },
+  "sources": []
+}
