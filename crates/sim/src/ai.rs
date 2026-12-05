@@ -39,6 +39,8 @@ pub struct Course {
     /// What the drivers have learned about each point: a multiplier on the line's speed, lowered before places
     /// where a car slid or ran wide and slowly restored where they don't (see [`Course::learn`]).
     pub limit: Vec<f64>,
+    /// Fuel a lap at full pace, L, measured in practice ([`Course::calibrate`]).
+    pub fuel_per_lap: Option<f64>,
 }
 
 impl Course {
@@ -75,6 +77,7 @@ impl Course {
             offset,
             half_width: track.width_m / 2.0,
             limit: vec![1.0; n],
+            fuel_per_lap: None,
         })
     }
 
@@ -116,6 +119,7 @@ impl Course {
         let mut d = AiDriver::new(skill, 0, 0);
         let n = self.len();
         let (mut last, mut laps, mut clean) = (0usize, 0usize, true);
+        let mut fuel_at_line = 0.0;
         let dt = 0.01;
         let limit_time = 240.0 * max_laps as f64;
         while laps < max_laps && world.time < limit_time {
@@ -136,6 +140,11 @@ impl Course {
             let i = d.index();
             if last > n * 3 / 4 && i < n / 4 {
                 laps += 1;
+                let fuel = world.vehicle(id).energy.fuel_litres();
+                if laps > 1 {
+                    self.fuel_per_lap = Some(fuel - fuel_at_line);
+                }
+                fuel_at_line = fuel;
                 // The first lap starts from rest, so only flying laps can be clean.
                 if clean && laps > 1 {
                     break;
@@ -433,18 +442,26 @@ impl AiDriver {
         let next_turn: f64 = (0..40)
             .map(|k| course.centre[(i + k) % n].curvature)
             .sum::<f64>();
-        for r in rivals {
-            if r.gap > 0.0 && r.gap < 45.0 {
-                let in_path = (r.lateral - (line_lat + self.bias)).abs() < ABREAST - 0.3;
-                let closing = v - r.speed;
-                let want_pass = closing > 0.5 || r.gap < 12.0;
-                if want_pass && r.gap < 15.0 + 25.0 * self.skill.aggression {
-                    // Pass on the side with more room, or on the inside of the next corner when it is close.
+        // Racecraft. Deal with the nearest car ahead first: it decides where to go.
+        let mut ahead: Vec<&Rival> = rivals.iter().filter(|r| r.gap > -5.0 && r.gap < 60.0).collect();
+        ahead.sort_by(|a, b| a.gap.total_cmp(&b.gap));
+        let squeeze = ABREAST + 0.3 - 0.4 * self.skill.aggression;
+        let mut passing = false;
+        for r in &ahead {
+            let closing = v - r.speed;
+            if r.gap > 2.0 {
+                // Where we'll be when we get there, on our current plan.
+                let k = (r.gap / SPACING) as usize;
+                let planned = course.offset[(i + k) % n] + self.bias;
+                let overlap_now = (r.lateral - my_lat).abs() < ABREAST - 0.2;
+                let overlap_planned = (r.lateral - planned).abs() < ABREAST - 0.2;
+                // Start a pass early enough to get across at the closing speed (about 2 m/s sideways).
+                let horizon = 10.0 + closing.max(0.0) * (2.5 + 1.5 * self.skill.aggression);
+                if !passing && (overlap_planned || overlap_now) && closing > 0.3 && r.gap < horizon {
                     let left_room = room - r.lateral;
                     let right_room = room + r.lateral;
                     let inside_left = next_turn > 0.02;
                     let inside_right = next_turn < -0.02;
-                    let squeeze = ABREAST + 0.3 - 0.4 * self.skill.aggression;
                     let go_left = if inside_left && left_room > squeeze {
                         true
                     } else if inside_right && right_room > squeeze {
@@ -454,38 +471,46 @@ impl AiDriver {
                     };
                     let free = if go_left { left_room } else { right_room };
                     if free > squeeze {
-                        let lat = if go_left {
-                            r.lateral + squeeze
-                        } else {
-                            r.lateral - squeeze
-                        };
+                        let lat = if go_left { r.lateral + squeeze } else { r.lateral - squeeze };
                         want_bias = lat - line_lat;
+                        passing = true;
                     }
                 }
-                // Can't get by: don't drive into them.
-                let blocked = in_path && (want_bias - self.bias).abs() < 0.5;
-                if blocked || r.gap < 6.0 && (r.lateral - my_lat).abs() < ABREAST - 0.4 {
-                    let room_to_stop = (r.gap - 7.0).max(0.0);
-                    target_v = target_v.min((r.speed.powi(2) + 2.0 * 6.0 * room_to_stop).sqrt());
+                // Until we're beside them, never arrive faster than we can stop behind them (about 0.7 g).
+                if overlap_now {
+                    let room_to_stop = (r.gap - 6.5).max(0.0);
+                    let mut cap = (r.speed.max(0.0).powi(2) + 2.0 * 7.0 * room_to_stop).sqrt();
+                    if passing && r.gap > 4.5 {
+                        // Edging out round a slow or stopped car: keep rolling so the wheels can steer us clear.
+                        cap = cap.max(2.5);
+                    }
+                    target_v = target_v.min(cap);
                 }
-            } else if r.gap.abs() <= 5.0 {
+            } else {
                 // Alongside: keep a car's width apart.
                 let sep = my_lat - r.lateral;
                 if sep.abs() < ABREAST {
                     let away = if sep >= 0.0 { 1.0 } else { -1.0 };
                     want_bias = r.lateral + away * ABREAST - line_lat;
+                    passing = true;
                 }
             }
         }
         // Pit stop: steer to the box and stop on its mark.
         let mut braking_to_stop = false;
         if let Some(p) = self.pit {
-            let dist = course.gap(i, p.index);
+            let mut dist = course.gap(i, p.index);
+            if dist.abs() < 40.0 {
+                // Close by: measure exactly, along the road at the box.
+                let c = &course.centre[p.index % n];
+                dist = (c.pos[0] - pos.x) * c.dir[0] + (c.pos[1] - pos.y) * c.dir[1];
+            }
             if dist > -3.0 && dist < 250.0 {
                 want_bias = p.lateral - line_lat;
-                let stop = (2.0 * 4.0 * dist.max(0.0)).sqrt();
-                target_v = target_v.min(stop.max(if dist > 1.0 { 2.0 } else { 0.0 }));
-                braking_to_stop = dist <= 1.0;
+                // Brake gently (3 m/s²) to stop on the mark, creeping the last few metres.
+                let stop = (2.0 * 3.0 * dist.max(0.0)).sqrt();
+                target_v = target_v.min(if dist > 0.3 { stop.max(1.0) } else { 0.0 });
+                braking_to_stop = dist <= 0.3 || v < 1.5 && dist < 3.0;
             }
         }
         let lim = room;
@@ -570,7 +595,7 @@ impl AiDriver {
 
         // --- Pedals.
         let e = target_v - v;
-        let (mut throttle, mut brake) = if braking_to_stop && v < 1.0 {
+        let (mut throttle, mut brake) = if braking_to_stop {
             (0.0, 1.0)
         } else if e > -0.3 {
             ((0.55 + 0.45 * e).clamp(0.0, 1.0), 0.0)

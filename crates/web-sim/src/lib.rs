@@ -3,7 +3,9 @@
 
 pub mod bake;
 pub mod garage;
+pub mod laps;
 pub mod online;
+pub mod race;
 pub mod session;
 pub mod sound;
 
@@ -237,6 +239,37 @@ impl SimCore {
     /// Completed lap times in seconds; negative means the lap didn't count (left the track or reset).
     pub fn laps(&self) -> Vec<f64> {
         self.session.completed_laps().to_vec()
+    }
+
+    /// Start a race on this session's track (`config` is a [`race::RaceConfig`] as JSON). Answers what the
+    /// computer drivers learned in practice ([`race::Learned`] as JSON), for the page to keep and pass back as
+    /// `learned` next time on the same track and car.
+    pub fn start_race(&mut self, config: &str) -> Result<String, JsError> {
+        let cfg: race::RaceConfig =
+            serde_json::from_str(config).map_err(|e| JsError::new(&e.to_string()))?;
+        let learned = self.session.start_race(cfg).map_err(|e| JsError::new(&e))?;
+        Ok(serde_json::to_string(&learned).unwrap_or_default())
+    }
+
+    /// The race's numbers for the HUD (see [`race::Race::state`]); empty without a race.
+    pub fn race_state(&self) -> Vec<f32> {
+        self.session.race_state()
+    }
+
+    /// The race standings as JSON (see [`race::Race::results_json`]); `null` without a race.
+    pub fn race_json(&self) -> String {
+        self.session.race_json()
+    }
+
+    /// Driver aids over the mode's own ([`race::Assists`] as JSON); empty restores the mode's.
+    pub fn set_assists(&mut self, json: &str) -> Result<(), JsError> {
+        let a = if json.trim().is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?)
+        };
+        self.session.set_assists(a);
+        Ok(())
     }
 }
 

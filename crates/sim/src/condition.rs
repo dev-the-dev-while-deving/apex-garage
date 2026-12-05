@@ -111,6 +111,8 @@ pub struct Condition {
     pub damage: Damage,
     /// Fuel left, L. `None`: an endless supply (the default, and every mode but endurance races).
     pub fuel_l: Option<f64>,
+    /// Fuel burnt since the car was made, L (counted whether or not the tank is limited).
+    pub fuel_burnt_l: f64,
 }
 
 impl Condition {
@@ -185,6 +187,7 @@ impl Condition {
         slide_speed: [f64; 4],
         fuel_used_l: f64,
     ) {
+        self.fuel_burnt_l += fuel_used_l;
         if let Some(f) = self.fuel_l.as_mut() {
             *f = (*f - fuel_used_l).max(0.0);
         }
