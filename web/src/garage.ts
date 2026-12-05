@@ -63,7 +63,7 @@ interface Entry {
 }
 
 /// The garage's figures for one build (crates/web-sim/src/garage.rs `performance`).
-interface Perf {
+export interface Perf {
   pi: number;
   class: string;
   mass_kg: number;
@@ -185,6 +185,8 @@ export class Garage {
   onPreviewCar: (car: string, name: string) => void = () => {};
   /// The build on the bench changed (for the dyno).
   onBench: () => void = () => {};
+  /// The figures of the build on show (the car and parts being looked at), once the physics has measured them.
+  onFigures: (p: Perf) => void = () => {};
 
   constructor(private call: Call, private onFit: (f: Fitted) => void) {}
 
@@ -291,7 +293,8 @@ export class Garage {
     const host = document.getElementById('g-slots')!;
     host.replaceChildren();
     if (this.cars.length > 1) {
-      const card = el('div', 'card stack-8');
+      // The showroom's ◀ ▶ pick the car; this list stays for small screens and screen readers.
+      const card = el('div', 'card stack-8 g-car-pick');
       card.append(el('h2', 'label', 'CAR'));
       const opts = el('div', 'slot-opts');
       opts.setAttribute('role', 'radiogroup');
@@ -375,6 +378,7 @@ export class Garage {
       ]);
       if (ticket !== this.shown) return;
       this.table(a, b, ida, idb);
+      this.onFigures(b);
       status.textContent = same ? 'NO CHANGES' : '';
       fitBtn.disabled = same;
     } catch (err) {
@@ -467,6 +471,25 @@ export class Garage {
   }
 
   /// The stock cars' ids, in the garage's order.
+  /// Show the next (+1) or previous (-1) car in the showroom.
+  stepCar(dir: number) {
+    if (!this.cars.length) return;
+    const i = Math.max(0, this.cars.findIndex((c) => c.car.id === this.pendingCar));
+    this.pendingCar = this.cars[(i + dir + this.cars.length) % this.cars.length].car.id;
+    this.render();
+  }
+
+  /// The car on show: its place in the line-up and its description.
+  onShow(): { index: number; count: number; description: string } {
+    const i = Math.max(0, this.cars.findIndex((c) => c.car.id === this.pendingCar));
+    return { index: i, count: this.cars.length, description: this.cars[i]?.car.description ?? '' };
+  }
+
+  /// Whether the car or parts on show differ from what is fitted.
+  changed(): boolean {
+    return this.pendingCar !== this.car || this.key(this.pending) !== this.key(this.fitted);
+  }
+
   carIds(): string[] {
     return this.cars.map((c) => c.car.id);
   }
