@@ -475,7 +475,8 @@ impl World {
         if let Some(e) = &self.endless {
             return e.height(p.x, p.y);
         }
-        self.terrain.height(p.x as f64, p.y as f64) as f32
+        self.terrain
+            .height_at(p.x as f64, p.y as f64, p.z as f64 + 0.5) as f32
     }
 
     /// Where car `car` is: 0 is the player's, then the others in order (the player's when out of range).

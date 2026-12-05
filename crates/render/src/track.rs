@@ -14,6 +14,15 @@ const GRASS_B: [f32; 3] = [0.27, 0.50, 0.22];
 const ASPHALT: [f32; 3] = [0.30, 0.31, 0.34];
 const LINE: [f32; 3] = [0.92, 0.92, 0.9];
 const KERB_RED: [f32; 3] = [0.82, 0.18, 0.15];
+const GRAVEL: [f32; 3] = [0.80, 0.71, 0.52];
+const WALL: [f32; 3] = [0.66, 0.67, 0.70];
+const WALL_TOP: [f32; 3] = [0.88, 0.88, 0.86];
+const WALL_BLUE: [f32; 3] = [0.22, 0.38, 0.68];
+const TYRE_RED: [f32; 3] = [0.78, 0.16, 0.14];
+const TYRE_WHITE: [f32; 3] = [0.9, 0.9, 0.88];
+const CONCRETE: [f32; 3] = [0.55, 0.55, 0.53];
+/// Barrier height, m (tyre walls and Armco are about a metre).
+const WALL_HEIGHT: f32 = 1.0;
 
 /// The ground and track surface as one static mesh.
 pub fn track_mesh(track: &Track) -> MeshData {
@@ -33,8 +42,18 @@ pub fn track_mesh(track: &Track) -> MeshData {
         y1 = y1.max(p.pos[1]);
     }
     let margin = 1200.0;
+    let (bx0, bx1, by0, by1) = (x0, x1, y0, y1);
     let terrain = Terrain::new(track);
     if terrain.is_hilly() {
+        // The height grid only needs to cover the stretches off level ground (on a big circuit with one bridge,
+        // a small patch); flat stripes cover the rest.
+        let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for p in pts.iter().filter(|p| p.z.abs() > 0.01) {
+            x0 = x0.min(p.pos[0]);
+            x1 = x1.max(p.pos[0]);
+            y0 = y0.min(p.pos[1]);
+            y1 = y1.max(p.pos[1]);
+        }
         let reach = track.width_m / 2.0 + track.kerb_width_m + apex_spec::SPREAD + 8.0;
         let cell = 4.0;
         let snap = |v: f64, up: bool| {
@@ -76,7 +95,7 @@ pub fn track_mesh(track: &Track) -> MeshData {
                 m.quad([v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j + 1)], col);
             }
         }
-        let (ox0, ox1, oy0, oy1) = (x0 - margin, x1 + margin, y0 - margin, y1 + margin);
+        let (ox0, ox1, oy0, oy1) = (bx0 - margin, bx1 + margin, by0 - margin, by1 + margin);
         stripes(&mut m, ox0, ox1, oy0, hy0);
         stripes(&mut m, ox0, ox1, hy1, oy1);
         stripes(&mut m, ox0, hx0, hy0, hy1);
@@ -132,6 +151,7 @@ pub fn track_mesh(track: &Track) -> MeshData {
             }
         }
     }
+    barriers(&mut m, track, &terrain);
     // Chequered start line across the track at the first point.
     let (p, l, _) = at(0);
     let g = pts[0].grade as f32;
@@ -162,8 +182,145 @@ pub fn track_mesh(track: &Track) -> MeshData {
     m
 }
 
-/// Flat mown stripes (8 m wide, along y) covering a rectangle at ground level.
+/// Gravel traps, barriers along both sides, and bridge decks where the track crosses itself.
+fn barriers(m: &mut MeshData, track: &Track, terrain: &Terrain) {
+    let v = terrain.verges();
+    let n = v.len();
+    if n < 3 {
+        return;
+    }
+    let edge = track.width_m / 2.0 + track.kerb_width_m;
+    let at = |i: usize, side: usize, d: f64| {
+        let g = &v[i % n];
+        let sign = if side == 0 { 1.0 } else { -1.0 };
+        [
+            g.pos[0] + g.left[0] * sign * d,
+            g.pos[1] + g.left[1] * sign * d,
+        ]
+    };
+    // Where each side's wall is drawn: not where its line folds inside the run-off of a tight corner or of
+    // another stretch.
+    let shown: Vec<[bool; 2]> = (0..n)
+        .map(|i| {
+            [0, 1].map(|side| {
+                let q = at(i, side, v[i].wall[side]);
+                terrain
+                    .wall_margin(q[0], q[1], v[i].z + 0.5)
+                    .is_some_and(|(over, _)| over > -0.8)
+            })
+        })
+        .collect();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (a, b) = (&v[i], &v[j]);
+        for side in 0..2 {
+            // Gravel from a metre past the kerb to the wall.
+            if a.gravel[side]
+                && b.gravel[side]
+                && a.wall[side] > edge + 2.0
+                && b.wall[side] > edge + 2.0
+            {
+                let p = |k: usize, d: f64| {
+                    let q = at(k, side, d);
+                    Vec3::new(
+                        q[0] as f32,
+                        q[1] as f32,
+                        terrain.height(q[0], q[1]) as f32 + 0.04,
+                    )
+                };
+                let (a0, a1) = (p(i, edge + 1.0), p(i, a.wall[side] - 0.3));
+                let (b0, b1) = (p(j, edge + 1.0), p(j, b.wall[side] - 0.3));
+                if side == 0 {
+                    m.quad([a0, b0, b1, a1], GRAVEL);
+                } else {
+                    m.quad([a1, b1, b0, a0], GRAVEL);
+                }
+            }
+            if !(shown[i][side] && shown[j][side]) {
+                continue;
+            }
+            let (qa, qb) = (at(i, side, a.wall[side]), at(j, side, b.wall[side]));
+            // Base: the deck on a bridge, otherwise the land. Walls beside a road that dips under a bridge rise to
+            // the land above (the abutments).
+            let ground = |q: [f64; 2], g: &apex_spec::Verge| {
+                let land = terrain.height_at(q[0], q[1], g.z + 0.5);
+                if g.bridge {
+                    (
+                        g.z,
+                        (terrain.height(q[0], q[1]).max(g.z + WALL_HEIGHT as f64)) as f32,
+                    )
+                } else {
+                    (land, (land + WALL_HEIGHT as f64) as f32)
+                }
+            };
+            let ((za0, za1), (zb0, zb1)) = (ground(qa, a), ground(qb, b));
+            let (za1, zb1) = (
+                za1.max(za0 as f32 + WALL_HEIGHT),
+                zb1.max(zb0 as f32 + WALL_HEIGHT),
+            );
+            let pa = Vec3::new(qa[0] as f32, qa[1] as f32, za0 as f32);
+            let pb = Vec3::new(qb[0] as f32, qb[1] as f32, zb0 as f32);
+            let ta = Vec3::new(pa.x, pa.y, za1);
+            let tb = Vec3::new(pb.x, pb.y, zb1);
+            // Tyre walls on the outside of corners (red and white every 4 m), concrete on bridges, blue and white
+            // Armco-style panels elsewhere.
+            let col = if a.bridge {
+                CONCRETE
+            } else if a.gravel[side] {
+                if (i / 2) % 2 == 0 {
+                    TYRE_RED
+                } else {
+                    TYRE_WHITE
+                }
+            } else if (i / 3) % 4 == 0 {
+                WALL_BLUE
+            } else {
+                WALL
+            };
+            // Both faces, so the wall reads from either side, and a light top edge.
+            m.quad([pa, pb, tb, ta], col);
+            m.quad([pb, pa, ta, tb], col);
+            let out = {
+                let l = Vec3::new(a.left[0] as f32, a.left[1] as f32, 0.0);
+                if side == 0 {
+                    l * 0.35
+                } else {
+                    -l * 0.35
+                }
+            };
+            m.quad([ta, tb, tb + out, ta + out], WALL_TOP);
+        }
+        // Bridge deck: girders under the road edges where the land falls away beneath.
+        if a.bridge && b.bridge {
+            for side in 0..2 {
+                let (qa, qb) = (at(i, side, edge + 0.3), at(j, side, edge + 0.3));
+                let below = terrain
+                    .height(qa[0], qa[1])
+                    .min(terrain.height(qb[0], qb[1]));
+                if below < a.z - 2.0 {
+                    let pa = Vec3::new(qa[0] as f32, qa[1] as f32, a.z as f32);
+                    let pb = Vec3::new(qb[0] as f32, qb[1] as f32, b.z as f32);
+                    let d = Vec3::Z * 1.2;
+                    m.quad([pa - d, pb - d, pb, pa], CONCRETE);
+                    m.quad([pb - d, pa - d, pa, pb], CONCRETE);
+                }
+            }
+        }
+    }
+}
+
+/// Flat mown stripes (8 m wide, along y) covering a rectangle at ground level, in pieces at most [`PIECE`] long:
+/// kilometre-long slivers lose depth precision on some GPUs and show through the asphalt laid just above them.
 fn stripes(m: &mut MeshData, x0: f64, x1: f64, y0: f64, y1: f64) {
+    const PIECE: f64 = 128.0;
+    let mut y = y0;
+    while y < y1 {
+        stripe_band(m, x0, x1, y, (y + PIECE).min(y1));
+        y += PIECE;
+    }
+}
+
+fn stripe_band(m: &mut MeshData, x0: f64, x1: f64, y0: f64, y1: f64) {
     if x1 <= x0 || y1 <= y0 {
         return;
     }
@@ -197,7 +354,8 @@ pub fn scenery_items(track: &Track, boxes: MeshId, cones: MeshId) -> Vec<DrawIte
     if pts.len() < 3 {
         return items;
     }
-    let clearance = track.width_m / 2.0 + 14.0;
+    let clearance =
+        track.width_m / 2.0 + track.runoff_m.map_or(14.0, |r| (1.6 * r + 4.0).max(14.0));
     let near_track = |x: f64, y: f64| {
         pts.iter()
             .any(|p| (p.pos[0] - x).hypot(p.pos[1] - y) < clearance)
@@ -257,8 +415,9 @@ pub fn scenery_items(track: &Track, boxes: MeshId, cones: MeshId) -> Vec<DrawIte
     let left = Vec3::new(-fwd.y, fwd.x, 0.0);
     let yaw = fwd.y.atan2(fwd.x);
     let rot = Quat::from_rotation_z(yaw);
+    let behind = track.runoff_m.map_or(12.0, |r| r + 4.0) as f32;
     let mut base = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0)
-        + left * (track.width_m as f32 / 2.0 + 12.0);
+        + left * (track.width_m as f32 / 2.0 + behind);
     base.z = terrain.height(base.x as f64, base.y as f64) as f32;
     for step in 0..4 {
         let s = step as f32;

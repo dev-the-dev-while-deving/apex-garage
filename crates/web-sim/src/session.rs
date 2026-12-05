@@ -341,7 +341,7 @@ impl Session {
         }
         let c = self.line[self.clock.index];
         self.world
-            .place_vehicle(self.car, c.pos[0], c.pos[1], c.dir[1].atan2(c.dir[0]));
+            .place_vehicle_at(self.car, c.pos[0], c.pos[1], c.z, c.dir[1].atan2(c.dir[0]));
         self.clock.valid = false;
     }
 

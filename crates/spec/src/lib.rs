@@ -14,7 +14,7 @@ mod validate;
 
 pub use endless::{Biome, Endless};
 pub use model::*;
-pub use terrain::{Patch, Terrain, KERB_RADIUS, SPREAD};
+pub use terrain::{Patch, Terrain, Verge, KERB_RADIUS, SPREAD};
 pub use track::*;
 pub use upgrade::{parse_upgrade, validate_upgrade, Change, Look, Upgrade, UPGRADE_FORMAT};
 pub use validate::{

@@ -186,3 +186,168 @@ fn too_steep_and_too_high_are_refused() {
     t.heights_m[4] = 500.0;
     assert!(t.problems().iter().any(|p| p.contains("-200 to 200")));
 }
+
+fn track_file(name: &str) -> apex_spec::Track {
+    parse_track(
+        &std::fs::read_to_string(format!(
+            "{}/../../tracks/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+const REAL: [&str; 8] = [
+    "silverstone",
+    "suzuka",
+    "spa",
+    "monza",
+    "interlagos",
+    "spielberg",
+    "nurburgring-gp",
+    "catalunya",
+];
+
+#[test]
+fn real_circuits_are_valid_and_the_right_length() {
+    // Published lap lengths, m.
+    let published = [
+        5891.0, 5807.0, 7004.0, 5793.0, 4309.0, 4318.0, 5148.0, 4657.0,
+    ];
+    for (name, want) in REAL.iter().zip(published) {
+        let t = track_file(name);
+        assert!(t.problems().is_empty(), "{name}: {:?}", t.problems());
+        assert!(!t.source.is_empty(), "{name} needs a source");
+        let len = t.length();
+        assert!(
+            (len - want).abs() / want < 0.01,
+            "{name}: {len:.0} m, published {want} m"
+        );
+    }
+}
+
+#[test]
+fn barriers_keep_cars_in_and_leave_the_road_clear() {
+    for name in ["test-loop", "hill-loop", "silverstone", "suzuka", "monza"] {
+        let t = track_file(name);
+        let ter = apex_spec::Terrain::new(&t);
+        assert!(ter.has_walls(), "{name}");
+        let runoff = t.runoff_m.unwrap();
+        let line = t.centreline(2.0);
+        let len = t.length();
+        for p in line.iter().step_by(5) {
+            let left = [-p.dir[1], p.dir[0]];
+            let z = p.z + 0.5;
+            // Anywhere on the road and kerbs is clear of the walls.
+            for off in [
+                -(t.width_m / 2.0 + t.kerb_width_m),
+                0.0,
+                t.width_m / 2.0 + t.kerb_width_m,
+            ] {
+                let (x, y) = (p.pos[0] + left[0] * off, p.pos[1] + left[1] * off);
+                assert!(
+                    ter.wall(x, y, z).is_none(),
+                    "{name}: wall on the road at s {:.0} off {off}",
+                    p.s
+                );
+            }
+            // On straights, far beyond the run-off is always through a wall, pushed back towards the road.
+            let k = line.iter().position(|q| q.s == p.s).unwrap();
+            let straight = (0..80).all(|d| {
+                line[(k + line.len() + d - 40) % line.len()].curvature.abs() < 1.0 / 400.0
+            });
+            for sign in [-1.0, 1.0] {
+                if !straight {
+                    break;
+                }
+                let off = sign * (t.width_m / 2.0 + 1.6 * runoff + 1.0);
+                let (x, y) = (p.pos[0] + left[0] * off, p.pos[1] + left[1] * off);
+                let other = line.iter().any(|q| {
+                    let ds = (q.s - p.s).abs();
+                    ds.min(len - ds) > 80.0
+                        && (q.pos[0] - x).hypot(q.pos[1] - y)
+                            < 2.0 * (t.width_m / 2.0 + 1.6 * runoff) + 4.0
+                });
+                if other {
+                    continue; // another stretch's run-off
+                }
+                let (depth, back) = ter
+                    .wall_margin(x, y, z)
+                    .unwrap_or_else(|| panic!("{name}: no wall at s {:.0}", p.s));
+                assert!(depth > 0.0);
+                assert!(
+                    back[0] * left[0] * sign + back[1] * left[1] * sign < 0.0,
+                    "{name}: s {:.0} side {sign} back {back:?}",
+                    p.s
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_track_has_no_barriers() {
+    let mut t = test_loop();
+    t.runoff_m = None;
+    let ter = apex_spec::Terrain::new(&t);
+    assert!(!ter.has_walls());
+    assert!(ter.wall(0.0, 200.0, 0.5).is_none());
+    // And it stays open through a save and load.
+    let again = parse_track(&serde_json::to_string(&t).unwrap()).unwrap();
+    assert_eq!(again.runoff_m, None);
+}
+
+#[test]
+fn suzuka_crosses_itself_on_a_bridge() {
+    let t = track_file("suzuka");
+    let line = t.centreline(2.0);
+    let ter = apex_spec::Terrain::new(&t);
+    // Find where the two stretches cross.
+    let (mut best, mut at) = (f64::MAX, (0, 0));
+    for i in (0..line.len()).step_by(2) {
+        for j in (i + 100..line.len()).step_by(2) {
+            let d = (line[i].pos[0] - line[j].pos[0]).hypot(line[i].pos[1] - line[j].pos[1]);
+            if d < best {
+                best = d;
+                at = (i, j);
+            }
+        }
+    }
+    let (lo, hi) = (line[at.0], line[at.1]);
+    assert!(best < 3.0, "closest {best}");
+    assert!(
+        hi.z - lo.z >= apex_spec::BRIDGE_CLEARANCE,
+        "{} over {}",
+        hi.z,
+        lo.z
+    );
+    let [x, y] = lo.pos;
+    // A wheel on the bridge stands on the bridge; one below stands on the road beneath; the land is the lower.
+    assert!((ter.height_at(x, y, hi.z + 0.5) - hi.z).abs() < 0.3);
+    assert!((ter.height_at(x, y, lo.z + 0.5) - lo.z).abs() < 0.3);
+    assert!((ter.height(x, y) - lo.z).abs() < 0.3);
+    assert_eq!(ter.patch_at(x, y, hi.z + 0.5), apex_spec::Patch::Asphalt);
+    // Neither road is walled off by the other.
+    assert!(ter.wall(x, y, hi.z + 0.5).is_none());
+    assert!(ter.wall(x, y, lo.z + 0.5).is_none());
+}
+
+#[test]
+fn corners_have_gravel_on_the_outside() {
+    let t = track_file("silverstone");
+    let ter = apex_spec::Terrain::new(&t);
+    let gravel = t
+        .centreline(2.0)
+        .iter()
+        .filter(|p| p.curvature.abs() > 1.0 / apex_spec::KERB_RADIUS)
+        .filter(|p| {
+            // Outside of the corner: right when turning left.
+            let sign = if p.curvature > 0.0 { -1.0 } else { 1.0 };
+            let off = sign * (t.width_m / 2.0 + t.kerb_width_m + 4.0);
+            let (x, y) = (p.pos[0] - p.dir[1] * off, p.pos[1] + p.dir[0] * off);
+            ter.patch(x, y) == apex_spec::Patch::Gravel
+        })
+        .count();
+    assert!(gravel > 100, "{gravel}");
+}

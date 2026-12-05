@@ -12,6 +12,13 @@ pub const MAX_GRADE: f64 = 0.30;
 /// Version tag every track file must carry.
 pub const TRACK_FORMAT: &str = "apex-track/0.1";
 
+/// Run-off between the asphalt edge and the barrier when a file doesn't say, m. Estimated: modern circuits leave
+/// 10 to 20 m on straights; more on the outside of corners (see [`crate::terrain`]).
+pub const DEFAULT_RUNOFF: f64 = 12.0;
+
+/// Two stretches of road this far apart in height may cross: one runs over the other on a bridge, m.
+pub const BRIDGE_CLEARANCE: f64 = 5.0;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "TrackFile", into = "TrackFile")]
 pub struct Track {
@@ -25,6 +32,11 @@ pub struct Track {
     /// Kerb width outside each asphalt edge on corners, m.
     #[serde(default = "default_kerb")]
     pub kerb_width_m: f64,
+    /// Run-off from the asphalt edge to the barrier (walls, tyre walls) on straights, m; wider on the outside
+    /// of corners. `None` (`null` in the file) leaves the circuit open, with no barriers.
+    pub runoff_m: Option<f64>,
+    /// Where the layout comes from, for real circuits (data source and licence).
+    pub source: String,
     /// Corner points of the circuit in metres, in driving order. The centreline is a smooth curve through them
     /// (Catmull-Rom). The start line is at the first point, driving towards the second.
     /// In the file each point is `[x, y]` or `[x, y, height]`; the heights are kept in `heights_m`.
@@ -47,6 +59,10 @@ struct TrackFile {
     width_m: f64,
     #[serde(default = "default_kerb")]
     kerb_width_m: f64,
+    #[serde(default = "default_runoff")]
+    runoff_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    source: String,
     control_points: Vec<Vec<f64>>,
     #[serde(default)]
     scenery: Scenery,
@@ -70,6 +86,8 @@ impl From<TrackFile> for Track {
             description: f.description,
             width_m: f.width_m,
             kerb_width_m: f.kerb_width_m,
+            runoff_m: f.runoff_m,
+            source: f.source,
             // A point with fewer than two numbers becomes NaN, which `problems` reports.
             control_points: f
                 .control_points
@@ -102,6 +120,8 @@ impl From<Track> for TrackFile {
             description: t.description,
             width_m: t.width_m,
             kerb_width_m: t.kerb_width_m,
+            runoff_m: t.runoff_m,
+            source: t.source,
             scenery: t.scenery,
         }
     }
@@ -118,6 +138,10 @@ pub struct Scenery {
 
 fn default_kerb() -> f64 {
     0.9
+}
+
+fn default_runoff() -> Option<f64> {
+    Some(DEFAULT_RUNOFF)
 }
 
 /// A point on the smoothed centreline.
@@ -249,6 +273,11 @@ impl Track {
                 self.kerb_width_m
             ));
         }
+        if let Some(r) = self.runoff_m {
+            if !(2.0..=60.0).contains(&r) {
+                out.push(format!("runoff_m {r} is outside 2 to 60 m"));
+            }
+        }
         let n = self.control_points.len();
         if n < 4 {
             out.push(format!("{n} control points; a circuit needs at least 4"));
@@ -312,7 +341,8 @@ impl Track {
 
     /// Where the circuit crosses or touches itself (asphalt plus kerbs), as a distance from the start line, m.
     /// Two stretches count as touching when they are closer than the track's full width but far apart along the
-    /// track (more than three times that, which no single corner can do). `None` when the circuit is clear.
+    /// track (more than three times that, which no single corner can do), unless one passes over the other at
+    /// least [`BRIDGE_CLEARANCE`] higher. `None` when the circuit is clear.
     pub fn crossing(&self) -> Option<f64> {
         let pts = self.centreline(2.0);
         let n = pts.len();
@@ -335,7 +365,8 @@ impl Track {
                             continue;
                         }
                         let ds = (pts[j].s - pts[i].s).abs();
-                        if ds.min(total - ds) > along {
+                        let bridge = (pts[j].z - pts[i].z).abs() >= BRIDGE_CLEARANCE;
+                        if ds.min(total - ds) > along && !bridge {
                             return Some(pts[i].s);
                         }
                     }

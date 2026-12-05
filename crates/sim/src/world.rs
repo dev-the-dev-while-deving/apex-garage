@@ -117,6 +117,11 @@ impl World {
         self.vehicles[id.0].place(self.ground.as_ref(), &self.env, x, y, heading);
     }
 
+    /// [`World::place_vehicle`] on the road at about height `z` (where the track crosses itself, the right one).
+    pub fn place_vehicle_at(&mut self, id: VehicleId, x: f64, y: f64, z: f64, heading: f64) {
+        self.vehicles[id.0].place_at(self.ground.as_ref(), &self.env, x, y, z, heading);
+    }
+
     pub fn vehicle(&self, id: VehicleId) -> &Vehicle {
         &self.vehicles[id.0]
     }
@@ -153,6 +158,12 @@ impl World {
         let dt = self.substep;
         for v in &mut self.vehicles {
             v.substep(dt, self.ground.as_ref(), &self.env);
+            // Barriers.
+            if let Some(k) = crate::contact::wall(v, v.params.footprint, self.ground.as_ref()) {
+                v.apply_kick(&k, &self.env);
+                let rot = v.body.rot;
+                v.condition.hit(&k, rot);
+            }
         }
         self.time += dt;
     }

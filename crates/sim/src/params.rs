@@ -251,6 +251,8 @@ pub struct VehicleParams {
     /// Maximum road-wheel steering angle in radians.
     pub max_steer: f64,
     pub aero: AeroParams,
+    /// Body outline for contacts with other cars and barriers.
+    pub footprint: crate::contact::Footprint,
 }
 
 macro_rules! get {
@@ -436,6 +438,13 @@ impl VehicleParams {
             corners: corners.try_into().expect("four corners"),
             max_steer,
             aero,
+            // Without body dimensions, a box just round the wheels.
+            footprint: crate::contact::Footprint::from_spec(v).unwrap_or(
+                crate::contact::Footprint {
+                    half_length: wheelbase / 2.0 + 0.8,
+                    half_width: track_f.max(track_r) / 2.0 + 0.15,
+                },
+            ),
         })
     }
 }

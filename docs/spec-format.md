@@ -95,13 +95,30 @@ A track file (`apex-track/0.1`) describes a closed circuit:
   above the surrounding ground level (0 m), from -200 to 200 m; a point without one is at 0. The road is level
   across its width. Beyond the kerbs the land eases back to ground level over 60 m, so a raised road sits on a
   hill and a lowered one runs through a cutting (`apex_spec::Terrain`, shared by the physics and the renderer).
+- `runoff_m`: run-off from the asphalt edge to the barriers on straights (default 12 m, 2 to 60 m); the outside
+  of corners gets 60% more, over a gravel trap. Where two stretches come closer the wall sits halfway between
+  them, every narrowing is tapered (at most 0.6 m in per 2 m), and where the track crosses itself on a bridge
+  both stretches run between walls just past the kerbs. `null` leaves the circuit open, with no barriers. A car
+  that touches a wall takes an impulse (little bounce, scraping friction), booked in its energy ledger as
+  contact work, and dents in Realistic (`apex_sim::contact::wall`).
+- `source`: for real circuits, where the layout comes from (data source and licence).
 - `scenery`: how many trees to scatter, and the seed that places them, so the file stays small.
 
-The physics reads the same file for the ground under each wheel (asphalt, kerb or grass, each with its own
-grip and rolling resistance), and the renderer turns it into the track mesh. `Track::problems` lists anything
+The physics reads the same file for the ground under each wheel (asphalt, kerb, gravel or grass, each with its
+own grip and rolling resistance), and the renderer turns it into the track mesh. `Track::problems` lists anything
 that makes a track unusable: a bad width, fewer than 4 points or points closer than 2 m, a circuit shorter than
 200 m or longer than 50 km, or one that runs into itself (two stretches closer than the full width of asphalt
-and kerbs while far apart along the track), or a slope steeper than 30%. The game refuses such a track and the editor shows the reasons.
+and kerbs while far apart along the track, unless one passes at least 5 m over the other on a bridge), or a
+slope steeper than 30%. The game refuses such a track and the editor shows the reasons.
+
+Where the track crosses itself, lookups that take a height pick the road at that height, so a car on the bridge
+drives on the bridge and one below drives under it; the land under a bridge follows the lower road.
+
+The built-in real circuits (Silverstone, Suzuka, Spa-Francorchamps, Monza, Interlagos, Spielberg, Nürburgring GP,
+Catalunya) are laid out from the TUM racetrack database: OpenStreetMap centrelines (ODbL) with satellite-measured
+widths (LGPL-3.0), thinned to control points within 0.75 m of that centreline; each file's `source` says so.
+Widths under 12 m are raised to 12 m, the FIA's figure for new permanent circuits. They are flat apart from
+Suzuka's crossover (estimated heights).
 
 Players make tracks in the browser (PLAY › CUSTOM RACE › CHANGE TRACK). Saved tracks live in the browser's storage, and
 a share link carries the whole track in the URL after `#track=`: `[name, width, kerb width, scenery seed, x0, y0,

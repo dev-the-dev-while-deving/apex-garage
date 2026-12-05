@@ -8,6 +8,10 @@ export interface TrackFile {
   description?: string;
   width_m: number;
   kerb_width_m?: number;
+  /// Run-off from the asphalt edge to the barriers, m; null for an open circuit (missing means 12 m).
+  runoff_m?: number | null;
+  /// Where a real layout comes from.
+  source?: string;
   /// [x, y] or [x, y, height above the surrounding ground]; all in metres.
   control_points: Corner[];
   scenery?: { trees: number; seed: number };
