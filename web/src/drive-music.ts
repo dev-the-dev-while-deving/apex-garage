@@ -162,6 +162,8 @@ export class DriveMusic {
   private targetIntensity = 0;
   private seed = 1;
   private ducked = false;
+  /// A mood picked on the tape deck, held whatever the biome; -1 follows the road.
+  private locked = -1;
 
   /// Use `ctx` (shared with the menu sounds). Safe to call more than once.
   attach(ctx: AudioContext | null) {
@@ -190,7 +192,7 @@ export class DriveMusic {
   /// Start a run's music (fresh melodies from `seed`), in the mood of `biome`.
   start(seed: number, biome: number) {
     this.seed = seed >>> 0 || 1;
-    this.mood = this.clampMood(biome);
+    this.mood = this.locked >= 0 ? this.locked : this.clampMood(biome);
     this.pendingMood = -1;
     this.step = 0;
     this.intensity = this.targetIntensity = 0;
@@ -198,6 +200,21 @@ export class DriveMusic {
     this.ducked = false;
     if (this.ctx) this.startLoop();
   }
+
+  /// Hold one mood whatever the biome (a tape track), or -1 to follow the road again.
+  lockMood(m: number) {
+    this.locked = m >= 0 && m < MOODS.length ? m : -1;
+    if (this.locked >= 0 && this.locked !== this.mood) this.pendingMood = this.locked;
+  }
+
+  /// Carry on from where `stop` left off (the tape's play after pause).
+  resume() {
+    if (this.playing) return;
+    this.playing = true;
+    if (this.ctx) this.startLoop();
+  }
+
+  get isPlaying() { return this.playing; }
 
   stop() {
     if (!this.playing) return;
@@ -217,7 +234,7 @@ export class DriveMusic {
   /// Feed the drive: speed in km/h and the biome index the car is in.
   update(kmh: number, biome: number) {
     this.targetIntensity = intensityFor(kmh);
-    const b = this.clampMood(biome);
+    const b = this.locked >= 0 ? this.locked : this.clampMood(biome);
     if (b !== this.mood) this.pendingMood = b;
   }
 
