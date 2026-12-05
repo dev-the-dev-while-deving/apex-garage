@@ -838,6 +838,7 @@ function finishDaily() {
   racing = false;
   worker?.postMessage({ type: 'pause', paused: true });
   worker?.postMessage({ type: 'flush' });
+  worker?.postMessage({ type: 'telemetry' });
   $('r-mode').textContent = `DAILY CHALLENGE · ${dailyRun.c.car_name.toUpperCase()} · ${dailyRun.c.mode.toUpperCase()}`;
   $('r-track').textContent = dailyRun.c.track_name.toUpperCase();
   $('r-standings').hidden = true;
