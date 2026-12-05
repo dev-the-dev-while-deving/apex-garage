@@ -21,8 +21,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Server rating and matchmaking tests
-        run: node --experimental-strip-types --test server/test/rank.test.ts
+      - name: Server and controller tests
+        run: |
+          node --experimental-strip-types --test server/test/rank.test.ts
+          node --experimental-strip-types --test web/test/input.test.ts
       - name: Build the browser game
         run: |
           bash web/vercel-install.sh

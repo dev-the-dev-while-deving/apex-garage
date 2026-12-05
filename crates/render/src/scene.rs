@@ -22,6 +22,8 @@ pub struct Camera {
     pub target: Vec3,
     pub near: f32,
     pub far: f32,
+    /// The look's field of view is multiplied by this (camera effects widen it with speed).
+    pub fov_scale: f32,
 }
 
 impl Default for Camera {
@@ -31,6 +33,7 @@ impl Default for Camera {
             target: Vec3::ZERO,
             near: 0.3,
             far: 800.0,
+            fov_scale: 1.0,
         }
     }
 }
@@ -48,8 +51,12 @@ impl Camera {
 
     pub fn view_proj(&self, aspect: f32, fov_deg: f32) -> Mat4 {
         let view = Mat4::look_at_rh(self.eye, self.target, Vec3::Z);
-        let proj =
-            Mat4::perspective_rh(fov_deg.to_radians(), aspect.max(1e-3), self.near, self.far);
+        let proj = Mat4::perspective_rh(
+            (fov_deg * self.fov_scale).clamp(10.0, 130.0).to_radians(),
+            aspect.max(1e-3),
+            self.near,
+            self.far,
+        );
         proj * view
     }
 }

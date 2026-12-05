@@ -381,17 +381,44 @@
           <button class="chip-btn" data-device="gamepad" aria-pressed="false">GAMEPAD</button>
         </div>
         <div id="keymap" class="stack-0"></div>
-        <p class="body muted-text push">Throttle, brake and steering are analogue on a gamepad. R puts the car back on the track.</p>
+        <p class="body muted-text">Throttle, brake and steering are analogue on a gamepad. R puts the car back on the track.</p>
+        <div class="stack-8" id="pad-settings">
+          <span class="label">GAMEPAD</span>
+          <div class="row gap-12 dial"><label for="set-dead" class="w160">STICK DEAD ZONE</label><input id="set-dead" type="range" min="0" max="0.3" step="0.01"><span class="w48 right" id="set-dead-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-lin" class="w160">STEERING SHAPE</label><input id="set-lin" type="range" min="1" max="3" step="0.1"><span class="w48 right" id="set-lin-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-tgam" class="w160">THROTTLE CURVE</label><input id="set-tgam" type="range" min="0.5" max="3" step="0.1"><span class="w48 right" id="set-tgam-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-bgam" class="w160">BRAKE CURVE</label><input id="set-bgam" type="range" min="0.5" max="3" step="0.1"><span class="w48 right" id="set-bgam-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-fb" class="w160">RUMBLE / FORCE</label><input id="set-fb" type="range" min="0" max="1" step="0.05"><span class="w48 right" id="set-fb-v"></span></div>
+        </div>
+        <div class="stack-8" id="wheel-settings">
+          <div class="bar"><span class="label">WHEEL AND PEDALS</span><span class="label" id="wheel-name">NONE SET UP</span></div>
+          <div class="card-inner stack-8" id="wheel-cal" hidden>
+            <span class="strong" id="wheel-prompt"></span>
+            <div class="row gap-8"><button class="btn small primary" id="wheel-next">NEXT</button><button class="btn small" id="wheel-skip">SKIP</button><button class="btn small" id="wheel-cancel">CANCEL</button></div>
+          </div>
+          <div class="row gap-8 wrap">
+            <button class="btn small" id="wheel-setup">SET UP A WHEEL</button>
+            <button class="btn small" id="wheel-clear">FORGET WHEEL</button>
+            <button class="btn small" id="wheel-ffb">CONNECT FORCE FEEDBACK</button>
+          </div>
+          <div class="row gap-12 dial"><label for="set-range" class="w160">WHEEL ROTATION</label><input id="set-range" type="range" min="180" max="1080" step="10"><span class="w48 right" id="set-range-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-lock" class="w160">CAR'S STEERING LOCK</label><input id="set-lock" type="range" min="180" max="1080" step="10"><span class="w48 right" id="set-lock-v"></span></div>
+          <label class="kv check"><span>REVERSE THE FORCE</span><input type="checkbox" id="set-ffb-invert"></label>
+          <p class="body muted-text" id="wheel-note">Force feedback works with Logitech Driving Force GT, G25, G27 and G29 wheels in Chrome or Edge. Other wheels steer without it.</p>
+        </div>
       </section>
       <section class="card stack-14" aria-label="Settings">
         <div class="stack-8">
           <span class="label">CAMERA</span>
-          <div class="grid-3" role="group" aria-label="Camera">
+          <div class="grid-4 cams" role="group" aria-label="Camera">
             <button class="chip-btn" data-view="0">CHASE</button>
             <button class="chip-btn" data-view="1">FAR</button>
             <button class="chip-btn" data-view="2">BONNET</button>
+            <button class="chip-btn" data-view="3">COCKPIT</button>
           </div>
         </div>
+        <div class="row gap-12 dial"><label for="set-shake" class="w160">CAMERA SHAKE</label><input id="set-shake" type="range" min="0" max="1" step="0.05"><span class="w48 right" id="set-shake-v"></span></div>
+        <div class="row gap-12 dial"><label for="set-fovkick" class="w160">SPEED WIDENS VIEW</label><input id="set-fovkick" type="range" min="0" max="1" step="0.05"><span class="w48 right" id="set-fovkick-v"></span></div>
         <div class="row gap-12 dial"><label for="set-steer" class="w160">STEERING SPEED</label><input id="set-steer" type="range" min="0.5" max="2" step="0.05"><span class="w48 right" id="set-steer-v"></span></div>
         <label class="kv check"><span>SPEED IN MPH</span><input type="checkbox" id="set-mph"></label>
         <label class="kv check"><span>SHOW FRAME RATE</span><input type="checkbox" id="set-fps"></label>

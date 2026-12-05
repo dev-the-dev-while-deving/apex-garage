@@ -13,7 +13,7 @@ use crate::laps::LapClock;
 use crate::race::{condition_for, grid_pose, Assists, Learned, Race, RaceConfig};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 50;
+pub const STATE_LEN: usize = 56;
 
 /// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
 const ENDLESS_AHEAD: f64 = 1500.0;
@@ -58,6 +58,71 @@ pub struct Session {
     race: Option<Box<Race>>,
     /// Driver aids chosen in the settings (offline only), applied over the mode's own.
     assists: Option<Assists>,
+    /// What the driver feels (for force feedback and the camera); not part of the physics.
+    feel: Feel,
+}
+
+/// Smoothed accelerations and the steering's self-aligning pull, for force feedback and camera motion.
+#[derive(Clone, Copy, Debug, Default)]
+struct Feel {
+    vel: apex_sim::DVec3,
+    /// Body-frame accelerations, m/s²: forward, left, up (up high-passed, so only bumps show).
+    long: f64,
+    lat: f64,
+    bump: f64,
+    vert: f64,
+    ready: bool,
+}
+
+impl Feel {
+    fn update(&mut self, v: &apex_sim::Vehicle, dt: f64) {
+        if dt <= 0.0 {
+            return;
+        }
+        let vel = v.body.vel;
+        if !self.ready {
+            self.vel = vel;
+            self.ready = true;
+            return;
+        }
+        let acc = (vel - self.vel) / dt;
+        self.vel = vel;
+        let r = v.body.rot;
+        let (f, l, u) = (
+            r * apex_sim::DVec3::X,
+            r * apex_sim::DVec3::Y,
+            r * apex_sim::DVec3::Z,
+        );
+        // About 80 ms of smoothing: what a driver's body feels, not the solver's step-to-step noise.
+        let k = (dt / 0.08).min(1.0);
+        self.long += (acc.dot(f) - self.long) * k;
+        self.lat += (acc.dot(l) - self.lat) * k;
+        let up = acc.dot(u);
+        // Bumps: vertical acceleration minus its slow average.
+        self.vert += (up - self.vert) * (dt / 0.3).min(1.0);
+        self.bump += ((up - self.vert) - self.bump) * (dt / 0.02).min(1.0);
+    }
+}
+
+/// The steering's self-aligning torque from the front tyres, scaled so about 1 is a firm pull: their side force
+/// times its trail (caster plus a pneumatic trail that shrinks to nothing as the tyre slides). It goes light at
+/// the limit, which is the cue a real wheel gives. Positive turns the wheel left.
+pub fn aligning_pull(v: &apex_sim::Vehicle) -> f64 {
+    const CASTER_TRAIL: f64 = 0.02;
+    const PNEUMATIC_TRAIL: f64 = 0.035;
+    let mut torque = 0.0;
+    let mut load = 0.0;
+    for i in 0..2 {
+        let w = &v.wheels[i];
+        let peak = v.params.corners[i].tyre.peak_tan_alpha.max(1e-3);
+        let used = (w.slip_angle.tan().abs() / peak).min(1.5);
+        let trail = CASTER_TRAIL + PNEUMATIC_TRAIL * (1.0 - used).max(-0.15);
+        torque -= w.fy * trail;
+        load += w.load;
+    }
+    // A full-grip corner on this car's front tyres pulls about 1.
+    let scale = (load * 0.9 * (CASTER_TRAIL + PNEUMATIC_TRAIL * 0.5)).max(1.0);
+    (torque / scale).clamp(-1.5, 1.5)
 }
 
 pub fn parse_mode(name: &str) -> Mode {
@@ -98,6 +163,7 @@ impl Session {
             endless: None,
             race: None,
             assists: None,
+            feel: Feel::default(),
         }
         .with_condition())
     }
@@ -141,6 +207,7 @@ impl Session {
             }),
             race: None,
             assists: None,
+            feel: Feel::default(),
         }
         .with_condition())
     }
@@ -234,6 +301,7 @@ impl Session {
             self.spin[i] = (self.spin[i] + w.omega * dt) % std::f64::consts::TAU;
         }
         self.top_speed_kmh = self.top_speed_kmh.max(v.speed() * 3.6);
+        self.feel.update(v, dt);
         if self.endless.is_some() {
             self.endless_progress();
         } else {
@@ -471,6 +539,19 @@ impl Session {
         s[47] = v.params.engine.redline_rpm as f32;
         s[48] = self.endless.as_ref().map_or(-1.0, |e| e.s as f32);
         s[49] = self.endless.as_ref().map_or(-1.0, |e| e.furthest as f32);
+        // What the driver feels: the wheel's pull, road texture, and accelerations in g.
+        s[50] = aligning_pull(v) as f32;
+        s[51] = (0.5 * (v.wheels[0].compression_rate.abs() + v.wheels[1].compression_rate.abs()))
+            as f32;
+        let g = 9.81;
+        s[52] = (self.feel.lat / g) as f32;
+        s[53] = (self.feel.long / g) as f32;
+        s[54] = (self.feel.bump / g) as f32;
+        s[55] = if v.wheels.iter().all(|w| w.contact) {
+            1.0
+        } else {
+            0.0
+        };
         s
     }
 }

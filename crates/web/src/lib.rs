@@ -4,8 +4,9 @@
 //! passes the newest state to [`Game::set_state`] and calls [`Game::frame`] once per animation frame.
 
 use apex_render::{
-    car_items, racing_line_mesh, scenery_items, track_mesh, Camera, CarDims, CarLook, CarMeshes,
-    CarPose, DrawItem, EndlessScene, MeshId, Renderer, Scene, StyleDials, WheelPose, PRESETS,
+    car_items, cockpit_items, driver_eye, racing_line_mesh, scenery_items, track_mesh, Camera,
+    CarDims, CarLook, CarMeshes, CarPose, DrawItem, EndlessScene, MeshId, Renderer, Scene,
+    StyleDials, WheelPose, PRESETS,
 };
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
@@ -19,13 +20,16 @@ pub enum View {
     Chase,
     Far,
     Bonnet,
+    /// From the driver's seat.
+    Cockpit,
 }
 
 impl View {
     fn from_index(i: u32) -> Self {
-        match i % 3 {
+        match i % 4 {
             1 => View::Far,
             2 => View::Bonnet,
+            3 => View::Cockpit,
             _ => View::Chase,
         }
     }
@@ -61,6 +65,51 @@ pub struct World {
     /// The canvas's width over its height and the look's field of view, from the last frame.
     pub aspect: f32,
     pub fov_deg: f32,
+    /// Camera effects the player chose, and what the car is doing that drives them.
+    pub fx: CameraFx,
+    motion: Motion,
+}
+
+/// Camera effects: shake from the road and kerbs, and the field of view widening with speed and acceleration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraFx {
+    /// 0 (still) to 1 (full).
+    pub shake: f32,
+    /// 0 (off) to 1 (full).
+    pub fov_kick: f32,
+}
+
+impl Default for CameraFx {
+    fn default() -> Self {
+        Self {
+            shake: 0.6,
+            fov_kick: 0.6,
+        }
+    }
+}
+
+/// What the car is doing, from the physics state: speed m/s, accelerations in g (forward, left, bumps), road
+/// texture (front suspension speed, m/s), and the time the shake runs on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Motion {
+    speed: f32,
+    long: f32,
+    lat: f32,
+    bump: f32,
+    road: f32,
+    t: f32,
+    /// Smoothed versions for the field of view and head movement.
+    long_s: f32,
+    lat_s: f32,
+    kick: f32,
+}
+
+/// Smooth noise in about -1..1: sums of sines at unrelated frequencies (cheap, and never repeats visibly).
+fn wobble(t: f32, seed: f32) -> f32 {
+    ((t * 13.7 + seed).sin() * 0.5
+        + (t * 23.1 + seed * 2.3).sin() * 0.3
+        + (t * 41.3 + seed * 4.1).sin() * 0.2)
+        .clamp(-1.0, 1.0)
 }
 
 /// A car on a turntable in the garage: its own body (the car being looked at, not the one being driven),
@@ -104,6 +153,7 @@ impl Showroom {
             target: centre - shift,
             near: 0.2,
             far: 200.0,
+            fov_scale: 1.0,
         }
     }
 }
@@ -150,6 +200,8 @@ impl World {
             showroom: None,
             aspect: 16.0 / 9.0,
             fov_deg: 55.0,
+            fx: CameraFx::default(),
+            motion: Motion::default(),
         })
     }
 
@@ -213,6 +265,14 @@ impl World {
                 steer: s[o + 4],
             };
         }
+        if s.len() >= 55 {
+            let m = &mut self.motion;
+            m.speed = s[27].abs() / 3.6;
+            m.road = s[51];
+            m.lat = s[52];
+            m.long = s[53];
+            m.bump = s[54];
+        }
     }
 
     fn ground_z(&self, p: Vec3) -> f32 {
@@ -239,7 +299,49 @@ impl World {
                     ..Default::default()
                 }
             }
+            View::Cockpit => {
+                // The driver's eyes: behind the middle of the wheelbase, on the left, at head height. The head leans
+                // against the g-forces a little, and the view follows the car's pitch and roll only partly, as a
+                // driver's neck keeps the horizon steadier than the body.
+                let d = &self.dims;
+                let r = self.pose.rotation;
+                let (left, up) = (r * Vec3::Y, r * Vec3::Z);
+                let m = &self.motion;
+                let seat = driver_eye(d);
+                let lean = -fwd * (m.long_s * 0.05) - left * (m.lat_s * 0.06);
+                let eye = pos + fwd * seat.x + left * seat.y + up * seat.z + lean;
+                let level = (fwd * 0.4 + flat * 0.6).normalize_or(flat);
+                Camera {
+                    eye,
+                    target: eye + level * 20.0 - Vec3::Z * 1.2,
+                    near: 0.05,
+                    ..Default::default()
+                }
+            }
         }
+    }
+
+    /// Shake and the field of view from what the car is doing, for a frame of `dt` seconds.
+    fn camera_fx(&mut self, dt: f32) -> (Vec3, f32) {
+        let fx = self.fx;
+        let m = &mut self.motion;
+        m.t += dt;
+        let k = 1.0 - (-dt * 4.0).exp();
+        m.long_s += (m.long.clamp(-1.5, 1.5) - m.long_s) * k;
+        m.lat_s += (m.lat.clamp(-1.5, 1.5) - m.lat_s) * k;
+        // Wider with speed (up to about 12% at 200 km/h) and a kick under hard acceleration.
+        let fast = (m.speed / 55.0).clamp(0.0, 1.0);
+        let kick_target = 0.12 * fast * fast + 0.05 * m.long_s.clamp(0.0, 1.0);
+        m.kick += (kick_target - m.kick) * (1.0 - (-dt * 2.5).exp());
+        let inside = matches!(self.view, View::Bonnet | View::Cockpit);
+        let fov = 1.0 + fx.fov_kick * m.kick * if inside { 0.6 } else { 1.0 };
+        // Shake: a buzz that grows with speed and road texture, and jolts from bumps and kerbs.
+        let texture = (0.002 * fast + 0.01 * m.road.min(0.5)) * if inside { 1.5 } else { 1.0 };
+        let jolt = 0.02 * m.bump.abs().min(2.0);
+        let amp = fx.shake * (texture + jolt);
+        let t = m.t;
+        let shake = Vec3::new(wobble(t, 0.0), wobble(t, 1.7), wobble(t, 3.1)) * amp;
+        (shake, fov)
     }
 
     /// Switch to Endless mode's world generated from `seed` (`None` goes back to the track).
@@ -261,9 +363,13 @@ impl World {
 
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
-        let target = self.target_camera();
-        if !self.camera_ready || self.view == View::Bonnet {
+        let (shake, fov) = self.camera_fx(dt);
+        let mut target = self.target_camera();
+        target.fov_scale = fov;
+        if !self.camera_ready || matches!(self.view, View::Bonnet | View::Cockpit) {
             self.camera = target;
+            self.camera.eye += shake;
+            self.camera.target += shake * 2.0;
             self.camera_ready = true;
             return;
         }
@@ -273,6 +379,10 @@ impl World {
         self.camera.eye = self.camera.eye.lerp(target.eye, k_eye);
         self.camera.target = self.camera.target.lerp(target.target, k_target);
         self.camera.near = target.near;
+        self.camera.fov_scale = target.fov_scale;
+        // Shake rides on top of the eased camera (eased, it would smear away).
+        self.camera.eye += shake;
+        self.camera.target += shake * 1.5;
     }
 
     pub fn scene(&self, renderer: &Renderer) -> Scene {
@@ -298,7 +408,16 @@ impl World {
             items.extend(self.scenery.iter().copied());
         }
         let _ = renderer;
-        items.extend(car_items(&self.dims, &self.pose, &self.look, &self.meshes));
+        if self.view == View::Cockpit {
+            items.extend(cockpit_items(
+                &self.dims,
+                &self.pose,
+                &self.look,
+                &self.meshes,
+            ));
+        } else {
+            items.extend(car_items(&self.dims, &self.pose, &self.look, &self.meshes));
+        }
         if let Some((position, rotation)) = self.ghost {
             let pose = CarPose {
                 position,
@@ -547,9 +666,17 @@ impl Game {
         self.world.set_state(state);
     }
 
-    /// 0 chase, 1 far chase, 2 bonnet.
+    /// 0 chase, 1 far chase, 2 bonnet, 3 cockpit.
     pub fn set_view(&mut self, view: u32) {
         self.world.view = View::from_index(view);
+    }
+
+    /// Camera effects: `shake` and `fov_kick` from 0 (off) to 1 (full).
+    pub fn set_camera_fx(&mut self, shake: f32, fov_kick: f32) {
+        self.world.fx = CameraFx {
+            shake: shake.clamp(0.0, 1.0),
+            fov_kick: fov_kick.clamp(0.0, 1.0),
+        };
     }
 
     pub fn set_paint(&mut self, r: f32, g: f32, b: f32) {

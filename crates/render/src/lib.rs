@@ -18,7 +18,8 @@ pub mod headless;
 
 pub use bodies::Detailed;
 pub use car::{
-    body_meshes, car_items, car_mesh_data, CarDims, CarLook, CarMeshes, CarPose, WheelPose,
+    body_meshes, car_items, car_mesh_data, cockpit_items, driver_eye, CarDims, CarLook, CarMeshes,
+    CarPose, WheelPose,
 };
 pub use endless::EndlessScene;
 pub use mesh::{MeshData, Vertex};

@@ -106,9 +106,17 @@ impl Course {
 
     /// Practice: one driver at full pace laps the course alone in `car` (at rest on the start line) until a lap
     /// is clean or `max_laps` have gone, learning where the car's grip ends. Answers the laps driven.
-    pub fn calibrate(&mut self, track: &Track, car: crate::vehicle::Vehicle, max_laps: usize) -> usize {
+    pub fn calibrate(
+        &mut self,
+        track: &Track,
+        car: crate::vehicle::Vehicle,
+        max_laps: usize,
+    ) -> usize {
         use crate::world::{Environment, World};
-        let mut world = World::new(Box::new(crate::TrackGround::new(track)), Environment::default());
+        let mut world = World::new(
+            Box::new(crate::TrackGround::new(track)),
+            Environment::default(),
+        );
         let s = self.centre[0];
         let id = world.add_vehicle(car, s.pos[0], s.pos[1], s.dir[1].atan2(s.dir[0]));
         let skill = Skill {
@@ -243,7 +251,10 @@ fn cautious_line(centre: &[CentrePoint]) -> Vec<LinePoint> {
 
 /// A car set up for a computer driver in `mode`: the mode's physics (grip), with the automatic gearbox and the
 /// anti-lock and traction aids that AI drivers always use, and no speed-sensitive steering (they steer precisely).
-pub fn ai_vehicle(spec: &apex_spec::Vehicle, mode: crate::mode::Mode) -> Result<Vehicle, crate::params::ParamsError> {
+pub fn ai_vehicle(
+    spec: &apex_spec::Vehicle,
+    mode: crate::mode::Mode,
+) -> Result<Vehicle, crate::params::ParamsError> {
     let mut v = Vehicle::from_spec(spec, mode)?;
     v.settings.abs = true;
     v.settings.traction_control = true;
@@ -443,7 +454,10 @@ impl AiDriver {
             .map(|k| course.centre[(i + k) % n].curvature)
             .sum::<f64>();
         // Racecraft. Deal with the nearest car ahead first: it decides where to go.
-        let mut ahead: Vec<&Rival> = rivals.iter().filter(|r| r.gap > -5.0 && r.gap < 60.0).collect();
+        let mut ahead: Vec<&Rival> = rivals
+            .iter()
+            .filter(|r| r.gap > -5.0 && r.gap < 60.0)
+            .collect();
         ahead.sort_by(|a, b| a.gap.total_cmp(&b.gap));
         let squeeze = ABREAST + 0.3 - 0.4 * self.skill.aggression;
         let mut passing = false;
@@ -457,7 +471,8 @@ impl AiDriver {
                 let overlap_planned = (r.lateral - planned).abs() < ABREAST - 0.2;
                 // Start a pass early enough to get across at the closing speed (about 2 m/s sideways).
                 let horizon = 10.0 + closing.max(0.0) * (2.5 + 1.5 * self.skill.aggression);
-                if !passing && (overlap_planned || overlap_now) && closing > 0.3 && r.gap < horizon {
+                if !passing && (overlap_planned || overlap_now) && closing > 0.3 && r.gap < horizon
+                {
                     let left_room = room - r.lateral;
                     let right_room = room + r.lateral;
                     let inside_left = next_turn > 0.02;
@@ -471,7 +486,11 @@ impl AiDriver {
                     };
                     let free = if go_left { left_room } else { right_room };
                     if free > squeeze {
-                        let lat = if go_left { r.lateral + squeeze } else { r.lateral - squeeze };
+                        let lat = if go_left {
+                            r.lateral + squeeze
+                        } else {
+                            r.lateral - squeeze
+                        };
                         want_bias = lat - line_lat;
                         passing = true;
                     }
@@ -520,7 +539,9 @@ impl AiDriver {
         // Tyres past their peak: how far, front and rear (1 is at the peak slip angle).
         let p = &car.params;
         let sat = |a: usize, b: usize| {
-            let f = |k: usize| car.wheels[k].slip_angle.tan().abs() / p.corners[k].tyre.peak_tan_alpha.max(1e-3);
+            let f = |k: usize| {
+                car.wheels[k].slip_angle.tan().abs() / p.corners[k].tyre.peak_tan_alpha.max(1e-3)
+            };
             0.5 * (f(a) + f(b))
         };
         let (front, rear) = (sat(0, 1), sat(2, 3));
@@ -533,7 +554,10 @@ impl AiDriver {
         // Trouble worth remembering: well past the tyres' grip, or a long way off the line.
         self.trouble_cooldown = (self.trouble_cooldown - dt).max(0.0);
         let path_off = my_lat - (line_lat + self.bias);
-        if self.trouble_cooldown == 0.0 && v > 8.0 && (front > 1.45 || rear > 1.45 || path_off.abs() > 1.8) {
+        if self.trouble_cooldown == 0.0
+            && v > 8.0
+            && (front > 1.45 || rear > 1.45 || path_off.abs() > 1.8)
+        {
             self.trouble = Some(i);
             self.trouble_cooldown = 0.5;
         }
@@ -568,13 +592,15 @@ impl AiDriver {
         let yaw_gain = if rear > 1.15 { 0.12 } else { 0.05 };
         // Plus a cross-track term (as in the Stanley controller) so a car that has run wide is pulled back firmly
         // rather than only aimed back at a point far ahead.
-        let cross = (-1.2 * path_err / (v.abs() + 3.0)).atan().clamp(-0.12, 0.12);
-        let mut delta =
-            (p.wheelbase * kappa).atan() + yaw_gain * (v * kappa - yaw_rate) + cross;
+        let cross = (-1.2 * path_err / (v.abs() + 3.0))
+            .atan()
+            .clamp(-0.12, 0.12);
+        let mut delta = (p.wheelbase * kappa).atan() + yaw_gain * (v * kappa - yaw_rate) + cross;
         if front > 1.3 && delta.abs() > 1e-3 {
             // Understeering: more lock only scrubs. Take off what is past the peak so the fronts bite again.
             let peak = p.corners[0].tyre.peak_tan_alpha.atan();
-            let over = 0.5 * (car.wheels[0].slip_angle.abs() + car.wheels[1].slip_angle.abs()) - 1.25 * peak;
+            let over = 0.5 * (car.wheels[0].slip_angle.abs() + car.wheels[1].slip_angle.abs())
+                - 1.25 * peak;
             delta = delta.signum() * (delta.abs() - over.max(0.0)).max(0.5 * delta.abs());
         }
         if rear > 1.25 && v > 3.0 {
@@ -649,7 +675,12 @@ mod tests {
         assert!(practice >= 2);
         let mut world = World::new(Box::new(TrackGround::new(&track)), Environment::default());
         let s = course.centre[0];
-        let id = world.add_vehicle(ai_vehicle(&spec, Mode::Realistic).unwrap(), s.pos[0], s.pos[1], s.dir[1].atan2(s.dir[0]));
+        let id = world.add_vehicle(
+            ai_vehicle(&spec, Mode::Realistic).unwrap(),
+            s.pos[0],
+            s.pos[1],
+            s.dir[1].atan2(s.dir[0]),
+        );
         let skill = Skill {
             pace,
             consistency: 1.0,
@@ -690,7 +721,10 @@ mod tests {
         assert_eq!(resets, 0);
         let half = apex_spec::parse_track(TEST_LOOP).unwrap().width_m / 2.0;
         // On the asphalt or the kerb (0.9 m) at worst.
-        assert!(worst < half + 1.0, "strayed {worst:.2} m (half width {half})");
+        assert!(
+            worst < half + 1.0,
+            "strayed {worst:.2} m (half width {half})"
+        );
         // Flying laps are steady.
         assert!((times[1] - times[2]).abs() < 1.0, "{times:?}");
     }

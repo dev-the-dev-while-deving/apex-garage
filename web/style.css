@@ -246,3 +246,6 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .o-rooms li { grid-template-columns: minmax(0, 1fr) auto auto; }
 .o-rooms li button, #o-ghosts li button { min-height: 30px; padding: 0 10px; font-size: 11px; }
 #o-ghosts li { grid-template-columns: 28px minmax(0, 1fr) auto auto; }
+
+.cams .chip-btn { font-size: 12px; }
+.card-inner { border: 3px solid var(--accent); padding: 12px; }

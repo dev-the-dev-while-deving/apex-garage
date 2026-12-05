@@ -147,14 +147,16 @@ impl Condition {
         if self.fuel_l.is_some_and(|f| f <= 0.0) {
             return 0.0;
         }
-        self.mechanical()
-            .map_or(1.0, |d| 1.0 - 0.35 * d.front.min(1.0) - 0.1 * d.rear.min(1.0))
+        self.mechanical().map_or(1.0, |d| {
+            1.0 - 0.35 * d.front.min(1.0) - 0.1 * d.rear.min(1.0)
+        })
     }
 
     /// Drag multiplier: a damaged nose catches air.
     pub fn drag_scale(&self) -> f64 {
-        self.mechanical()
-            .map_or(1.0, |d| 1.0 + 0.3 * d.front.min(1.0) + 0.1 * d.rear.min(1.0))
+        self.mechanical().map_or(1.0, |d| {
+            1.0 + 0.3 * d.front.min(1.0) + 0.1 * d.rear.min(1.0)
+        })
     }
 
     /// Road-wheel steering offset from bent suspension, rad (positive pulls left): a hit on one side knocks that

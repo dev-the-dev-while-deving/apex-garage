@@ -11,7 +11,12 @@ fn session(mode: Mode) -> Session {
 }
 
 /// Run until `done` or `limit` seconds, with the player's controls from `drive`.
-fn run(s: &mut Session, limit: f64, mut drive: impl FnMut(&Session) -> Controls, done: impl Fn(&Session) -> bool) {
+fn run(
+    s: &mut Session,
+    limit: f64,
+    mut drive: impl FnMut(&Session) -> Controls,
+    done: impl Fn(&Session) -> bool,
+) {
     let dt = 1.0 / 60.0;
     let mut t = 0.0;
     while t < limit && !done(s) {
@@ -26,22 +31,43 @@ fn run(s: &mut Session, limit: f64, mut drive: impl FnMut(&Session) -> Controls,
 fn a_sprint_runs_from_the_grid_to_the_flag() {
     let mut s = session(Mode::Fun);
     let learned = s
-        .start_race(RaceConfig { format: Format::Sprint, laps: 2, opponents: 5, difficulty: 0.6, ..Default::default() })
+        .start_race(RaceConfig {
+            format: Format::Sprint,
+            laps: 2,
+            opponents: 5,
+            difficulty: 0.6,
+            ..Default::default()
+        })
         .unwrap();
     assert!(!learned.limit.is_empty());
-    assert!(learned.fuel_per_lap > 0.05, "fuel a lap {}", learned.fuel_per_lap);
+    assert!(
+        learned.fuel_per_lap > 0.05,
+        "fuel a lap {}",
+        learned.fuel_per_lap
+    );
     // On the grid: held, at the back.
     let st = s.race_state();
     assert_eq!(st[0], 1.0);
     assert_eq!(st[2], 6.0, "starts last of six");
     assert_eq!(st[39], 5.0, "five other cars drawn");
     // The player stays parked; the field races.
-    run(&mut s, 200.0, |_| Controls { brake: 1.0, ..Default::default() }, |s| {
-        let r = s.race().unwrap();
-        r.rivals.iter().all(|e| e.finish.is_some())
-    });
+    run(
+        &mut s,
+        200.0,
+        |_| Controls {
+            brake: 1.0,
+            ..Default::default()
+        },
+        |s| {
+            let r = s.race().unwrap();
+            r.rivals.iter().all(|e| e.finish.is_some())
+        },
+    );
     let r = s.race().unwrap();
-    assert!(r.rivals.iter().all(|e| e.finish.is_some()), "every computer driver finished");
+    assert!(
+        r.rivals.iter().all(|e| e.finish.is_some()),
+        "every computer driver finished"
+    );
     let json: serde_json::Value = serde_json::from_str(&s.race_json()).unwrap();
     let cars = json["cars"].as_array().unwrap();
     assert_eq!(cars.len(), 6);
@@ -57,10 +83,23 @@ fn a_sprint_runs_from_the_grid_to_the_flag() {
 #[test]
 fn elimination_takes_out_the_last_car_each_lap() {
     let mut s = session(Mode::Fun);
-    s.start_race(RaceConfig { format: Format::Elimination, opponents: 3, ..Default::default() }).unwrap();
+    s.start_race(RaceConfig {
+        format: Format::Elimination,
+        opponents: 3,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(s.race().unwrap().laps, 3, "four cars: three laps");
     // The parked player is last when the leader starts lap 2.
-    run(&mut s, 150.0, |_| Controls { brake: 1.0, ..Default::default() }, |s| s.race().unwrap().player_out.is_some());
+    run(
+        &mut s,
+        150.0,
+        |_| Controls {
+            brake: 1.0,
+            ..Default::default()
+        },
+        |s| s.race().unwrap().player_out.is_some(),
+    );
     let st = s.race_state();
     assert_eq!(st[0], 3.0, "the player's race is over");
     assert_eq!(st[3], 3.0, "three cars left");
@@ -69,17 +108,35 @@ fn elimination_takes_out_the_last_car_each_lap() {
 #[test]
 fn drifting_scores_and_a_time_trial_has_no_field() {
     let mut s = session(Mode::Realistic);
-    s.start_race(RaceConfig { format: Format::Drift, opponents: 5, laps: 1, ..Default::default() }).unwrap();
+    s.start_race(RaceConfig {
+        format: Format::Drift,
+        opponents: 5,
+        laps: 1,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(s.race_state()[39], 0.0, "drift events are solo");
     // Up to 58 km/h in first, then a handbrake flick and full throttle: the rear steps out.
     let (mut t, mut best) = (0.0, 0.0f32);
     while t < 13.0 {
         let c = if t < 9.0 {
-            Controls { throttle: 0.8, ..Default::default() }
+            Controls {
+                throttle: 0.8,
+                ..Default::default()
+            }
         } else if t < 9.4 {
-            Controls { throttle: 1.0, steer: 0.8, handbrake: 1.0, ..Default::default() }
+            Controls {
+                throttle: 1.0,
+                steer: 0.8,
+                handbrake: 1.0,
+                ..Default::default()
+            }
         } else {
-            Controls { throttle: 1.0, steer: -0.3, ..Default::default() }
+            Controls {
+                throttle: 1.0,
+                steer: -0.3,
+                ..Default::default()
+            }
         };
         s.set_controls(c);
         s.step(1.0 / 60.0);
@@ -88,22 +145,46 @@ fn drifting_scores_and_a_time_trial_has_no_field() {
     }
     assert!(best > 50.0, "best chain {best}");
     let mut tt = session(Mode::Fun);
-    tt.start_race(RaceConfig { format: Format::TimeTrial, opponents: 5, ..Default::default() }).unwrap();
+    tt.start_race(RaceConfig {
+        format: Format::TimeTrial,
+        opponents: 5,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(tt.race_state()[39], 0.0);
 }
 
 #[test]
 fn endurance_cars_run_on_limited_fuel_and_stop_for_more() {
     let mut s = session(Mode::Fun);
-    s.start_race(RaceConfig { format: Format::Endurance, opponents: 2, laps: 4, difficulty: 0.8, ..Default::default() })
-        .unwrap();
+    s.start_race(RaceConfig {
+        format: Format::Endurance,
+        opponents: 2,
+        laps: 4,
+        difficulty: 0.8,
+        ..Default::default()
+    })
+    .unwrap();
     let st = s.race_state();
     assert!(st[11] > 0.0, "a tank of fuel");
     assert!(st[11] < st[12] * 4.0, "not enough for the whole race");
-    run(&mut s, 360.0, |_| Controls { brake: 1.0, ..Default::default() }, |s| {
-        s.race().unwrap().rivals.iter().all(|e| e.finish.is_some())
-    });
+    run(
+        &mut s,
+        360.0,
+        |_| Controls {
+            brake: 1.0,
+            ..Default::default()
+        },
+        |s| s.race().unwrap().rivals.iter().all(|e| e.finish.is_some()),
+    );
     let r = s.race().unwrap();
-    assert!(r.rivals.iter().all(|e| e.finish.is_some()), "everyone finished");
-    assert!(r.rivals.iter().all(|e| e.stops >= 1), "everyone stopped: {:?}", r.rivals.iter().map(|e| e.stops).collect::<Vec<_>>());
+    assert!(
+        r.rivals.iter().all(|e| e.finish.is_some()),
+        "everyone finished"
+    );
+    assert!(
+        r.rivals.iter().all(|e| e.stops >= 1),
+        "everyone stopped: {:?}",
+        r.rivals.iter().map(|e| e.stops).collect::<Vec<_>>()
+    );
 }

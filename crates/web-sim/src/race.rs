@@ -14,7 +14,9 @@
 
 use apex_sim::ai::{ai_vehicle, AiDriver, Course, PitStop, Rival, Rng, Skill};
 use apex_sim::racing_line::CarLimits;
-use apex_sim::{contact, ConditionModel, Controls, Footprint, Mode, ModeSettings, VehicleId, World};
+use apex_sim::{
+    contact, ConditionModel, Controls, Footprint, Mode, ModeSettings, VehicleId, World,
+};
 use apex_spec::{CentrePoint, Track, Vehicle as Spec};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -161,14 +163,33 @@ pub fn grid_pose(line: &[CentrePoint], half_width: f64, slot: usize) -> (f64, f6
 
 /// Names for the computer drivers (made up).
 const NAMES: [&str; 12] = [
-    "R. VANCE", "M. OKAFOR", "L. BRANDT", "S. TANAKA", "J. MORELL", "A. KOVAC", "D. ASHFORD", "N. QUINTERO",
-    "E. LINDQVIST", "P. DUBOIS", "K. MENSAH", "T. HALLORAN",
+    "R. VANCE",
+    "M. OKAFOR",
+    "L. BRANDT",
+    "S. TANAKA",
+    "J. MORELL",
+    "A. KOVAC",
+    "D. ASHFORD",
+    "N. QUINTERO",
+    "E. LINDQVIST",
+    "P. DUBOIS",
+    "K. MENSAH",
+    "T. HALLORAN",
 ];
 /// Paint for the computer drivers' cars.
 const PAINTS: [[f32; 3]; 12] = [
-    [0.2, 0.45, 0.95], [0.95, 0.75, 0.15], [0.2, 0.75, 0.35], [0.9, 0.9, 0.92], [0.6, 0.3, 0.85],
-    [0.95, 0.45, 0.1], [0.1, 0.75, 0.8], [0.15, 0.15, 0.17], [0.85, 0.2, 0.45], [0.55, 0.6, 0.2],
-    [0.35, 0.25, 0.15], [0.7, 0.85, 1.0],
+    [0.2, 0.45, 0.95],
+    [0.95, 0.75, 0.15],
+    [0.2, 0.75, 0.35],
+    [0.9, 0.9, 0.92],
+    [0.6, 0.3, 0.85],
+    [0.95, 0.45, 0.1],
+    [0.1, 0.75, 0.8],
+    [0.15, 0.15, 0.17],
+    [0.85, 0.2, 0.45],
+    [0.55, 0.6, 0.2],
+    [0.35, 0.25, 0.15],
+    [0.7, 0.85, 1.0],
 ];
 
 /// Drift scoring. Sliding at more than 10° above 30 km/h scores the angle times the speed, multiplied by a
@@ -196,7 +217,11 @@ impl Drift {
         let v = car.body.vel;
         let (vx, vy) = (v.dot(fwd), v.dot(left));
         let speed = vx.hypot(vy);
-        let angle = if speed > 3.0 { vy.atan2(vx).to_degrees().abs() } else { 0.0 };
+        let angle = if speed > 3.0 {
+            vy.atan2(vx).to_degrees().abs()
+        } else {
+            0.0
+        };
         self.angle = angle;
         self.lost = (self.lost - dt).max(0.0);
         let spun = speed > 5.0 && angle > 100.0;
@@ -207,7 +232,8 @@ impl Drift {
             self.lost = 1.5;
             return;
         }
-        let drifting = on_track && speed > 30.0 / 3.6 && (10.0..=100.0).contains(&angle) && vx > 0.0;
+        let drifting =
+            on_track && speed > 30.0 / 3.6 && (10.0..=100.0).contains(&angle) && vx > 0.0;
         if drifting {
             self.idle = 0.0;
             self.chain_time += dt;
@@ -310,10 +336,15 @@ impl Race {
         cfg: RaceConfig,
     ) -> Result<Self, String> {
         let limits = CarLimits::from_spec(spec).ok();
-        let mut course = Course::new(track, limits.as_ref()).ok_or("the track is too short to race on")?;
+        let mut course =
+            Course::new(track, limits.as_ref()).ok_or("the track is too short to race on")?;
         let fuel_per_lap = match cfg.learned.as_ref() {
             Some(l) if l.limit.len() == course.len() => {
-                course.limit = l.limit.iter().map(|&x| f64::from(x).clamp(0.5, 1.0)).collect();
+                course.limit = l
+                    .limit
+                    .iter()
+                    .map(|&x| f64::from(x).clamp(0.5, 1.0))
+                    .collect();
                 l.fuel_per_lap
             }
             _ => {
@@ -454,15 +485,27 @@ impl Race {
         // Everyone's place on the course, to tell each driver where the others are.
         let mut cars: Vec<(usize, usize, f64, f64)> = Vec::with_capacity(self.rivals.len() + 1);
         let pv = world.vehicle(player);
-        let pi = self.course.locate(pv.body.pos.x, pv.body.pos.y, player_clock.index);
-        cars.push((usize::MAX, pi, self.course.lateral(pi, pv.body.pos.x, pv.body.pos.y), pv.forward_speed()));
+        let pi = self
+            .course
+            .locate(pv.body.pos.x, pv.body.pos.y, player_clock.index);
+        cars.push((
+            usize::MAX,
+            pi,
+            self.course.lateral(pi, pv.body.pos.x, pv.body.pos.y),
+            pv.forward_speed(),
+        ));
         for (k, r) in self.rivals.iter().enumerate() {
             if r.out.is_some() {
                 continue;
             }
             let v = world.vehicle(r.id);
             let i = r.driver.index();
-            cars.push((k, i, self.course.lateral(i, v.body.pos.x, v.body.pos.y), v.forward_speed()));
+            cars.push((
+                k,
+                i,
+                self.course.lateral(i, v.body.pos.x, v.body.pos.y),
+                v.forward_speed(),
+            ));
         }
         let mut learnt = Vec::new();
         for k in 0..self.rivals.len() {
@@ -471,7 +514,12 @@ impl Race {
                 world.set_controls(r.id, hold);
                 continue;
             }
-            if world.vehicle(r.id).condition.fuel_l.is_some_and(|f| f <= 0.0) {
+            if world
+                .vehicle(r.id)
+                .condition
+                .fuel_l
+                .is_some_and(|f| f <= 0.0)
+            {
                 // Run dry: a finished car pulls up; one still racing is out (and taken off the road).
                 if r.finish.is_none() {
                     let lap = r.clock.lap;
@@ -501,7 +549,9 @@ impl Race {
                 .filter(|o| o.gap.abs() < 60.0)
                 .collect();
             let r = &mut self.rivals[k];
-            let (c, reset) = r.driver.drive(&self.course, world.vehicle(r.id), &others, dt);
+            let (c, reset) = r
+                .driver
+                .drive(&self.course, world.vehicle(r.id), &others, dt);
             if let Some(at) = r.driver.trouble.take() {
                 learnt.push(at);
             }
@@ -533,7 +583,10 @@ impl Race {
             let i = (at + n - back) % n;
             for lat in [self.course.offset[i], 0.0, room * 0.6, -room * 0.6] {
                 let p = self.course.point(i, lat);
-                if others.iter().all(|o| (o[0] - p[0]).hypot(o[1] - p[1]) > 8.0) {
+                if others
+                    .iter()
+                    .all(|o| (o[0] - p[0]).hypot(o[1] - p[1]) > 8.0)
+                {
                     let c = &self.course.centre[i];
                     let r = &mut self.rivals[k];
                     world.place_vehicle(r.id, p[0], p[1], c.dir[1].atan2(c.dir[0]));
@@ -547,7 +600,13 @@ impl Race {
     }
 
     /// After the physics step: lights, laps, finishes, eliminations, contacts, pit stops and drift scoring.
-    pub fn after_step(&mut self, world: &mut World, player: VehicleId, player_clock: &mut LapClock, dt: f64) {
+    pub fn after_step(
+        &mut self,
+        world: &mut World,
+        player: VehicleId,
+        player_clock: &mut LapClock,
+        dt: f64,
+    ) {
         let now = world.time;
         if self.phase == Phase::Countdown {
             if now >= self.green_at {
@@ -572,14 +631,20 @@ impl Race {
                 continue;
             }
             let p = world.vehicle(r.id).body.pos;
-            let crossed = r.clock.update(p.x, p.y, &self.course.centre, self.course.half_width, now);
+            let crossed =
+                r.clock
+                    .update(p.x, p.y, &self.course.centre, self.course.half_width, now);
             if let Crossing::Line(_) = crossed {
                 r.driver.new_lap();
                 let burnt = world.vehicle(r.id).condition.fuel_burnt_l;
                 if r.clock.lap > 1 {
                     // Lean towards the heavier figure: running dry costs far more than a litre to spare.
                     let lap = burnt - r.burnt_at_line;
-                    r.burn = if lap > r.burn { 0.3 * r.burn + 0.7 * lap } else { 0.7 * r.burn + 0.3 * lap };
+                    r.burn = if lap > r.burn {
+                        0.3 * r.burn + 0.7 * lap
+                    } else {
+                        0.7 * r.burn + 0.3 * lap
+                    };
                 }
                 r.burnt_at_line = burnt;
                 if r.clock.lap > laps && r.finish.is_none() {
@@ -613,7 +678,9 @@ impl Race {
         let hit = self.contacts(world, player);
         if self.format == Format::Drift {
             let v = world.vehicle(player);
-            let lat = self.course.lateral(player_clock.index, v.body.pos.x, v.body.pos.y);
+            let lat = self
+                .course
+                .lateral(player_clock.index, v.body.pos.x, v.body.pos.y);
             let on_track = lat.abs() < self.course.half_width + 0.9;
             self.drift.update(v, on_track, hit, dt);
         }
@@ -640,7 +707,8 @@ impl Race {
         while leader > self.eliminated_at && self.eliminated_at <= self.laps {
             self.eliminated_at += 1;
             let order = self.order(player_clock);
-            let in_race: Vec<Option<usize>> = order.into_iter().filter(|w| self.is_in(*w)).collect();
+            let in_race: Vec<Option<usize>> =
+                order.into_iter().filter(|w| self.is_in(*w)).collect();
             if in_race.len() <= 1 {
                 return;
             }
@@ -720,7 +788,11 @@ impl Race {
             let left = (laps + 1).saturating_sub(lap) as f64;
             let want = (burn.max(per_lap) * 1.08 * (left + 0.25)).min(tank);
             let fuel = (want - c.fuel_l.unwrap_or(0.0)).max(0.0);
-            let repair = if c.damage.total() > 0.05 { 4.0 + 8.0 * c.damage.total() } else { 0.0 };
+            let repair = if c.damage.total() > 0.05 {
+                4.0 + 8.0 * c.damage.total()
+            } else {
+                0.0
+            };
             (3.0 + 6.0 + fuel / 2.5 + repair, want)
         };
         // The player.
@@ -796,7 +868,9 @@ impl Race {
                 (1, -(clock.progress(n) as f64), at)
             }
         };
-        let mut all: Vec<Option<usize>> = std::iter::once(None).chain((0..self.rivals.len()).map(Some)).collect();
+        let mut all: Vec<Option<usize>> = std::iter::once(None)
+            .chain((0..self.rivals.len()).map(Some))
+            .collect();
         all.sort_by(|&a, &b| {
             let (ka, kb) = (key(a), key(b));
             ka.0.cmp(&kb.0)
@@ -841,9 +915,18 @@ impl Race {
             None => player_clock,
             Some(k) => &self.rivals[k].clock,
         };
-        let gap = |a: Option<usize>, b: Option<usize>| clock_of(b).gap_to(clock_of(a)).map_or(-1.0, |g| g.max(0.0));
-        let ahead = if me > 0 { gap(order[me - 1], None) } else { -1.0 };
-        let behind = order.get(me + 1).filter(|&&w| self.is_in(w)).map_or(-1.0, |&w| gap(None, w));
+        let gap = |a: Option<usize>, b: Option<usize>| {
+            clock_of(b).gap_to(clock_of(a)).map_or(-1.0, |g| g.max(0.0))
+        };
+        let ahead = if me > 0 {
+            gap(order[me - 1], None)
+        } else {
+            -1.0
+        };
+        let behind = order
+            .get(me + 1)
+            .filter(|&&w| self.is_in(w))
+            .map_or(-1.0, |&w| gap(None, w));
         let shown: Vec<&Entrant> = self.rivals.iter().filter(|r| r.out.is_none()).collect();
         let mut s = vec![0f32; 40 + 12 * shown.len()];
         s[0] = match self.phase {
@@ -858,7 +941,12 @@ impl Race {
         s[5] = behind as f32;
         s[6] = self.player_finish.unwrap_or_else(|| self.race_time(world)) as f32;
         let d = &self.drift;
-        s[7..11].copy_from_slice(&[d.score as f32, d.chain as f32, d.multiplier as f32, d.angle as f32]);
+        s[7..11].copy_from_slice(&[
+            d.score as f32,
+            d.chain as f32,
+            d.multiplier as f32,
+            d.angle as f32,
+        ]);
         let pv = world.vehicle(player);
         let c = &pv.condition;
         s[11] = c.fuel_l.map_or(-1.0, |f| f as f32);
@@ -882,10 +970,19 @@ impl Race {
             s[19] = (self.pit_box.lateral - self.course.lateral(i, p.x, p.y)) as f32;
         }
         for (i, t) in c.tyres.iter().enumerate() {
-            s[20 + i * 3..23 + i * 3].copy_from_slice(&[t.temp_c as f32, t.wear as f32, t.flat_spot as f32]);
+            s[20 + i * 3..23 + i * 3].copy_from_slice(&[
+                t.temp_c as f32,
+                t.wear as f32,
+                t.flat_spot as f32,
+            ]);
         }
         let dm = c.damage;
-        s[32..36].copy_from_slice(&[dm.front as f32, dm.rear as f32, dm.left as f32, dm.right as f32]);
+        s[32..36].copy_from_slice(&[
+            dm.front as f32,
+            dm.rear as f32,
+            dm.left as f32,
+            dm.right as f32,
+        ]);
         s[36] = if c.model.tyre_heat { 1.0 } else { 0.0 };
         s[39] = shown.len() as f32;
         for (j, r) in shown.iter().enumerate() {
@@ -924,7 +1021,13 @@ impl Race {
             .enumerate()
             .map(|(pos, &who)| {
                 let (name, clock, finish, out, stops) = match who {
-                    None => ("YOU".to_string(), player_clock, self.player_finish, self.player_out, self.player_stops),
+                    None => (
+                        "YOU".to_string(),
+                        player_clock,
+                        self.player_finish,
+                        self.player_out,
+                        self.player_stops,
+                    ),
                     Some(k) => {
                         let r = &self.rivals[k];
                         (r.name.clone(), &r.clock, r.finish, r.out, r.stops)

@@ -745,7 +745,12 @@ impl Vehicle {
             }
         }
         let v = body.vel;
-        let drag = -0.5 * env.air_density * p.aero.drag_area * self.condition.drag_scale() * v.length() * v;
+        let drag = -0.5
+            * env.air_density
+            * p.aero.drag_area
+            * self.condition.drag_scale()
+            * v.length()
+            * v;
         body.apply_force(drag);
         self.energy.aero_drag_j += -drag.dot(v) * dt;
         let q = 0.5 * env.air_density * vx * vx;

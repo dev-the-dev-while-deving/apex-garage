@@ -5,6 +5,10 @@ import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
 import { Ghost, LapRecorder, readGhost, type GhostFile } from './ghost';
 import { LiveLine } from './racing-line';
+import {
+  type Curves, type WheelMap, type Feel, DEFAULT_CURVES, Calibration, LogitechFfb, curve, stick, axisAmount, wheelSteer,
+  looksLikeWheel, rumble, playRumble, wheelForce, hidAvailable,
+} from './input';
 import { Garage, type Fitted } from './garage';
 import { TrackEditor } from './editor';
 import {
@@ -67,10 +71,17 @@ interface Settings {
   line: boolean;
   /// Offer the ghosts of counted online laps to the track's board.
   shareGhosts: boolean;
+  curves: Curves;
+  wheel: WheelMap | null;
+  ffbInvert: boolean;
+  shake: number;
+  fovKick: number;
 }
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
-const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true });
+const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6 });
+settings.curves = { ...DEFAULT_CURVES, ...settings.curves };
 const saveSettings = () => save('apex.settings', settings);
 
 // ---------- State layout from the worker (see crates/web-sim/src/session.rs) ----------
@@ -78,6 +89,7 @@ const saveSettings = () => save('apex.settings', settings);
 const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
   top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
+  pull: 50, texture: 51, latG: 52, longG: 53, bump: 54,
 } as const;
 /// Laps in a race: 3 for a time trial, or what the online room's host chose.
 let LAPS = 3;
@@ -196,6 +208,7 @@ async function boot() {
     sizeCanvas();
     game = await Game.create(canvas);
     game.set_view(settings.view);
+    game.set_camera_fx(settings.shake, settings.fovKick);
     const saved = localStorage.getItem('apex.style');
     if (saved) {
       try { game.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
@@ -326,9 +339,11 @@ for (const b of all('.tbtn')) {
   b.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
+/// The controller to read: the set-up wheel when it is plugged in, else the first gamepad.
 function pad(): Gamepad | null {
-  for (const p of navigator.getGamepads?.() ?? []) if (p && p.connected) return p;
-  return null;
+  const pads = (navigator.getGamepads?.() ?? []).filter((p): p is Gamepad => !!p && p.connected);
+  const w = settings.wheel;
+  return (w && pads.find((p) => p.id === w.id)) || pads.find((p) => !looksLikeWheel(p.id)) || pads[0] || null;
 }
 
 function readControls(dt: number) {
@@ -350,11 +365,22 @@ function readControls(dt: number) {
   if (p) {
     const b = (i: number) => p.buttons[i]?.value ?? 0;
     const pressed = (i: number) => !!p.buttons[i]?.pressed;
-    const stick = p.axes[0] ?? 0;
-    const dead = Math.abs(stick) < 0.08 ? 0 : (stick - Math.sign(stick) * 0.08) / 0.92;
-    if (Math.abs(dead) > 0) steerOut = -Math.sign(dead) * Math.pow(Math.abs(dead), 1.4);
-    throttle = Math.max(throttle, b(7));
-    brake = Math.max(brake, b(6));
+    const c = settings.curves;
+    const w = settings.wheel;
+    if (w && p.id === w.id) {
+      // A wheel and pedals: the wheel's angle against the car's lock, pedals by their calibrated travel.
+      const ax = (i: number) => p.axes[i] ?? 0;
+      steerOut = wheelSteer(ax(w.steer.axis), w);
+      throttle = Math.max(throttle, curve(axisAmount(ax(w.throttle.axis), w.throttle), c.throttleGamma));
+      brake = Math.max(brake, curve(axisAmount(ax(w.brake.axis), w.brake), c.brakeGamma));
+      if (w.clutch && axisAmount(ax(w.clutch.axis), w.clutch) > 0.5) clutch = 1;
+      wheelSteerNow = steerOut;
+    } else {
+      const sx = stick(p.axes[0] ?? 0, c);
+      if (sx !== 0) steerOut = -sx;
+      throttle = Math.max(throttle, curve(b(7), c.throttleGamma));
+      brake = Math.max(brake, curve(b(6), c.brakeGamma));
+    }
     if (pressed(0)) handbrake = 1;
     if (pressed(2)) clutch = 1;
     const edge = (now: boolean, key: keyof typeof lastShiftPad) => {
@@ -371,6 +397,33 @@ function readControls(dt: number) {
   const out = { type: 'controls', throttle, brake, steer: clamp(steerOut, -1, 1), handbrake, clutch, shiftUp, shiftDown };
   shiftUp = shiftDown = false;
   return out;
+}
+
+let wheelSteerNow = 0;
+const ffb = new LogitechFfb();
+let rumbleAt = 0;
+
+/// Rumble and wheel force from what the car is doing, while driving; silence otherwise.
+function feedback(now: number) {
+  const s = state;
+  const strength = settings.curves.feedback;
+  if (!s || !isDriving() || strength <= 0) {
+    if (ffb.connected) ffb.stop();
+    return;
+  }
+  const f: Feel = {
+    pull: s[S.pull], road: s[S.texture], bump: s[S.bump], speed: Math.abs(s[S.speed]) / 3.6,
+    grip: [s[S.grip], s[S.grip + 1], s[S.grip + 2], s[S.grip + 3]], abs: s[S.abs] > 0.5,
+  };
+  if (ffb.connected) {
+    const force = wheelForce(f, wheelSteerNow, strength, now);
+    ffb.set(settings.ffbInvert ? -force : force, now);
+  }
+  const p = pad();
+  if (p && !(settings.wheel && p.id === settings.wheel.id) && now - rumbleAt > 100) {
+    rumbleAt = now;
+    playRumble(p, rumble(f, strength));
+  }
 }
 
 const idleControls = { type: 'controls', throttle: 0, brake: 1, steer: 0, handbrake: 1, clutch: -1, shiftUp: false, shiftDown: false };
@@ -818,11 +871,11 @@ function resetCar() {
 }
 
 function cycleView() {
-  settings.view = (settings.view + 1) % 3;
+  settings.view = (settings.view + 1) % 4;
   game?.set_view(settings.view);
   saveSettings();
   syncSettings();
-  flash(['CHASE CAMERA', 'FAR CAMERA', 'BONNET CAMERA'][settings.view], 1000);
+  flash(['CHASE CAMERA', 'FAR CAMERA', 'BONNET CAMERA', 'COCKPIT'][settings.view], 1000);
 }
 
 function flash(text: string, ms: number) {
@@ -1286,6 +1339,28 @@ function syncSettings() {
   $<HTMLInputElement>('set-ghost').checked = settings.ghost;
   $<HTMLInputElement>('set-line').checked = settings.line;
   $<HTMLInputElement>('set-share').checked = settings.shareGhosts;
+  const c = settings.curves;
+  const dials: [string, number, (v: number) => string][] = [
+    ['set-dead', c.deadzone, (v) => `${Math.round(v * 100)}%`],
+    ['set-lin', c.linearity, (v) => v.toFixed(1)],
+    ['set-tgam', c.throttleGamma, (v) => v.toFixed(1)],
+    ['set-bgam', c.brakeGamma, (v) => v.toFixed(1)],
+    ['set-fb', c.feedback, (v) => `${Math.round(v * 100)}%`],
+    ['set-shake', settings.shake, (v) => `${Math.round(v * 100)}%`],
+    ['set-fovkick', settings.fovKick, (v) => `${Math.round(v * 100)}%`],
+    ['set-range', settings.wheel?.rangeDeg ?? 900, (v) => `${v}°`],
+    ['set-lock', settings.wheel?.carLockDeg ?? 540, (v) => `${v}°`],
+  ];
+  for (const [id, v, fmt] of dials) {
+    $<HTMLInputElement>(id).value = String(v);
+    $(`${id}-v`).textContent = fmt(v);
+  }
+  for (const id of ['set-range', 'set-lock', 'wheel-clear']) $<HTMLInputElement>(id).disabled = !settings.wheel;
+  $<HTMLInputElement>('set-ffb-invert').checked = settings.ffbInvert;
+  $('wheel-name').textContent = settings.wheel ? settings.wheel.id.replace(/\(.*$/, '').trim().toUpperCase().slice(0, 32) || 'WHEEL' : 'NONE SET UP';
+  $('wheel-ffb').textContent = ffb.connected ? `FORCE FEEDBACK: ${ffb.name.toUpperCase()}` : 'CONNECT FORCE FEEDBACK';
+  $<HTMLButtonElement>('wheel-ffb').disabled = !hidAvailable();
+  game?.set_camera_fx(settings.shake, settings.fovKick);
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
   audio.setVolume(settings.volume);
 }
@@ -1324,6 +1399,76 @@ for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', '
   };
 }
 $('controls-back').onclick = () => show(controlsReturn);
+
+// Gamepad curves, camera effects and the wheel.
+for (const [id, set] of [
+  ['set-dead', (v: number) => { settings.curves.deadzone = v; }],
+  ['set-lin', (v: number) => { settings.curves.linearity = v; }],
+  ['set-tgam', (v: number) => { settings.curves.throttleGamma = v; }],
+  ['set-bgam', (v: number) => { settings.curves.brakeGamma = v; }],
+  ['set-fb', (v: number) => { settings.curves.feedback = v; }],
+  ['set-shake', (v: number) => { settings.shake = v; }],
+  ['set-fovkick', (v: number) => { settings.fovKick = v; }],
+  ['set-range', (v: number) => { if (settings.wheel) settings.wheel.rangeDeg = v; }],
+  ['set-lock', (v: number) => { if (settings.wheel) settings.wheel.carLockDeg = v; }],
+] as const) {
+  $<HTMLInputElement>(id).oninput = (e) => {
+    set(Number((e.target as HTMLInputElement).value));
+    saveSettings();
+    syncSettings();
+  };
+}
+$<HTMLInputElement>('set-ffb-invert').onchange = (e) => {
+  settings.ffbInvert = (e.target as HTMLInputElement).checked;
+  saveSettings();
+};
+
+let calibration: Calibration | null = null;
+let calError = '';
+function showCalibration() {
+  $('wheel-cal').hidden = !calibration;
+  if (!calibration) return;
+  $('wheel-prompt').textContent = calError || `${calibration.step + 1}/5 · ${calibration.prompt}`;
+  $('wheel-skip').hidden = calibration.step !== 4;
+}
+/// While calibrating, watch for a wheel being plugged in or woken (browsers only show a pad after a button press).
+function pollCalibration() {
+  if (calibration && calibration.id === '') {
+    const p = (navigator.getGamepads?.() ?? []).find((q) => q && q.connected && looksLikeWheel(q.id))
+      ?? (navigator.getGamepads?.() ?? []).find((q) => q && q.connected);
+    if (p) { calibration = new Calibration(p.id); calError = ''; showCalibration(); }
+  }
+}
+function calibrationStep(skip: boolean) {
+  const c = calibration;
+  if (!c || !c.id) return;
+  const p = (navigator.getGamepads?.() ?? []).find((q) => q && q.id === c.id);
+  if (!p) { calError = 'THE WHEEL WENT AWAY: PLUG IT IN AND TRY AGAIN'; showCalibration(); return; }
+  calError = c.next(p.axes, skip) ?? '';
+  if (c.done) {
+    const w = c.result(settings.wheel?.rangeDeg ?? 900, settings.wheel?.carLockDeg ?? 540);
+    calibration = null;
+    if (w) { settings.wheel = w; saveSettings(); }
+    syncSettings();
+  }
+  showCalibration();
+}
+$('wheel-setup').onclick = () => {
+  calibration = new Calibration('');
+  calError = 'PRESS ANY BUTTON ON THE WHEEL SO THE BROWSER SEES IT';
+  pollCalibration();
+  showCalibration();
+};
+$('wheel-next').onclick = () => calibrationStep(false);
+$('wheel-skip').onclick = () => calibrationStep(true);
+$('wheel-cancel').onclick = () => { calibration = null; showCalibration(); };
+$('wheel-clear').onclick = () => { settings.wheel = null; saveSettings(); syncSettings(); };
+$('wheel-ffb').onclick = async () => {
+  if (ffb.connected) { await ffb.disconnect(); syncSettings(); return; }
+  const err = await ffb.connect();
+  $('wheel-note').textContent = err ?? 'Force feedback is on. If the wheel pulls the wrong way, reverse the force.';
+  syncSettings();
+};
 $('export-ghost').onclick = () => {
   ghost.use(buildId, mode, trackKey);
   const f = ghost.exportFile({ name: store<string>('apex.nick', '') || 'DRIVER', build: buildId, mode, track: trackJson });
@@ -1964,6 +2109,8 @@ function loop(now: number) {
     }
   }
   pollPadMenus();
+  feedback(now);
+  if (calibration) pollCalibration();
 
   if (!game) return;
   if (state) {
