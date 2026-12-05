@@ -34,8 +34,10 @@ def val(car, slot, field):
     return CARS[car][slot][field]["v"]
 
 
-def ch(slot, field, est, add=None, scale=None, set=None, front_share=None):
+def ch(slot, field, est, add=None, scale=None, set=None, front_share=None, shape=None):
     c = dict(slot=slot, field=field)
+    if shape is not None:
+        c["shape"] = shape
     for k, v in (("add", add), ("scale", scale), ("set", set), ("front_share", front_share)):
         if v is not None:
             c[k] = round(v, 6)
@@ -260,6 +262,32 @@ TUNE = {  # torque gain, and why
     "v8-gt-amg-gt": (1.15, "a remap of a twin-turbo V8 raises boost: 12-18% more torque is typical"),
     "v10-supercar-lfa": (1.04, "an intake and remap on a highly tuned naturally aspirated V10 gain only 3-5%"),
 }
+# Turbo kits: torque factor by rpm over the car's own curve, boost share and spool time, then kilograms at the
+# engine (turbo, manifold, oil and water lines; m behind the front axle) and in the nose (intercooler and pipes).
+TURBO = {
+    "mazda-mx5-nd2-sport-6mt": ("Turbo kit", [[1500, 1.0], [2500, 1.12], [3500, 1.38], [4500, 1.48], [6500, 1.45],
+                                              [7500, 1.38]], 0.31, 0.45, 12, 0.3, 8,
+                                "a bolt-on turbo kit at about 0.5 bar on the 2.0 four: kits of this kind make "
+                                "roughly 40-50% more torque once on boost, little below 2500 rpm"),
+    "hot-hatch-gti-mk8": ("Hybrid turbo", [[1600, 0.92], [2500, 1.15], [3500, 1.42], [5000, 1.5], [6000, 1.55],
+                                           [6800, 1.5]], 0.35, 0.4, 4, -0.2, 6,
+                          "a larger hybrid turbo, bigger intercooler and stage-2 map: about 50% more torque from "
+                          "3500 rpm, a touch less low down where the bigger turbine is slower to spool"),
+    "rotary-rx8": ("Turbo kit", [[2500, 1.0], [3500, 1.2], [4500, 1.42], [7000, 1.45], [8200, 1.4],
+                                 [9000, 1.3]], 0.31, 0.5, 14, 0.2, 8,
+                   "a single-turbo kit on the RENESIS rotary at modest boost: about 40-45% more torque on boost"),
+    "flat6-cayman-gt4": ("Twin-turbo kit", [[2000, 1.0], [3000, 1.15], [4000, 1.35], [6800, 1.38], [8000, 1.3]],
+                         0.28, 0.45, 25, 2.1, 8,
+                         "a twin-turbo conversion of the 4.0 flat six at low boost: about 35% more torque from "
+                         "4000 rpm, the naturally aspirated pull kept below 2500"),
+    "v8-gt-amg-gt": ("Big turbos", [[1600, 0.95], [2500, 1.12], [3500, 1.3], [6000, 1.38], [7000, 1.35]],
+                     0.3, 0.45, 6, 0.4, 4,
+                     "larger turbos, intercoolers and a map on the twin-turbo V8: about 35% more torque from "
+                     "3500 rpm, slower to come in than the stock turbos"),
+    "v10-supercar-lfa": ("Twin-turbo kit", [[3000, 1.0], [4000, 1.15], [5000, 1.32], [7600, 1.38], [9000, 1.3]],
+                         0.28, 0.4, 22, 0.4, 8,
+                         "a twin-turbo conversion of the V10 at low boost: about 35% more torque above 5000 rpm"),
+}
 WEIGHT = {"mazda-mx5-nd2-sport-6mt": 22, "hot-hatch-gti-mk8": 45, "rotary-rx8": 40, "flat6-cayman-gt4": 30,
           "v8-gt-amg-gt": 40, "v10-supercar-lfa": 20}
 
@@ -296,6 +324,19 @@ def extras(car, short):
                  "Cold-air intakes and a remap: more pull everywhere in the rev range.",
                  [ch("engine", "torque_curve", f"Intake and tune: torque x{k:.2f} at every rpm; {why}.", scale=k)],
                  pieces=["intake-ducts"]))
+    name, shape, share, spool, kg_eng, at_eng, kg_nose, why = TURBO[car]
+    out.append(U(car, f"{short}-turbo", name, "engine", "engine",
+                 "Forced induction with a front-mount intercooler: far more power once on boost, with a moment of "
+                 "lag as the turbo spools up. Replaces the intake tune.",
+                 [ch("engine", "torque_curve", f"{name}: {why}. Torque rises by rpm as the shape gives.",
+                     shape=shape),
+                  ch("engine", "boost_share", f"{name}: off boost the engine makes about its own torque, so "
+                     f"{share * 100:.0f}% of the boosted torque waits for the turbo.", set=share),
+                  ch("engine", "spool_s", f"{name}: a turbo of this size builds boost in about {spool:.2f} s "
+                     "at peak-torque revs, longer lower down.", set=spool),
+                  mass(car, kg_eng, f"{name}: {kg_eng} kg of turbo, manifold and lines at the engine.", at_eng),
+                  mass(car, kg_nose, f"{name}: {kg_nose} kg of intercooler and pipes in the nose.", -0.6)],
+                 pieces=["intercooler", "intake-ducts"]))
     out.append(U(car, f"{short}-brakes", "Big brake kit", "brakes", "brakes",
                  "Bigger two-piece discs and six-piston calipers in yellow: more stopping power and less fade.",
                  [ch("brakes.front", "max_torque_nm", "Big brakes: bigger discs and pistons, about 30% more torque.",

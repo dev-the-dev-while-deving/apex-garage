@@ -423,3 +423,55 @@ fn upgrades_change_the_physics_the_way_the_real_parts_do() {
     assert!(f(&p3, "mass_kg") < f(&p0, "mass_kg"));
     assert!(f(&p3, "front_weight_pct") < f(&p0, "front_weight_pct"));
 }
+
+#[test]
+fn a_turbo_kit_adds_power_on_boost_with_lag() {
+    let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
+    for (car, short) in [
+        ("mazda-mx5-nd2-sport-6mt", "mx5"),
+        ("hot-hatch-gti-mk8", "gti"),
+        ("rotary-rx8", "rx8"),
+        ("flat6-cayman-gt4", "gt4"),
+        ("v8-gt-amg-gt", "amg"),
+        ("v10-supercar-lfa", "lfa"),
+    ] {
+        let json = stock(car);
+        let ups = garage::upgrades_for(car);
+        let get = |id: &str| ups.iter().find(|u| u["id"] == id).unwrap().to_string();
+        let p0 = garage::performance(&apex_spec::parse_vehicle(json).unwrap()).unwrap();
+        let tune =
+            garage::build_vehicle(json, &format!("[{}]", get(&format!("{short}-tune")))).unwrap();
+        let turbo =
+            garage::build_vehicle(json, &format!("[{}]", get(&format!("{short}-turbo")))).unwrap();
+        assert!(apex_spec::validate_vehicle(&turbo).is_ok(), "{car}");
+        let pt = garage::performance(&tune).unwrap();
+        let pk = garage::performance(&turbo).unwrap();
+        // A turbo kit is the big power step: well past the realistic tune.
+        assert!(
+            f(&pk, "peak_power_kw") > f(&p0, "peak_power_kw") * 1.25,
+            "{car} {pk}"
+        );
+        assert!(f(&pk, "peak_power_kw") > f(&pt, "peak_power_kw"), "{car}");
+        assert!(f(&pk, "lap_s") < f(&pt, "lap_s"), "{car} {pk} {pt}");
+        // Boost builds behind the throttle: a tenth of a second after flooring it, the turbo is still spooling.
+        let e = apex_sim::VehicleParams::from_spec(&turbo).unwrap().engine;
+        let rpm = e.peak_torque_rpm();
+        let mut b = 0.0;
+        for _ in 0..100 {
+            b = e.spool(b, 1.0, rpm, 0.001);
+        }
+        assert!(b > 0.05 && b < 0.4, "{car} boost {b}");
+        assert!(
+            e.torque_on_boost(rpm, 1.0, b) < 0.9 * e.full_torque(rpm),
+            "{car}"
+        );
+        let stock_e = apex_sim::VehicleParams::from_spec(&apex_spec::parse_vehicle(json).unwrap())
+            .unwrap()
+            .engine;
+        assert_eq!(
+            stock_e.spool(0.0, 1.0, rpm, 0.001),
+            1.0,
+            "{car}: stock boost follows the throttle"
+        );
+    }
+}

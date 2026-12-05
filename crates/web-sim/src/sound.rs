@@ -44,6 +44,10 @@ pub struct SoundProfile {
     pub muffling: f64,
     pub resonance_hz: f64,
     pub crackle: f64,
+    /// For an engine with noticeable boost lag: its boost share (how loud the turbo whistle and the blow-off
+    /// valve are) and spool time constant, s. Both 0 otherwise.
+    pub turbo: f64,
+    pub spool_s: f64,
 }
 
 /// Crank-angle lag an unequal-length header adds to the longer runners, degrees.
@@ -60,6 +64,8 @@ impl SoundProfile {
             firing_order,
             firing_angles_deg,
             left_bank,
+            boost_share,
+            spool_s,
             ..
         }) = v.component("engine")
         else {
@@ -158,6 +164,8 @@ impl SoundProfile {
             muffling,
             resonance_hz,
             crackle,
+            turbo: boost_share.as_ref().map_or(0.0, |q| q.v),
+            spool_s: spool_s.as_ref().map_or(0.0, |q| q.v),
         })
     }
 
@@ -206,6 +214,8 @@ impl SoundProfile {
             "muffling": self.muffling,
             "resonance_hz": self.resonance_hz,
             "crackle": self.crackle,
+            "turbo": self.turbo,
+            "spool_s": self.spool_s,
         })
     }
 }

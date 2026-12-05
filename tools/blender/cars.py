@@ -70,6 +70,7 @@ MX5 = dict(
     exhausts=[(0.50, 0.25, 0.045), (-0.50, 0.25, 0.045)],
     kit={
         "intake-ducts": ("ducts", dict(x=0.45)),
+        "intercooler": ("intercooler", dict(z=(0.22, 0.37), width=0.5)),
         "brakes-big": ("calipers", dict()),
         "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.50, 0.25, 0.045), (-0.50, 0.25, 0.045)])),
@@ -134,6 +135,7 @@ GTI = dict(
     boxes=[((3.88, 4.14), (-0.70, 0.70), (1.37, 1.41), "Paint")],
     kit={
         "intake-ducts": ("ducts", dict(x=0.55)),
+        "intercooler": ("intercooler", dict(z=(0.25, 0.42), width=0.6)),
         "brakes-big": ("calipers", dict()),
         "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.55, 0.30, 0.045), (0.64, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.64, 0.30, 0.045)])),
@@ -193,6 +195,7 @@ RX8 = dict(
     exhausts=[(0.50, 0.30, 0.048), (-0.50, 0.30, 0.048)],
     kit={
         "intake-ducts": ("ducts", dict(x=0.55)),
+        "intercooler": ("intercooler", dict(z=(0.28, 0.42), width=0.36)),
         "brakes-big": ("calipers", dict()),
         "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.50, 0.30, 0.048), (-0.50, 0.30, 0.048)])),
@@ -261,6 +264,7 @@ GT4 = dict(
     ],
     kit={
         "intake-ducts": ("ducts", dict(x=3.55, y=0.3)),
+        "intercooler": ("intercooler", dict(z=(0.19, 0.34), width=0.36, at=(-0.65, 0.65), fins=5)),
         "brakes-big": ("calipers", dict()),
         "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.10, 0.29, 0.05), (-0.10, 0.29, 0.05)])),
@@ -330,6 +334,7 @@ AMG = dict(
     boxes=[((4.30, 4.50), (-0.74, 0.74), (0.965, 1.005), "Paint")],
     kit={
         "intake-ducts": ("ducts", dict(x=0.55, y=0.28)),
+        "intercooler": ("intercooler", dict(z=(0.31, 0.44), width=0.42)),
         "brakes-big": ("calipers", dict()),
         "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.55, 0.30, 0.045), (0.66, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.66, 0.30, 0.045)])),
@@ -399,6 +404,7 @@ LFA = dict(
     ],
     kit={
         "intake-ducts": ("ducts", dict(x=0.6)),
+        "intercooler": ("intercooler", dict(z=(0.18, 0.32), width=0.5)),
         "brakes-big": ("calipers", dict()),
         "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.0, 0.44, 0.045), (0.08, 0.36, 0.045), (-0.08, 0.36, 0.045)])),

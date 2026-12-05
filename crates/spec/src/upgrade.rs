@@ -40,8 +40,9 @@ pub struct Upgrade {
     pub sources: Vec<Source>,
 }
 
-/// One change to one number of the car: exactly one of `add`, `scale` or `set`, with the reasoning (`est`) or a
-/// source (`src`) behind it.
+/// One change to one number of the car: exactly one of `add`, `scale`, `set` or `shape`, with the reasoning
+/// (`est`) or a source (`src`) behind it. `set` may also give a value the car does not have yet (a turbo kit's
+/// spool time on an engine that had none).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Change {
     /// The component's slot, as in a vehicle file: "aero", "body", "tyre.front", ...
@@ -53,6 +54,10 @@ pub struct Change {
     pub scale: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<f64>,
+    /// For a curve (an engine's torque curve): a factor by x, `[x, factor]` in rising x, read off a straight line
+    /// between points and held flat beyond the ends. A turbo kit adds little at low revs and most once on boost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Vec<[f64; 2]>>,
     /// For a change to the body's mass: the share of the added (or removed) mass carried by the front axle, so
     /// the weight distribution moves with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,15 +98,39 @@ fn is_zero(v: &f64) -> bool {
 
 impl Change {
     fn apply(&self, old: f64) -> Result<f64, String> {
-        match (self.add, self.scale, self.set) {
-            (Some(a), None, None) => Ok(old + a),
-            (None, Some(s), None) => Ok(old * s),
-            (None, None, Some(v)) => Ok(v),
+        match (self.add, self.scale, self.set, &self.shape) {
+            (Some(a), None, None, None) => Ok(old + a),
+            (None, Some(s), None, None) => Ok(old * s),
+            (None, None, Some(v), None) => Ok(v),
             _ => Err(format!(
-                "{}.{}: give exactly one of add, scale or set",
+                "{}.{}: give exactly one of add, scale or set (shape is for curves)",
                 self.slot, self.field
             )),
         }
+    }
+
+    /// The factor a curve's point at `x` is multiplied by.
+    fn factor_at(&self, x: f64) -> Option<f64> {
+        if let Some(k) = self.scale {
+            return Some(k);
+        }
+        let p = self.shape.as_ref()?;
+        let first = p.first()?;
+        if x <= first[0] {
+            return Some(first[1]);
+        }
+        for w in p.windows(2) {
+            if x <= w[1][0] {
+                let t = (x - w[0][0]) / (w[1][0] - w[0][0]).max(1e-9);
+                return Some(w[0][1] + t * (w[1][1] - w[0][1]));
+            }
+        }
+        p.last().map(|l| l[1])
+    }
+
+    fn ops(&self) -> usize {
+        [self.add, self.scale, self.set].iter().flatten().count()
+            + usize::from(self.shape.is_some())
     }
 
     fn why(&self) -> String {
@@ -134,17 +163,31 @@ impl Vehicle {
                 .find(|c| c.slot() == ch.slot)
                 .ok_or_else(|| format!("{}: this car has no {} slot", u.id, ch.slot))?;
             let mut v = serde_json::to_value(&*comp).expect("component serializes");
+            if v.get(&ch.field).is_none() {
+                // A value the car does not have yet: only `set` can give it one.
+                if let (Some(new), Some(o)) = (ch.set, v.as_object_mut()) {
+                    let note = format!("with the {} upgrade: {}", u.name, ch.why());
+                    o.insert(
+                        ch.field.clone(),
+                        serde_json::json!({ "v": new, "est": note }),
+                    );
+                    *comp = serde_json::from_value(v)
+                        .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
+                    continue;
+                }
+            }
             let field = v
                 .get_mut(&ch.field)
                 .ok_or_else(|| format!("{}: {} has no field {}", u.id, ch.slot, ch.field))?;
             if let Some(pts) = field.get("points").cloned() {
-                // A curve (an engine's torque curve) only scales, every point by the same factor.
-                let k = ch.scale.ok_or_else(|| {
-                    format!(
-                        "{}: {}.{} is a curve: only scale applies",
+                // A curve (an engine's torque curve) only scales: every point by the same factor, or by a factor
+                // that changes along it.
+                if ch.ops() != 1 || (ch.scale.is_none() && ch.shape.is_none()) {
+                    return Err(format!(
+                        "{}: {}.{} is a curve: only scale or shape applies",
                         u.id, ch.slot, ch.field
-                    )
-                })?;
+                    ));
+                }
                 let mut tag = field.clone();
                 if let Some(o) = tag.as_object_mut() {
                     o.remove("points");
@@ -153,7 +196,10 @@ impl Vehicle {
                     .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
                 let pts: Vec<[f64; 2]> = serde_json::from_value(pts)
                     .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
-                let pts: Vec<[f64; 2]> = pts.iter().map(|[x, y]| [*x, y * k]).collect();
+                let pts: Vec<[f64; 2]> = pts
+                    .iter()
+                    .map(|[x, y]| [*x, y * ch.factor_at(*x).unwrap_or(1.0)])
+                    .collect();
                 let note = format!(
                     "{} with the {} upgrade: {}",
                     provenance_note(&prov),
@@ -249,12 +295,23 @@ pub fn validate_upgrade(u: &Upgrade) -> crate::Report {
         );
     }
     for (i, ch) in u.changes.iter().enumerate() {
-        let n = [ch.add, ch.scale, ch.set].iter().flatten().count();
-        if n != 1 {
+        if ch.ops() != 1 {
             err(
                 format!("changes[{i}]"),
-                "give exactly one of add, scale or set".into(),
+                "give exactly one of add, scale, set or shape".into(),
             );
+        }
+        if let Some(p) = &ch.shape {
+            let ok = !p.is_empty()
+                && p.iter()
+                    .all(|[x, k]| x.is_finite() && k.is_finite() && *k > 0.0)
+                && p.windows(2).all(|w| w[1][0] > w[0][0]);
+            if !ok {
+                err(
+                    format!("changes[{i}].shape"),
+                    "a shape is [x, factor] points in rising x with positive factors".into(),
+                );
+            }
         }
         if [ch.add, ch.scale, ch.set]
             .iter()

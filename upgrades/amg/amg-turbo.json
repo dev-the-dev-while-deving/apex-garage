@@ -1,0 +1,73 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "amg-turbo",
+  "name": "Big turbos",
+  "description": "Forced induction with a front-mount intercooler: far more power once on boost, with a moment of lag as the turbo spools up. Replaces the intake tune. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "v8-gt-amg-gt"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "shape": [
+        [
+          1600,
+          0.95
+        ],
+        [
+          2500,
+          1.12
+        ],
+        [
+          3500,
+          1.3
+        ],
+        [
+          6000,
+          1.38
+        ],
+        [
+          7000,
+          1.35
+        ]
+      ],
+      "est": "Big turbos: larger turbos, intercoolers and a map on the twin-turbo V8: about 35% more torque from 3500 rpm, slower to come in than the stock turbos. Torque rises by rpm as the shape gives."
+    },
+    {
+      "slot": "engine",
+      "field": "boost_share",
+      "set": 0.3,
+      "est": "Big turbos: off boost the engine makes about its own torque, so 30% of the boosted torque waits for the turbo."
+    },
+    {
+      "slot": "engine",
+      "field": "spool_s",
+      "set": 0.45,
+      "est": "Big turbos: a turbo of this size builds boost in about 0.45 s at peak-torque revs, longer lower down."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 6,
+      "front_share": 0.847909,
+      "est": "Big turbos: 6 kg of turbo, manifold and lines at the engine. Its weight sits 0.40 m behind the front axle, so 85% of the change lands on the front wheels."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 4,
+      "front_share": 1.228137,
+      "est": "Big turbos: 4 kg of intercooler and pipes in the nose. Its weight sits -0.60 m behind the front axle, so 123% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intercooler",
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

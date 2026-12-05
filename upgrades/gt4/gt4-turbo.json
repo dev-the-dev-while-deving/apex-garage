@@ -1,0 +1,73 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-turbo",
+  "name": "Twin-turbo kit",
+  "description": "Forced induction with a front-mount intercooler: far more power once on boost, with a moment of lag as the turbo spools up. Replaces the intake tune. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "shape": [
+        [
+          2000,
+          1.0
+        ],
+        [
+          3000,
+          1.15
+        ],
+        [
+          4000,
+          1.35
+        ],
+        [
+          6800,
+          1.38
+        ],
+        [
+          8000,
+          1.3
+        ]
+      ],
+      "est": "Twin-turbo kit: a twin-turbo conversion of the 4.0 flat six at low boost: about 35% more torque from 4000 rpm, the naturally aspirated pull kept below 2500. Torque rises by rpm as the shape gives."
+    },
+    {
+      "slot": "engine",
+      "field": "boost_share",
+      "set": 0.28,
+      "est": "Twin-turbo kit: off boost the engine makes about its own torque, so 28% of the boosted torque waits for the turbo."
+    },
+    {
+      "slot": "engine",
+      "field": "spool_s",
+      "set": 0.45,
+      "est": "Twin-turbo kit: a turbo of this size builds boost in about 0.45 s at peak-torque revs, longer lower down."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 25,
+      "front_share": 0.154589,
+      "est": "Twin-turbo kit: 25 kg of turbo, manifold and lines at the engine. Its weight sits 2.10 m behind the front axle, so 15% of the change lands on the front wheels."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 8,
+      "front_share": 1.241546,
+      "est": "Twin-turbo kit: 8 kg of intercooler and pipes in the nose. Its weight sits -0.60 m behind the front axle, so 124% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intercooler",
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

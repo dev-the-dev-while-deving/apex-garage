@@ -144,7 +144,15 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             firing_order,
             firing_angles_deg,
             left_bank,
+            boost_share,
+            spool_s,
         } => {
+            if let Some(b) = boost_share {
+                c.num(p("boost_share"), b, (0.0, 0.8), (0.15, 0.5));
+            }
+            if let Some(t) = spool_s {
+                c.num(p("spool_s"), t, (0.0, 5.0), (0.1, 1.2));
+            }
             check_engine_layout(
                 c,
                 base,

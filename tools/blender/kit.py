@@ -442,6 +442,30 @@ class Kit:
                     bm.faces.new([a[0], a[1], b[1], b[0]]).material_index = mi(cl)
         return self.finish(bm, "ducts")
 
+    def intercooler(self, z=(0.17, 0.31), width=0.6, at=(0.0,), fins=7):
+        """A front-mount intercooler core showing in the lower front opening: a satin core with dark fins between
+        end tanks, standing just proud of the bumper face. `at` gives each core's centre as a share of the
+        half-width (two cores for a mid-engined car's corner intakes); `width` is each core's width as a share of
+        the car's width."""
+        c = self.car
+        bm = bmesh.new()
+        z0, z1 = z
+        for a in at:
+            yc = a * c.HW
+            hw = c.HW * width / max(1, len(at))
+            ys = [yc - hw + 2 * hw * k / 8 for k in range(9)]
+            xf = min((self.nose(y, (z0 + z1) / 2) or 0.2) for y in ys) - 0.012
+            # Core, then end tanks either side, then fins across the core.
+            self.prism(bm, [(xf, z0), (xf + 0.05, z0), (xf + 0.05, z1), (xf, z1)], yc - hw, yc + hw, "Satin")
+            for e in (yc - hw, yc + hw - 0.05):
+                self.prism(bm, [(xf - 0.012, z0 - 0.015), (xf + 0.06, z0 - 0.015), (xf + 0.06, z1 + 0.015),
+                                (xf - 0.012, z1 + 0.015)], e, e + 0.05, "Chrome")
+            for j in range(fins):
+                zz = z0 + (z1 - z0) * (j + 0.5) / fins
+                self.prism(bm, [(xf - 0.006, zz - 0.006), (xf + 0.01, zz - 0.006), (xf + 0.01, zz + 0.006),
+                                (xf - 0.006, zz + 0.006)], yc - hw + 0.05, yc + hw - 0.05, "Grille")
+        return self.finish(bm, "intercooler")
+
     def box(self, boxes):
         """Stock pieces kept as boxes in cars.py (a stock wing, a stock lip)."""
         bm = bmesh.new()
@@ -454,7 +478,7 @@ class Kit:
 BUILDERS = {
     "wing": Kit.wing, "ducktail": Kit.ducktail, "splitter": Kit.splitter, "diffuser": Kit.diffuser,
     "skirts": Kit.skirts, "flares": Kit.flares, "bonnet": Kit.bonnet, "roof_spoiler": Kit.roof_spoiler,
-    "exhaust": Kit.exhaust, "box": Kit.box, "calipers": Kit.calipers, "ducts": Kit.ducts, "lightroof": Kit.lightroof,
+    "exhaust": Kit.exhaust, "box": Kit.box, "calipers": Kit.calipers, "ducts": Kit.ducts, "intercooler": Kit.intercooler, "lightroof": Kit.lightroof,
 }
 
 

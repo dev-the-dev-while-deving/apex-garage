@@ -1,0 +1,73 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "lfa-turbo",
+  "name": "Twin-turbo kit",
+  "description": "Forced induction with a front-mount intercooler: far more power once on boost, with a moment of lag as the turbo spools up. Replaces the intake tune. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "v10-supercar-lfa"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "shape": [
+        [
+          3000,
+          1.0
+        ],
+        [
+          4000,
+          1.15
+        ],
+        [
+          5000,
+          1.32
+        ],
+        [
+          7600,
+          1.38
+        ],
+        [
+          9000,
+          1.3
+        ]
+      ],
+      "est": "Twin-turbo kit: a twin-turbo conversion of the V10 at low boost: about 35% more torque above 5000 rpm. Torque rises by rpm as the shape gives."
+    },
+    {
+      "slot": "engine",
+      "field": "boost_share",
+      "set": 0.28,
+      "est": "Twin-turbo kit: off boost the engine makes about its own torque, so 28% of the boosted torque waits for the turbo."
+    },
+    {
+      "slot": "engine",
+      "field": "spool_s",
+      "set": 0.4,
+      "est": "Twin-turbo kit: a turbo of this size builds boost in about 0.40 s at peak-torque revs, longer lower down."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 22,
+      "front_share": 0.846449,
+      "est": "Twin-turbo kit: 22 kg of turbo, manifold and lines at the engine. Its weight sits 0.40 m behind the front axle, so 85% of the change lands on the front wheels."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 8,
+      "front_share": 1.230326,
+      "est": "Twin-turbo kit: 8 kg of intercooler and pipes in the nose. Its weight sits -0.60 m behind the front axle, so 123% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intercooler",
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

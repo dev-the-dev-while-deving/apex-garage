@@ -10,6 +10,10 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
                 include_bytes!("../assets/kit/mx5-intake-ducts.mesh"),
             ),
             (
+                "intercooler",
+                include_bytes!("../assets/kit/mx5-intercooler.mesh"),
+            ),
+            (
                 "brakes-big",
                 include_bytes!("../assets/kit/mx5-brakes-big.mesh"),
             ),
@@ -49,6 +53,10 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
             (
                 "intake-ducts",
                 include_bytes!("../assets/kit/gti-intake-ducts.mesh"),
+            ),
+            (
+                "intercooler",
+                include_bytes!("../assets/kit/gti-intercooler.mesh"),
             ),
             (
                 "brakes-big",
@@ -91,6 +99,10 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
                 include_bytes!("../assets/kit/rx8-intake-ducts.mesh"),
             ),
             (
+                "intercooler",
+                include_bytes!("../assets/kit/rx8-intercooler.mesh"),
+            ),
+            (
                 "brakes-big",
                 include_bytes!("../assets/kit/rx8-brakes-big.mesh"),
             ),
@@ -126,6 +138,10 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
             (
                 "intake-ducts",
                 include_bytes!("../assets/kit/gt4-intake-ducts.mesh"),
+            ),
+            (
+                "intercooler",
+                include_bytes!("../assets/kit/gt4-intercooler.mesh"),
             ),
             (
                 "brakes-big",
@@ -172,6 +188,10 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
                 include_bytes!("../assets/kit/amg-intake-ducts.mesh"),
             ),
             (
+                "intercooler",
+                include_bytes!("../assets/kit/amg-intercooler.mesh"),
+            ),
+            (
                 "brakes-big",
                 include_bytes!("../assets/kit/amg-brakes-big.mesh"),
             ),
@@ -214,6 +234,10 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
             (
                 "intake-ducts",
                 include_bytes!("../assets/kit/lfa-intake-ducts.mesh"),
+            ),
+            (
+                "intercooler",
+                include_bytes!("../assets/kit/lfa-intercooler.mesh"),
             ),
             (
                 "brakes-big",
