@@ -3,12 +3,19 @@
 //! automatic gearbox and the anti-lock and traction aids, as most racing games do).
 //!
 //! - **Steering** is pure pursuit: aim the rear axle at a point on the path a speed-dependent distance ahead, with a
-//!   little yaw-rate feedback so a sliding car is caught.
+//!   little yaw-rate feedback so a sliding car is caught, a cross-track pull and damping on sideways drift (so a
+//!   change of line doesn't swing the car past it and onto the grass).
 //! - **Speed** follows the racing line's speed profile (built from the car's own measured grip, braking and power;
 //!   see [`crate::racing_line`]), scaled by the driver's pace, which varies a little from lap to lap.
 //! - **Racecraft**: drivers move off the line to pass a slower car on the side with more room (the inside of the
 //!   next corner when it is close), hold their side when alongside, and brake rather than drive into a car they
-//!   can't pass. A car that is stuck, far off the track or facing the wrong way asks to be put back.
+//!   can't pass. Stuck behind a car of the same pace, pressure builds until they commit to a move: pull to the
+//!   inside before a braking zone and brake a little later. A driver with a car close behind covers the inside
+//!   before the braking zone (one move, never under braking, never into a car already alongside), and one on the
+//!   outside of a car that is ahead going into a corner may give the place up rather than be squeezed.
+//! - **Mistakes**: going into a braking zone a driver now and then brakes too late, runs wide or hesitates, more
+//!   often the less consistent they are and when under attack. A car that is stuck, far off the track or facing
+//!   the wrong way asks to be put back.
 //! - **Pit stops**: given a stop, the driver steers into the box and stops on its mark.
 //!
 //! Everything is deterministic: the only randomness comes from a seeded generator, so a race replays exactly.
@@ -302,6 +309,25 @@ pub struct Rival {
     pub speed: f64,
 }
 
+/// A driver's mistake going into a corner, and how long it lasts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mistake {
+    /// Brakes too late: arrives too fast and runs wide.
+    LateBrake(f64),
+    /// Misses the apex, running wide on the outside.
+    Wide(f64),
+    /// Brakes too early or lifts: loses time.
+    Hesitate(f64),
+}
+
+impl Mistake {
+    fn left(&mut self, dt: f64) -> f64 {
+        let (Mistake::LateBrake(t) | Mistake::Wide(t) | Mistake::Hesitate(t)) = self;
+        *t -= dt;
+        *t
+    }
+}
+
 /// Where a pit stop's box is: a point on the course and how far off the centreline to stop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PitStop {
@@ -352,6 +378,23 @@ pub struct AiDriver {
     /// Where the car last got into trouble (slid or ran wide), for the course to learn from; take it.
     pub trouble: Option<usize>,
     trouble_cooldown: f64,
+    /// Seconds spent close behind a car without getting by; builds the urge to make a move.
+    pressure: f64,
+    /// A committed overtaking move: seconds left and the side (+1 left, -1 right).
+    attack: f64,
+    attack_side: f64,
+    /// A defensive move covering the inside: seconds left, the side, and the wait before the next one.
+    defend: f64,
+    defend_side: f64,
+    defend_cooldown: f64,
+    mistake: Option<Mistake>,
+    /// Whether the line was braking at the look-ahead point last call (to notice a new braking zone).
+    braking_ahead: bool,
+    /// Off a standing start among other cars: the lane across the road to hold until the field has spread out
+    /// (None once it has, or for a car alone).
+    lane: Option<f64>,
+    /// Whether the driver has driven yet (the first call decides the launch lane).
+    started: bool,
 }
 
 impl AiDriver {
@@ -370,6 +413,16 @@ impl AiDriver {
             pit: None,
             trouble: None,
             trouble_cooldown: 0.0,
+            pressure: 0.0,
+            attack: 0.0,
+            attack_side: 0.0,
+            defend: 0.0,
+            defend_side: 0.0,
+            defend_cooldown: 0.0,
+            mistake: None,
+            braking_ahead: false,
+            lane: None,
+            started: false,
         };
         d.new_lap();
         d
@@ -394,6 +447,11 @@ impl AiDriver {
         self.off = 0.0;
         self.wrong_way = 0.0;
         self.steer = 0.0;
+        self.pressure = 0.0;
+        self.attack = 0.0;
+        self.defend = 0.0;
+        self.mistake = None;
+        self.lane = None;
     }
 
     /// The controls for the next `dt` seconds, and whether the car needs putting back on the track.
@@ -451,14 +509,176 @@ impl AiDriver {
         let next_turn: f64 = (0..40)
             .map(|k| course.centre[(i + k) % n].curvature)
             .sum::<f64>();
-        // Racecraft. Deal with the nearest car ahead first: it decides where to go.
+        // How far to the next braking zone (within 160 m), and which way the corner after it turns.
+        let brake_in = (0..80usize)
+            .find(|&k| course.line[(i + k) % n].phase == Phase::Brake)
+            .map(|k| k as f64 * SPACING);
+        let corner_side = {
+            let from = brake_in.map_or(0, |d| (d / SPACING) as usize);
+            let turn: f64 = (from..from + 40)
+                .map(|k| course.centre[(i + k) % n].curvature)
+                .sum();
+            if turn.abs() > 0.02 {
+                turn.signum()
+            } else {
+                0.0
+            }
+        };
+        let braking_now = course.line[i].phase == Phase::Brake;
+
+        // Off the grid, hold the lane: a field all heading for the racing line at once would merge into itself.
+        if !self.started {
+            self.started = true;
+            if v.abs() < 1.0 && !rivals.is_empty() {
+                self.lane = Some(my_lat);
+            }
+        }
+        if let Some(lane) = self.lane {
+            if v > 22.0 || brake_in.is_some_and(|d| d < 40.0 + 1.5 * v) {
+                self.lane = None;
+            } else {
+                want_bias = lane - line_lat;
+            }
+        }
+
+        // Mistakes, rolled once as each braking zone comes into view: the less consistent and the more pressed
+        // from behind, the likelier.
+        let in_view = course.line[(i + ahead_pts + window / 2) % n].phase == Phase::Brake;
+        let threatened = rivals
+            .iter()
+            .any(|r| r.gap < -2.0 && r.gap > -15.0 && r.speed > v - 1.0);
+        if in_view && !self.braking_ahead && self.mistake.is_none() && self.pit.is_none() {
+            let p = 0.15 * (1.0 - self.skill.consistency) * if threatened { 1.8 } else { 1.0 };
+            if p > 0.0 && self.rng.uniform() < p {
+                let pick = self.rng.uniform();
+                self.mistake = Some(if pick < 0.4 {
+                    Mistake::LateBrake(2.2)
+                } else if pick < 0.75 {
+                    Mistake::Wide(2.5)
+                } else {
+                    Mistake::Hesitate(1.2)
+                });
+            }
+        }
+        self.braking_ahead = in_view;
+        if let Some(m) = &mut self.mistake {
+            if m.left(dt) <= 0.0 {
+                self.mistake = None;
+            }
+        }
+        match self.mistake {
+            Some(Mistake::LateBrake(_)) => target_v *= 1.04,
+            Some(Mistake::Wide(_)) => {
+                target_v *= 0.985;
+                want_bias = -corner_side * 1.6;
+            }
+            Some(Mistake::Hesitate(_)) => target_v *= 0.88,
+            None => {}
+        }
+
+        // Racecraft. The car close ahead that we would hit on our current plan, if any.
+        let lead = rivals
+            .iter()
+            .filter(|r| r.gap > 2.0 && r.gap < 40.0 && (r.lateral - my_lat).abs() < ABREAST + 0.8)
+            .min_by(|a, b| a.gap.total_cmp(&b.gap));
+        self.pressure = if lead.is_some() && v > 12.0 && my_lat.abs() < room {
+            self.pressure + dt
+        } else {
+            (self.pressure - 0.5 * dt).max(0.0)
+        };
+        let squeeze = ABREAST + 0.3 - 0.4 * self.skill.aggression;
+        // Stuck behind long enough: commit to a move into the next braking zone, up the inside if there is room
+        // (else round the outside, if a bold driver).
+        if let (Some(r), true) = (lead, self.attack <= 0.0 && corner_side != 0.0) {
+            let patience = 3.5 - 2.5 * self.skill.aggression;
+            let inside = room - corner_side * r.lateral;
+            let outside = room + corner_side * r.lateral;
+            // In time to get across before the braking zone.
+            let timing = brake_in.is_some_and(|d| d > 15.0 && d < 40.0 + 2.0 * v);
+            if self.pressure > patience && timing {
+                if inside > squeeze {
+                    self.attack = 5.0;
+                    self.attack_side = corner_side;
+                } else if outside > squeeze + 0.5 && self.skill.aggression > 0.5 {
+                    self.attack = 5.0;
+                    self.attack_side = -corner_side;
+                }
+            }
+        }
+        // The car being passed: the nearest ahead, wherever it is across the road.
+        let target = rivals
+            .iter()
+            .filter(|r| r.gap > -3.0 && r.gap < 40.0)
+            .min_by(|a, b| a.gap.total_cmp(&b.gap));
+        if self.attack > 0.0 {
+            self.attack -= dt;
+            match target.filter(|r| r.gap > 2.0) {
+                Some(r) => {
+                    let k = (r.gap / SPACING) as usize;
+                    // Not right to the edge: a car swinging across at speed overshoots a little.
+                    let edge = (room - 0.7).max(0.0);
+                    let lat = (r.lateral + self.attack_side * squeeze).clamp(-edge, edge);
+                    want_bias = lat - course.offset[(i + k) % n];
+                    // Brake a little later than the line would: the move is won or lost here.
+                    if braking_now {
+                        target_v *= 1.0 + 0.02 * self.skill.aggression;
+                    }
+                }
+                None => {
+                    // Got alongside or by: the alongside rule below keeps us apart; the move is done.
+                    if !rivals.iter().any(|r| r.gap.abs() < 5.0) {
+                        self.attack = 0.0;
+                        self.pressure = 0.0;
+                    }
+                }
+            }
+        }
+        // Defend: a car close behind and quicker, a corner coming: cover the inside before the braking zone. One
+        // move, made off the brakes, and never into a car that is already alongside.
+        self.defend_cooldown = (self.defend_cooldown - dt).max(0.0);
+        let chaser = rivals
+            .iter()
+            .filter(|r| r.gap < -4.0 && r.gap > -22.0 && (r.speed > v + 0.3 || r.gap > -10.0))
+            .max_by(|a, b| a.gap.total_cmp(&b.gap));
+        if self.defend <= 0.0
+            && self.defend_cooldown == 0.0
+            && chaser.is_some()
+            && self.attack <= 0.0
+            && self.mistake.is_none()
+            && !braking_now
+            && corner_side != 0.0
+            && brake_in.is_some_and(|d| d < 30.0 + 2.5 * v)
+            && !rivals.iter().any(|r| r.gap.abs() < 6.0)
+        {
+            // Not every time: covering costs time, and the bolder the driver the likelier.
+            self.defend_cooldown = 6.0;
+            if self.rng.uniform() < 0.2 + 0.6 * self.skill.aggression {
+                self.defend = 3.0;
+                self.defend_side = corner_side;
+            }
+        }
+        if self.defend > 0.0 {
+            self.defend -= dt;
+            // Let go at the corner itself (from there the line is the quickest way round), or if the chaser has
+            // already got a nose up the inside: moving across now would be a chop.
+            let beaten = chaser
+                .is_some_and(|r| r.gap > -10.0 && (r.lateral - my_lat) * self.defend_side > 0.8);
+            if chaser.is_none() || beaten || course.centre[i].curvature.abs() > 0.02 && !braking_now
+            {
+                self.defend = 0.0;
+            } else {
+                let cover = self.defend_side * (0.45 + 0.25 * self.skill.aggression) * room;
+                want_bias = cover - line_lat;
+            }
+        }
+
+        // Then every car near enough to matter, nearest first.
         let mut ahead: Vec<&Rival> = rivals
             .iter()
             .filter(|r| r.gap > -5.0 && r.gap < 60.0)
             .collect();
-        ahead.sort_by(|a, b| a.gap.total_cmp(&b.gap));
-        let squeeze = ABREAST + 0.3 - 0.4 * self.skill.aggression;
-        let mut passing = false;
+        ahead.sort_by(|a, b| a.gap.abs().total_cmp(&b.gap.abs()));
+        let mut passing = self.attack > 0.0 && lead.is_some();
         for r in &ahead {
             let closing = v - r.speed;
             if r.gap > 2.0 {
@@ -470,11 +690,13 @@ impl AiDriver {
                 // Start a pass early enough to get across at the closing speed (about 2 m/s sideways).
                 let horizon = 10.0 + closing.max(0.0) * (2.5 + 1.5 * self.skill.aggression);
                 // A stopped or crawling car (spun, broken down, parked on the grid) is always gone round, even
-                // once we have slowed to its speed behind it: waiting for it to move could take for ever.
-                let blocking = r.speed < 2.0;
+                // once we have slowed to its speed behind it: waiting for it to move could take for ever. (But not
+                // off the grid, where everyone is stopped and about to go: only once we have waited a second.)
+                let blocking = r.speed < 2.0 && (v > 4.0 || self.stuck > 1.0);
+                // (Not by swerving out under hard braking, which spins a car: moves start before the braking zone.)
                 if !passing
                     && (overlap_planned || overlap_now)
-                    && (closing > 0.3 || blocking)
+                    && (closing > 0.3 && (!braking_now || self.bias.abs() > 1.0) || blocking)
                     && r.gap < horizon
                 {
                     let left_room = room - r.lateral;
@@ -501,10 +723,12 @@ impl AiDriver {
                         passing = true;
                     }
                 }
-                // Until we're beside them, never arrive faster than we can stop behind them (about 0.7 g).
+                // Until we're beside them, never arrive faster than we could stop behind them if they braked as
+                // hard as they can (they are braking too, so this lets a driver close right up in a braking zone).
                 if overlap_now {
-                    let room_to_stop = (r.gap - 6.5).max(0.0);
-                    let mut cap = (r.speed.max(0.0).powi(2) + 2.0 * 7.0 * room_to_stop).sqrt();
+                    let room_to_stop = (r.gap - 5.5).max(0.0);
+                    let decel = 7.0 + 1.0 * self.skill.aggression;
+                    let mut cap = (r.speed.max(0.0).powi(2) + 2.0 * decel * room_to_stop).sqrt();
                     if passing && r.gap > 4.5 {
                         // Edging out round a slow or stopped car: keep rolling so the wheels can steer us clear.
                         cap = cap.max(2.5);
@@ -514,11 +738,31 @@ impl AiDriver {
             } else {
                 // Alongside: keep a car's width apart.
                 let sep = my_lat - r.lateral;
-                if sep.abs() < ABREAST {
+                if sep.abs() < ABREAST + 0.3 {
                     let away = if sep >= 0.0 { 1.0 } else { -1.0 };
-                    want_bias = r.lateral + away * ABREAST - line_lat;
+                    want_bias = r.lateral + away * (ABREAST + 0.2) - line_lat;
                     passing = true;
+                    self.defend = 0.0;
+                    // On the outside of a car that is ahead into a corner: a cautious driver gives it up and tucks
+                    // in behind rather than be squeezed off.
+                    let outside = sep * next_turn < 0.0 && next_turn.abs() > 0.02;
+                    if outside && r.gap > 1.0 && self.skill.aggression < 0.6 {
+                        target_v = target_v.min(r.speed - 0.5);
+                        self.attack = 0.0;
+                    }
                 }
+            }
+        }
+        // Never move across into a car that overlaps us lengthwise: hold the line we have beside it.
+        for r in rivals.iter().filter(|r| r.gap > -6.0 && r.gap < 5.0) {
+            let side = r.lateral - my_lat;
+            if side.abs() < 0.8 {
+                continue; // nose to tail: the rules above deal with it
+            }
+            let lat = line_lat + want_bias;
+            let limit = r.lateral - side.signum() * ABREAST;
+            if side > 0.0 && lat > limit || side < 0.0 && lat < limit {
+                want_bias = limit.clamp(my_lat.min(lat), my_lat.max(lat)) - line_lat;
             }
         }
         // Pit stop: steer to the box and stop on its mark.
@@ -540,8 +784,11 @@ impl AiDriver {
         }
         let lim = room;
         want_bias = (line_lat + want_bias).clamp(-lim, lim) - line_lat;
-        let rate = (1.2 + 1.5 * self.skill.aggression) * dt;
-        self.bias += (want_bias - self.bias).clamp(-rate, rate);
+        // Move across at up to 1.2 to 2.7 m/s, easing in as the car nears where it is going so it doesn't overshoot
+        // (at speed an overshoot near the edge puts a wheel on the grass).
+        let diff = want_bias - self.bias;
+        let rate = (1.2 + 1.5 * self.skill.aggression).min(0.3 + 0.9 * diff.abs()) * dt;
+        self.bias += diff.clamp(-rate, rate);
         // Tyres past their peak: how far, front and rear (1 is at the peak slip angle).
         let p = &car.params;
         let sat = |a: usize, b: usize| {
@@ -560,7 +807,13 @@ impl AiDriver {
         // Trouble worth remembering: well past the tyres' grip, or a long way off the line.
         self.trouble_cooldown = (self.trouble_cooldown - dt).max(0.0);
         let path_off = my_lat - (line_lat + self.bias);
+        // (Not while making a move, defending, racing close or making a mistake: those are the driver's doing, not
+        // the corner's, and learning from them would slow the whole field.)
         if self.trouble_cooldown == 0.0
+            && self.attack <= 0.0
+            && self.defend <= 0.0
+            && self.mistake.is_none()
+            && !rivals.iter().any(|r| r.gap.abs() < 15.0)
             && v > 8.0
             && (front > 1.45 || rear > 1.45 || path_off.abs() > 1.8)
         {
@@ -601,7 +854,18 @@ impl AiDriver {
         let cross = (-1.2 * path_err / (v.abs() + 3.0))
             .atan()
             .clamp(-0.12, 0.12);
-        let mut delta = (p.wheelbase * kappa).atan() + yaw_gain * (v * kappa - yaw_rate) + cross;
+        // And damping on how fast the car is drifting across its path, so that catching up with a path that has
+        // moved sideways (a change of line) doesn't swing the car past it.
+        let drift = {
+            let c = &course.centre[i];
+            let vel = car.body.vel;
+            let car_lat_speed = vel.x * -c.dir[1] + vel.y * c.dir[0];
+            let path_slope = (course.offset[(i + 1) % n] - course.offset[i]) / SPACING;
+            car_lat_speed - path_slope * v
+        };
+        let damp = (-0.5 * drift / (v.abs() + 3.0)).clamp(-0.06, 0.06);
+        let mut delta =
+            (p.wheelbase * kappa).atan() + yaw_gain * (v * kappa - yaw_rate) + cross + damp;
         if front > 1.3 && delta.abs() > 1e-3 {
             // Understeering: more lock only scrubs. Take off what is past the peak so the fronts bite again.
             let peak = p.corners[0].tyre.peak_tan_alpha.atan();
