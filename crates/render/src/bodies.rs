@@ -637,27 +637,36 @@ struct Model {
 }
 
 fn modelled(which: Detailed) -> Option<Model> {
-    match which {
-        Detailed::Roadster => Some(Model {
-            bytes: include_bytes!("../assets/mx5.mesh"),
-            length: 3.915,
-            width: 1.735,
-            height: 1.23,
-        }),
-        _ => None,
-    }
+    let (bytes, length, width, height): (&'static [u8], f32, f32, f32) = match which {
+        Detailed::Roadster => (include_bytes!("../assets/mx5.mesh"), 3.915, 1.735, 1.23),
+        Detailed::HotHatch => (include_bytes!("../assets/gti.mesh"), 4.287, 1.789, 1.457),
+        Detailed::Rotary => (include_bytes!("../assets/rx8.mesh"), 4.435, 1.77, 1.34),
+        Detailed::FlatSix => (include_bytes!("../assets/gt4.mesh"), 4.456, 1.801, 1.269),
+        Detailed::V8Gt => (include_bytes!("../assets/amg.mesh"), 4.546, 1.939, 1.288),
+        Detailed::V10 => (include_bytes!("../assets/lfa.mesh"), 4.505, 1.895, 1.22),
+    };
+    Some(Model {
+        bytes,
+        length,
+        width,
+        height,
+    })
 }
 
 /// Material classes in the order tools/blender writes them.
-const MODEL_CLASSES: [Col; 11] = [
-    Paint, Glass, Soft, Dark, Grille, Chrome, Plate, Under, Head, Tail, Red,
+const MODEL_CLASSES: [Col; 12] = [
+    Paint, Glass, Soft, Dark, Grille, Chrome, Plate, Under, Head, Tail, Red, Carbon,
 ];
 
 /// Read a modelled body: smooth normals across curves, sharp across creases, one mesh per draw group.
+/// Bytes per vertex: three i16 millimetres, three i8 normal components, one class byte.
+const STRIDE: usize = 10;
+
 fn from_model(m: Model, at: &Placement) -> BodyMeshes {
     let b = m.bytes;
     let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-    let f32_at = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let mm_at = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 1000.0;
+    let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize;
     let (nv, ni) = (u32_at(0) as usize, u32_at(4) as usize);
     let s = Vec3::new(
         at.length / m.length,
@@ -671,13 +680,13 @@ fn from_model(m: Model, at: &Placement) -> BodyMeshes {
     };
     // Where each model vertex lands in each output mesh, made on first use.
     let mut slot: Vec<Option<(u8, u32)>> = vec![None; nv];
-    let idx0 = 8 + nv * 16;
+    let idx0 = 8 + nv * STRIDE;
     let pos_of = |v: usize| {
-        let o = 8 + v * 16;
-        Vec3::new(f32_at(o), f32_at(o + 4), f32_at(o + 8))
+        let o = 8 + v * STRIDE;
+        Vec3::new(mm_at(o), mm_at(o + 2), mm_at(o + 4))
     };
     let nrm_of = |v: usize| {
-        let o = 8 + v * 16 + 12;
+        let o = 8 + v * STRIDE + 6;
         Vec3::new(
             b[o] as i8 as f32,
             b[o + 1] as i8 as f32,
@@ -687,13 +696,13 @@ fn from_model(m: Model, at: &Placement) -> BodyMeshes {
     for k in 0..ni {
         // Wind every triangle to face the way its normals point: the shader flips the normal of a back face.
         let t = k - k % 3;
-        let tri = [0, 1, 2].map(|j| u32_at(idx0 + (t + j) * 4) as usize);
+        let tri = [0, 1, 2].map(|j| u16_at(idx0 + (t + j) * 2));
         let geo = (pos_of(tri[1]) - pos_of(tri[0])).cross(pos_of(tri[2]) - pos_of(tri[0]));
         let flip = geo.dot(nrm_of(tri[0]) + nrm_of(tri[1]) + nrm_of(tri[2])) < 0.0;
         let j = if flip { [0, 2, 1][k % 3] } else { k % 3 };
         let v = tri[j];
-        let o = 8 + v * 16;
-        let col = MODEL_CLASSES[(b[o + 15] as usize).min(MODEL_CLASSES.len() - 1)];
+        let o = 8 + v * STRIDE;
+        let col = MODEL_CLASSES[(b[o + 9] as usize).min(MODEL_CLASSES.len() - 1)];
         let (which, mesh) = match col {
             Paint => (0u8, &mut out.body),
             c if c.glows() => (2, &mut out.lamps),
@@ -702,12 +711,8 @@ fn from_model(m: Model, at: &Placement) -> BodyMeshes {
         let i = match slot[v] {
             Some((w, i)) if w == which => i,
             _ => {
-                let p = Vec3::new(f32_at(o), f32_at(o + 4), f32_at(o + 8)) * s;
-                let n = Vec3::new(
-                    b[o + 12] as i8 as f32,
-                    b[o + 13] as i8 as f32,
-                    b[o + 14] as i8 as f32,
-                ) / s;
+                let p = pos_of(v) * s;
+                let n = nrm_of(v) / s;
                 let pos = Vec3::new(at.front_axle + p.x, p.y, at.ground + p.z);
                 mesh.vertices.push(crate::mesh::Vertex {
                     pos: pos.to_array(),
@@ -1087,6 +1092,33 @@ mod tests {
                 .map(|v| v.pos[1].abs())
                 .fold(0.0f32, f32::max);
             assert!(w <= d.width / 2.0 + 0.2, "{which:?} half width {w}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn every_modelled_body_uses_known_classes_and_sits_on_its_wheels() {
+        for which in Detailed::ALL {
+            let m = modelled(which).expect("every stock car is modelled");
+            let b = m.bytes;
+            let nv = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+            let ni = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+            assert_eq!(b.len(), 8 + nv * STRIDE + ni * 2, "{which:?} file size");
+            let mut lo = f32::MAX;
+            for v in 0..nv {
+                let o = 8 + v * STRIDE;
+                assert!(
+                    (b[o + 9] as usize) < MODEL_CLASSES.len(),
+                    "{which:?} class {}",
+                    b[o + 9]
+                );
+                lo = lo.min(i16::from_le_bytes([b[o + 4], b[o + 5]]) as f32 / 1000.0);
+            }
+            assert!(lo > 0.05 && lo < 0.2, "{which:?} lowest point {lo} m");
         }
     }
 }
