@@ -13,7 +13,7 @@ use crate::laps::LapClock;
 use crate::race::{condition_for, grid_pose, Assists, Learned, Race, RaceConfig};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 56;
+pub const STATE_LEN: usize = 64;
 
 /// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
 const ENDLESS_AHEAD: f64 = 1500.0;
@@ -364,6 +364,11 @@ impl Session {
     }
 
     /// Driver aids chosen in the settings, over the mode's own (not used online, where the mode decides).
+    /// Water on the road, 0 dry to 1 soaked. Set it before [`Session::start_race`], so the field plans for it.
+    pub fn set_wetness(&mut self, wetness: f64) {
+        self.world.env.wetness = wetness.clamp(0.0, 1.0);
+    }
+
     pub fn set_assists(&mut self, a: Option<Assists>) {
         self.assists = a;
         let mode = self.mode;
@@ -552,6 +557,31 @@ impl Session {
         } else {
             0.0
         };
+        // Per wheel, for smoke, dust and spray: how fast the tyre slides over the ground (m/s), and what the
+        // ground is (0 road, 1 kerb, 2 grass, 3 sand or gravel).
+        for i in 0..4 {
+            let c = &v.params.corners[i];
+            let w = &v.wheels[i];
+            let centre =
+                b.to_world(c.mount - apex_sim::DVec3::Z * (c.suspension.travel - w.compression));
+            let hit = self.world.ground.sample(centre.x, centre.y);
+            s[60 + i] = match hit.surface.rolling {
+                r if r < 1.2 => 0.0,
+                r if r < 2.0 => 1.0,
+                r if r < 5.0 => 2.0,
+                _ => 3.0,
+            };
+            if !w.contact {
+                continue;
+            }
+            let vc = b.point_velocity(centre);
+            let fwd = b.rot * apex_sim::DVec3::new(w.steer.cos(), w.steer.sin(), 0.0);
+            let fwd = apex_sim::DVec3::new(fwd.x, fwd.y, 0.0).normalize_or_zero();
+            let flat = apex_sim::DVec3::new(vc.x, vc.y, 0.0);
+            let v_long = flat.dot(fwd);
+            let v_lat = (flat - fwd * v_long).length();
+            s[56 + i] = (w.omega * c.tyre.radius - v_long).hypot(v_lat) as f32;
+        }
         s
     }
 }

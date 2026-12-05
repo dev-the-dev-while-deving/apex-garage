@@ -76,11 +76,13 @@ interface Settings {
   ffbInvert: boolean;
   shake: number;
   fovKick: number;
+  /// Particles: 0 off, 1 low, 2 high.
+  effects: number;
 }
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6 });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2 });
 settings.curves = { ...DEFAULT_CURVES, ...settings.curves };
 const saveSettings = () => save('apex.settings', settings);
 
@@ -161,7 +163,7 @@ const garage = new Garage(garageCall, (f: Fitted) => {
   $('setup-car').textContent = f.buildId === 'stock' ? 'MX-5 (ND) 2.0' : 'MX-5 (ND) MODIFIED';
   try { game?.set_vehicle(vehicle); } catch (e) { console.warn('could not show this build:', e); }
   // Restart the demo car with the new build so its sound and behaviour match.
-  if (changed && !racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+  if (changed && !racing) worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
 });
 
 // The garage turntable: the car being looked at is drawn behind the garage screen's preview window.
@@ -209,6 +211,8 @@ async function boot() {
     game = await Game.create(canvas);
     game.set_view(settings.view);
     game.set_camera_fx(settings.shake, settings.fovKick);
+    game.set_effects(settings.effects);
+    applyConditions();
     const saved = localStorage.getItem('apex.style');
     if (saved) {
       try { game.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
@@ -223,7 +227,7 @@ async function boot() {
       else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
     };
     // Start a quiet demo session so the title screen has a car on track behind it.
-    worker.postMessage({ type: 'start', mode: 'fun' });
+    worker.postMessage({ type: 'start', wetness: wetness(), mode: 'fun' });
     void initTracks();
     garage.init().catch((e) => console.warn('garage unavailable:', e));
     show('title');
@@ -481,7 +485,7 @@ function startEndless() {
   endlessSeed = (Math.random() * 0xffffffff) >>> 0;
   game?.set_ghost(new Float32Array(0));
   game?.set_endless(endlessSeed);
-  worker.postMessage({ type: 'start', mode, vehicle, endless: endlessSeed, assists: assistsJson() });
+  worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
   $('p-mode').textContent = label;
@@ -555,7 +559,7 @@ function startRace() {
   ghost.use(buildId, mode, trackKey);
   ghostClock = { lap: 0, lastT: 0, base: 0, start: 0 };
   game?.set_ghost(new Float32Array(0));
-  worker.postMessage({ type: 'start', mode, vehicle, track: trackJson, assists: assistsJson() });
+  worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, track: trackJson, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
   $('p-mode').textContent = label;
@@ -583,7 +587,41 @@ let raceMsg = '';
 const assists = (): Assists => assistsByMode[mode] ?? modeAssists(mode);
 /// What to send the worker: nothing when the mode's own assists are in use.
 const assistsJson = () => (assistsByMode[mode] ? JSON.stringify(assistsByMode[mode]) : '');
-const learnedKey = () => `${buildId}|${trackKey || 'stock'}|${mode}`;
+const learnedKey = () => `${buildId}|${trackKey || 'stock'}|${mode}${wetness() > 0 ? '|wet' : ''}`;
+
+// ---------- Time of day and weather ----------
+
+interface Weather { hour: number; weather: 'clear' | 'cloudy' | 'rain' | 'fog' }
+const conditions: Weather = store('apex.conditions', { hour: -1, weather: 'clear' });
+const WEATHER_LINES: Record<Weather['weather'], string> = {
+  clear: 'Dry track.',
+  cloudy: 'Grey skies, soft light. Dry track.',
+  rain: 'Wet track: about a third less grip, longer braking, spray behind every car. Headlights on.',
+  fog: 'Fog closes the view to a couple of hundred metres. Dry track. Headlights on.',
+};
+/// Water on the road for the physics (rain only, and never online).
+function wetness(): number {
+  return conditions.weather === 'rain' && !onlineRace ? 1 : 0;
+}
+/// Show the chosen conditions (online races are drawn clear, as they are raced dry).
+function applyConditions() {
+  game?.set_conditions(conditions.hour, onlineRace ? 'clear' : conditions.weather);
+}
+function fillConditions() {
+  for (const b of all('[data-hour]')) b.setAttribute('aria-checked', String(Number(b.dataset.hour) === conditions.hour));
+  for (const b of all('[data-weather]')) b.setAttribute('aria-checked', String(b.dataset.weather === conditions.weather));
+  $('setup-weather-line').textContent = WEATHER_LINES[conditions.weather];
+  save('apex.conditions', conditions);
+  applyConditions();
+}
+for (const b of all('[data-hour]')) b.onclick = () => { conditions.hour = Number(b.dataset.hour); fillConditions(); };
+for (const b of all('[data-weather]')) b.onclick = () => {
+  const wasWet = wetness() > 0;
+  conditions.weather = b.dataset.weather as Weather['weather'];
+  fillConditions();
+  // The car in the background drives on the new surface.
+  if (wasWet !== wetness() > 0 && !racing) worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
+};
 
 function raceIntro(): string {
   const f = FORMATS[raceSetup.format].name;
@@ -621,6 +659,7 @@ function fillSetup() {
   $('setup-assists-reset').hidden = !assistsByMode[mode];
   $('setup-gearbox').textContent = a.auto_shift ? 'AUTOMATIC' : 'MANUAL (E / Q)';
   save('apex.race', s);
+  fillConditions();
 }
 
 for (const b of all('[data-format]')) b.onclick = () => { raceSetup.format = b.dataset.format as Format; fillSetup(); };
@@ -666,7 +705,7 @@ function startFieldRace() {
   const seed = (Math.random() * 0x7fffffff) >>> 0;
   const known = learned.get(learnedKey());
   worker.postMessage({
-    type: 'start', mode, vehicle, track: trackJson, assists: assistsJson(),
+    type: 'start', wetness: wetness(), mode, vehicle, track: trackJson, assists: assistsJson(),
     race: raceConfig(raceSetup, seed, known),
   });
   const label = mode.toUpperCase();
@@ -856,7 +895,7 @@ function quit() {
   if (endlessSeed !== null) save('apex.endless.best', endlessBest);
   leaveEndless();
   leaveFieldRace();
-  worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+  worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
   if (onlineRace) {
     endOnlineRace();
     show('online');
@@ -1361,11 +1400,18 @@ function syncSettings() {
   $('wheel-ffb').textContent = ffb.connected ? `FORCE FEEDBACK: ${ffb.name.toUpperCase()}` : 'CONNECT FORCE FEEDBACK';
   $<HTMLButtonElement>('wheel-ffb').disabled = !hidAvailable();
   game?.set_camera_fx(settings.shake, settings.fovKick);
+  game?.set_effects(settings.effects);
+  for (const b of all('[data-effects]')) b.setAttribute('aria-checked', String(Number(b.dataset.effects) === settings.effects));
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
   audio.setVolume(settings.volume);
 }
 
 for (const b of all('[data-device]')) b.onclick = () => showKeymap(b.dataset.device!);
+for (const b of all('[data-effects]')) b.onclick = () => {
+  settings.effects = Number(b.dataset.effects);
+  saveSettings();
+  syncSettings();
+};
 for (const b of all('[data-view]')) b.onclick = () => {
   settings.view = Number(b.dataset.view);
   game?.set_view(settings.view);
@@ -1570,7 +1616,7 @@ async function useTrack(t: TrackFile) {
   $('setup-track-line').textContent = stock
     ? 'About 1.1 km, 11 m wide, kerbs on every tight corner. Asphalt, kerbs and grass each grip differently.'
     : `${(r.length_m / 1000).toFixed(2)} km, ${t.width_m} m wide, ${t.control_points.length} corners. Your track: kerbs go on the tight corners.`;
-  if (!racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+  if (!racing) worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
   return true;
 }
 
@@ -1810,7 +1856,7 @@ function joinRoom(code: string, makePublic = false) {
   r.onResults = (order) => {
     lastResults = order;
     racing = false;
-    worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+    worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
     endOnlineRace();
     fillLobby();
     show('online');
@@ -1849,6 +1895,7 @@ async function goOnline(inMs: number, grid: number[]) {
   const me = s.players.find((p) => p.id === r.me);
   if (!me?.racing) { setOnlineStatus('A race started; you will join the next one.'); return; }
   onlineRace = true;
+  applyConditions();
   desyncShown = false;
   lapRec.reset();
   finished = false;
@@ -1884,6 +1931,7 @@ async function goOnline(inMs: number, grid: number[]) {
 
 function endOnlineRace() {
   onlineRace = false;
+  applyConditions();
   $('hud-order').hidden = true;
   game?.set_others(new Float32Array(0));
   // Back to the player's own track for everything else.

@@ -262,6 +262,11 @@ impl SimCore {
     }
 
     /// Driver aids over the mode's own ([`race::Assists`] as JSON); empty restores the mode's.
+    /// Water on the road, 0 dry to 1 soaked (rain). Before `start_race`, so the field plans for it.
+    pub fn set_wetness(&mut self, wetness: f64) {
+        self.session.set_wetness(wetness);
+    }
+
     pub fn set_assists(&mut self, json: &str) -> Result<(), JsError> {
         let a = if json.trim().is_empty() {
             None

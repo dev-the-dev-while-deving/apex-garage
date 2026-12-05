@@ -60,7 +60,17 @@ fn sky(frag: vec2f) -> vec3f {
     let dir = normalize(w.xyz / w.w - p.camera_pos.xyz);
     var c = mix(p.sky_horizon.rgb, p.sky_top.rgb, smoothstep(0.0, 0.45, dir.z));
     let s = dot(dir, p.sun_dir.xyz);
-    c = mix(c, p.sun_color.rgb, smoothstep(0.9965, 0.998, s));
+    c = mix(c, p.sun_color.rgb, smoothstep(0.9965, 0.998, s) * p.sun_dir.w);
+    // Stars: a fixed scatter over the sky dome (cells of direction, so they stay put as the camera turns).
+    let stars = p.info.w;
+    if (stars > 0.0 && dir.z > 0.03) {
+        let q = floor(dir * 220.0);
+        let h = fract(sin(dot(q, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
+        if (h > 0.9965) {
+            let twinkle = 0.6 + 0.4 * fract(h * 7919.0);
+            c = mix(c, vec3f(0.92, 0.94, 1.0), stars * twinkle * smoothstep(0.03, 0.25, dir.z));
+        }
+    }
     return c;
 }
 

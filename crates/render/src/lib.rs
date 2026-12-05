@@ -4,6 +4,7 @@
 //! palette and dithering) and blown up to the screen with square pixels. Every part of the look is a
 //! dial in [`StyleDials`], and presets are saved sets of dials. See `docs/rendering.md`.
 
+pub mod atmosphere;
 pub mod bodies;
 pub mod car;
 pub mod endless;
@@ -16,6 +17,7 @@ pub mod track;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod headless;
 
+pub use atmosphere::{Atmosphere, Conditions, Weather};
 pub use bodies::Detailed;
 pub use car::{
     body_meshes, car_items, car_mesh_data, cockpit_items, driver_eye, CarDims, CarLook, CarMeshes,
@@ -24,7 +26,7 @@ pub use car::{
 pub use endless::EndlessScene;
 pub use mesh::{MeshData, Vertex};
 pub use renderer::{FrameInfo, Renderer};
-pub use scene::{Camera, DrawItem, MeshId, Scene};
+pub use scene::{Camera, DrawItem, Lamp, MeshId, Scene};
 pub use style::{StyleDials, MAX_PALETTE, PRESETS};
 pub use track::{racing_line_mesh, scenery_items, track_mesh};
 

@@ -3,10 +3,14 @@
 //! The physics runs separately in a Web Worker (`apex-web-sim`) and posts its state each tick; the page
 //! passes the newest state to [`Game::set_state`] and calls [`Game::frame`] once per animation frame.
 
+mod particles;
+
+pub use particles::{Effects, Particles, TyreSource};
+
 use apex_render::{
-    car_items, cockpit_items, driver_eye, racing_line_mesh, scenery_items, track_mesh, Camera,
-    CarDims, CarLook, CarMeshes, CarPose, DrawItem, EndlessScene, MeshId, Renderer, Scene,
-    StyleDials, WheelPose, PRESETS,
+    atmosphere, car_items, cockpit_items, driver_eye, racing_line_mesh, scenery_items, track_mesh,
+    Atmosphere, Camera, CarDims, CarLook, CarMeshes, CarPose, Conditions, DrawItem, EndlessScene,
+    Lamp, MeshId, Renderer, Scene, StyleDials, Weather, WheelPose, PRESETS,
 };
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
@@ -68,6 +72,17 @@ pub struct World {
     /// Camera effects the player chose, and what the car is doing that drives them.
     pub fx: CameraFx,
     motion: Motion,
+    /// Time of day and weather, and what they make the renderer draw this frame.
+    pub conditions: Conditions,
+    pub atmosphere: Atmosphere,
+    pub particles: Particles,
+    /// The player's tyres: how fast each slides (m/s) and the ground under it (see the physics state).
+    slide: [f32; 4],
+    surface: [u8; 4],
+    /// Other cars' velocities, estimated from how they move: (last position, velocity, time since it moved).
+    others_motion: Vec<(Vec3, Vec3, f32)>,
+    last_eye: Vec3,
+    camera_velocity: Vec3,
 }
 
 /// Camera effects: shake from the road and kerbs, and the field of view widening with speed and acceleration.
@@ -102,6 +117,42 @@ struct Motion {
     long_s: f32,
     lat_s: f32,
     kick: f32,
+}
+
+/// Glowing head and tail lamps for a simple body at `p`, `q`.
+fn lamp_items(d: &CarDims, p: Vec3, q: Quat, boxes: MeshId, out: &mut Vec<DrawItem>) {
+    let front = d.cg_to_front + (d.length - d.wheelbase) * 0.53 - 0.03;
+    let rear = front - d.length + 0.06;
+    let z = 0.55 - d.cg_height;
+    let body = Mat4::from_rotation_translation(q, p);
+    let mut lamp = |at: Vec3, size: Vec3, color: [f32; 3]| {
+        out.push(DrawItem {
+            mesh: boxes,
+            model: body * Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, at),
+            color: [color[0], color[1], color[2], 0.0],
+        });
+    };
+    let formula = d.style == apex_spec::BodyStyle::Formula;
+    if formula {
+        lamp(
+            Vec3::new(rear, 0.0, z + 0.1),
+            Vec3::new(0.06, 0.12, 0.08),
+            [1.0, 0.15, 0.12],
+        );
+        return;
+    }
+    for side in [-1.0, 1.0] {
+        lamp(
+            Vec3::new(front, side * d.width * 0.34, z),
+            Vec3::new(0.08, 0.24, 0.09),
+            [1.0, 0.96, 0.82],
+        );
+        lamp(
+            Vec3::new(rear, side * d.width * 0.36, z + 0.1),
+            Vec3::new(0.06, 0.26, 0.08),
+            [1.0, 0.14, 0.1],
+        );
+    }
 }
 
 /// Smooth noise in about -1..1: sums of sines at unrelated frequencies (cheap, and never repeats visibly).
@@ -202,6 +253,14 @@ impl World {
             fov_deg: 55.0,
             fx: CameraFx::default(),
             motion: Motion::default(),
+            conditions: Conditions::default(),
+            atmosphere: Atmosphere::default(),
+            particles: Particles::default(),
+            slide: [0.0; 4],
+            surface: [0; 4],
+            others_motion: Vec::new(),
+            last_eye: Vec3::ZERO,
+            camera_velocity: Vec3::ZERO,
         })
     }
 
@@ -273,6 +332,89 @@ impl World {
             m.long = s[53];
             m.bump = s[54];
         }
+        if s.len() >= 64 {
+            for i in 0..4 {
+                self.slide[i] = s[56 + i];
+                self.surface[i] = s[60 + i] as u8;
+            }
+        }
+    }
+
+    /// Emit and move particles for a frame of `dt` s (after the camera has moved).
+    pub fn update_particles(&mut self, dt: f32) {
+        if self.showroom.is_some() || dt <= 0.0 {
+            return;
+        }
+        let d = &self.dims;
+        let wet = self.atmosphere.wet;
+        let rot = self.pose.rotation;
+        let (fwd, up) = (rot * Vec3::X, rot * Vec3::Z);
+        let mut tyres = [TyreSource::default(); 4];
+        for (i, t) in tyres.iter_mut().enumerate() {
+            let centre = self.pose.position + rot * self.pose.wheels[i].centre;
+            *t = TyreSource {
+                contact: centre - up * d.tyre_radius,
+                slide: self.slide[i],
+                surface: self.surface[i],
+                rear: i >= 2,
+            };
+        }
+        let speed = self.motion.speed;
+        self.particles.emit(0, &tyres, fwd * speed, wet, dt);
+        // Other cars throw spray in the wet: their speed comes from how far they moved.
+        self.others_motion
+            .resize(self.others.len(), (Vec3::ZERO, Vec3::ZERO, 0.0));
+        let rear_x = d.cg_to_front - d.wheelbase;
+        let half = (d.width - d.tyre_width) / 2.0;
+        for (j, &(p, q, _)) in self.others.iter().enumerate() {
+            let m = &mut self.others_motion[j];
+            m.2 += dt;
+            if p != m.0 {
+                let v = (p - m.0) / m.2.max(1e-3);
+                m.1 = if m.0 == Vec3::ZERO || v.length() > 120.0 {
+                    Vec3::ZERO
+                } else {
+                    v
+                };
+                m.0 = p;
+                m.2 = 0.0;
+            }
+            if wet <= 0.0 {
+                continue;
+            }
+            let wheel = |side: f32| {
+                q * Vec3::new(rear_x, side * half, d.tyre_radius - d.cg_height) + p
+                    - q * Vec3::Z * d.tyre_radius
+            };
+            let t = |side, rear| TyreSource {
+                contact: wheel(side),
+                slide: 0.0,
+                surface: 0,
+                rear,
+            };
+            let tyres = [t(1.0, false), t(-1.0, false), t(1.0, true), t(-1.0, true)];
+            self.particles.emit(j + 1, &tyres, m.1, wet, dt);
+        }
+        let eye = self.camera.eye;
+        let v = (eye - self.last_eye) / dt;
+        self.camera_velocity = if v.length() < 150.0 { v } else { Vec3::ZERO };
+        self.last_eye = eye;
+        self.particles.update(dt, eye, self.atmosphere.rain);
+    }
+
+    /// The player's headlights, when the conditions call for them.
+    fn lamp(&self) -> Option<Lamp> {
+        if !self.atmosphere.headlights {
+            return None;
+        }
+        let d = &self.dims;
+        let rot = self.pose.rotation;
+        let front = d.cg_to_front + (d.length - d.wheelbase) * 0.5;
+        let height = 0.62 - d.cg_height;
+        Some(Lamp {
+            position: self.pose.position + rot * Vec3::new(front, 0.0, height),
+            direction: (rot * Vec3::new(1.0, 0.0, -0.07)).normalize(),
+        })
     }
 
     fn ground_z(&self, p: Vec3) -> f32 {
@@ -407,7 +549,6 @@ impl World {
             }
             items.extend(self.scenery.iter().copied());
         }
-        let _ = renderer;
         if self.view == View::Cockpit {
             items.extend(cockpit_items(
                 &self.dims,
@@ -440,9 +581,27 @@ impl World {
             };
             items.extend(car_items(&self.dims, &pose, &look, &self.meshes));
         }
+        if self.atmosphere.headlights && self.dims.detailed.is_none() {
+            // Simple bodies have no lamp mesh: small glowing boxes front and back, so cars show up in the dark.
+            let mut cars: Vec<(Vec3, Quat)> = self.others.iter().map(|&(p, q, _)| (p, q)).collect();
+            if self.view != View::Cockpit {
+                cars.push((self.pose.position, self.pose.rotation));
+            }
+            for (p, q) in cars {
+                lamp_items(&self.dims, p, q, renderer.box_mesh(), &mut items);
+            }
+        }
+        self.particles.items(
+            renderer.box_mesh(),
+            self.camera.eye,
+            self.camera_velocity,
+            &mut items,
+        );
         Scene {
             camera: self.camera,
             items,
+            atmosphere: self.atmosphere,
+            lamp: self.lamp(),
         }
     }
 }
@@ -532,6 +691,7 @@ impl World {
         Scene {
             camera: s.camera(self.aspect, fov),
             items,
+            ..Default::default()
         }
     }
 }
@@ -666,6 +826,23 @@ impl Game {
         self.world.set_state(state);
     }
 
+    /// Time of day (hours, 0 to 24; negative keeps the look as authored) and weather ("clear", "cloudy", "rain",
+    /// "fog").
+    pub fn set_conditions(&mut self, hour: f32, weather: &str) {
+        self.world.conditions = Conditions {
+            hour: (hour >= 0.0).then_some(hour.rem_euclid(24.0)),
+            weather: Weather::from_name(weather),
+        };
+    }
+
+    /// Particle effects: 0 off, 1 low, 2 high.
+    pub fn set_effects(&mut self, level: u32) {
+        self.world.particles.effects = Effects::from_index(level);
+        if self.world.particles.effects == Effects::Off {
+            self.world.particles.clear();
+        }
+    }
+
     /// 0 chase, 1 far chase, 2 bonnet, 3 cockpit.
     pub fn set_view(&mut self, view: u32) {
         self.world.view = View::from_index(view);
@@ -796,6 +973,9 @@ impl Game {
         self.world.update_showroom(dt.clamp(0.0, 0.1));
         self.world.update_endless(&mut self.renderer, &self.device);
         self.world.update_camera(dt.clamp(0.0, 0.1));
+        let (outdoor, atmo) = atmosphere::apply(&self.style, &self.world.conditions);
+        self.world.atmosphere = atmo;
+        self.world.update_particles(dt.clamp(0.0, 0.1));
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -818,7 +998,7 @@ impl Game {
             };
             &indoor
         } else {
-            &self.style
+            &outdoor
         };
         let info = self.renderer.render(
             &self.device,

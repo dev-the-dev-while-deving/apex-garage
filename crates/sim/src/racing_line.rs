@@ -58,9 +58,14 @@ pub struct CarLimits {
 impl CarLimits {
     /// Measure the limits with the validation runs (realistic mode, no assists).
     pub fn from_spec(spec: &Spec) -> Result<Self, ParamsError> {
+        Self::from_spec_in(spec, crate::world::Environment::default())
+    }
+
+    /// Measure the limits in other conditions (on a wet road the car is measured wet).
+    pub fn from_spec_in(spec: &Spec, env: crate::world::Environment) -> Result<Self, ParamsError> {
         let p = VehicleParams::from_spec(spec)?;
-        let brake = validation::braking(spec, Mode::Realistic)?;
-        let corner = validation::cornering(spec, Mode::Realistic, 60.0, 2)?;
+        let brake = validation::braking_in(spec, Mode::Realistic, env)?;
+        let corner = validation::cornering_in(spec, Mode::Realistic, 60.0, 2, env)?;
         let v0: f64 = 100.0 / 3.6;
         let e = &p.engine;
         let mut peak: f64 = 0.0;

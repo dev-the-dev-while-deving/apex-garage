@@ -385,7 +385,7 @@ impl Vehicle {
                     point: centre - n * r,
                     normal: n,
                     n_up,
-                    grip: hit.surface.grip,
+                    grip: hit.surface.grip * env.wet_grip(hit.surface.grip),
                     rolling: hit.surface.rolling,
                 });
             } else {

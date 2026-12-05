@@ -196,8 +196,13 @@ pub fn acceleration(
 
 /// Threshold braking from 100 km/h to a stop, clutch pressed.
 pub fn braking(spec: &Spec, mode: Mode) -> Result<BrakingRun, ParamsError> {
+    braking_in(spec, mode, Environment::default())
+}
+
+/// [`braking`] in other conditions (a wet road, thin air).
+pub fn braking_in(spec: &Spec, mode: Mode, env: Environment) -> Result<BrakingRun, ParamsError> {
     let (mut world, id) = world_with(spec, mode)?;
-    let env = world.env;
+    world.env = env;
     world.vehicle_mut(id).set_rolling(&env, 100.0 / 3.6, 4);
     let dt = world.substep;
     let mut brake = 0.6;
@@ -253,8 +258,19 @@ pub fn cornering(
     speed_kmh: f64,
     gear: i32,
 ) -> Result<CorneringRun, ParamsError> {
+    cornering_in(spec, mode, speed_kmh, gear, Environment::default())
+}
+
+/// [`cornering`] in other conditions (a wet road).
+pub fn cornering_in(
+    spec: &Spec,
+    mode: Mode,
+    speed_kmh: f64,
+    gear: i32,
+    env: Environment,
+) -> Result<CorneringRun, ParamsError> {
     let (mut world, id) = world_with(spec, mode)?;
-    let env = world.env;
+    world.env = env;
     let target = speed_kmh / 3.6;
     world.vehicle_mut(id).set_rolling(&env, target, gear);
     let dt = world.substep;

@@ -87,6 +87,7 @@ fn main() {
                 let scene = Scene {
                     camera,
                     items: items.clone(),
+                    ..Default::default()
                 };
                 let (w, h) = (960, 540);
                 let (px, _) = gpu.render(w, h, &scene, &style);

@@ -94,6 +94,24 @@
             <button class="chip-btn" role="radio" data-grid="pole">POLE</button>
           </div>
         </div>
+        <div class="row gap-12" id="setup-time-row"><span class="label w112">TIME</span>
+          <div class="row gap-6 wrap" role="radiogroup" aria-label="Time of day">
+            <button class="chip-btn" role="radio" data-hour="-1">PRESET</button>
+            <button class="chip-btn" role="radio" data-hour="6.8">DAWN</button>
+            <button class="chip-btn" role="radio" data-hour="13">DAY</button>
+            <button class="chip-btn" role="radio" data-hour="19.4">DUSK</button>
+            <button class="chip-btn" role="radio" data-hour="23">NIGHT</button>
+          </div>
+        </div>
+        <div class="row gap-12" id="setup-weather-row"><span class="label w112">WEATHER</span>
+          <div class="row gap-6 wrap" role="radiogroup" aria-label="Weather">
+            <button class="chip-btn" role="radio" data-weather="clear">CLEAR</button>
+            <button class="chip-btn" role="radio" data-weather="cloudy">CLOUDY</button>
+            <button class="chip-btn" role="radio" data-weather="rain">RAIN</button>
+            <button class="chip-btn" role="radio" data-weather="fog">FOG</button>
+          </div>
+        </div>
+        <p class="body muted-text" id="setup-weather-line"></p>
         <div class="kv" hidden><span id="setup-type">TIME TRIAL</span><span id="setup-laps-label">LAPS</span><span id="setup-laps">3</span></div>
         <div class="kv"><span>CAR</span><span id="setup-car">MX-5 (ND) 2.0</span></div>
         <div class="kv"><span>GEARBOX</span><span id="setup-gearbox">AUTOMATIC</span></div>
@@ -415,6 +433,13 @@
             <button class="chip-btn" data-view="1">FAR</button>
             <button class="chip-btn" data-view="2">BONNET</button>
             <button class="chip-btn" data-view="3">COCKPIT</button>
+          </div>
+        </div>
+        <div class="row gap-12"><span class="label w160">EFFECTS</span>
+          <div class="row gap-6" role="radiogroup" aria-label="Smoke, dust, spray and rain">
+            <button class="chip-btn" role="radio" data-effects="0">OFF</button>
+            <button class="chip-btn" role="radio" data-effects="1">LOW</button>
+            <button class="chip-btn" role="radio" data-effects="2">HIGH</button>
           </div>
         </div>
         <div class="row gap-12 dial"><label for="set-shake" class="w160">CAMERA SHAKE</label><input id="set-shake" type="range" min="0" max="1" step="0.05"><span class="w48 right" id="set-shake-v"></span></div>

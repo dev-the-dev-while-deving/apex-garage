@@ -656,3 +656,39 @@ fn ground_effect_downforce_rises_then_stalls() {
         "wheel loads {load:.0} N vs weight {weight:.0} N"
     );
 }
+
+#[test]
+fn wet_road_stops_longer() {
+    // Wet asphalt keeps about 0.7 of dry grip, so a stop from 100 km/h takes roughly 1/0.7 as far (a little
+    // less, as drag and rolling resistance do not change; more, as the pedal has a narrower window to work in). Road
+    // tests of wet braking on summer tyres report 30 to 70% longer.
+    let car = mx5();
+    let dry = validation::braking(&car, Mode::Realistic).unwrap();
+    let wet = validation::braking_in(
+        &car,
+        Mode::Realistic,
+        Environment {
+            wetness: 1.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ratio = wet.distance_m / dry.distance_m;
+    assert!(
+        (1.3..1.7).contains(&ratio),
+        "wet {:.1} m vs dry {:.1} m",
+        wet.distance_m,
+        dry.distance_m
+    );
+    // Damp is between the two.
+    let damp = validation::braking_in(
+        &car,
+        Mode::Realistic,
+        Environment {
+            wetness: 0.4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(damp.distance_m > dry.distance_m && damp.distance_m < wet.distance_m);
+}

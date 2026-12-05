@@ -111,12 +111,10 @@ impl Course {
         track: &Track,
         car: crate::vehicle::Vehicle,
         max_laps: usize,
+        env: crate::world::Environment,
     ) -> usize {
-        use crate::world::{Environment, World};
-        let mut world = World::new(
-            Box::new(crate::TrackGround::new(track)),
-            Environment::default(),
-        );
+        use crate::world::World;
+        let mut world = World::new(Box::new(crate::TrackGround::new(track)), env);
         let s = self.centre[0];
         let id = world.add_vehicle(car, s.pos[0], s.pos[1], s.dir[1].atan2(s.dir[0]));
         let skill = Skill {
@@ -671,7 +669,12 @@ mod tests {
         let track = apex_spec::parse_track(TEST_LOOP).unwrap();
         let limits = CarLimits::from_spec(&spec).unwrap();
         let mut course = Course::new(&track, Some(&limits)).unwrap();
-        let practice = course.calibrate(&track, ai_vehicle(&spec, Mode::Realistic).unwrap(), 8);
+        let practice = course.calibrate(
+            &track,
+            ai_vehicle(&spec, Mode::Realistic).unwrap(),
+            8,
+            Environment::default(),
+        );
         assert!(practice >= 2);
         let mut world = World::new(Box::new(TrackGround::new(&track)), Environment::default());
         let s = course.centre[0];

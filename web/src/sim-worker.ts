@@ -6,7 +6,7 @@
 import init, { SimCore, parts_catalogue_json, stock_cars_json, part_changes_json, check_part_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json, pack_input } from './pkg/apex_web_sim.js';
 
 type In =
-  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number; race?: string; assists?: string }
+  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number; race?: string; assists?: string; wetness?: number }
   | { type: 'assists'; json: string }
   | { type: 'standings' }
   | { type: 'kick'; tick: number; k: number[] }
@@ -119,6 +119,8 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
         online = !!m.online;
         if (online) core.grid_slot(m.slot ?? 0);
         if (m.assists) core.set_assists(m.assists);
+        // Weather only offline: online races are always dry, so every player's referee agrees.
+        if (!online && m.wetness) core.set_wetness(m.wetness);
         if (m.race && !online) {
           // Computer drivers practise first if they haven't learnt this track and car (a second or two).
           try {

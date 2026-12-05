@@ -188,3 +188,37 @@ fn endurance_cars_run_on_limited_fuel_and_stop_for_more() {
         r.rivals.iter().map(|e| e.stops).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn the_field_races_a_wet_track_slower_and_stays_on_it() {
+    let winner = |wet: f64| {
+        let mut s = session(Mode::Realistic);
+        s.set_wetness(wet);
+        s.start_race(RaceConfig {
+            format: Format::Sprint,
+            laps: 2,
+            opponents: 1,
+            difficulty: 1.0,
+            ..Default::default()
+        })
+        .unwrap();
+        run(
+            &mut s,
+            300.0,
+            |_| Controls {
+                brake: 1.0,
+                ..Default::default()
+            },
+            |s| s.race().unwrap().rivals.iter().all(|e| e.finish.is_some()),
+        );
+        let r = s.race().unwrap();
+        let times: Vec<f64> = r.rivals.iter().filter_map(|e| e.finish).collect();
+        assert_eq!(times.len(), 1, "the driver finished (wetness {wet})");
+        times.iter().cloned().fold(f64::INFINITY, f64::min)
+    };
+    let (dry, wet) = (winner(0.0), winner(1.0));
+    assert!(
+        wet > dry * 1.05 && wet < dry * 1.35,
+        "wet {wet:.1} s, dry {dry:.1} s"
+    );
+}

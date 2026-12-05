@@ -335,7 +335,8 @@ impl Race {
         track: &Track,
         cfg: RaceConfig,
     ) -> Result<Self, String> {
-        let limits = CarLimits::from_spec(spec).ok();
+        // On a wet track the ideal line is planned from the car measured on the wet road.
+        let limits = CarLimits::from_spec_in(spec, world.env).ok();
         let mut course =
             Course::new(track, limits.as_ref()).ok_or("the track is too short to race on")?;
         let fuel_per_lap = match cfg.learned.as_ref() {
@@ -349,7 +350,7 @@ impl Race {
             }
             _ => {
                 let car = ai_vehicle(spec, mode).map_err(|e| e.to_string())?;
-                course.calibrate(track, car, 6);
+                course.calibrate(track, car, 6, world.env);
                 course.fuel_per_lap.unwrap_or(0.0)
             }
         };

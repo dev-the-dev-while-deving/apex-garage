@@ -7,6 +7,9 @@ struct Globals {
     sun_dir: vec4f,    // xyz towards the sun, w = light steps (0 = smooth)
     sun_color: vec4f,  // rgb, w = ambient
     fog: vec4f,        // rgb = fog colour, w = density
+    lamp_pos: vec4f,   // headlights: xyz, w = strength (0 = off)
+    lamp_dir: vec4f,   // xyz unit direction, w = range, m
+    extra: vec4f,      // x = wetness, y = night
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -62,6 +65,17 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
             discard;
         }
         lit_amount = -1.0 - lit_amount;
+    } else if (lit_amount > 1.5) {
+        // Particles (smoke, dust, spray, rain): light amount 2 + opacity. Fade by ordered dither, which keeps
+        // the pixel look and needs no blending or sorting.
+        let p = vec2u(i.clip.xy);
+        let a = (p.x ^ p.y) & 3u;
+        let b = p.y & 3u;
+        let v = ((a & 1u) << 3u) | ((b & 1u) << 2u) | (a & 2u) | ((b & 2u) >> 1u);
+        if ((f32(v) + 0.5) / 16.0 >= lit_amount - 2.0) {
+            discard;
+        }
+        lit_amount = 0.6;
     }
     var n = normalize(i.normal);
     if (!front) {
@@ -74,8 +88,30 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         light = floor(ndl * steps + 0.5) / steps;
     }
     let ambient = g.sun_color.w;
-    let lit = vec3f(ambient) + (1.0 - ambient) * light * g.sun_color.rgb;
+    var lit = vec3f(ambient) + (1.0 - ambient) * light * g.sun_color.rgb;
+    // Headlights: a cone ahead of the player's car, fading with distance, stepped like the sun.
+    if (g.lamp_pos.w > 0.0) {
+        let to = i.world - g.lamp_pos.xyz;
+        let d = max(length(to), 1e-3);
+        let dir = to / d;
+        let cone = smoothstep(0.82, 0.95, dot(dir, g.lamp_dir.xyz));
+        let fall = clamp(1.0 - d / g.lamp_dir.w, 0.0, 1.0);
+        // The road ahead is lit at a grazing angle: soften the facing term so it still shows.
+        var spot = cone * fall * fall * pow(max(dot(n, -dir), 0.0), 0.3) * g.lamp_pos.w;
+        if (steps > 0.5) {
+            spot = floor(spot * steps + 0.5) / steps;
+        }
+        lit += spot * vec3f(1.0, 0.92, 0.74);
+    }
     var c = i.color * mix(vec3f(1.0), lit, lit_amount);
+    // A wet surface facing up darkens and mirrors the sky towards the horizon, with a glint of the sun.
+    let wet = g.extra.x;
+    if (wet > 0.0 && n.z > 0.8 && lit_amount > 0.7) {
+        let view = normalize(i.world - g.camera_pos.xyz);
+        let fres = pow(1.0 - max(dot(-view, n), 0.0), 5.0);
+        let glint = pow(max(dot(reflect(view, n), g.sun_dir.xyz), 0.0), 80.0);
+        c = c * (1.0 - 0.3 * wet) + (g.fog.rgb * fres * 0.6 + g.sun_color.rgb * glint * 0.5) * wet;
+    }
     let dist = distance(i.world, g.camera_pos.xyz);
     let fog = clamp(1.0 - exp(-g.fog.w * dist), 0.0, 1.0);
     c = mix(c, g.fog.rgb, fog);

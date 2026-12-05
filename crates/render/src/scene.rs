@@ -61,8 +61,19 @@ impl Camera {
     }
 }
 
+/// A pair of headlights: where they are and where they point (a unit vector), lighting the scene ahead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lamp {
+    pub position: Vec3,
+    pub direction: Vec3,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub camera: Camera,
     pub items: Vec<DrawItem>,
+    /// Time of day and weather extras (stars, wet shine); the default is a plain day.
+    pub atmosphere: crate::atmosphere::Atmosphere,
+    /// The player's headlights, when they are on.
+    pub lamp: Option<Lamp>,
 }
