@@ -755,6 +755,7 @@ impl Vehicle {
         // --- Forces on the body.
         let body = &mut self.body;
         body.apply_force(DVec3::new(0.0, 0.0, -p.mass * env.gravity));
+        self.energy.body_ground_j += body_ground(body, p, ground, dt);
         for i in 0..4 {
             if let Some(k) = contacts[i].as_ref() {
                 body.apply_force_at(k.normal * self.wheels[i].load, k.mount);
@@ -858,4 +859,47 @@ fn brake_step(omega: f64, change: f64, brake: f64) -> f64 {
     } else {
         new
     }
+}
+
+/// Stiffness of the body against the ground, per touching point, as a multiple of the car's weight per metre:
+/// four points carry the car with about 1 cm of give. Estimated, like the friction below.
+const BODY_STIFFNESS: f64 = 25.0;
+/// Friction of bodywork sliding on the ground (painted metal and plastic on asphalt or grass). Estimated.
+const BODY_FRICTION: f64 = 0.5;
+
+/// The body box touching the ground: when the car has rolled over or lands nose first, its corners (at the
+/// height of the centre of gravity and at the roof) are pushed out of the ground and slide with friction,
+/// instead of the car falling through it. In normal driving nothing below the wheels' reach touches. Returns
+/// the work the ground took out of the car this step, J.
+fn body_ground(body: &mut RigidBody, p: &VehicleParams, ground: &dyn Ground, dt: f64) -> f64 {
+    let (l, w, roof) = (
+        p.footprint.half_length,
+        p.footprint.half_width,
+        p.roof_above_cg,
+    );
+    let k = BODY_STIFFNESS * p.mass * 9.81 / 0.04;
+    let c = 0.5 * (k * p.mass * 0.25).sqrt();
+    let mut work = 0.0;
+    for x in [-l, l] {
+        for y in [-w, w] {
+            for z in [0.0, roof] {
+                let at = body.to_world(DVec3::new(x, y, z));
+                let hit = ground.sample_at(at.x, at.y, at.z);
+                let n = hit.normal;
+                let depth = (hit.height - at.z) * n.z;
+                if depth <= 0.0 {
+                    continue;
+                }
+                let v = body.point_velocity(at);
+                let vn = v.dot(n);
+                let push = (k * depth - c * vn).max(0.0);
+                let slide = v - n * vn;
+                let rub = -slide / slide.length().max(0.05) * BODY_FRICTION * push;
+                let f = n * push + rub;
+                body.apply_force_at(f, at);
+                work -= f.dot(v) * dt;
+            }
+        }
+    }
+    work
 }

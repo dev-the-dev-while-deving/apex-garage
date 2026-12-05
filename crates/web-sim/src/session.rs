@@ -293,6 +293,12 @@ impl Session {
         }
         self.world.set_controls(self.car, controls);
         self.world.step(dt);
+        // A last line of defence: should the car's state ever stop being real numbers, put it back on the
+        // road rather than leave a broken car the player can't recover.
+        let b = &self.world.vehicle(self.car).body;
+        if !(b.pos.is_finite() && b.vel.is_finite() && b.ang_vel.is_finite()) {
+            self.reset_to_track();
+        }
         // Gear requests are one-shot.
         self.controls.shift_up = false;
         self.controls.shift_down = false;
