@@ -10,6 +10,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <link rel="modulepreload" href="pkg/apex_web.js">
+<!-- The renderer module is the biggest download: start it with the page, not after the script asks for it. -->
+<link rel="preload" href="pkg/apex_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
 </head>
 <body>
 <canvas id="view" aria-label="The race track"></canvas>
@@ -31,11 +33,14 @@
     </div>
     <nav class="menu" aria-label="Main menu">
       <button class="btn primary big" data-go="setup"><span>DRIVE</span><span class="hint">ENTER</span></button>
+      <button class="btn" data-go="career"><span>CAREER</span><span class="hint">TIERS · DAILY CHALLENGE</span></button>
       <button class="btn" id="title-endless"><span>ENDLESS</span><span class="hint">NEVER-ENDING ROAD</span></button>
       <button class="btn" data-go="online"><span>ONLINE</span><span class="hint">RACE FRIENDS</span></button>
       <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
-      <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">SWAP PARTS</span></button>
+      <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">PARTS · PAINT · DYNO</span></button>
+      <button class="btn" data-go="collection"><span>COLLECTION</span><span class="hint">YOUR BUILDS</span></button>
+      <button class="btn" data-go="hub"><span>COMMUNITY</span><span class="hint">SHARE HUB · ACCOUNT</span></button>
       <button class="btn" data-go="tracks"><span>TRACKS</span><span class="hint">BUILD AND SHARE</span></button>
       <button class="btn" id="title-import"><span>IMPORT PART</span><span class="hint">.JSON FILE</span></button>
     </nav>
@@ -45,8 +50,30 @@
       <span class="body" id="car-line">184 PS · 205 Nm · 1,062 kg · 6-speed manual</span>
     </div>
   </div>
-  <p class="tag" id="backend-tag">PROTOTYPE</p>
+  <p class="tag" id="backend-tag">V1.0</p>
 </section>
+
+<!-- First run: what the game is and how to drive, once -->
+<div id="welcome" class="welcome" role="dialog" aria-modal="true" aria-labelledby="w-title" hidden>
+  <div class="panel welcome-box">
+    <p class="eyebrow accent">WELCOME TO</p>
+    <h2 class="h1" id="w-title">APEX GARAGE</h2>
+    <p class="body">Every car here is built from parts with real, sourced specs, and the physics is checked against published figures. Change a part and the car really changes.</p>
+    <div class="grid-3 welcome-steps">
+      <div class="card stack-8"><span class="label accent">1 · DRIVE</span>
+        <span class="body" id="w-drive">W A S D or the arrows. SPACE handbrake, E and Q shift, V camera, R back on track, ESC pause. A gamepad or wheel works too.</span></div>
+      <div class="card stack-8"><span class="label accent">2 · BUILD</span>
+        <span class="body">In the GARAGE swap engines, tyres and more, paint it, and put it on the dyno or the fuel cycle.</span></div>
+      <div class="card stack-8"><span class="label accent">3 · PROVE IT</span>
+        <span class="body">Race the CAREER tiers and the DAILY challenge, set laps for the boards, share builds.</span></div>
+    </div>
+    <p class="small muted-text">FUN mode helps with grip, ABS and automatic gears. REALISTIC is the car as built. Pick in DRIVE.</p>
+    <div class="row gap-10 end">
+      <button class="btn" id="w-later">LOOK AROUND</button>
+      <button class="btn primary" id="w-go">DRIVE NOW</button>
+    </div>
+  </div>
+</div>
 
 <!-- 2. Mode, track and car -->
 <section id="setup" class="screen solid" hidden>
@@ -74,15 +101,61 @@
           <button class="btn small" data-go="tracks">CHANGE TRACK</button>
         </div>
       </section>
-      <section class="card stack-4" aria-label="Session">
-        <h2 class="label">SESSION</h2>
-        <div class="kv"><span>TYPE</span><span class="accent" id="setup-type">TIME TRIAL</span></div>
-        <div class="kv"><span id="setup-laps-label">LAPS</span><span id="setup-laps">3</span></div>
+      <section class="card stack-8" aria-label="Race">
+        <h2 class="label">RACE</h2>
+        <div class="row gap-6 wrap" role="radiogroup" aria-label="Race type" id="setup-formats">
+          <button class="chip-btn" role="radio" data-format="time_trial">TIME TRIAL</button>
+          <button class="chip-btn" role="radio" data-format="sprint">SPRINT</button>
+          <button class="chip-btn" role="radio" data-format="elimination">ELIMINATION</button>
+          <button class="chip-btn" role="radio" data-format="drift">DRIFT</button>
+          <button class="chip-btn" role="radio" data-format="endurance">ENDURANCE</button>
+        </div>
+        <p class="body muted-text" id="setup-format-line"></p>
+        <div class="row gap-12 dial" id="setup-opp-row"><label for="setup-opp" class="w112">RIVALS</label><input id="setup-opp" type="range" min="1" max="11" step="1"><span class="w90 right" id="setup-opp-v"></span></div>
+        <div class="row gap-12 dial" id="setup-diff-row"><label for="setup-diff" class="w112">DIFFICULTY</label><input id="setup-diff" type="range" min="0" max="1" step="0.05"><span class="w90 right" id="setup-diff-v"></span></div>
+        <div class="row gap-12 dial" id="setup-laps-row"><label for="setup-laps-in" class="w112">LAPS</label><input id="setup-laps-in" type="range" min="1" max="30" step="1"><span class="w90 right" id="setup-laps-v"></span></div>
+        <div class="row gap-12" id="setup-grid-row"><span class="label w112">START</span>
+          <div class="row gap-6" role="radiogroup" aria-label="Starting place">
+            <button class="chip-btn" role="radio" data-grid="back">BACK</button>
+            <button class="chip-btn" role="radio" data-grid="random">RANDOM</button>
+            <button class="chip-btn" role="radio" data-grid="pole">POLE</button>
+          </div>
+        </div>
+        <div class="row gap-12" id="setup-time-row"><span class="label w112">TIME</span>
+          <div class="row gap-6 wrap" role="radiogroup" aria-label="Time of day">
+            <button class="chip-btn" role="radio" data-hour="-1">PRESET</button>
+            <button class="chip-btn" role="radio" data-hour="6.8">DAWN</button>
+            <button class="chip-btn" role="radio" data-hour="13">DAY</button>
+            <button class="chip-btn" role="radio" data-hour="19.4">DUSK</button>
+            <button class="chip-btn" role="radio" data-hour="23">NIGHT</button>
+          </div>
+        </div>
+        <div class="row gap-12" id="setup-weather-row"><span class="label w112">WEATHER</span>
+          <div class="row gap-6 wrap" role="radiogroup" aria-label="Weather">
+            <button class="chip-btn" role="radio" data-weather="clear">CLEAR</button>
+            <button class="chip-btn" role="radio" data-weather="cloudy">CLOUDY</button>
+            <button class="chip-btn" role="radio" data-weather="rain">RAIN</button>
+            <button class="chip-btn" role="radio" data-weather="fog">FOG</button>
+          </div>
+        </div>
+        <p class="body muted-text" id="setup-weather-line"></p>
+        <div class="kv" hidden><span id="setup-type">TIME TRIAL</span><span id="setup-laps-label">LAPS</span><span id="setup-laps">3</span></div>
         <div class="kv"><span>CAR</span><span id="setup-car">MX-5 (ND) 2.0</span></div>
         <div class="kv"><span>GEARBOX</span><span id="setup-gearbox">AUTOMATIC</span></div>
+        <div class="stack-4">
+          <div class="bar"><span class="label">ASSISTS</span><button class="btn tiny-btn" id="setup-assists-reset">MODE DEFAULTS</button></div>
+          <div class="row gap-6 wrap" role="group" aria-label="Assists" id="setup-assists">
+            <button class="chip-btn" data-assist="abs" aria-pressed="false">ABS</button>
+            <button class="chip-btn" data-assist="traction_control" aria-pressed="false">TRACTION</button>
+            <button class="chip-btn" data-assist="stability_control" aria-pressed="false">STABILITY</button>
+            <button class="chip-btn" data-assist="auto_shift" aria-pressed="false">AUTO GEARS</button>
+            <button class="chip-btn" data-assist="steering_aid" aria-pressed="false">STEERING AID</button>
+          </div>
+        </div>
       </section>
     </div>
     <footer class="bar end">
+      <button class="btn big" id="free-roam" title="No finish line: drive the track as long as you like, with launches, stops and corners timed">FREE ROAM</button>
       <button class="btn primary big" id="start">START</button>
     </footer>
   </div>
@@ -93,7 +166,10 @@
   <div class="hud-tl">
     <div class="box"><span class="label" id="hud-lap-label">LAP</span><span class="num-l"><span id="hud-lap">-</span><span class="dim small-num" id="hud-laps">/3</span></span></div>
     <div class="box stack-4"><span class="num-m" id="hud-time">0:00.00</span><span class="label" id="hud-best">BEST -</span><span class="good small" id="hud-delta"></span></div>
+    <div class="box stack-4" id="hud-pos-box" hidden><span class="label">POS</span><span class="num-l"><span id="hud-pos">-</span><span class="dim small-num" id="hud-of">/6</span></span><span class="small" id="hud-gaps"></span></div>
+    <div class="box stack-4" id="hud-drift" hidden><span class="label">DRIFT SCORE</span><span class="num-m" id="hud-drift-score">0</span><span class="small accent" id="hud-drift-chain"></span></div>
   </div>
+  <div class="hud-lights" id="hud-lights" hidden aria-live="assertive" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div>
   <div class="hud-tr">
     <div class="box map" id="hud-map-box"><svg id="hud-map" viewBox="0 0 100 100" width="140" height="100" role="img" aria-label="Minimap"></svg></div>
     <button class="box icon-btn" id="pause-btn" aria-label="Pause"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="5" height="16" fill="currentColor"/><rect x="12" y="2" width="5" height="16" fill="currentColor"/></svg></button>
@@ -102,10 +178,21 @@
     <span class="badge" id="hud-mode">FUN MODE</span>
     <div class="row gap-6" id="hud-assists"><span class="chip" id="as-abs">ABS</span><span class="chip" id="as-tc">TC</span><span class="chip" id="as-esc">ESC</span></div>
     <div class="kv tight"><span class="label">FUEL USE</span><span class="strong" id="hud-fuel">-</span></div>
-    <div class="kv tight"><span class="label">TYRES</span><span class="tyres" id="hud-tyres" role="img" aria-label="Grip used per tyre"><i></i><i></i><i></i><i></i></span></div>
+    <div class="kv tight"><span class="label">GRIP USE</span><span class="tyres" id="hud-tyres" role="img" aria-label="Grip used per tyre"><i></i><i></i><i></i><i></i></span></div>
+    <div class="stack-4" id="hud-cond" hidden>
+      <div class="kv tight" id="hud-fuel-row"><span class="label">FUEL</span><span class="strong" id="hud-fuel-left">-</span></div>
+      <div class="kv tight"><span class="label" id="hud-tyre-label">TYRE WEAR</span><span class="tyres cond" id="hud-tyre-cond" role="img" aria-label="Tyre condition"><i></i><i></i><i></i><i></i></span></div>
+      <div class="kv tight"><span class="label">DAMAGE</span><span class="dmg" id="hud-damage" role="img" aria-label="Damage"><i></i></span></div>
+    </div>
     <p class="warn" id="hud-offtrack" hidden>LAP WON'T COUNT</p>
   </div>
   <ol class="hud-order box" id="hud-order" hidden aria-label="Race order"></ol>
+  <div class="hud-bench box stack-4" id="hud-bench" hidden aria-label="Test bench">
+    <span class="label">TEST BENCH</span>
+    <span class="small accent" id="hb-status"></span>
+    <span class="small" id="hb-top"></span>
+    <ul class="stack-4" id="hb-list"></ul>
+  </div>
   <div class="hud-br box">
     <div class="row end gap-14">
       <div class="stack-0 end"><span class="num-xl" id="hud-speed">0</span><span class="label" id="hud-unit">KM/H</span></div>
@@ -131,6 +218,7 @@
       <button class="btn" data-action="restart">RESTART</button>
       <button class="btn" data-action="look">LOOK</button>
       <button class="btn" data-action="telemetry">TELEMETRY</button>
+      <div class="grid-2"><button class="btn" data-action="replay">REPLAY</button><button class="btn" data-action="photo">PHOTO MODE</button></div>
       <button class="btn" data-go="controls">CONTROLS</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
     </nav>
@@ -143,6 +231,55 @@
       <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>
       <p class="body muted-text push">Esc or Start resumes. The physics stops while paused, so lap times stay fair.</p>
     </div>
+  </div>
+</section>
+
+<!-- Replay viewer and photo mode: controls over the picture -->
+<section id="replay" class="screen overlay" hidden aria-label="Replay">
+  <div class="rp-top">
+    <span class="eyebrow accent" id="rp-title">REPLAY</span>
+    <span class="label" id="rp-rec" hidden>● RECORDING CLIP</span>
+  </div>
+  <div class="rp-bar panel">
+    <div class="row gap-8 rp-line" id="rp-timeline">
+      <button class="btn small" id="rp-play" aria-label="Play or pause">PAUSE</button>
+      <input type="range" id="rp-scrub" min="0" max="1000" value="0" aria-label="Position in the replay">
+      <span class="label rp-time" id="rp-time">0:00 / 0:00</span>
+    </div>
+    <div class="row gap-8 wrap rp-line">
+      <div class="row gap-4" role="group" aria-label="Speed" id="rp-speeds">
+        <button class="chip-btn" data-rp-speed="0.25" aria-pressed="false">¼×</button>
+        <button class="chip-btn" data-rp-speed="0.5" aria-pressed="false">½×</button>
+        <button class="chip-btn" data-rp-speed="1" aria-pressed="true">1×</button>
+        <button class="chip-btn" data-rp-speed="2" aria-pressed="false">2×</button>
+      </div>
+      <button class="btn small" id="rp-camera">CAMERA: CHASE</button>
+      <button class="btn small" id="rp-prev" aria-label="Previous car">◀</button>
+      <span class="label rp-car" id="rp-car">YOUR CAR</span>
+      <button class="btn small" id="rp-next" aria-label="Next car">▶</button>
+      <span class="grow"></span>
+      <span class="row gap-8" id="rp-clipping">
+        <button class="btn small" id="rp-in">MARK IN</button>
+        <button class="btn small" id="rp-out">MARK OUT</button>
+        <button class="btn small" id="rp-clip">SAVE CLIP</button>
+      </span>
+      <button class="btn small" id="rp-photo">PHOTO</button>
+      <button class="btn small primary" id="rp-exit">DONE</button>
+    </div>
+    <p class="body muted-text small" id="rp-hint">Space plays and pauses · ← → jump 5 s · C changes camera · [ ] changes car</p>
+  </div>
+</section>
+
+<section id="photo" class="screen overlay" hidden aria-label="Photo mode">
+  <div class="ph-bar panel" id="ph-bar">
+    <span class="eyebrow accent">PHOTO MODE</span>
+    <button class="btn small" id="ph-prev" aria-label="Previous car">◀</button>
+    <span class="label" id="ph-car">YOUR CAR</span>
+    <button class="btn small" id="ph-next" aria-label="Next car">▶</button>
+    <button class="btn small" data-action="look">LOOK</button>
+    <button class="btn small primary" id="ph-save">SAVE PHOTO</button>
+    <button class="btn small" id="ph-done">DONE</button>
+    <p class="body muted-text small">Drag to move round the car · wheel or pinch to zoom · H hides this bar</p>
   </div>
 </section>
 
@@ -174,6 +311,13 @@
   <h2 class="label">ENERGY SINCE START (KJ)</h2>
   <div id="tele-energy" class="stack-4"></div>
   <div class="kv line"><span>BOOKS BALANCE</span><span class="good" id="tele-balance">-</span></div>
+  <section class="stack-4 tele" id="tele-laps" aria-label="Lap traces">
+    <div class="bar"><h2 class="label">LAST LAP AGAINST BEST</h2><span class="label" id="tele-laps-key"></span></div>
+    <div id="tele-speed"></div>
+    <div id="tele-delta"></div>
+    <div id="tele-pedals"></div>
+    <p class="body muted-text" id="tele-laps-empty">Finish a lap to see its speed, pedals and where it gained or lost time.</p>
+  </section>
 </aside>
 
 <!-- 7. Results -->
@@ -182,8 +326,16 @@
     <section class="panel pad stack-14" aria-label="Lap times">
       <p class="eyebrow accent" id="r-mode">TIME TRIAL COMPLETE</p>
       <h1 class="h1" id="r-track">GARAGE TEST LOOP</h1>
+      <p class="h2" id="r-career" hidden aria-live="polite"></p>
+      <ol id="r-standings" class="stack-4 o-list" hidden aria-label="Final standings"></ol>
       <div id="r-laps" class="stack-0"></div>
       <div class="kv total"><span>TOTAL</span><span class="num-l" id="r-total">-</span></div>
+      <section class="stack-4 tele" id="r-tele" aria-label="Lap telemetry" hidden>
+        <div class="bar"><span class="label">TELEMETRY</span><span class="label" id="r-tele-key"></span></div>
+        <div id="r-tele-speed"></div>
+        <div id="r-tele-delta"></div>
+        <div id="r-tele-pedals"></div>
+      </section>
     </section>
     <section class="panel pad stack-14" aria-label="Energy">
       <h2 class="label">WHERE THE FUEL WENT</h2>
@@ -195,6 +347,7 @@
       <div class="split" id="r-split" role="img"></div>
       <div class="legend" id="r-legend"></div>
       <p class="body" id="r-hint"></p>
+      <button class="btn" data-action="replay">WATCH THE REPLAY</button>
       <nav class="grid-3 push" aria-label="Next">
         <button class="btn primary" data-action="restart">RACE AGAIN</button>
         <button class="btn" data-go="setup">SETUP</button>
@@ -225,7 +378,50 @@
         <button class="chip-btn" data-yaw="-1.5708" data-pitch="1.2">TOP</button>
       </div>
     </section>
-    <div class="grid-2 grow garage">
+    <div class="row gap-6 g-tabs" role="tablist" aria-label="Garage">
+      <button class="chip-btn" role="tab" data-gtab="parts" aria-selected="true">PARTS</button>
+      <button class="chip-btn" role="tab" data-gtab="paint" aria-selected="false">PAINT</button>
+      <button class="chip-btn" role="tab" data-gtab="dyno" aria-selected="false">DYNO</button>
+      <span class="grow"></span>
+      <span class="label" id="g-saved" aria-live="polite"></span>
+      <button class="btn small" id="g-save">SAVE TO COLLECTION</button>
+    </div>
+    <div class="grid-2 grow" data-gpanel="paint" role="tabpanel" hidden>
+      <section class="card stack-12" aria-label="Paint and pattern">
+        <h2 class="label">PAINT</h2>
+        <div class="row gap-6 wrap swatches" id="p-paint" role="radiogroup" aria-label="Paint colour"></div>
+        <h2 class="label">PATTERN</h2>
+        <div class="row gap-6 wrap" id="p-patterns" role="radiogroup" aria-label="Pattern"></div>
+        <div class="row gap-12 dial" id="p-width-row"><label for="p-width" class="w112">WIDTH</label><input id="p-width" type="range" min="0.06" max="0.4" step="0.01"><span class="w90 right" id="p-width-v"></span></div>
+        <h2 class="label">STRIPE COLOUR</h2>
+        <div class="row gap-6 wrap swatches" id="p-stripe" role="radiogroup" aria-label="Stripe colour"></div>
+      </section>
+      <section class="card stack-12" aria-label="Racing number">
+        <h2 class="label">RACING NUMBER</h2>
+        <label class="kv check"><span>SHOW A NUMBER</span><input type="checkbox" id="p-num-on"></label>
+        <div class="row gap-12 dial" id="p-num-row"><label for="p-num" class="w112">NUMBER</label><input id="p-num" type="range" min="0" max="99" step="1"><span class="w90 right num-m" id="p-num-v"></span></div>
+        <h2 class="label">DISC COLOUR</h2>
+        <div class="row gap-6 wrap swatches" id="p-roundel" role="radiogroup" aria-label="Number disc colour"></div>
+        <p class="body muted-text">Your paint shows in every race. Rivals wear numbers and stripes of their own.</p>
+        <button class="btn" id="p-reset">PLAIN RED</button>
+      </section>
+    </div>
+    <div class="grid-2 grow" data-gpanel="dyno" role="tabpanel" hidden>
+      <section class="card stack-8" aria-label="Dyno chart">
+        <div class="bar"><h2 class="label">DYNO</h2><span class="label" id="d-status"></span></div>
+        <div id="d-chart" class="d-chart"></div>
+        <div class="row gap-12 wrap label"><span class="key k-fit">FITTED</span><span class="key k-new" id="d-key-new">ON THE BENCH</span><span>SOLID: POWER (KW) · DASHED: TORQUE (NM)</span></div>
+      </section>
+      <section class="card stack-8" aria-label="Dyno figures">
+        <h2 class="label">FIGURES</h2>
+        <div id="d-figures" class="stack-0"></div>
+        <p class="body muted-text">Full throttle from idle to the redline, at the crank. Wheel power is after the gearbox's losses. Change parts on the PARTS tab to see the new curve on the bench.</p>
+        <div class="bar"><h2 class="label">EFFICIENCY · NEDC CYCLE</h2><button class="btn small" id="d-cycle">RUN THE CYCLE</button></div>
+        <div id="d-eff" class="stack-0" aria-live="polite"></div>
+        <p class="body muted-text">A robot drives the European NEDC test cycle (20 minutes, 11 km of town and open road) on flat ground, shifting for economy. The same run, repeated on the server, ranks builds on the share hub's MOST EFFICIENT board.</p>
+      </section>
+    </div>
+    <div class="grid-2 grow garage" data-gpanel="parts" role="tabpanel">
       <section class="stack-14" aria-label="Parts">
         <div id="g-slots" class="stack-14"></div>
         <div id="g-report" class="card stack-8" hidden aria-live="polite"></div>
@@ -257,7 +453,16 @@
       <section class="card stack-12" aria-label="Room">
         <div id="o-join" class="stack-12">
           <label class="stack-4"><span class="label">YOUR NICKNAME</span><input id="o-name" class="text-input" maxlength="16" autocomplete="nickname"></label>
-          <button class="btn primary" id="o-create">CREATE A ROOM</button>
+          <div class="kv"><span>YOUR RATING</span><span class="strong" id="o-rating">-</span></div>
+          <button class="btn primary" id="o-match">FIND A RACE</button>
+          <p class="body">Joins the public room nearest your skill in your mode, or opens one with your car and track.</p>
+          <div class="stack-4">
+            <div class="bar"><h2 class="label">PUBLIC ROOMS</h2><button class="btn tiny-btn" id="o-refresh">REFRESH</button></div>
+            <ol id="o-public" class="stack-4 o-list o-rooms"></ol>
+          </div>
+          <button class="btn" id="o-create">CREATE A ROOM</button>
+          <label class="kv check"><span>LIST IT PUBLICLY</span><input type="checkbox" id="o-public-new"></label>
+          <label class="kv"><span>CLASS LIMIT</span><select id="o-class-new" class="text-input select" aria-label="Fastest class allowed"></select></label>
           <p class="body">You race your current car on your current track. Share the invite link with friends; anyone with it can join.</p>
           <label class="stack-4"><span class="label">OR JOIN A ROOM CODE</span><input id="o-code" class="text-input" maxlength="12"></label>
           <button class="btn" id="o-join-btn">JOIN</button>
@@ -266,16 +471,20 @@
           <div class="kv"><span>TRACK</span><span id="o-track">-</span></div>
           <div class="kv"><span>MODE</span><span id="o-mode">-</span></div>
           <div class="kv"><span>LAPS</span><span id="o-laps">-</span></div>
+          <div class="kv"><span>ROOM</span><button class="btn tiny-btn" id="o-public-toggle">PRIVATE</button></div>
+          <label class="kv"><span>CLASS LIMIT</span><select id="o-class" class="text-input select" aria-label="Fastest class allowed"></select></label>
           <h2 class="label">DRIVERS</h2>
           <ol id="o-players" class="stack-4 o-list"></ol>
           <div id="o-results" class="stack-4" hidden><h2 class="label">LAST RACE</h2><ol id="o-results-list" class="stack-4 o-list"></ol></div>
           <button class="btn primary push" id="o-start">START RACE</button>
           <p class="body" id="o-wait" hidden>Waiting for the host to start the race.</p>
+          <button class="btn primary" id="o-watch" hidden>WATCH THE RACE</button>
         </div>
       </section>
       <section class="card stack-8" aria-label="Leaderboard">
         <h2 class="label">TRACK RECORDS · <span id="o-board-mode">FUN</span></h2>
         <ol id="o-board" class="stack-4 o-list"></ol>
+        <div id="o-ghosts-box" class="stack-4" hidden><h2 class="label">RACE THE FASTEST GHOSTS</h2><ol id="o-ghosts" class="stack-4 o-list"></ol></div>
         <p class="body muted-text">Every time here was checked by the server, which replays your inputs through the same physics. Best valid lap per driver and build.</p>
       </section>
     </div>
@@ -283,6 +492,38 @@
 </section>
 
 <!-- Track editor: pick, draw, save and share tracks -->
+<section id="career" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">CAREER</h1>
+      <span class="label" id="k-stars"></span>
+    </header>
+    <section class="card k-daily" id="k-daily" aria-label="Daily challenge"></section>
+    <p class="body muted-text" id="k-car"></p>
+    <p class="body warn" id="k-msg" aria-live="polite" hidden></p>
+    <div id="k-tiers" class="stack-14"></div>
+  </div>
+</section>
+
+<section id="collection" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">COLLECTION</h1>
+      <span class="label" id="c-count"></span>
+    </header>
+    <p class="body muted-text">Builds you saved from the garage. Put one on to drive it: its paint, ghosts and best laps come with it. SHARE gives a build code anyone can paste here.</p>
+    <section class="card c-add" aria-label="Add a build code">
+      <textarea id="c-code" class="text-input code-input" rows="2" spellcheck="false" autocomplete="off" placeholder="PASTE A BUILD CODE (APX1...)" aria-label="Build code"></textarea>
+      <button class="btn" id="c-add">ADD</button>
+      <p class="body" id="c-code-msg" aria-live="polite"></p>
+    </section>
+    <div id="c-list" class="c-grid"></div>
+    <p class="body muted-text" id="c-empty" hidden>Nothing saved yet. In the garage, fit some parts, paint the car and press SAVE TO COLLECTION.</p>
+  </div>
+</section>
+
 <section id="tracks" class="screen solid" hidden>
   <div class="page">
     <header class="bar">
@@ -321,6 +562,61 @@
 </section>
 
 <!-- 9. Controls and settings -->
+<section id="hub" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">COMMUNITY</h1>
+      <span class="label" id="h-who"></span>
+    </header>
+    <p id="h-status" class="body" aria-live="polite"></p>
+    <div class="h-layout grow">
+      <aside class="stack-14">
+        <section class="card stack-12" aria-label="Account">
+          <h2 class="label">ACCOUNT</h2>
+          <div id="a-out" class="stack-8">
+            <p class="body">An account lets you share builds, rate other players' builds, and keep your saves and rating on all your devices. No email needed.</p>
+            <label class="stack-4"><span class="label">NAME</span><input id="a-name-new" class="text-input" maxlength="16" autocomplete="nickname"></label>
+            <button class="btn primary" id="a-create">MAKE AN ACCOUNT</button>
+            <label class="stack-4"><span class="label">OR SIGN IN WITH A SYNC CODE</span><input id="a-code" class="text-input mono" autocomplete="off" spellcheck="false"></label>
+            <button class="btn" id="a-signin">SIGN IN</button>
+          </div>
+          <div id="a-in" class="stack-8" hidden>
+            <label class="stack-4"><span class="label">NAME</span><input id="a-name" class="text-input" maxlength="16" autocomplete="nickname"></label>
+            <div class="kv"><span>SAVES</span><span id="a-sync-state">-</span></div>
+            <button class="btn" id="a-sync">SYNC NOW</button>
+            <button class="btn" id="a-show-code">SHOW SYNC CODE</button>
+            <div id="a-code-box" class="stack-4" hidden>
+              <input id="a-code-out" class="text-input mono" readonly aria-label="Sync code">
+              <p class="body muted-text">Enter it on another device to sign in there. Keep it private: anyone with it can use your account.</p>
+              <button class="btn small" id="a-copy">COPY</button>
+            </div>
+            <div class="grid-2"><button class="btn small muted" id="a-signout">SIGN OUT</button><button class="btn small muted" id="a-delete">DELETE</button></div>
+          </div>
+        </section>
+        <p class="body muted-text">Every shared build is rebuilt and measured by the server, so its class is real. A build is hidden once three players report it.</p>
+      </aside>
+      <section class="stack-12" aria-label="Share hub">
+        <div class="row gap-8 wrap">
+          <div class="row gap-8" role="group" aria-label="Sort">
+            <button class="chip-btn" data-hsort="top" aria-pressed="true">TOP RATED</button>
+            <button class="chip-btn" data-hsort="new" aria-pressed="false">NEW</button>
+            <button class="chip-btn" data-hsort="downloads" aria-pressed="false">MOST USED</button>
+            <button class="chip-btn" data-hsort="efficient" aria-pressed="false" title="Least fuel per km on the NEDC drive cycle, measured by the server. Pick a class to compare like with like.">MOST EFFICIENT</button>
+          </div>
+          <select id="h-car" class="text-input select" aria-label="Car"></select>
+          <input id="h-q" class="text-input h-search" maxlength="32" placeholder="SEARCH" aria-label="Search builds">
+          <button class="chip-btn" id="h-mine" aria-pressed="false">MINE</button>
+        </div>
+        <div class="row gap-8 wrap" role="group" aria-label="Class" id="h-classes"></div>
+        <div id="h-list" class="c-grid"></div>
+        <button class="btn" id="h-more" hidden>MORE</button>
+        <p class="body muted-text" id="h-empty" hidden>No builds here yet.</p>
+      </section>
+    </div>
+  </div>
+</section>
+
 <section id="controls" class="screen solid" hidden>
   <div class="page">
     <header class="bar">
@@ -335,26 +631,74 @@
           <button class="chip-btn" data-device="gamepad" aria-pressed="false">GAMEPAD</button>
         </div>
         <div id="keymap" class="stack-0"></div>
-        <p class="body muted-text push">Throttle, brake and steering are analogue on a gamepad. R puts the car back on the track.</p>
+        <p class="body muted-text">Throttle, brake and steering are analogue on a gamepad. R puts the car back on the track.</p>
+        <div class="stack-8" id="pad-settings">
+          <span class="label">GAMEPAD</span>
+          <div class="row gap-12 dial"><label for="set-dead" class="w160">STICK DEAD ZONE</label><input id="set-dead" type="range" min="0" max="0.3" step="0.01"><span class="w48 right" id="set-dead-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-lin" class="w160">STEERING SHAPE</label><input id="set-lin" type="range" min="1" max="3" step="0.1"><span class="w48 right" id="set-lin-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-tgam" class="w160">THROTTLE CURVE</label><input id="set-tgam" type="range" min="0.5" max="3" step="0.1"><span class="w48 right" id="set-tgam-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-bgam" class="w160">BRAKE CURVE</label><input id="set-bgam" type="range" min="0.5" max="3" step="0.1"><span class="w48 right" id="set-bgam-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-fb" class="w160">RUMBLE / FORCE</label><input id="set-fb" type="range" min="0" max="1" step="0.05"><span class="w48 right" id="set-fb-v"></span></div>
+        </div>
+        <div class="stack-8" id="wheel-settings">
+          <div class="bar"><span class="label">WHEEL AND PEDALS</span><span class="label" id="wheel-name">NONE SET UP</span></div>
+          <div class="card-inner stack-8" id="wheel-cal" hidden>
+            <span class="strong" id="wheel-prompt"></span>
+            <div class="row gap-8"><button class="btn small primary" id="wheel-next">NEXT</button><button class="btn small" id="wheel-skip">SKIP</button><button class="btn small" id="wheel-cancel">CANCEL</button></div>
+          </div>
+          <div class="row gap-8 wrap">
+            <button class="btn small" id="wheel-setup">SET UP A WHEEL</button>
+            <button class="btn small" id="wheel-clear">FORGET WHEEL</button>
+            <button class="btn small" id="wheel-ffb">CONNECT FORCE FEEDBACK</button>
+          </div>
+          <div class="row gap-12 dial"><label for="set-range" class="w160">WHEEL ROTATION</label><input id="set-range" type="range" min="180" max="1080" step="10"><span class="w48 right" id="set-range-v"></span></div>
+          <div class="row gap-12 dial"><label for="set-lock" class="w160">CAR'S STEERING LOCK</label><input id="set-lock" type="range" min="180" max="1080" step="10"><span class="w48 right" id="set-lock-v"></span></div>
+          <label class="kv check"><span>REVERSE THE FORCE</span><input type="checkbox" id="set-ffb-invert"></label>
+          <p class="body muted-text" id="wheel-note">Force feedback works with Logitech Driving Force GT, G25, G27 and G29 wheels in Chrome or Edge. Other wheels steer without it.</p>
+        </div>
       </section>
       <section class="card stack-14" aria-label="Settings">
         <div class="stack-8">
           <span class="label">CAMERA</span>
-          <div class="grid-3" role="group" aria-label="Camera">
+          <div class="grid-4 cams" role="group" aria-label="Camera">
             <button class="chip-btn" data-view="0">CHASE</button>
             <button class="chip-btn" data-view="1">FAR</button>
             <button class="chip-btn" data-view="2">BONNET</button>
+            <button class="chip-btn" data-view="3">COCKPIT</button>
           </div>
         </div>
+        <div class="row gap-12"><span class="label w160">QUALITY</span>
+          <div class="row gap-6" role="radiogroup" aria-label="Picture quality">
+            <button class="chip-btn" role="radio" data-quality="auto" title="Draws coarser when the frame rate drops, finer when there is room">AUTO</button>
+            <button class="chip-btn" role="radio" data-quality="high">HIGH</button>
+            <button class="chip-btn" role="radio" data-quality="low">LOW</button>
+          </div>
+        </div>
+        <div class="row gap-12"><span class="label w160">EFFECTS</span>
+          <div class="row gap-6" role="radiogroup" aria-label="Smoke, dust, spray and rain">
+            <button class="chip-btn" role="radio" data-effects="0">OFF</button>
+            <button class="chip-btn" role="radio" data-effects="1">LOW</button>
+            <button class="chip-btn" role="radio" data-effects="2">HIGH</button>
+          </div>
+        </div>
+        <div class="row gap-12 dial"><label for="set-shake" class="w160">CAMERA SHAKE</label><input id="set-shake" type="range" min="0" max="1" step="0.05"><span class="w48 right" id="set-shake-v"></span></div>
+        <div class="row gap-12 dial"><label for="set-fovkick" class="w160">SPEED WIDENS VIEW</label><input id="set-fovkick" type="range" min="0" max="1" step="0.05"><span class="w48 right" id="set-fovkick-v"></span></div>
         <div class="row gap-12 dial"><label for="set-steer" class="w160">STEERING SPEED</label><input id="set-steer" type="range" min="0.5" max="2" step="0.05"><span class="w48 right" id="set-steer-v"></span></div>
         <label class="kv check"><span>SPEED IN MPH</span><input type="checkbox" id="set-mph"></label>
         <label class="kv check"><span>SHOW FRAME RATE</span><input type="checkbox" id="set-fps"></label>
         <label class="kv check"><span>TOUCH CONTROLS</span><input type="checkbox" id="set-touch"></label>
-        <label class="kv check"><span>ENGINE SOUND</span><input type="checkbox" id="set-sound"></label>
-        <div class="row gap-12 dial"><label for="set-volume" class="w160">VOLUME</label><input id="set-volume" type="range" min="0" max="1.5" step="0.05"></div>
+        <label class="kv check"><span>SOUND</span><input type="checkbox" id="set-sound"></label>
+        <div class="row gap-12 dial"><label for="set-volume" class="w160">ENGINE VOLUME</label><input id="set-volume" type="range" min="0" max="1.5" step="0.05"></div>
+        <div class="row gap-12 dial"><label for="set-music" class="w160">MENU MUSIC</label><input id="set-music" type="range" min="0" max="1" step="0.05"></div>
         <label class="kv check"><span>GHOST OF YOUR BEST LAP</span><input type="checkbox" id="set-ghost"></label>
         <label class="kv check"><span>RACING LINE (GREEN GO · AMBER HOLD · RED BRAKE)</span><input type="checkbox" id="set-line"></label>
-        <button class="btn small" id="clear-ghost">CLEAR THIS MODE'S GHOST</button>
+        <label class="kv check"><span>SHARE MY FASTEST ONLINE GHOSTS</span><input type="checkbox" id="set-share"></label>
+        <div class="row gap-8 wrap">
+          <button class="btn small" id="clear-ghost">CLEAR THIS MODE'S GHOST</button>
+          <button class="btn small" id="export-ghost">SAVE GHOST FILE</button>
+          <button class="btn small" id="import-ghost">RACE A GHOST FILE</button>
+        </div>
+        <input type="file" id="ghost-file" accept=".json,application/json" hidden>
         <p class="body muted-text push">Realistic and Sandbox use an automatic clutch unless you hold the clutch key. Fun mode always shifts for you.</p>
       </section>
     </div>

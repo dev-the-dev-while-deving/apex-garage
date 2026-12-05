@@ -12,5 +12,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 apex-sim.workspace = true
 apex-spec.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "0.2.130"

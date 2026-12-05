@@ -175,13 +175,102 @@ fn peak_power(p: &VehicleParams) -> (f64, f64) {
     best
 }
 
+/// A dyno sheet: the engine's full-throttle torque and power from idle to the redline, at the crank and (through
+/// the gearbox's efficiency) at the wheels, every 100 rpm.
+pub fn dyno(car: &Vehicle) -> Result<Value, ParamsError> {
+    let p = VehicleParams::from_spec(car)?;
+    let e = &p.engine;
+    let eff = p.transmission.efficiency;
+    let (mut rpm, mut torque, mut power, mut wheel) = (vec![], vec![], vec![], vec![]);
+    let mut r = (e.idle_rpm / 100.0).ceil() * 100.0;
+    while r <= e.redline_rpm + 1e-6 {
+        let t = e.full_torque(r);
+        let kw = t * r * std::f64::consts::TAU / 60.0 / 1000.0;
+        rpm.push(r);
+        torque.push((t * 10.0).round() / 10.0);
+        power.push((kw * 10.0).round() / 10.0);
+        wheel.push((kw * eff * 10.0).round() / 10.0);
+        r += 100.0;
+    }
+    let (kw, kw_rpm) = peak_power(&p);
+    let (nm, nm_rpm) =
+        rpm.iter().zip(&torque).fold(
+            (0.0f64, 0.0f64),
+            |b, (&r, &t)| if t > b.0 { (t, r) } else { b },
+        );
+    Ok(json!({
+        "rpm": rpm,
+        "torque_nm": torque,
+        "power_kw": power,
+        "wheel_kw": wheel,
+        "idle_rpm": e.idle_rpm,
+        "redline_rpm": e.redline_rpm,
+        "peak_power_kw": kw,
+        "peak_power_rpm": kw_rpm,
+        "peak_torque_nm": nm,
+        "peak_torque_rpm": nm_rpm,
+        "efficiency": eff,
+    }))
+}
+
+/// The circuit performance classes are measured on (not raced).
+pub const CLASS_TRACK: &str = include_str!("../../../tracks/class-reference.json");
+
+/// Performance classes, slowest first, with the lowest index each starts at.
+pub const CLASSES: &[(&str, u32)] = &[
+    ("D", 100),
+    ("C", 400),
+    ("B", 500),
+    ("A", 600),
+    ("S1", 700),
+    ("S2", 800),
+    ("X", 900),
+];
+
+/// The class a performance index falls in.
+pub fn class_name(pi: u32) -> &'static str {
+    CLASSES
+        .iter()
+        .rev()
+        .find(|(_, from)| pi >= *from)
+        .map_or("D", |(c, _)| c)
+}
+
+/// The performance index (100 to 999) for an estimated lap of the class circuit, s. It rises 52 points for every
+/// 1 m/s of average speed, from 420 for the stock MX-5 (a lap at 34.75 m/s), so the stock road cars spread from C to
+/// A and anything near a racing car reaches X.
+pub fn performance_index(lap_s: f64, length_m: f64) -> u32 {
+    let v = length_m / lap_s.max(1.0);
+    (420.0 + 52.0 * (v - 34.75)).round().clamp(100.0, 999.0) as u32
+}
+
+/// A car's class: its estimated flying lap of the class circuit from the racing line its limits allow, and the
+/// index and class that lap gives. The same for every player, so online rooms can limit cars by it.
+pub fn class_of(car: &Vehicle) -> Result<Value, ParamsError> {
+    let track = apex_spec::parse_track(CLASS_TRACK).expect("the class circuit loads");
+    let limits = apex_sim::racing_line::CarLimits::from_spec(car)?;
+    let line = apex_sim::racing_line::racing_line(&track, &limits);
+    let lap = apex_sim::racing_line::lap_time(&line);
+    let length: f64 = (0..line.len())
+        .map(|i| {
+            let (a, b) = (line[i].pos, line[(i + 1) % line.len()].pos);
+            (a[0] - b[0]).hypot(a[1] - b[1])
+        })
+        .sum();
+    let pi = performance_index(lap, length);
+    Ok(json!({ "lap_s": lap, "pi": pi, "class": class_name(pi) }))
+}
+
 /// The figures the garage compares: the car's make-up and the robot driver's test runs, all in realistic mode
 /// (the same runs `docs/validation.md` reports).
 pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
     let p = VehicleParams::from_spec(car)?;
     let (kw, kw_rpm) = peak_power(&p);
     let r = validation::run(car)?;
+    let class = class_of(car)?;
     Ok(json!({
+        "pi": class["pi"],
+        "class": class["class"],
         "mass_kg": p.mass,
         "front_weight_pct": 100.0 * p.cg_to_rear / p.wheelbase,
         "peak_power_kw": kw,
@@ -199,5 +288,37 @@ pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
         "understeer_deg_per_g": r.cornering.understeer_gradient_deg_per_g,
         "max_squat_deg": r.acceleration.max_squat_deg,
         "max_dive_deg": r.braking.max_dive_deg,
+    }))
+}
+
+/// The car's efficiency: the NEDC drive cycle in Realistic mode (see [`apex_sim::cycle`]), as
+/// `{l_per_100km, mj_per_km, engine_efficiency, rms_error_kmh, losses_mj: {...}}`. The share hub's efficiency
+/// boards use the same run, repeated on the server.
+pub fn efficiency(car: &apex_spec::Vehicle) -> Result<serde_json::Value, String> {
+    let r = apex_sim::cycle::drive(
+        car,
+        apex_sim::Mode::Realistic,
+        &apex_sim::cycle::Trace::nedc(),
+    )
+    .map_err(|e| e.to_string())?;
+    let e = &r.energy;
+    let mj = |j: f64| (j / 1e6 * 1000.0).round() / 1000.0;
+    Ok(serde_json::json!({
+        "cycle": r.cycle,
+        "l_per_100km": (r.litres_per_100km * 100.0).round() / 100.0,
+        "mj_per_km": (r.mj_per_km * 1000.0).round() / 1000.0,
+        "engine_efficiency": e.engine_efficiency().unwrap_or(0.0),
+        "distance_m": r.distance_m,
+        "rms_error_kmh": r.rms_error_kmh,
+        "fuel_mj": mj(e.fuel_j),
+        "losses_mj": {
+            "engine": mj(e.fuel_j - e.crank_work_j - e.engine_braking_j),
+            "aero_drag": mj(e.aero_drag_j),
+            "rolling": mj(e.rolling_j),
+            "brakes": mj(e.brakes_j),
+            "drivetrain": mj(e.drivetrain_j + e.clutch_j),
+            "tyre_slip": mj(e.tyre_slip_j),
+            "engine_braking": mj(e.engine_braking_j),
+        },
     }))
 }

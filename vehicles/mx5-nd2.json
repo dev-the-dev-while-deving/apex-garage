@@ -72,6 +72,10 @@
         "v": 112,
         "est": "Dry mass of a 2.0 L aluminium four-cylinder with its ancillaries, by comparison with similar engines (about 105-120 kg). Only used to adjust the car's mass when an engine is swapped."
       },
+      "displacement_l": {
+        "v": 1.998,
+        "src": "mazda-usa-2020"
+      },
       "cylinders": {
         "v": 4,
         "src": "mazda-usa-2020"
@@ -476,6 +480,12 @@
   ],
   "reference_performance": [
     {
+      "metric": "nedc_l_per_100km",
+      "v": 6.9,
+      "src": "fleetnews-mx5-2019",
+      "conditions": "Official 40.9 mpg (UK) = 6.9 L/100 km, 2.0 184 PS manual. The car has i-stop (engine off at standstill), which the simulation does not model."
+    },
+    {
       "metric": "zero_to_100_kmh_s",
       "v": 6.5,
       "src": "ultimatespecs-nd2-184",
@@ -501,6 +511,11 @@
     }
   ],
   "sources": [
+    {
+      "id": "fleetnews-mx5-2019",
+      "title": "Fleet News: Mazda MX-5 2019 Coupe Manual 2.0 emissions",
+      "url": "https://www.fleetnews.co.uk/emissions-data/mazda-mx-5-2019-coupe-manual-1998/17565/"
+    },
     {
       "id": "mazda-usa-2020",
       "title": "Mazda USA: 2020 MX-5 Miata features and specifications",

@@ -579,7 +579,8 @@ fn track_ground_has_asphalt_kerbs_and_grass() {
 }
 
 /// Every stock car: the validator passes it, the physics meets its published figures within 15% (the report
-/// flags anything over 10%), and the energy books close.
+/// flags anything over 10%), and the energy books close. Fuel on the NEDC cycle is allowed 20%: the published
+/// figures come with engine stop/start, which isn't modelled, and the regulation's own tolerances.
 #[test]
 fn every_stock_car_matches_its_published_figures() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vehicles");
@@ -599,8 +600,13 @@ fn every_stock_car_matches_its_published_figures() {
         let report = validation::run(&spec).unwrap();
         for c in &report.comparisons {
             let err = c.error().expect("every reference metric should be reached");
+            let limit = if c.metric == apex_spec::Metric::NedcLPer100Km {
+                0.20
+            } else {
+                0.15
+            };
             assert!(
-                err.abs() < 0.15,
+                err.abs() < limit,
                 "{}: {:?} off by {:+.1}%",
                 spec.name,
                 c.metric,
@@ -654,5 +660,70 @@ fn ground_effect_downforce_rises_then_stalls() {
     assert!(
         load > 2.0 * weight,
         "wheel loads {load:.0} N vs weight {weight:.0} N"
+    );
+}
+
+#[test]
+fn wet_road_stops_longer() {
+    // Wet asphalt keeps about 0.7 of dry grip, so a stop from 100 km/h takes roughly 1/0.7 as far (a little
+    // less, as drag and rolling resistance do not change; more, as the pedal has a narrower window to work in). Road
+    // tests of wet braking on summer tyres report 30 to 70% longer.
+    let car = mx5();
+    let dry = validation::braking(&car, Mode::Realistic).unwrap();
+    let wet = validation::braking_in(
+        &car,
+        Mode::Realistic,
+        Environment {
+            wetness: 1.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ratio = wet.distance_m / dry.distance_m;
+    assert!(
+        (1.3..1.7).contains(&ratio),
+        "wet {:.1} m vs dry {:.1} m",
+        wet.distance_m,
+        dry.distance_m
+    );
+    // Damp is between the two.
+    let damp = validation::braking_in(
+        &car,
+        Mode::Realistic,
+        Environment {
+            wetness: 0.4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(damp.distance_m > dry.distance_m && damp.distance_m < wet.distance_m);
+}
+
+#[test]
+fn the_nedc_trace_is_the_regulation_one_and_the_robot_follows_it() {
+    use apex_sim::cycle::{drive, Trace};
+    let t = Trace::nedc();
+    assert_eq!(t.duration(), 1180.0);
+    assert!((t.distance() - 11_007.0).abs() < 15.0, "{}", t.distance());
+    assert!(
+        (t.speed(1180.0 - 400.0 + 340.0) * 3.6 - 120.0).abs() < 1e-9,
+        "top of the EUDC"
+    );
+    let r = drive(&mx5(), Mode::Realistic, &t).unwrap();
+    assert!(r.rms_error_kmh < 1.0 && r.off_trace_s < 10.0, "{r:?}");
+    assert!((r.distance_m - t.distance()).abs() < 30.0);
+    // A heavier car burns more on the same trace.
+    let mut heavy = mx5();
+    for c in &mut heavy.components {
+        if let apex_spec::Component::Body { mass_kg, .. } = c {
+            mass_kg.v += 300.0;
+        }
+    }
+    let h = drive(&heavy, Mode::Realistic, &t).unwrap();
+    assert!(
+        h.litres_per_100km > r.litres_per_100km + 0.2,
+        "{} vs {}",
+        h.litres_per_100km,
+        r.litres_per_100km
     );
 }

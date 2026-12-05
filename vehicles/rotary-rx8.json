@@ -72,6 +72,10 @@
         "v": 125,
         "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
       },
+      "displacement_l": {
+        "v": 1.308,
+        "src": "wp-rx8"
+      },
       "cylinders": {
         "v": 2,
         "src": "wp-rx8"

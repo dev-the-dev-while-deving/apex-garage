@@ -13,8 +13,11 @@
 //! Coordinates are right-handed with z up. A vehicle's body frame has x forward, y left, z up,
 //! with the origin at the centre of gravity. Units are SI throughout.
 
+pub mod ai;
+pub mod condition;
 pub mod contact;
 pub mod controls;
+pub mod cycle;
 pub mod energy;
 pub mod ground;
 pub mod mode;
@@ -28,6 +31,7 @@ pub mod validation;
 pub mod vehicle;
 pub mod world;
 
+pub use condition::{Condition, ConditionModel, Damage, TyreCondition};
 pub use contact::{Footprint, Kick};
 pub use controls::Controls;
 pub use energy::EnergyLedger;

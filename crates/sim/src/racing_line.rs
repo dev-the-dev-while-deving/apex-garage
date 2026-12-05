@@ -58,9 +58,14 @@ pub struct CarLimits {
 impl CarLimits {
     /// Measure the limits with the validation runs (realistic mode, no assists).
     pub fn from_spec(spec: &Spec) -> Result<Self, ParamsError> {
+        Self::from_spec_in(spec, crate::world::Environment::default())
+    }
+
+    /// Measure the limits in other conditions (on a wet road the car is measured wet).
+    pub fn from_spec_in(spec: &Spec, env: crate::world::Environment) -> Result<Self, ParamsError> {
         let p = VehicleParams::from_spec(spec)?;
-        let brake = validation::braking(spec, Mode::Realistic)?;
-        let corner = validation::cornering(spec, Mode::Realistic, 60.0, 2)?;
+        let brake = validation::braking_in(spec, Mode::Realistic, env)?;
+        let corner = validation::cornering_in(spec, Mode::Realistic, 60.0, 2, env)?;
         let v0: f64 = 100.0 / 3.6;
         let e = &p.engine;
         let mut peak: f64 = 0.0;
@@ -94,6 +99,17 @@ impl CarLimits {
     fn drag(&self, v: f64) -> f64 {
         0.5 * RHO * self.drag_area * v * v / self.mass
     }
+}
+
+/// The time to drive a closed `line` at its target speeds, s (a flying lap: the car is already at speed).
+pub fn lap_time(line: &[LinePoint]) -> f64 {
+    let n = line.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (&line[i], &line[(i + 1) % n]);
+            dist(a.pos, b.pos) / ((a.speed + b.speed) / 2.0).max(0.5)
+        })
+        .sum()
 }
 
 /// The racing line around `track` for a car with `limits`, about every 2 m from the start line.

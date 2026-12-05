@@ -17,6 +17,7 @@ Other rules: see "Rules the validator checks" in AI-INSTRUCTIONS.md.
 | `peak_efficiency` | 0.01 to 0.65 | 0.2 to 0.45 |
 | `fuel_energy_mj_per_kg` | 1 to 150 | 40 to 48 |
 | `mass_kg` | 1 to 5000 | 50 to 400 |
+| `displacement_l` | 0.02 to 30 | 0.6 to 8.5 |
 | `bank_angle_deg` | 10 to 180 | 15 to 180 |
 
 ## `transmission`

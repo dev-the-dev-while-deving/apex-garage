@@ -67,6 +67,8 @@ pub struct Vehicle {
     pub powertrain: PowertrainState,
     pub controls: Controls,
     pub energy: EnergyLedger,
+    /// Tyre temperature and wear, damage and fuel (all off unless a race switches them on).
+    pub condition: crate::condition::Condition,
     steer_angle: f64,
     tc_scale: f64,
     accel: DVec3,
@@ -92,6 +94,7 @@ impl Vehicle {
             powertrain,
             controls: Controls::default(),
             energy: EnergyLedger::default(),
+            condition: Default::default(),
             steer_angle: 0.0,
             tc_scale: 1.0,
             accel: DVec3::ZERO,
@@ -287,7 +290,7 @@ impl Vehicle {
         if s.speed_sensitive_steering {
             steer_cmd /= 1.0 + (vx.abs() / 25.0).powi(2);
         }
-        let target = steer_cmd * p.max_steer;
+        let target = steer_cmd * p.max_steer + self.condition.steer_offset();
         self.steer_angle += (target - self.steer_angle).clamp(-STEER_RATE * dt, STEER_RATE * dt);
         let delta = self.steer_angle;
         for (i, cp) in p.corners.iter().enumerate() {
@@ -382,7 +385,7 @@ impl Vehicle {
                     point: centre - n * r,
                     normal: n,
                     n_up,
-                    grip: hit.surface.grip,
+                    grip: hit.surface.grip * env.wet_grip(hit.surface.grip),
                     rolling: hit.surface.rolling,
                 });
             } else {
@@ -477,7 +480,7 @@ impl Vehicle {
         let pt = &mut self.powertrain;
         let idle_omega = crate::powertrain::rpm_to_omega(eng.idle_rpm);
         let rpm = pt.rpm();
-        let mut throttle = c.throttle * self.tc_scale;
+        let mut throttle = c.throttle * self.tc_scale * self.condition.power_scale();
         if pt.shifting() {
             throttle = 0.0;
         }
@@ -591,6 +594,10 @@ impl Vehicle {
         let mut tyre_force = [(0.0f64, 0.0f64); 4];
         let mut frames = [(DVec3::ZERO, DVec3::ZERO); 4];
         let mut wheel_mid = [0.0f64; 4];
+        let mut slip_work = [0.0f64; 4];
+        let mut roll_work = [0.0f64; 4];
+        let mut slide = [0.0f64; 4];
+        let fuel_before = self.energy.fuel_kg;
         for i in 0..4 {
             let cp = &p.corners[i];
             let w = &mut self.wheels[i];
@@ -623,7 +630,7 @@ impl Vehicle {
             let vc = self.body.point_velocity(k.point);
             let v_long = vc.dot(f);
             let v_lat = vc.dot(lat);
-            let grip = k.grip * s.grip_scale;
+            let grip = k.grip * s.grip_scale * self.condition.grip(i);
             let load = w.load;
             // Relaxation-length slip: lateral is stepped explicitly; longitudinal is solved together with the
             // wheel spin below, so its slip is linear in the new spin: kappa = base + gain * (new * r - v_long).
@@ -663,7 +670,13 @@ impl Vehicle {
             self.energy.brakes_j += (drive[i] - roll - fx * r) * omega_mid * dt
                 - 0.5 * i_eff * (new * new - w.omega * w.omega);
             self.energy.rolling_j += roll * omega_mid * dt;
-            self.energy.tyre_slip_j += (fx * (omega_mid * r - v_long) - fy * v_lat) * dt;
+            let work = (fx * (omega_mid * r - v_long) - fy * v_lat) * dt;
+            self.energy.tyre_slip_j += work;
+            slip_work[i] = work;
+            roll_work[i] = roll * omega_mid * dt;
+            if (new * r).abs() < 0.05 * v_long.abs() {
+                slide[i] = v_long.abs();
+            }
             w.deflection.long =
                 long_step.new_state(new * r - v_long, v_long.abs(), cp.tyre.peak_kappa);
             w.omega = new;
@@ -732,7 +745,12 @@ impl Vehicle {
             }
         }
         let v = body.vel;
-        let drag = -0.5 * env.air_density * p.aero.drag_area * v.length() * v;
+        let drag = -0.5
+            * env.air_density
+            * p.aero.drag_area
+            * self.condition.drag_scale()
+            * v.length()
+            * v;
         body.apply_force(drag);
         self.energy.aero_drag_j += -drag.dot(v) * dt;
         let q = 0.5 * env.air_density * vx * vx;
@@ -754,6 +772,9 @@ impl Vehicle {
         body.integrate(dt);
         self.energy.distance_m += (body.vel - DVec3::Z * body.vel.z).length() * dt;
         self.accel = (body.vel - vel_before) / dt;
+        let fuel_l = (self.energy.fuel_kg - fuel_before) / crate::energy::PETROL_DENSITY;
+        self.condition
+            .update(dt, slip_work, roll_work, body.vel.length(), slide, fuel_l);
         self.time += dt;
     }
 

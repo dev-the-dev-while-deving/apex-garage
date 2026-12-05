@@ -3,12 +3,39 @@
 import { inject } from '@vercel/analytics';
 import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
-import { Ghost } from './ghost';
+import { Ghost, LapRecorder, readGhost, type GhostFile } from './ghost';
 import { LiveLine } from './racing-line';
+import {
+  type Curves, type WheelMap, type Feel, DEFAULT_CURVES, Calibration, LogitechFfb, curve, stick, axisAmount, wheelSteer,
+  looksLikeWheel, rumble, playRumble, wheelForce, hidAvailable,
+} from './input';
 import { Garage, type Fitted } from './garage';
+import { PATTERNS, SWATCHES, DEFAULT_PAINT, cleanPaint, hexToRgb, liveryJson, swatchCss, type Paint } from './livery';
+import { LapTraces, chartSvg, deltaTrace, type Trace } from './telemetry';
+import { Collection, type SavedBuild } from './collection';
+import {
+  TIERS, cleanProgress, starsFor, record as recordStars, totalStars, tierOpen, tierStars, starsBefore, classAllowed, tierOf,
+  eventSetup, starText, MAX_STARS, type CareerEvent,
+} from './career.ts';
+import { today, untilTomorrow, cleanBests, recordBest, encodeInputs, RunRecorder, type Challenge as DailyChallenge, type Board as DailyBoard } from './daily.ts';
+import { TestBench, fmtBench, type BenchResult } from './testbench.ts';
+import { ReplayRecorder, sample, carsAt, tvSpots, mediaName, clipFormat, CAMERAS } from './replay.ts';
+import { CLASSES, classColor } from './classes.ts';
+import { encodeShare, decodeShare as decodeBuildCode, type SharedBuild } from './share.ts';
+import * as account from './account.ts';
+import { listHub, getHubBuild, publishBuild, rateBuild, reportBuild, removeBuild, stars, type HubItem, type HubQuery } from './hub.ts';
 import { TrackEditor } from './editor';
-import { OnlineRoom, newRoomCode, paintFor, serverUrl, type Standing, type Board } from './online';
+import { Governor, pixelFloor, effectsFor, type Quality } from './quality.ts';
+import { MenuAudio } from './menu-audio.ts';
+import {
+  OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
+  type Standing, type Board, type MyRating,
+} from './online';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
+import {
+  type RaceSetup, type Assists, type Standings, type Format, type Grid, DEFAULT_SETUP, FORMATS, R, PHASE, LearnedCache,
+  modeAssists, sameAssists, difficultyName, plannedLaps, hasField, raceConfig, othersFrom, tyreClass, ordinal,
+} from './race-ui';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -58,17 +85,110 @@ interface Settings {
   volume: number;
   ghost: boolean;
   line: boolean;
+  /// Offer the ghosts of counted online laps to the track's board.
+  shareGhosts: boolean;
+  curves: Curves;
+  wheel: WheelMap | null;
+  ffbInvert: boolean;
+  shake: number;
+  fovKick: number;
+  /// Particles: 0 off, 1 low, 2 high.
+  effects: number;
+  /// Frame-rate governor: AUTO adapts to the device, HIGH and LOW are fixed.
+  quality: Quality;
+  /// Menu music volume, 0 to 1 (menu sounds follow `sound`).
+  music: number;
 }
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
-const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true });
+const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4 });
+if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
+settings.curves = { ...DEFAULT_CURVES, ...settings.curves };
+if (typeof settings.music !== 'number') settings.music = 0.4;
 const saveSettings = () => save('apex.settings', settings);
+
+// ---------- Menu sound ----------
+
+const menuAudio = new MenuAudio();
+/// Screens where the menu music plays: everywhere but on track.
+const QUIET = new Set(['loading', 'hud', 'pause', 'replay', 'photo']);
+function updateMenuAudio() {
+  menuAudio.setSfx(settings.sound);
+  menuAudio.setMusicVolume(settings.music);
+  menuAudio.setMusic(settings.sound && !QUIET.has(screen));
+}
+for (const ev of ['pointerdown', 'keydown'] as const) {
+  window.addEventListener(ev, () => { menuAudio.unlock(); updateMenuAudio(); }, { capture: true, passive: true });
+}
+let hovered: Element | null = null;
+const uiButton = (t: EventTarget | null) => (t instanceof Element ? t.closest('button, .chip-btn, [role="radio"]') : null);
+document.addEventListener('pointerover', (e) => {
+  const b = uiButton(e.target);
+  if (b && b !== hovered && !QUIET.has(screen) && !(b as HTMLButtonElement).disabled) menuAudio.hover();
+  hovered = b;
+});
+document.addEventListener('focusin', (e) => {
+  const b = uiButton(e.target);
+  if (b && b !== hovered && !QUIET.has(screen) && e.target instanceof HTMLElement && e.target.matches(':focus-visible')) menuAudio.hover();
+  hovered = b;
+});
+document.addEventListener('click', (e) => {
+  const b = uiButton(e.target);
+  if (!b || QUIET.has(screen) || b.classList.contains('tbtn')) return;
+  const text = b.textContent?.trim() ?? '';
+  if (/^(BACK|CLOSE|CANCEL|LOOK AROUND)\b/.test(text) || (b as HTMLElement).dataset.go === 'title') menuAudio.back();
+  else menuAudio.click();
+});
+
+// ---------- First run ----------
+
+/// Show the welcome once, on the first visit. Touch players get the touch controls in the drive line.
+function maybeWelcome() {
+  if (localStorage.getItem('apex.onboarded') || new URLSearchParams(location.search).has('test')) return;
+  if (settings.touch) $('w-drive').textContent = 'The pedals and steering are on screen: right thumb for throttle and brake, left for steering. A gamepad works too.';
+  const box = $('welcome');
+  box.hidden = false;
+  const done = () => {
+    box.hidden = true;
+    localStorage.setItem('apex.onboarded', '1');
+    window.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.code === 'Escape') { e.stopPropagation(); done(); $('title').querySelector<HTMLButtonElement>('.btn.primary')?.focus(); }
+    // Keep Tab inside the dialog.
+    if (e.code === 'Tab') {
+      const items = Array.from(box.querySelectorAll<HTMLButtonElement>('button'));
+      const i = items.indexOf(document.activeElement as HTMLButtonElement);
+      e.preventDefault();
+      items[(i + (e.shiftKey ? items.length - 1 : 1)) % items.length].focus();
+    }
+  };
+  window.addEventListener('keydown', onKey, true);
+  $('w-later').onclick = done;
+  $('w-go').onclick = () => { done(); pickEndless(false); show('setup'); };
+  $('w-go').focus();
+}
+
+// ---------- Quality ----------
+
+const governor = new Governor(settings.quality, store<number>('apex.qlevel', 0));
+let floorFor = { level: -1, h: 0 };
+/// Push the governor's level to the renderer: the pixel floor for this canvas height, and the particle cap.
+function applyQuality(h: number) {
+  if (!game || (floorFor.level === governor.level && floorFor.h === h)) return;
+  floorFor = { level: governor.level, h };
+  game.set_pixel_floor(pixelFloor(governor.level, h));
+  game.set_effects(effectsFor(governor.level, settings.effects));
+  if (settings.quality === 'auto') save('apex.qlevel', governor.level);
+}
 
 // ---------- State layout from the worker (see crates/web-sim/src/session.rs) ----------
 
 const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
   top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
+  pull: 50, texture: 51, latG: 52, longG: 53, bump: 54,
 } as const;
 /// Laps in a race: 3 for a time trial, or what the online room's host chose.
 let LAPS = 3;
@@ -76,16 +196,19 @@ let LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'collection', 'hub', 'replay', 'photo', 'career'];
 let screen = 'loading';
 let controlsReturn = 'title';
 
 function show(name: string) {
   if (screen === 'tracks' && name !== 'tracks') leaveTracks();
+  // Back at the title after changing things: keep a signed-in player's other devices in step.
+  if (name === 'title' && screen !== 'title' && screen !== 'loading') scheduleSync();
   const opening = name === 'tracks' && screen !== 'tracks';
   if (name === 'garage') showPreview();
   else if (screen === 'garage') game?.clear_showroom();
   screen = name;
+  updateMenuAudio();
   for (const id of screens) $(id).hidden = id !== name && !(name === 'pause' && id === 'hud');
   // After unhiding, so the editor can measure its canvas to frame the track.
   if (opening) openTracks();
@@ -133,6 +256,7 @@ function garageCall(op: string, a = '', b = ''): Promise<string> {
 }
 const garage = new Garage(garageCall, (f: Fitted) => {
   const changed = f.vehicle !== vehicle;
+  if (changed) traces.clear();
   vehicle = f.vehicle;
   buildId = f.buildId;
   $('car-name').textContent = f.name;
@@ -140,7 +264,7 @@ const garage = new Garage(garageCall, (f: Fitted) => {
   $('setup-car').textContent = f.buildId === 'stock' ? 'MX-5 (ND) 2.0' : 'MX-5 (ND) MODIFIED';
   try { game?.set_vehicle(vehicle); } catch (e) { console.warn('could not show this build:', e); }
   // Restart the demo car with the new build so its sound and behaviour match.
-  if (changed && !racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+  if (changed && !racing) worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
 });
 
 // The garage turntable: the car being looked at is drawn behind the garage screen's preview window.
@@ -187,11 +311,15 @@ async function boot() {
     sizeCanvas();
     game = await Game.create(canvas);
     game.set_view(settings.view);
+    game.set_camera_fx(settings.shake, settings.fovKick);
+    game.set_effects(settings.effects);
+    applyConditions();
+    applyPaint();
     const saved = localStorage.getItem('apex.style');
     if (saved) {
       try { game.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
     }
-    $('backend-tag').textContent = `PROTOTYPE · ${game.backend()}`;
+    $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
     worker.onerror = (e) => fail(`The physics worker stopped: ${e.message}`);
@@ -201,11 +329,12 @@ async function boot() {
       else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
     };
     // Start a quiet demo session so the title screen has a car on track behind it.
-    worker.postMessage({ type: 'start', mode: 'fun' });
+    worker.postMessage({ type: 'start', wetness: wetness(), mode: 'fun' });
     void initTracks();
     garage.init().catch((e) => console.warn('garage unavailable:', e));
     show('title');
     if (/^#room=/.test(location.hash)) show('online');
+    else maybeWelcome();
     requestAnimationFrame(loop);
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
@@ -226,6 +355,17 @@ function onWorker(e: MessageEvent) {
   const m = e.data;
   if (m.type === 'state') {
     state = m.state as Float32Array;
+    raceState = (m.race as Float32Array | undefined) ?? null;
+  } else if (m.type === 'standings') {
+    standings = JSON.parse(m.json) as Standings | null;
+    if (finished && raceOn) fillRaceResults();
+  } else if (m.type === 'learned') {
+    learned.put(learnedKey(), m.json);
+    if (raceOn) flash(raceIntro(), 3000);
+  } else if (m.type === 'race-error') {
+    console.warn('race unavailable:', m.message);
+    raceOn = false;
+    flash('NO RACE ON THIS TRACK: PRACTICE INSTEAD', 3000);
   } else if (m.type === 'garage') {
     const w = garageWaiting.get(m.id);
     garageWaiting.delete(m.id);
@@ -235,11 +375,15 @@ function onWorker(e: MessageEvent) {
     centreline = Array.from(m.centreline as Float32Array);
     liveLine = new LiveLine(m.racingLine as Float32Array);
     game?.set_racing_line(liveLine.points);
+    if (viewer) game?.set_tv_spots(Float32Array.from(tvSpots(centreline)));
     drawMaps();
     if (m.sound) audio.setProfile(JSON.parse(m.sound) as SoundProfile);
     bakeSound(vehicle);
   } else if (m.type === 'inputs') {
-    room?.send({ t: 'in', from: m.from, i: m.i });
+    if (dailyRun) {
+      dailyRun.rec.add(m.from, m.i);
+      if (m.flushed && dailyRun.finishing) void judgeDaily();
+    } else room?.send({ t: 'in', from: m.from, i: m.i });
   } else if (m.type === 'desync') {
     console.warn(`out of step with the server at tick ${m.tick} (${m.off.toFixed(3)} m)`);
     if (!desyncShown) { desyncShown = true; flash('OUT OF STEP WITH THE SERVER: ITS TIMES COUNT', 3000); }
@@ -306,9 +450,11 @@ for (const b of all('.tbtn')) {
   b.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
+/// The controller to read: the set-up wheel when it is plugged in, else the first gamepad.
 function pad(): Gamepad | null {
-  for (const p of navigator.getGamepads?.() ?? []) if (p && p.connected) return p;
-  return null;
+  const pads = (navigator.getGamepads?.() ?? []).filter((p): p is Gamepad => !!p && p.connected);
+  const w = settings.wheel;
+  return (w && pads.find((p) => p.id === w.id)) || pads.find((p) => !looksLikeWheel(p.id)) || pads[0] || null;
 }
 
 function readControls(dt: number) {
@@ -330,11 +476,22 @@ function readControls(dt: number) {
   if (p) {
     const b = (i: number) => p.buttons[i]?.value ?? 0;
     const pressed = (i: number) => !!p.buttons[i]?.pressed;
-    const stick = p.axes[0] ?? 0;
-    const dead = Math.abs(stick) < 0.08 ? 0 : (stick - Math.sign(stick) * 0.08) / 0.92;
-    if (Math.abs(dead) > 0) steerOut = -Math.sign(dead) * Math.pow(Math.abs(dead), 1.4);
-    throttle = Math.max(throttle, b(7));
-    brake = Math.max(brake, b(6));
+    const c = settings.curves;
+    const w = settings.wheel;
+    if (w && p.id === w.id) {
+      // A wheel and pedals: the wheel's angle against the car's lock, pedals by their calibrated travel.
+      const ax = (i: number) => p.axes[i] ?? 0;
+      steerOut = wheelSteer(ax(w.steer.axis), w);
+      throttle = Math.max(throttle, curve(axisAmount(ax(w.throttle.axis), w.throttle), c.throttleGamma));
+      brake = Math.max(brake, curve(axisAmount(ax(w.brake.axis), w.brake), c.brakeGamma));
+      if (w.clutch && axisAmount(ax(w.clutch.axis), w.clutch) > 0.5) clutch = 1;
+      wheelSteerNow = steerOut;
+    } else {
+      const sx = stick(p.axes[0] ?? 0, c);
+      if (sx !== 0) steerOut = -sx;
+      throttle = Math.max(throttle, curve(b(7), c.throttleGamma));
+      brake = Math.max(brake, curve(b(6), c.brakeGamma));
+    }
     if (pressed(0)) handbrake = 1;
     if (pressed(2)) clutch = 1;
     const edge = (now: boolean, key: keyof typeof lastShiftPad) => {
@@ -351,6 +508,33 @@ function readControls(dt: number) {
   const out = { type: 'controls', throttle, brake, steer: clamp(steerOut, -1, 1), handbrake, clutch, shiftUp, shiftDown };
   shiftUp = shiftDown = false;
   return out;
+}
+
+let wheelSteerNow = 0;
+const ffb = new LogitechFfb();
+let rumbleAt = 0;
+
+/// Rumble and wheel force from what the car is doing, while driving; silence otherwise.
+function feedback(now: number) {
+  const s = state;
+  const strength = settings.curves.feedback;
+  if (!s || !isDriving() || strength <= 0) {
+    if (ffb.connected) ffb.stop();
+    return;
+  }
+  const f: Feel = {
+    pull: s[S.pull], road: s[S.texture], bump: s[S.bump], speed: Math.abs(s[S.speed]) / 3.6,
+    grip: [s[S.grip], s[S.grip + 1], s[S.grip + 2], s[S.grip + 3]], abs: s[S.abs] > 0.5,
+  };
+  if (ffb.connected) {
+    const force = wheelForce(f, wheelSteerNow, strength, now);
+    ffb.set(settings.ffbInvert ? -force : force, now);
+  }
+  const p = pad();
+  if (p && !(settings.wheel && p.id === settings.wheel.id) && now - rumbleAt > 100) {
+    rumbleAt = now;
+    playRumble(p, rumble(f, strength));
+  }
 }
 
 const idleControls = { type: 'controls', throttle: 0, brake: 1, steer: 0, handbrake: 1, clutch: -1, shiftUp: false, shiftDown: false };
@@ -394,24 +578,31 @@ function pickEndless(on: boolean) {
 }
 
 function startEndless() {
+  leaveFreeRoam();
+  endDaily();
+  endCareer();
   if (!worker) return;
   if (onlineRace) endOnlineRace();
   finished = false;
   paused = false;
   racing = true;
+  governor.reset();
   lastLap = 0;
+  traces.restart();
+  replays.clear();
   laps = [];
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
+  leaveFieldRace();
   if (settings.sound) void audio.start();
   endlessSeed = (Math.random() * 0xffffffff) >>> 0;
   game?.set_ghost(new Float32Array(0));
   game?.set_endless(endlessSeed);
-  worker.postMessage({ type: 'start', mode, vehicle, endless: endlessSeed });
+  worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
   $('p-mode').textContent = label;
-  $('hud-assists').hidden = mode !== 'fun';
+  showAssistChips();
   $('hud-delta').textContent = '';
   $('hud-lap-label').textContent = 'KM';
   $('hud-laps').textContent = '';
@@ -460,33 +651,700 @@ function setMode(m: string) {
   settings.mode = m;
   saveSettings();
   for (const c of all('.mode-card')) c.setAttribute('aria-checked', String(c.dataset.mode === m));
-  $('setup-gearbox').textContent = m === 'fun' ? 'AUTOMATIC' : 'MANUAL (E / Q)';
+  fillSetup();
 }
 
-function startRace() {
+function startRace(free = false) {
+  if (!free && raceSetup.format !== 'time_trial') return startFieldRace();
+  endCareer();
+  endDaily();
   if (!worker) return;
   if (onlineRace) endOnlineRace();
   leaveEndless();
-  LAPS = 3;
-  $('hud-laps').textContent = `/${LAPS}`;
+  leaveFieldRace();
+  freeRoam = free;
+  LAPS = free ? FREE_ROAM_LAPS : 3;
+  $('hud-laps').textContent = free ? '' : `/${LAPS}`;
+  $('hud-bench').hidden = !free;
+  bench.reset();
+  benchDist = 0;
+  benchT = -1;
   finished = false;
   paused = false;
   racing = true;
+  governor.reset();
   lastLap = 0;
+  traces.restart();
+  replays.clear();
   laps = [];
   steer = 0;
   if (settings.sound) void audio.start();
   ghost.use(buildId, mode, trackKey);
   ghostClock = { lap: 0, lastT: 0, base: 0, start: 0 };
   game?.set_ghost(new Float32Array(0));
-  worker.postMessage({ type: 'start', mode, vehicle, track: trackJson });
+  worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, track: trackJson, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
   $('p-mode').textContent = label;
+  showAssistChips();
+  $('hud-delta').textContent = '';
+  if (free) flash('FREE ROAM · STOP, THEN LAUNCH TO TIME IT', 3500);
+  else flash(assists().auto_shift ? 'GO! CROSS THE LINE TO START THE CLOCK' : 'GO! E SHIFTS UP, Q SHIFTS DOWN', 3500);
+  show('hud');
+}
+
+// ---------- Career: tiers of races by class, stars for results ----------
+
+let career = cleanProgress(store('apex.career', null));
+/// The career event being raced (its setup stands in for the player's own until it ends).
+let careerEvent: CareerEvent | null = null;
+let careerScored = false;
+/// The track picked before a career event borrowed the track, to put back after.
+let trackBeforeCareer = '';
+
+async function openCareer() {
+  career = cleanProgress(store('apex.career', null));
+  $('k-stars').textContent = `${totalStars(career)} / ${MAX_STARS} ★`;
+  $('k-msg').hidden = true;
+  fillDaily();
+  fillCareer(null);
+  const fc = await garage.fittedClass();
+  fillCareer(fc?.cls ?? null);
+  $('k-car').textContent = fc
+    ? `YOUR CAR: ${($('car-name').textContent ?? '').toUpperCase()} · CLASS ${fc.cls} ${fc.pi}. Each tier takes cars up to its class; build or pick a car in the garage to fit.`
+    : '';
+}
+
+function fillCareer(cls: string | null) {
+  $('k-tiers').replaceChildren(...TIERS.map((tier) => {
+    const open = tierOpen(career, tier);
+    const fits = cls === null || classAllowed(cls, tier);
+    const box = el('section', `card k-tier${open ? '' : ' locked'}`);
+    const head = el('header');
+    const badge = el('span', 'badge', `CLASS ${tier.maxClass} AND BELOW`);
+    badge.style.background = classColor(tier.maxClass);
+    head.append(el('h2', 'h2', tier.name), badge,
+      el('span', 'label', open ? `${tierStars(career, tier)} / ${tier.events.length * 3} ★` : `🔒 ${starsBefore(career, tier)} / ${tier.needStars} ★ TO ENTER`));
+    const events = el('div', 'k-events');
+    for (const e of tier.events) {
+      const card = el('div', 'card k-event');
+      const track = stockTracks.find((t) => t.id === e.track)?.name ?? e.track;
+      const laps = e.format === 'elimination' ? `${e.opponents + 1} CARS` : `${e.laps} LAPS`;
+      const go = el('button', 'btn primary small', 'RACE') as HTMLButtonElement;
+      go.disabled = !open || !fits;
+      go.title = !open ? 'Win more stars to open this tier' : !fits ? `Your car is above class ${tier.maxClass}` : '';
+      go.onclick = () => void startCareerEvent(e);
+      card.append(
+        el('span', 'strong', e.name),
+        el('span', 'small', `${track.toUpperCase()} · ${FORMATS[e.format].name} · ${laps}`),
+        el('span', 'k-stars', starText(career.stars[e.id] ?? 0)),
+        go,
+      );
+      events.append(card);
+    }
+    box.append(head, events);
+    return box;
+  }));
+}
+
+function careerMessage(text: string) {
+  $('k-msg').textContent = text;
+  $('k-msg').hidden = false;
+}
+
+async function startCareerEvent(e: CareerEvent) {
+  const tier = tierOf(e.id);
+  if (!tier || !tierOpen(career, tier)) return;
+  const fc = await garage.fittedClass();
+  if (fc && !classAllowed(fc.cls, tier)) {
+    careerMessage(`Your car is class ${fc.cls}: ${tier.name} takes class ${tier.maxClass} and below. Change parts or cars in the garage.`);
+    return;
+  }
+  const t = stockTracks.find((x) => x.id === e.track);
+  if (!careerEvent) trackBeforeCareer = currentId();
+  if (!t || !(await useTrack(t))) {
+    careerMessage("That event's track isn't available. Try again in a moment.");
+    return;
+  }
+  careerEvent = e;
+  raceSetup = eventSetup(e);
+  startFieldRace();
+}
+
+/// Leave the career event: the player's own race setup and track come back.
+function endCareer() {
+  if (!careerEvent) return;
+  careerEvent = null;
+  raceSetup = store('apex.race', DEFAULT_SETUP);
+  if (!(raceSetup.format in FORMATS)) raceSetup = { ...DEFAULT_SETUP };
+  const back = [...savedTracks, ...stockTracks].find((t) => t.id === trackBeforeCareer) ?? stockTracks[0];
+  if (back) void useTrack(back);
+  fillSetup();
+}
+
+function scoreCareer(e: CareerEvent, me: { position: number; finish: number | null; out: number | null } | null) {
+  careerScored = true;
+  const tier = tierOf(e.id)!;
+  const next = TIERS[TIERS.indexOf(tier) + 1];
+  const wasOpen = next ? tierOpen(career, next) : true;
+  const stars = me ? starsFor(me.position, me.finish !== null || me.out !== null) : 0;
+  const better = recordStars(career, e.id, stars);
+  if (better) {
+    save('apex.career', career);
+    scheduleSync();
+  }
+  let line = `${e.name} · ${starText(stars)}${better ? ' · NEW BEST' : ''}`;
+  if (next && !wasOpen && tierOpen(career, next)) line += ` · ${next.name} IS OPEN`;
+  $('r-career').textContent = line;
+  $('r-career').hidden = false;
+}
+
+// ---------- Daily challenge: today's car, track and mode for everyone; runs judged by the server ----------
+
+let dailyToday: DailyChallenge | null = null;
+let dailyBests = cleanBests(store('apex.daily', {}), today());
+/// A daily run under way (or just finished): its challenge and the inputs of every tick.
+let dailyRun: { c: DailyChallenge; rec: RunRecorder; finishing: boolean } | null = null;
+/// True while the daily's car and track stand in for the player's own.
+let dailyOn = false;
+
+async function loadDaily(): Promise<DailyChallenge | null> {
+  const d = today();
+  if (dailyToday?.day === d) return dailyToday;
+  try {
+    dailyToday = JSON.parse(await garageCall('daily', String(d))) as DailyChallenge;
+  } catch (e) {
+    console.warn('no daily challenge:', e);
+    return null;
+  }
+  return dailyToday;
+}
+
+async function fillDaily() {
+  const box = $('k-daily');
+  const c = await loadDaily();
+  if (!c) {
+    box.replaceChildren(el('p', 'body', "Today's challenge could not load."));
+    return;
+  }
+  const best = dailyBests[String(c.day)];
+  const info = el('div', 'stack-4');
+  info.append(
+    el('span', 'eyebrow accent', `DAILY CHALLENGE · NEW ONE IN ${untilTomorrow()}`),
+    el('span', 'h2', `${c.car_name.toUpperCase()} · ${c.track_name.toUpperCase()}`),
+    el('span', 'small', `${c.mode.toUpperCase()} MODE · STANDING START · ${c.laps} CLEAN LAPS · YOUR BEST ${best ? fmtTime(best) : '-'}`),
+  );
+  const go = el('button', 'btn primary', 'DRIVE IT');
+  go.onclick = () => void startDaily(c);
+  const board = el('ol', 'stack-4 o-list');
+  board.id = 'k-board';
+  board.setAttribute('aria-label', "Today's board");
+  box.replaceChildren(info, go, board);
+  void fillDailyBoard(c.day);
+}
+
+function boardRows(b: DailyBoard): HTMLElement[] {
+  const rows = b.top.map((e, i) => {
+    const li = el('li', b.me && b.me.rank === i + 1 ? 'me' : '');
+    li.append(el('span', '', String(i + 1)), el('span', '', e.name), el('span', '', fmtTime(e.time)));
+    return li;
+  });
+  if (b.me && b.me.rank > b.top.length) {
+    const li = el('li', 'me');
+    li.append(el('span', '', String(b.me.rank)), el('span', '', 'YOU'), el('span', '', fmtTime(b.me.time)));
+    rows.push(li);
+  }
+  if (!rows.length) rows.push(el('li', 'sub', 'No runs yet today. Be the first.'));
+  return rows;
+}
+
+async function fillDailyBoard(day: number) {
+  const list = document.getElementById('k-board');
+  if (!list) return;
+  if (!serverUrl()) {
+    list.replaceChildren(el('li', 'sub', 'The global board opens once the game server is switched on. Your best is kept here.'));
+    return;
+  }
+  try {
+    const b = await account.api<DailyBoard>('GET', `/daily?day=${day}&pid=${playerId()}`);
+    list.replaceChildren(...boardRows(b));
+  } catch (e) {
+    list.replaceChildren(el('li', 'sub', e instanceof Error ? e.message : "Couldn't load the board."));
+  }
+}
+
+async function startDaily(c: DailyChallenge) {
+  if (!worker) return;
+  if (onlineRace) endOnlineRace();
+  endCareer();
+  leaveEndless();
+  leaveFieldRace();
+  leaveFreeRoam();
+  dailyRun = { c, rec: new RunRecorder(), finishing: false };
+  dailyOn = true;
+  applyConditions();
+  mode = c.mode;
+  LAPS = c.laps;
+  finished = false;
+  paused = false;
+  racing = false;
+  lastLap = 0;
+  traces.restart();
+  replays.clear();
+  laps = [];
+  steer = 0;
+  try {
+    game?.set_track(c.track);
+    game?.set_vehicle(c.vehicle);
+  } catch (e) { console.warn(e); }
+  game?.set_ghost(new Float32Array(0));
+  $('hud-laps').textContent = `/${LAPS}`;
+  $('hud-mode').textContent = `${mode.toUpperCase()} MODE · DAILY`;
+  $('p-mode').textContent = mode.toUpperCase();
   $('hud-assists').hidden = mode !== 'fun';
   $('hud-delta').textContent = '';
-  flash(mode === 'fun' ? 'GO! CROSS THE LINE TO START THE CLOCK' : 'GO! E SHIFTS UP, Q SHIFTS DOWN', 3500);
   show('hud');
+  if (settings.sound) void audio.start();
+  // On the grid, still, until the lights: the clock starts with the first tick.
+  worker.postMessage({ type: 'start', wetness: 0, mode: 'fun', vehicle: c.vehicle, track: c.track });
+  worker.postMessage({ type: 'pause', paused: true });
+  const run = dailyRun;
+  for (const [i, n] of ['3', '2', '1'].entries()) setTimeout(() => { if (dailyRun === run) flash(n, 900); }, i * 1000);
+  setTimeout(() => {
+    if (dailyRun !== run) return;
+    racing = true;
+    governor.reset();
+    worker!.postMessage({ type: 'start', mode: c.mode, vehicle: c.vehicle, track: c.track, online: true, slot: 0 });
+    flash('GO!', 1200);
+  }, 3000);
+}
+
+function finishDaily() {
+  if (!dailyRun || dailyRun.finishing) return;
+  dailyRun.finishing = true;
+  finished = true;
+  racing = false;
+  worker?.postMessage({ type: 'pause', paused: true });
+  worker?.postMessage({ type: 'flush' });
+  worker?.postMessage({ type: 'telemetry' });
+  $('r-mode').textContent = `DAILY CHALLENGE · ${dailyRun.c.car_name.toUpperCase()} · ${dailyRun.c.mode.toUpperCase()}`;
+  $('r-track').textContent = dailyRun.c.track_name.toUpperCase();
+  $('r-standings').hidden = true;
+  $('r-total').previousElementSibling!.textContent = 'RUN TIME';
+  $('r-total').textContent = '…';
+  $('r-career').textContent = 'CHECKING THE RUN…';
+  $('r-career').hidden = false;
+  show('results');
+}
+
+/// Time the run here exactly as the server will, keep the best, and send it to the board.
+async function judgeDaily() {
+  const run = dailyRun;
+  if (!run) return;
+  const c = run.c;
+  const line = $('r-career');
+  if (run.rec.broken) { line.textContent = "THIS RUN WASN'T RECORDED WHOLE, SO IT CAN'T COUNT"; return; }
+  let r: { ok: boolean; time?: number; laps?: number[]; error?: string };
+  try {
+    r = JSON.parse(await garageCall('daily-judge', String(c.day), JSON.stringify(run.rec.inputs)));
+  } catch (e) {
+    r = { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  if (dailyRun !== run) return;
+  if (!r.ok || r.time === undefined) {
+    $('r-total').textContent = '-';
+    line.textContent = `THIS RUN DOESN'T COUNT: ${String(r.error).toUpperCase()}`;
+    return;
+  }
+  $('r-total').textContent = fmtTime(r.time);
+  const better = recordBest(dailyBests, c.day, r.time);
+  if (better) {
+    save('apex.daily', dailyBests);
+    scheduleSync();
+  }
+  line.textContent = better ? 'NEW PERSONAL BEST TODAY' : `YOUR BEST TODAY ${fmtTime(dailyBests[String(c.day)])}`;
+  if (!serverUrl()) return;
+  line.textContent += ' · SENDING TO THE BOARD…';
+  try {
+    const name = store<string>('apex.nick', '') || 'DRIVER';
+    const b = await account.api<DailyBoard & { better: boolean }>('POST', '/daily', {
+      day: c.day, pid: playerId(), name, inputs: encodeInputs(run.rec.inputs),
+    });
+    if (dailyRun !== run) return;
+    line.textContent = `${better ? 'NEW PERSONAL BEST · ' : ''}${b.me ? `${ordinal(b.me.rank)} OF ${b.entries} TODAY` : 'SENT'}`;
+  } catch (e) {
+    if (dailyRun !== run) return;
+    line.textContent = `${better ? 'NEW PERSONAL BEST · ' : ''}THE BOARD DIDN'T TAKE IT: ${(e instanceof Error ? e.message : String(e)).toUpperCase()}`;
+  }
+}
+
+/// Leave the daily: the player's own car and track come back. Answers whether a daily was on.
+function endDaily(): boolean {
+  if (!dailyRun && !dailyOn) return false;
+  dailyRun = null;
+  dailyOn = false;
+  applyConditions();
+  try {
+    game?.set_vehicle(vehicle);
+    game?.set_track(trackJson || JSON.stringify(stockTracks[0]));
+  } catch (e) { console.warn(e); }
+  return true;
+}
+
+// ---------- Free roam: no finish, and a test bench that times launches, stops and corners ----------
+
+/// Laps in free roam: never reached.
+const FREE_ROAM_LAPS = 1e6;
+let freeRoam = false;
+const bench = new TestBench();
+let benchDist = 0;
+let benchT = -1;
+let benchShown: BenchResult | null = null;
+
+function updateBench(s: Float32Array) {
+  const t = s[S.simTime];
+  const v = Math.abs(s[S.speed]);
+  // Distance from speed over sim time (the worker's own clock, so pauses and slow frames don't count).
+  if (benchT >= 0 && t > benchT) benchDist += (v / 3.6) * (t - benchT);
+  benchT = t;
+  bench.update(t, benchDist, v, s[S.throttle], s[S.brake], s[S.latG]);
+  $('hb-status').textContent = bench.status;
+  $('hb-top').textContent = `TOP ${Math.round(settings.mph ? bench.top * 0.621371 : bench.top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
+  if (bench.last && bench.last !== benchShown) {
+    benchShown = bench.last;
+    const best = bench.best.get(bench.last.id) === bench.last;
+    flash(`${bench.last.label} ${fmtBench(bench.last)}${best ? ' · BEST' : ''}`, 2500);
+    fillBench();
+  } else if (bench.best.has('lateral') && $('hb-lateral').textContent !== fmtBench(bench.best.get('lateral')!)) {
+    fillBench();
+  }
+}
+
+function fillBench() {
+  const list = $('hb-list');
+  list.replaceChildren();
+  for (const id of ['0-100', '0-200', 'quarter', 'trap', '100-0', 'lateral']) {
+    const r = bench.best.get(id);
+    if (!r) continue;
+    const li = el('li', 'kv tight');
+    const v = el('span', 'strong', fmtBench(r));
+    if (id === 'lateral') v.id = 'hb-lateral';
+    li.append(el('span', 'label', r.label), v);
+    list.append(li);
+  }
+}
+
+// ---------- Races against the field ----------
+
+const learned = new LearnedCache();
+let raceSetup: RaceSetup = store('apex.race', DEFAULT_SETUP);
+if (!(raceSetup.format in FORMATS)) raceSetup = { ...DEFAULT_SETUP };
+/// The assists you chose per mode; a mode missing here uses its own.
+const assistsByMode: Record<string, Assists> = store('apex.assists', {});
+/// A race against the field is under way (or just finished).
+let raceOn = false;
+let raceState: Float32Array | null = null;
+let standings: Standings | null = null;
+let lightsShown = -1;
+let racePhase = 0;
+let raceMsg = '';
+
+const assists = (): Assists => assistsByMode[mode] ?? modeAssists(mode);
+/// What to send the worker: nothing when the mode's own assists are in use.
+const assistsJson = () => (assistsByMode[mode] ? JSON.stringify(assistsByMode[mode]) : '');
+const learnedKey = () => `${buildId}|${trackKey || 'stock'}|${mode}${wetness() > 0 ? '|wet' : ''}`;
+
+// ---------- Time of day and weather ----------
+
+interface Weather { hour: number; weather: 'clear' | 'cloudy' | 'rain' | 'fog' }
+const conditions: Weather = store('apex.conditions', { hour: -1, weather: 'clear' });
+const WEATHER_LINES: Record<Weather['weather'], string> = {
+  clear: 'Dry track.',
+  cloudy: 'Grey skies, soft light. Dry track.',
+  rain: 'Wet track: about a third less grip, longer braking, spray behind every car. Headlights on.',
+  fog: 'Fog closes the view to a couple of hundred metres. Dry track. Headlights on.',
+};
+/// Water on the road for the physics (rain only, and never online).
+function wetness(): number {
+  return conditions.weather === 'rain' && !onlineRace && !dailyOn ? 1 : 0;
+}
+/// Show the chosen conditions (online races are drawn clear, as they are raced dry).
+function applyConditions() {
+  game?.set_conditions(conditions.hour, onlineRace || dailyOn ? 'clear' : conditions.weather);
+}
+function fillConditions() {
+  for (const b of all('[data-hour]')) b.setAttribute('aria-checked', String(Number(b.dataset.hour) === conditions.hour));
+  for (const b of all('[data-weather]')) b.setAttribute('aria-checked', String(b.dataset.weather === conditions.weather));
+  $('setup-weather-line').textContent = WEATHER_LINES[conditions.weather];
+  save('apex.conditions', conditions);
+  applyConditions();
+}
+for (const b of all('[data-hour]')) b.onclick = () => { conditions.hour = Number(b.dataset.hour); fillConditions(); };
+for (const b of all('[data-weather]')) b.onclick = () => {
+  const wasWet = wetness() > 0;
+  conditions.weather = b.dataset.weather as Weather['weather'];
+  fillConditions();
+  // The car in the background drives on the new surface.
+  if (wasWet !== wetness() > 0 && !racing) worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
+};
+
+function raceIntro(): string {
+  const f = FORMATS[raceSetup.format].name;
+  return raceSetup.format === 'endurance' ? `${f} · THE PIT BOX IS JUST PAST THE LINE, ON THE RIGHT` : `${f} · GET READY`;
+}
+
+function showAssistChips() {
+  const a = assists();
+  $('hud-assists').hidden = !(a.abs || a.traction_control || a.stability_control);
+  $('as-abs').hidden = !a.abs;
+  $('as-tc').hidden = !a.traction_control;
+  $('as-esc').hidden = !a.stability_control;
+}
+
+function fillSetup() {
+  const s = raceSetup;
+  for (const b of all('[data-format]')) b.setAttribute('aria-checked', String(b.dataset.format === s.format));
+  for (const b of all('[data-grid]')) b.setAttribute('aria-checked', String(b.dataset.grid === s.grid));
+  $('setup-format-line').textContent = FORMATS[s.format].line;
+  const field = hasField(s.format);
+  $('setup-opp-row').hidden = !field;
+  $('setup-diff-row').hidden = !field;
+  $('setup-grid-row').hidden = !field;
+  $('setup-laps-row').hidden = s.format === 'elimination' || s.format === 'time_trial';
+  $<HTMLInputElement>('setup-opp').value = String(s.opponents);
+  $('setup-opp-v').textContent = `${s.opponents} CAR${s.opponents === 1 ? '' : 'S'}`;
+  $<HTMLInputElement>('setup-diff').value = String(s.difficulty);
+  $('setup-diff-v').textContent = difficultyName(s.difficulty);
+  const lapsIn = $<HTMLInputElement>('setup-laps-in');
+  lapsIn.max = s.format === 'drift' ? '5' : '30';
+  lapsIn.value = String(s.laps);
+  $('setup-laps-v').textContent = `${s.format === 'drift' ? Math.min(s.laps, 5) : s.laps}`;
+  const a = assists();
+  for (const b of all('[data-assist]')) b.setAttribute('aria-pressed', String(a[b.dataset.assist as keyof Assists]));
+  $('setup-assists-reset').hidden = !assistsByMode[mode];
+  $('setup-gearbox').textContent = a.auto_shift ? 'AUTOMATIC' : 'MANUAL (E / Q)';
+  save('apex.race', s);
+  fillConditions();
+}
+
+for (const b of all('[data-format]')) b.onclick = () => { raceSetup.format = b.dataset.format as Format; fillSetup(); };
+for (const b of all('[data-grid]')) b.onclick = () => { raceSetup.grid = b.dataset.grid as Grid; fillSetup(); };
+$<HTMLInputElement>('setup-opp').oninput = (e) => { raceSetup.opponents = Number((e.target as HTMLInputElement).value); fillSetup(); };
+$<HTMLInputElement>('setup-diff').oninput = (e) => { raceSetup.difficulty = Number((e.target as HTMLInputElement).value); fillSetup(); };
+$<HTMLInputElement>('setup-laps-in').oninput = (e) => { raceSetup.laps = Number((e.target as HTMLInputElement).value); fillSetup(); };
+for (const b of all('[data-assist]')) b.onclick = () => {
+  const a = { ...assists() };
+  const k = b.dataset.assist as keyof Assists;
+  a[k] = !a[k];
+  if (sameAssists(a, modeAssists(mode))) delete assistsByMode[mode];
+  else assistsByMode[mode] = a;
+  save('apex.assists', assistsByMode);
+  fillSetup();
+};
+$('setup-assists-reset').onclick = () => {
+  delete assistsByMode[mode];
+  save('apex.assists', assistsByMode);
+  fillSetup();
+};
+
+function startFieldRace() {
+  leaveFreeRoam();
+  endDaily();
+  careerScored = false;
+  $('r-career').hidden = true;
+  if (!worker) return;
+  if (onlineRace) endOnlineRace();
+  leaveEndless();
+  finished = false;
+  paused = false;
+  racing = true;
+  governor.reset();
+  raceOn = true;
+  raceState = null;
+  standings = null;
+  lightsShown = -1;
+  racePhase = 0;
+  raceMsg = '';
+  lastLap = 0;
+  traces.restart();
+  replays.clear();
+  laps = [];
+  steer = 0;
+  LAPS = plannedLaps(raceSetup);
+  $('hud-laps').textContent = `/${LAPS}`;
+  if (settings.sound) void audio.start();
+  game?.set_ghost(new Float32Array(0));
+  const seed = (Math.random() * 0x7fffffff) >>> 0;
+  const known = learned.get(learnedKey());
+  worker.postMessage({
+    type: 'start', wetness: wetness(), mode, vehicle, track: trackJson, assists: assistsJson(),
+    race: raceConfig(raceSetup, seed, known),
+  });
+  const label = mode.toUpperCase();
+  $('hud-mode').textContent = `${label} MODE`;
+  $('p-mode').textContent = label;
+  showAssistChips();
+  $('hud-delta').textContent = '';
+  const field = hasField(raceSetup.format);
+  $('hud-pos-box').hidden = !field;
+  $('hud-order').hidden = !field;
+  $('hud-drift').hidden = raceSetup.format !== 'drift';
+  $('hud-cond').hidden = false;
+  $('hud-fuel-row').hidden = raceSetup.format !== 'endurance';
+  if (known) flash(raceIntro(), 3000);
+  else flash('THE FIELD IS LEARNING THE TRACK…', 4000);
+  show('hud');
+}
+
+/// Back from a race to driving alone.
+function leaveFieldRace() {
+  if (!raceOn && $('hud-pos-box').hidden) return;
+  raceOn = false;
+  raceState = null;
+  $('hud-pos-box').hidden = true;
+  $('hud-drift').hidden = true;
+  $('hud-cond').hidden = true;
+  $('hud-lights').hidden = true;
+  if (!onlineRace) $('hud-order').hidden = true;
+  game?.set_others(new Float32Array(0));
+  rivalDots?.replaceChildren();
+}
+
+const fmtGap = (g: number) => (g < 0 ? '' : g < 60 ? `${g.toFixed(1)}` : fmtTime(g));
+
+let raceHudTick = 0;
+function updateRaceHud(r: Float32Array) {
+  const phase = r[R.phase];
+  // Start lights: one more lit each second, then all out for GO.
+  const lights = $('hud-lights');
+  if (phase === PHASE.countdown) {
+    const lit = Math.max(0, Math.min(5, Math.floor(5 - r[R.countdown] + 1)));
+    if (lit !== lightsShown) {
+      lightsShown = lit;
+      lights.hidden = false;
+      lights.classList.remove('go');
+      all('i', lights).forEach((el, i) => el.classList.toggle('on', i < lit));
+    }
+  } else if (racePhase === PHASE.countdown && phase === PHASE.green) {
+    lights.classList.add('go');
+    all('i', lights).forEach((el) => el.classList.remove('on'));
+    setTimeout(() => { lights.hidden = true; }, 900);
+  }
+  if (phase === PHASE.finished && racePhase !== PHASE.finished && racing) finishRace();
+  racePhase = phase;
+
+  if (hasField(raceSetup.format)) {
+    $('hud-pos').textContent = String(r[R.position] | 0);
+    $('hud-of').textContent = `/${r[R.inRace] | 0}`;
+    const ahead = fmtGap(r[R.ahead]);
+    const behind = fmtGap(r[R.behind]);
+    $('hud-gaps').textContent = [ahead && `▲ ${ahead}`, behind && `▼ ${behind}`].filter(Boolean).join('  ');
+  }
+  if (raceSetup.format === 'drift') {
+    $('hud-drift-score').textContent = Math.round(r[R.driftScore]).toLocaleString('en-US');
+    const chain = r[R.chain];
+    $('hud-drift-chain').textContent = chain > 0 ? `+${Math.round(chain)} x${r[R.multiplier].toFixed(1)}` : '';
+  }
+  if (++raceHudTick % 6) return;
+  // Car condition.
+  const heat = r[R.heat] > 0.5;
+  $('hud-tyre-label').textContent = heat ? 'TYRES' : 'TYRE WEAR';
+  all('#hud-tyre-cond i').forEach((el, i) => {
+    const t = r[R.tyres + i * 3];
+    const w = r[R.tyres + i * 3 + 1];
+    el.className = tyreClass(t, w, heat);
+    el.title = heat ? `${Math.round(t)} °C · ${Math.round(w * 100)}% worn` : `${Math.round(w * 100)}% worn`;
+  });
+  const dmg = Math.min(1, (r[R.damage] + r[R.damage + 1] + r[R.damage + 2] + r[R.damage + 3]) / 2);
+  const bar = $('hud-damage');
+  (bar.firstElementChild as HTMLElement).style.width = `${Math.round(dmg * 100)}%`;
+  bar.classList.toggle('bad', dmg > 0.5);
+  if (raceSetup.format === 'endurance') {
+    const fuel = r[R.fuel];
+    const perLap = r[R.fuelLap];
+    const lapsLeft = perLap > 0 ? fuel / perLap : 0;
+    const el = $('hud-fuel-left');
+    el.textContent = `${lapsLeft.toFixed(1)} LAPS`;
+    el.title = `${fuel.toFixed(2)} L in the tank`;
+    el.className = lapsLeft < 1.2 ? 'strong warn' : 'strong';
+    if (r[R.service] > 0) {
+      flash(`IN THE PITS · ${r[R.service].toFixed(1)} S`, 300);
+    } else if (state && state[S.lap] >= 1 && state[S.lap] <= LAPS) {
+      // Guide the car into the box when it needs fuel, tyres or repairs (decided as the AI does).
+      const left = LAPS - state[S.lap] + 1;
+      let worn = 0;
+      for (let i = 0; i < 4; i++) worn = Math.max(worn, r[R.tyres + i * 3 + 1]);
+      const need = lapsLeft < Math.min(left, 1.3) || (worn > 0.6 && left > 1) || dmg > 0.5;
+      const box = r[R.box];
+      if (need && box > -2 && box < 150) {
+        const side = r[R.boxSide] < -0.8 ? 'RIGHT' : r[R.boxSide] > 0.8 ? 'LEFT' : '';
+        const speed = Math.abs(state[S.speed]);
+        flash(box < 4 ? (speed > 2 ? 'BRAKE! STOP IN THE BOX' : 'STOP') : `PIT BOX ${Math.round(box)} M${side ? ` · KEEP ${side}` : ''}`, 300);
+      } else if (need && box >= 150 && box < 400) {
+        flash('BOX THIS LAP', 300);
+      }
+    }
+  }
+  if (standings) {
+    fillRaceOrder(standings);
+    const m = standings.message ?? '';
+    if (m && m !== raceMsg) flash(m, 2000);
+    raceMsg = m;
+  }
+}
+
+function fillRaceOrder(st: Standings) {
+  const list = $('hud-order');
+  // Only the cars around you on a small screen; all of them otherwise.
+  const me = st.cars.findIndex((c) => c.player);
+  const room = innerHeight < 560 ? 2 : 6;
+  const from = Math.max(0, Math.min(me - room, st.cars.length - (2 * room + 1)));
+  const shown = st.cars.slice(from, from + 2 * room + 1);
+  list.replaceChildren(...shown.map((c) => {
+    const item = el('li', `${c.player ? 'me' : ''}${c.out !== null ? ' out' : ''}`);
+    const status = c.out !== null ? 'OUT' : c.finish !== null ? fmtTime(c.finish) : c.stops > 0 ? `${c.stops} STOP${c.stops > 1 ? 'S' : ''}` : '';
+    item.append(el('span', '', String(c.position)), el('span', '', c.name), el('span', 'gap', status));
+    return item;
+  }));
+}
+
+function fillRaceResults() {
+  const st = standings;
+  if (!st) return;
+  const me = st.cars.find((c) => c.player);
+  const f = FORMATS[st.format].name;
+  if (st.format === 'drift') {
+    $('r-mode').textContent = `${f} · ${mode.toUpperCase()}`;
+  } else if (me?.out !== null && me?.out !== undefined) {
+    $('r-mode').textContent = `${f} · ELIMINATED ON LAP ${me.out} · ${ordinal(me.position)}`;
+  } else {
+    $('r-mode').textContent = `${f} · ${me ? `${ordinal(me.position)} OF ${st.cars.length}` : ''} · ${mode.toUpperCase()}`;
+  }
+  const list = $('r-standings');
+  list.hidden = st.format === 'drift';
+  const winner = st.cars[0]?.finish ?? null;
+  list.replaceChildren(...st.cars.map((c) => {
+    const item = el('li', c.player ? 'me' : '');
+    let result: string;
+    if (c.out !== null) result = `OUT · LAP ${c.out}`;
+    else if (c.finish !== null) result = winner !== null && c.position > 1 ? `+${(c.finish - winner).toFixed(2)}` : fmtTime(c.finish);
+    else if (c.projected !== null && c.laps >= 1) result = `~${fmtTime(c.projected)}`;
+    else result = st.finished ? 'DNF' : `${c.laps} LAP${c.laps === 1 ? '' : 'S'}`;
+    const sub = el('span', 'sub', `BEST ${c.best ? fmtTime(c.best) : '-'}${c.stops ? ` · ${c.stops} STOP${c.stops > 1 ? 'S' : ''}` : ''}`);
+    const name = el('span', 'stack-0');
+    name.append(el('span', '', c.name), sub);
+    item.append(el('span', '', String(c.position)), name, el('span', '', result));
+    return item;
+  }));
+  if (st.format === 'drift') {
+    $('r-total').textContent = `${Math.round(st.drift.score).toLocaleString('en-US')} PTS`;
+    $('r-total').previousElementSibling!.textContent = 'SCORE';
+  } else {
+    $('r-total').textContent = me?.finish != null ? fmtTime(me.finish) : '-';
+    $('r-total').previousElementSibling!.textContent = 'RACE TIME';
+  }
+  $('r-laps').hidden = laps.length === 0;
+  if (careerEvent && st.finished && !careerScored) scoreCareer(careerEvent, me ?? null);
 }
 
 function togglePause() {
@@ -503,16 +1361,30 @@ function togglePause() {
   }
 }
 
+function leaveFreeRoam() {
+  freeRoam = false;
+  $('hud-bench').hidden = true;
+}
+
 function quit() {
   racing = false;
+  leaveFreeRoam();
+  const fromDaily = endDaily();
   paused = false;
   finished = false;
   if (endlessSeed !== null) save('apex.endless.best', endlessBest);
   leaveEndless();
-  worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+  leaveFieldRace();
+  worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
   if (onlineRace) {
     endOnlineRace();
     show('online');
+    return;
+  }
+  if (careerEvent || fromDaily) {
+    endCareer();
+    void openCareer();
+    show('career');
     return;
   }
   show('title');
@@ -524,11 +1396,11 @@ function resetCar() {
 }
 
 function cycleView() {
-  settings.view = (settings.view + 1) % 3;
+  settings.view = (settings.view + 1) % 4;
   game?.set_view(settings.view);
   saveSettings();
   syncSettings();
-  flash(['CHASE CAMERA', 'FAR CAMERA', 'BONNET CAMERA'][settings.view], 1000);
+  flash(['CHASE CAMERA', 'FAR CAMERA', 'BONNET CAMERA', 'COCKPIT'][settings.view], 1000);
 }
 
 function flash(text: string, ms: number) {
@@ -545,6 +1417,13 @@ function finishRace() {
   worker?.postMessage({ type: 'telemetry' });
   $('r-mode').textContent = `TIME TRIAL COMPLETE · ${mode.toUpperCase()}`;
   $('r-track').textContent = $('setup-track').textContent ?? '';
+  $('r-standings').hidden = true;
+  $('r-total').previousElementSibling!.textContent = 'TOTAL';
+  if (raceOn) {
+    // The final order, once the worker has it (it keeps answering while paused).
+    worker?.postMessage({ type: 'standings' });
+    fillRaceResults();
+  }
   show('results');
 }
 
@@ -562,6 +1441,27 @@ const rpmBars: HTMLElement[] = [];
 }
 const tyreEls = all('#hud-tyres i');
 let carDot: SVGCircleElement | null = null;
+let rivalDots: SVGGElement | null = null;
+
+/// The field on the minimap, in their paint.
+function updateRaceDots(r: Float32Array) {
+  if (!rivalDots || screen !== 'hud' || hudTick % 6) return;
+  const k = r[R.cars] | 0;
+  while (rivalDots.childElementCount < k) {
+    const c = document.createElementNS(SVG, 'circle');
+    c.setAttribute('r', '3.5');
+    rivalDots.append(c);
+  }
+  while (rivalDots.childElementCount > k) rivalDots.lastElementChild!.remove();
+  for (let j = 0; j < k; j++) {
+    const o = R.first + j * R.stride;
+    const [x, y] = mapTransform(r[o], r[o + 1]);
+    const c = rivalDots.children[j] as SVGCircleElement;
+    c.setAttribute('cx', x.toFixed(1));
+    c.setAttribute('cy', y.toFixed(1));
+    c.setAttribute('fill', `rgb(${r[o + 7] * 255 | 0},${r[o + 8] * 255 | 0},${r[o + 9] * 255 | 0})`);
+  }
+}
 let mapTransform = (x: number, y: number) => [x, y];
 
 function drawMaps() {
@@ -597,6 +1497,8 @@ function drawMaps() {
     start.setAttribute('fill', '#8FE0A8');
     svg.append(start);
     if (id === 'hud-map') {
+      rivalDots = document.createElementNS(SVG, 'g');
+      svg.append(rivalDots);
       carDot = document.createElementNS(SVG, 'circle');
       carDot.setAttribute('r', '5');
       carDot.setAttribute('fill', '#FF8A4C');
@@ -623,6 +1525,7 @@ function updateHud(s: Float32Array, now: number) {
   });
   $('hud-rpm-text').textContent = `${Math.round(rpm / 50) * 50} RPM`;
 
+  if (freeRoam) updateBench(s);
   if (endlessSeed !== null) {
     updateEndlessHud(s);
   } else {
@@ -630,12 +1533,15 @@ function updateHud(s: Float32Array, now: number) {
   $('hud-lap').textContent = lap > 0 ? String(Math.min(lap, LAPS)) : '-';
   $('hud-time').textContent = lap > 0 ? fmtTime(s[S.lapTime]) : '0:00.00';
   $('hud-best').textContent = `BEST ${s[S.best] > 0 ? fmtTime(s[S.best]) : '-'}`;
+  if (lap > 0) traces.push(s[S.simTime], s[S.speed], s[S.throttle], s[S.brake], s[S.gear]);
   if (lap !== lastLap) {
+    if (lastLap > 0) traces.endLap(lastLap, Math.abs(s[S.last]), s[S.last] > 0);
+    if (!$('telemetry').hidden) drawTraces('tele');
     if (lastLap > 0 && s[S.last] > 0) {
       const best = s[S.best];
       const last = s[S.last];
       const d = $('hud-delta');
-      const newGhost = ghost.lapFinished(last, Math.abs(last - best) < 1e-3);
+      const newGhost = !raceOn && ghost.lapFinished(last, Math.abs(last - best) < 1e-3);
       if (Math.abs(last - best) < 1e-3) {
         d.textContent = newGhost ? `NEW GHOST ${fmtTime(last)}` : lastLap === 1 ? `LAP ${fmtTime(last)}` : `NEW BEST ${fmtTime(last)}`;
         d.className = 'good small';
@@ -644,18 +1550,27 @@ function updateHud(s: Float32Array, now: number) {
         d.className = 'warn small';
       }
     } else if (lastLap > 0) {
-      ghost.lapFinished(s[S.last], false);
+      if (!raceOn) ghost.lapFinished(s[S.last], false);
       $('hud-delta').textContent = 'LAP NOT COUNTED';
       $('hud-delta').className = 'warn small';
     }
-    if (lastLap === 0 && lap === 1) flash('CLOCK RUNNING', 1200);
+    if (lastLap === 0 && lap === 1 && !raceOn) flash('CLOCK RUNNING', 1200);
+    if (raceOn && lap > 1 && lap === LAPS && LAPS > 1) flash('FINAL LAP', 1500);
     lastLap = lap;
-    if (racing && lap > LAPS) {
+    if (racing && lap > LAPS && !raceOn) {
       if (onlineRace) flash('FINISHED! WAITING FOR THE OTHERS', 4000);
+      else if (dailyRun) finishDaily();
       else finishRace();
     }
   }
   $('hud-offtrack').hidden = !(lap > 0 && s[S.valid] < 0.5);
+  if (raceOn && raceState) {
+    if (raceState[R.laps] > 0 && raceState[R.laps] !== LAPS) {
+      LAPS = raceState[R.laps];
+      $('hud-laps').textContent = `/${LAPS}`;
+    }
+    updateRaceHud(raceState);
+  }
   }
 
   // Every few frames is plenty for the rest.
@@ -666,7 +1581,7 @@ function updateHud(s: Float32Array, now: number) {
     const g = s[S.grip + i];
     el.className = g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '';
   });
-  if (mode === 'fun') {
+  if (!$('hud-assists').hidden) {
     $('as-abs').className = `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`;
     $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;
     $('as-esc').className = 'chip on';
@@ -686,7 +1601,7 @@ function fillPause() {
     $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
     $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
   } else {
-    $('p-lap').textContent = s[S.lap] > 0 ? `${Math.min(s[S.lap], LAPS)} / ${LAPS}` : '-';
+    $('p-lap').textContent = s[S.lap] > 0 ? (freeRoam ? String(s[S.lap]) : `${Math.min(s[S.lap], LAPS)} / ${LAPS}`) : '-';
     $('p-best').textContent = s[S.best] > 0 ? fmtTime(s[S.best]) : '-';
   }
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
@@ -772,6 +1687,9 @@ function fillResults(t: Telemetry) {
   $('r-laps').replaceChildren(...rows);
   const total = laps.slice(0, LAPS).reduce((a, b) => a + Math.abs(b), 0);
   $('r-total').textContent = fmtTime(total);
+  $('r-laps').hidden = false;
+  drawTraces('r-tele');
+  if (raceOn) fillRaceResults();
 
   const e = t.energy;
   $('r-fuel').textContent = state ? `${state[S.fuel].toFixed(2)} L` : '-';
@@ -813,6 +1731,7 @@ function toggleDrawer(name: 'look' | 'telemetry') {
   d.hidden = false;
   if (name === 'look') fillLook();
   if (name === 'telemetry') {
+    drawTraces('tele');
     worker?.postMessage({ type: 'telemetry' });
     teleTimer = window.setInterval(() => worker?.postMessage({ type: 'telemetry' }), 250);
   }
@@ -951,11 +1870,50 @@ function syncSettings() {
   $<HTMLInputElement>('set-sound').checked = settings.sound;
   $<HTMLInputElement>('set-ghost').checked = settings.ghost;
   $<HTMLInputElement>('set-line').checked = settings.line;
+  $<HTMLInputElement>('set-share').checked = settings.shareGhosts;
+  const c = settings.curves;
+  const dials: [string, number, (v: number) => string][] = [
+    ['set-dead', c.deadzone, (v) => `${Math.round(v * 100)}%`],
+    ['set-lin', c.linearity, (v) => v.toFixed(1)],
+    ['set-tgam', c.throttleGamma, (v) => v.toFixed(1)],
+    ['set-bgam', c.brakeGamma, (v) => v.toFixed(1)],
+    ['set-fb', c.feedback, (v) => `${Math.round(v * 100)}%`],
+    ['set-shake', settings.shake, (v) => `${Math.round(v * 100)}%`],
+    ['set-fovkick', settings.fovKick, (v) => `${Math.round(v * 100)}%`],
+    ['set-range', settings.wheel?.rangeDeg ?? 900, (v) => `${v}°`],
+    ['set-lock', settings.wheel?.carLockDeg ?? 540, (v) => `${v}°`],
+  ];
+  for (const [id, v, fmt] of dials) {
+    $<HTMLInputElement>(id).value = String(v);
+    $(`${id}-v`).textContent = fmt(v);
+  }
+  for (const id of ['set-range', 'set-lock', 'wheel-clear']) $<HTMLInputElement>(id).disabled = !settings.wheel;
+  $<HTMLInputElement>('set-ffb-invert').checked = settings.ffbInvert;
+  $('wheel-name').textContent = settings.wheel ? settings.wheel.id.replace(/\(.*$/, '').trim().toUpperCase().slice(0, 32) || 'WHEEL' : 'NONE SET UP';
+  $('wheel-ffb').textContent = ffb.connected ? `FORCE FEEDBACK: ${ffb.name.toUpperCase()}` : 'CONNECT FORCE FEEDBACK';
+  $<HTMLButtonElement>('wheel-ffb').disabled = !hidAvailable();
+  game?.set_camera_fx(settings.shake, settings.fovKick);
+  floorFor.level = -1;
+  for (const b of all('[data-effects]')) b.setAttribute('aria-checked', String(Number(b.dataset.effects) === settings.effects));
+  for (const b of all('[data-quality]')) b.setAttribute('aria-checked', String(b.dataset.quality === settings.quality));
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
+  $<HTMLInputElement>('set-music').value = String(settings.music);
   audio.setVolume(settings.volume);
+  updateMenuAudio();
 }
 
 for (const b of all('[data-device]')) b.onclick = () => showKeymap(b.dataset.device!);
+for (const b of all('[data-quality]')) b.onclick = () => {
+  settings.quality = b.dataset.quality as Quality;
+  governor.setMode(settings.quality);
+  saveSettings();
+  syncSettings();
+};
+for (const b of all('[data-effects]')) b.onclick = () => {
+  settings.effects = Number(b.dataset.effects);
+  saveSettings();
+  syncSettings();
+};
 for (const b of all('[data-view]')) b.onclick = () => {
   settings.view = Number(b.dataset.view);
   game?.set_view(settings.view);
@@ -966,6 +1924,11 @@ $<HTMLInputElement>('set-steer').oninput = (e) => {
   settings.steer = Number((e.target as HTMLInputElement).value);
   saveSettings();
   syncSettings();
+};
+$<HTMLInputElement>('set-music').oninput = (e) => {
+  settings.music = Number((e.target as HTMLInputElement).value);
+  saveSettings();
+  updateMenuAudio();
 };
 $<HTMLInputElement>('set-volume').oninput = (e) => {
   settings.volume = Number((e.target as HTMLInputElement).value);
@@ -981,7 +1944,7 @@ $('clear-ghost').onclick = () => {
   ghost.clear();
   $('clear-ghost').textContent = 'GHOST CLEARED';
 };
-for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch'], ['set-sound', 'sound'], ['set-ghost', 'ghost'], ['set-line', 'line']] as const) {
+for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch'], ['set-sound', 'sound'], ['set-ghost', 'ghost'], ['set-line', 'line'], ['set-share', 'shareGhosts']] as const) {
   $<HTMLInputElement>(id).onchange = (e) => {
     settings[key] = (e.target as HTMLInputElement).checked;
     saveSettings();
@@ -989,6 +1952,100 @@ for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', '
   };
 }
 $('controls-back').onclick = () => show(controlsReturn);
+
+// Gamepad curves, camera effects and the wheel.
+for (const [id, set] of [
+  ['set-dead', (v: number) => { settings.curves.deadzone = v; }],
+  ['set-lin', (v: number) => { settings.curves.linearity = v; }],
+  ['set-tgam', (v: number) => { settings.curves.throttleGamma = v; }],
+  ['set-bgam', (v: number) => { settings.curves.brakeGamma = v; }],
+  ['set-fb', (v: number) => { settings.curves.feedback = v; }],
+  ['set-shake', (v: number) => { settings.shake = v; }],
+  ['set-fovkick', (v: number) => { settings.fovKick = v; }],
+  ['set-range', (v: number) => { if (settings.wheel) settings.wheel.rangeDeg = v; }],
+  ['set-lock', (v: number) => { if (settings.wheel) settings.wheel.carLockDeg = v; }],
+] as const) {
+  $<HTMLInputElement>(id).oninput = (e) => {
+    set(Number((e.target as HTMLInputElement).value));
+    saveSettings();
+    syncSettings();
+  };
+}
+$<HTMLInputElement>('set-ffb-invert').onchange = (e) => {
+  settings.ffbInvert = (e.target as HTMLInputElement).checked;
+  saveSettings();
+};
+
+let calibration: Calibration | null = null;
+let calError = '';
+function showCalibration() {
+  $('wheel-cal').hidden = !calibration;
+  if (!calibration) return;
+  $('wheel-prompt').textContent = calError || `${calibration.step + 1}/5 · ${calibration.prompt}`;
+  $('wheel-skip').hidden = calibration.step !== 4;
+}
+/// While calibrating, watch for a wheel being plugged in or woken (browsers only show a pad after a button press).
+function pollCalibration() {
+  if (calibration && calibration.id === '') {
+    const p = (navigator.getGamepads?.() ?? []).find((q) => q && q.connected && looksLikeWheel(q.id))
+      ?? (navigator.getGamepads?.() ?? []).find((q) => q && q.connected);
+    if (p) { calibration = new Calibration(p.id); calError = ''; showCalibration(); }
+  }
+}
+function calibrationStep(skip: boolean) {
+  const c = calibration;
+  if (!c || !c.id) return;
+  const p = (navigator.getGamepads?.() ?? []).find((q) => q && q.id === c.id);
+  if (!p) { calError = 'THE WHEEL WENT AWAY: PLUG IT IN AND TRY AGAIN'; showCalibration(); return; }
+  calError = c.next(p.axes, skip) ?? '';
+  if (c.done) {
+    const w = c.result(settings.wheel?.rangeDeg ?? 900, settings.wheel?.carLockDeg ?? 540);
+    calibration = null;
+    if (w) { settings.wheel = w; saveSettings(); }
+    syncSettings();
+  }
+  showCalibration();
+}
+$('wheel-setup').onclick = () => {
+  calibration = new Calibration('');
+  calError = 'PRESS ANY BUTTON ON THE WHEEL SO THE BROWSER SEES IT';
+  pollCalibration();
+  showCalibration();
+};
+$('wheel-next').onclick = () => calibrationStep(false);
+$('wheel-skip').onclick = () => calibrationStep(true);
+$('wheel-cancel').onclick = () => { calibration = null; showCalibration(); };
+$('wheel-clear').onclick = () => { settings.wheel = null; saveSettings(); syncSettings(); };
+$('wheel-ffb').onclick = async () => {
+  if (ffb.connected) { await ffb.disconnect(); syncSettings(); return; }
+  const err = await ffb.connect();
+  $('wheel-note').textContent = err ?? 'Force feedback is on. If the wheel pulls the wrong way, reverse the force.';
+  syncSettings();
+};
+$('export-ghost').onclick = () => {
+  ghost.use(buildId, mode, trackKey);
+  const f = ghost.exportFile({ name: store<string>('apex.nick', '') || 'DRIVER', build: buildId, mode, track: trackJson });
+  if (!f) { $('export-ghost').textContent = 'NO GHOST YET ON THIS TRACK'; return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(f)], { type: 'application/json' }));
+  a.download = `apex-ghost-${mode}-${fmtTime(f.time).replace(/[:.]/g, '-')}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('import-ghost').onclick = () => $('ghost-file').click();
+$<HTMLInputElement>('ghost-file').onchange = async (e) => {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const f = JSON.parse(await file.text()) as GhostFile;
+    if (f.apexGhost !== 1) throw new Error('not a ghost file');
+    await raceGhost({ ...f, name: String(f.name ?? 'GHOST').slice(0, 16) });
+  } catch {
+    $('import-ghost').textContent = "THAT FILE ISN'T A GHOST";
+  }
+};
 
 // ---------- Buttons ----------
 
@@ -1002,7 +2059,11 @@ for (const b of all('[data-go]')) {
     if (to === 'controls') controlsReturn = screen === 'pause' ? 'pause' : 'title';
     if (to === 'setup' && finished) quit();
     if (to === 'setup' && screen === 'title') pickEndless(false);
-    if (to === 'garage') { garage.mode = mode; garage.open(); }
+    if (to === 'garage') { garage.mode = mode; garage.open(); showGarageTab('parts'); }
+    if (to === 'collection') fillCollection();
+    if (to === 'hub') openHub();
+    if (to === 'career') void openCareer();
+    if (to === 'title' || to === 'setup') endCareer();
     show(to);
   });
 }
@@ -1010,15 +2071,18 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': if (endlessSeed !== null) startEndless(); else startRace(); break;
+      case 'restart': if (dailyRun) void startDaily(dailyRun.c); else if (endlessSeed !== null) startEndless(); else startRace(freeRoam); break;
       case 'quit': quit(); break;
       case 'look': toggleDrawer('look'); break;
+      case 'replay': openViewer(); break;
+      case 'photo': openPhoto(screen === 'replay' ? 'replay' : 'pause'); break;
       case 'telemetry': toggleDrawer('telemetry'); break;
     }
   });
 }
 for (const c of all('.mode-card')) c.addEventListener('click', () => setMode(c.dataset.mode!));
 $('start').onclick = start;
+$('free-roam').onclick = () => { leaveEndless(); startRace(true); };
 $('title-endless').onclick = () => { pickEndless(true); show('setup'); };
 $('g-fit').onclick = () => void garage.fit();
 $('g-stock').onclick = () => garage.stock();
@@ -1066,7 +2130,7 @@ async function useTrack(t: TrackFile) {
   $('setup-track-line').textContent = stock
     ? 'About 1.1 km, 11 m wide, kerbs on every tight corner. Asphalt, kerbs and grass each grip differently.'
     : `${(r.length_m / 1000).toFixed(2)} km, ${t.width_m} m wide, ${t.control_points.length} corners. Your track: kerbs go on the tight corners.`;
-  if (!racing) worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+  if (!racing) worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
   return true;
 }
 
@@ -1269,10 +2333,29 @@ function openOnline() {
   if (code) $<HTMLInputElement>('o-code').value = code.toUpperCase();
   $<HTMLInputElement>('o-name').value = store<string>('apex.nick', '');
   if (!serverUrl()) setOnlineStatus('Online racing is not switched on for this copy of the game yet (no server is set up).', true);
+  for (const id of ['o-match', 'o-create', 'o-join-btn', 'o-refresh']) $<HTMLButtonElement>(id).disabled = !serverUrl();
   fillLobby();
+  if (serverUrl()) {
+    void fillPublicRooms();
+    myRating().then(showRating).catch(() => { /* shown as - */ });
+  }
 }
 
-function joinRoom(code: string) {
+async function createRoom(makePublic: boolean) {
+  const cap = $<HTMLSelectElement>('o-class-new').value;
+  if (cap) {
+    // Opening a room your own car isn't allowed in would leave you watching: say so first.
+    const mine = await garage.fittedClass();
+    const order = CLASSES.map((c) => c.id);
+    if (mine && order.indexOf(mine.cls) > order.indexOf(cap)) {
+      setOnlineStatus(`Your car is class ${mine.cls} (${mine.pi}), faster than the class ${cap} limit. Pick a higher limit or change the car.`, true);
+      return;
+    }
+  }
+  joinRoom(newRoomCode(), makePublic, cap);
+}
+
+function joinRoom(code: string, makePublic = false, classCap = '') {
   if (!serverUrl()) return;
   const name = $<HTMLInputElement>('o-name').value.trim();
   if (!name) { setOnlineStatus('Pick a nickname first.', true); $('o-name').focus(); return; }
@@ -1289,17 +2372,26 @@ function joinRoom(code: string) {
   r.onKick = (tick, k) => worker?.postMessage({ type: 'kick', tick, k });
   r.onLap = (l) => {
     if (!onlineRace) return;
+    if (l.id === r.me && l.valid && settings.shareGhosts) {
+      // The server counted our lap: offer its ghost to the track's board (kept if it is among the fastest).
+      const top = r.ghosts[r.room?.mode ?? mode] ?? [];
+      const worth = top.length < 3 || l.time < top[top.length - 1].time;
+      const samples = lapRec.lapSamples(l.lap);
+      if (worth && samples) r.send({ t: 'ghost', time: l.time, ghost: { samples } });
+    }
     if (l.id !== r.me) flash(`${l.name.toUpperCase()} ${l.finished ? 'FINISHED' : `LAP ${l.lap}`} ${fmtTime(l.time)}`, 1800);
   };
   r.onResults = (order) => {
     lastResults = order;
     racing = false;
-    worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
+    worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
     endOnlineRace();
     fillLobby();
     show('online');
   };
   r.onBoard = (b) => fillBoard(b);
+  r.onRating = (m) => showRating(m);
+  r.onGhostKept = (t) => flash(`YOUR ${fmtTime(t)} GHOST IS NOW ON THIS TRACK'S BOARD`, 2500);
   r.onSelf = (tick, x, y) => worker?.postMessage({ type: 'check', tick, x, y });
   r.onError = (msg) => setOnlineStatus(msg, true);
   r.onClose = () => {
@@ -1309,7 +2401,8 @@ function joinRoom(code: string) {
     setOnlineStatus('Disconnected from the room.', true);
     fillLobby();
   };
-  r.connect({ name, vehicle, build: buildId, track: trackJson, trackName: current, mode, laps: 3 });
+  r.connect({ name, vehicle, build: buildId, track: trackJson, trackName: current, mode, laps: 3, public: makePublic,
+    classCap, token: account.token() });
   history.replaceState(null, '', `${location.pathname}${location.search}#room=${r.code}`);
   setOnlineStatus(`Joining room ${r.code}…`);
 }
@@ -1324,18 +2417,25 @@ function leaveRoom() {
 
 /// The race starts in `inMs`: lay out the room's track, then start the physics on the dot.
 async function goOnline(inMs: number, grid: number[]) {
+  leaveFieldRace();
+  leaveFreeRoam();
+  endDaily();
   const r = room;
   if (!r?.room || !worker) return;
   const s = r.room;
   const me = s.players.find((p) => p.id === r.me);
   if (!me?.racing) { setOnlineStatus('A race started; you will join the next one.'); return; }
   onlineRace = true;
+  applyConditions();
   desyncShown = false;
+  lapRec.reset();
   finished = false;
   paused = false;
   racing = false;
   LAPS = s.laps;
   lastLap = 0;
+  traces.restart();
+  replays.clear();
   laps = [];
   steer = 0;
   try { game?.set_track(s.track || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
@@ -1356,6 +2456,7 @@ async function goOnline(inMs: number, grid: number[]) {
   setTimeout(() => {
     if (room !== r || !onlineRace) return;
     racing = true;
+    governor.reset();
     const slot = Math.max(0, grid.indexOf(r.me));
     worker!.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track, online: true, slot });
     flash('GO!', 1200);
@@ -1364,6 +2465,7 @@ async function goOnline(inMs: number, grid: number[]) {
 
 function endOnlineRace() {
   onlineRace = false;
+  applyConditions();
   $('hud-order').hidden = true;
   game?.set_others(new Float32Array(0));
   // Back to the player's own track for everything else.
@@ -1396,10 +2498,17 @@ function fillLobby() {
   $('o-mode').textContent = s.mode.toUpperCase();
   $('o-board-mode').textContent = s.mode.toUpperCase();
   $('o-laps').textContent = String(s.laps);
+  const capSel = $<HTMLSelectElement>('o-class');
+  capSel.value = s.classCap ?? '';
+  capSel.disabled = !r.isHost || s.phase !== 'lobby';
+  const toggle = $<HTMLButtonElement>('o-public-toggle');
+  toggle.textContent = s.public ? 'PUBLIC' : 'PRIVATE';
+  toggle.disabled = !r.isHost || s.phase !== 'lobby';
+  toggle.title = r.isHost ? 'Public rooms are listed for anyone to join.' : 'Only the host can change this.';
   const players = $('o-players');
   players.replaceChildren(...s.players.map((p, i) => li([
     `${i + 1}`,
-    `${p.name.toUpperCase()}${p.id === r.me ? ' (YOU)' : ''}${p.id === s.host ? ' · HOST' : ''} · ${p.car}`,
+    `${p.name.toUpperCase()}${p.id === r.me ? ' (YOU)' : ''}${p.id === s.host ? ' · HOST' : ''}${p.rating !== null ? ` · ${p.rating}` : ''}${p.cls ? ` · ${p.cls} ${p.pi}` : ''} · ${p.car}`,
     p.racing ? (p.build === 'stock' ? 'STOCK' : 'MODIFIED') : 'WATCHING',
   ], p.id === r.me ? 'me' : '')));
   $('o-results').hidden = !lastResults.length;
@@ -1410,18 +2519,131 @@ function fillLobby() {
   ], o.id === r.me ? 'me' : '')));
   $('o-start').hidden = !r.isHost || s.phase !== 'lobby';
   $('o-wait').hidden = r.isHost || s.phase !== 'lobby';
+  const watching = s.players.find((p) => p.id === r.me)?.racing === false || !onlineRace;
+  $('o-watch').hidden = !(watching && (s.phase === 'race' || s.phase === 'countdown')) || onlineRace;
   fillBoard(r.board);
 }
 
 function fillBoard(b: Board) {
-  const list = b[room?.room?.mode ?? mode] ?? [];
+  const m = room?.room?.mode ?? mode;
+  const list = b[m] ?? [];
   $('o-board').replaceChildren(...(list.length
     ? list.slice(0, 10).map((e, i) => li([`${i + 1}`, `${e.name.toUpperCase()} · ${e.car}${e.build === 'stock' ? '' : ' (MODIFIED)'}`, fmtTime(e.time)]))
     : [el('li', 'sub', 'No laps yet. Set the first one.')]));
+  const ghosts = room?.ghosts[m] ?? [];
+  $('o-ghosts-box').hidden = !ghosts.length;
+  $('o-ghosts').replaceChildren(...ghosts.map((g, i) => {
+    const item = el('li');
+    const race = el('button', 'btn', 'RACE');
+    race.onclick = () => void raceSharedGhost(i);
+    item.append(el('span', '', `${i + 1}`), el('span', 'sub', `${g.name.toUpperCase()} · ${g.car}`), el('span', '', fmtTime(g.time)), race);
+    return item;
+  }));
+}
+
+// ---------- Ratings, public rooms and shared ghosts ----------
+
+const lapRec = new LapRecorder();
+let rating: MyRating | null = null;
+
+function showRating(m: MyRating) {
+  rating = m;
+  $('o-rating').textContent = m.races ? `${m.rating} · ${m.races} RACE${m.races === 1 ? '' : 'S'}` : `${m.rating} · NEW`;
+  if (m.before !== undefined && m.before !== m.rating) {
+    const d = m.rating - m.before;
+    setOnlineStatus(`Rating ${m.rating} (${d > 0 ? '+' : ''}${d}).`);
+  }
+}
+
+let roomsAt = 0;
+async function fillPublicRooms() {
+  if (!serverUrl() || room) return;
+  roomsAt = performance.now();
+  const list = $('o-public');
+  try {
+    const rooms = await publicRooms();
+    list.replaceChildren(...(rooms.length ? rooms.map((r) => {
+      const item = el('li');
+      const join = el('button', 'btn', 'JOIN') as HTMLButtonElement;
+      join.disabled = r.players >= 8;
+      join.onclick = () => joinRoom(r.code);
+      const state = r.phase === 'lobby' ? 'WAITING' : 'RACING';
+      const cap = r.classCap ? ` · CLASS ${r.classCap} AND SLOWER` : '';
+      item.append(el('span', 'sub', `${r.trackName.toUpperCase()} · ${r.mode.toUpperCase()} · ${r.laps} LAPS · ~${r.rating}${cap}`), el('span', '', `${r.players}/8 ${state}`), join);
+      return item;
+    }) : [el('li', 'sub', 'No public rooms right now. Open one!')]));
+  } catch {
+    list.replaceChildren(el('li', 'sub', "Couldn't load the public rooms."));
+  }
+}
+
+async function quickMatch() {
+  if (!serverUrl()) return;
+  setOnlineStatus('Finding a race…');
+  try {
+    const mine = await garage.fittedClass();
+    const code = await findMatch(mode, rating?.rating ?? 1500, mine?.cls ?? '');
+    if (code) joinRoom(code);
+    else joinRoom(newRoomCode(), true);
+  } catch {
+    setOnlineStatus("Couldn't reach the game server.", true);
+  }
+}
+
+/// Download one of the track's shared ghosts and race it in a time trial on that track.
+async function raceSharedGhost(i: number) {
+  const r = room;
+  const s = r?.room;
+  if (!r || !s) return;
+  try {
+    const g = await sharedGhost(s.trackKey, s.mode, i);
+    const lap = readGhost(g);
+    if (!lap) throw new Error('unreadable ghost');
+    await raceGhost({ apexGhost: 1, name: g.name, build: g.build, mode: s.mode, track: s.track, time: g.time, samples: lap.samples });
+  } catch (e) {
+    setOnlineStatus(`Couldn't load that ghost: ${e instanceof Error ? e.message : e}`, true);
+  }
+}
+
+/// A time trial against someone else's ghost, on the track it was driven on.
+async function raceGhost(f: GhostFile) {
+  const lap = readGhost(f);
+  if (!lap) { flash('THAT GHOST FILE COULD NOT BE READ', 2500); return; }
+  if (room) leaveRoom();
+  let t: TrackFile | undefined;
+  if (f.track) {
+    try { t = JSON.parse(f.track) as TrackFile; } catch { /* checked below */ }
+  } else {
+    t = stockTracks[0];
+  }
+  if (!t || !(await useTrack(t))) { setOnlineStatus("That ghost's track could not be loaded.", true); return; }
+  if (f.mode && f.mode !== mode && ['fun', 'realistic', 'sandbox'].includes(f.mode)) setMode(f.mode);
+  raceSetup.format = 'time_trial';
+  fillSetup();
+  startRace();
+  ghost.setChallenge(lap, f.name);
+  flash(`RACING ${f.name.toUpperCase()}'S ${fmtTime(f.time)}`, 3000);
 }
 
 $('o-back').onclick = () => { leaveRoom(); show('title'); };
-$('o-create').onclick = () => joinRoom(newRoomCode());
+$('o-watch').onclick = startWatching;
+$('o-create').onclick = () => void createRoom($<HTMLInputElement>('o-public-new').checked);
+$('o-match').onclick = () => void quickMatch();
+$('o-refresh').onclick = () => void fillPublicRooms();
+for (const id of ['o-class', 'o-class-new']) {
+  const sel = $<HTMLSelectElement>(id);
+  sel.replaceChildren(new Option('ANY CAR', ''), ...CLASSES.map((c) => new Option(`${c.id} AND SLOWER`, c.id)));
+}
+$<HTMLSelectElement>('o-class').onchange = () => {
+  const s = room?.room;
+  if (!s || !room?.isHost) return;
+  room.send({ t: 'setup', public: s.public, track: s.track, trackName: s.trackName, mode: s.mode, laps: s.laps, classCap: $<HTMLSelectElement>('o-class').value });
+};
+$('o-public-toggle').onclick = () => {
+  const s = room?.room;
+  if (!s || !room?.isHost) return;
+  room.send({ t: 'setup', public: !s.public, track: s.track, trackName: s.trackName, mode: s.mode, laps: s.laps });
+};
 $('o-join-btn').onclick = () => {
   const code = $<HTMLInputElement>('o-code').value.trim();
   if (/^[A-Za-z0-9]{4,12}$/.test(code)) joinRoom(code);
@@ -1475,7 +2697,8 @@ function ghostTime(lap: number, t: number): number {
 
 function loop(now: number) {
   requestAnimationFrame(loop);
-  const dt = Math.min((now - lastFrame) / 1000, 0.1);
+  const gap = (now - lastFrame) / 1000;
+  const dt = Math.min(gap, 0.1);
   lastFrame = now;
 
   if (worker) {
@@ -1486,9 +2709,14 @@ function loop(now: number) {
     }
   }
   pollPadMenus();
+  feedback(now);
+  if (calibration) pollCalibration();
 
   if (!game) return;
-  if (state) {
+  if (viewer) {
+    stepViewer(dt);
+  } else if (state) {
+    framesOthers = EMPTY;
     game.set_state(state);
     if (screen === 'hud') updateHud(state, now);
     const driving = racing && !finished;
@@ -1500,8 +2728,13 @@ function loop(now: number) {
       const pts = liveLine.update(state[0], state[1], Math.abs(state[S.speed]) / 3.6);
       if (pts) game.set_racing_line(pts);
     }
-    if (onlineRace && room) {
-      game.set_others(room.others(now));
+    if (raceOn && raceState) {
+      game.set_others(framesOthers = othersFrom(raceState));
+      game.set_ghost(new Float32Array(0));
+      updateRaceDots(raceState);
+    } else if (onlineRace && room) {
+      if (racing && !paused) lapRec.record(state[S.lap], state[S.lapTime], state);
+      game.set_others(framesOthers = room.others(now));
       game.set_ghost(new Float32Array(0));
       if (now - orderAt > 250) { orderAt = now; fillOrder(); }
     } else if (driving && state[S.lap] > 0) {
@@ -1512,9 +2745,15 @@ function loop(now: number) {
       game.set_ghost(new Float32Array(0));
     }
   }
+  if (state && racing && !paused && !finished && !viewer && !photo) replays.record(dt, state, framesOthers);
+  if (screen === 'online' && !room && now - roomsAt > 8000) void fillPublicRooms();
   const [w, h] = sizeCanvas();
   if (screen === 'garage') framePreview();
-  const res = game.frame(w, h, paused ? 0 : dt);
+  const frozen = paused || !!photo || (viewer !== null && !viewer.playing);
+  if (screen === 'hud' && racing && !paused && !viewer && !photo) governor.frame(gap);
+  applyQuality(h);
+  const res = game.frame(w, h, frozen ? 0 : dt * (viewer?.speed ?? 1));
+  if (photoShot) { photoShot = false; savePhoto(); }
 
   fpsCount++;
   if (now - fpsSince > 500) {
@@ -1527,12 +2766,911 @@ function loop(now: number) {
 
 // ---------- Go ----------
 
+// ---------- Paint and livery ----------
+
+let paint: Paint = cleanPaint(store<Partial<Paint>>('apex.paint', DEFAULT_PAINT));
+
+function applyPaint() {
+  if (!game) return;
+  const [r, g, b] = hexToRgb(paint.paint);
+  game.set_paint(r, g, b);
+  try { game.set_livery(liveryJson(paint)); } catch (e) { console.warn('livery:', e); }
+}
+
+function swatchRow(host: string, value: string, label: string, pick: (hex: string) => void) {
+  const buttons = SWATCHES.map((hex) => {
+    const b = el('button', 'swatch');
+    b.style.background = hex;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-label', `${label} ${hex}`);
+    b.setAttribute('aria-checked', String(hex === value));
+    b.onclick = () => pick(hex);
+    return b;
+  });
+  // Any colour: the browser's own picker, under a rainbow swatch.
+  const any = el('label', 'swatch pick');
+  any.title = 'Any colour';
+  any.setAttribute('aria-checked', String(!SWATCHES.includes(value)));
+  const input = document.createElement('input');
+  input.type = 'color';
+  input.value = value;
+  input.setAttribute('aria-label', `${label}: any colour`);
+  input.onchange = () => pick(input.value);
+  any.append(input);
+  $(host).replaceChildren(...buttons, any);
+}
+
+function fillPaint() {
+  const set = (p: Partial<Paint>) => {
+    paint = cleanPaint({ ...paint, ...p });
+    save('apex.paint', paint);
+    applyPaint();
+    fillPaint();
+  };
+  swatchRow('p-paint', paint.paint, 'Paint', (hex) => set({ paint: hex }));
+  swatchRow('p-stripe', paint.stripe, 'Stripe', (hex) => set({ stripe: hex }));
+  swatchRow('p-roundel', paint.roundel, 'Disc', (hex) => set({ roundel: hex }));
+  $('p-patterns').replaceChildren(...PATTERNS.map((pt) => {
+    const b = el('button', 'chip-btn', pt.name);
+    b.dataset.pattern = pt.id;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(pt.id === paint.pattern));
+    b.onclick = () => set({ pattern: pt.id });
+    return b;
+  }));
+  const width = $<HTMLInputElement>('p-width');
+  width.value = String(paint.width);
+  width.oninput = () => set({ width: Number(width.value) });
+  $('p-width-v').textContent = `${Math.round(paint.width * 100)} CM`;
+  $('p-width-row').hidden = paint.pattern === 'plain';
+  const on = $<HTMLInputElement>('p-num-on');
+  on.checked = paint.number !== null;
+  on.onchange = () => set({ number: on.checked ? 7 : null });
+  const num = $<HTMLInputElement>('p-num');
+  num.value = String(paint.number ?? 7);
+  num.oninput = () => set({ number: Number(num.value) });
+  $('p-num-v').textContent = paint.number === null ? '-' : String(paint.number);
+  $('p-num-row').hidden = paint.number === null;
+  $('p-reset').onclick = () => set({ ...DEFAULT_PAINT });
+}
+
+// ---------- Garage tabs and the dyno ----------
+
+let garageTab = 'parts';
+function showGarageTab(tab: string) {
+  garageTab = tab;
+  for (const b of all('[data-gtab]')) b.setAttribute('aria-selected', String(b.dataset.gtab === tab));
+  for (const p of all('[data-gpanel]')) p.hidden = p.dataset.gpanel !== tab;
+  $('g-saved').textContent = '';
+  if (tab === 'paint') fillPaint();
+  if (tab === 'dyno') void refreshDyno();
+}
+for (const b of all('[data-gtab]')) b.onclick = () => showGarageTab(b.dataset.gtab!);
+garage.onBench = () => {
+  cycleSeq++;
+  $('d-eff').replaceChildren();
+  $<HTMLButtonElement>('d-cycle').disabled = false;
+  if (garageTab === 'dyno') void refreshDyno();
+};
+
+interface Dyno {
+  rpm: number[]; torque_nm: number[]; power_kw: number[]; wheel_kw: number[];
+  idle_rpm: number; redline_rpm: number; peak_power_kw: number; peak_power_rpm: number; peak_torque_nm: number; peak_torque_rpm: number;
+}
+const dynoCache = new Map<string, Promise<Dyno>>();
+function dynoOf(v: string): Promise<Dyno> {
+  let d = dynoCache.get(v);
+  if (!d) {
+    d = garageCall('dyno', v).then((t) => JSON.parse(t) as Dyno);
+    dynoCache.set(v, d);
+    d.catch(() => dynoCache.delete(v));
+  }
+  return d;
+}
+let dynoSeq = 0;
+async function refreshDyno() {
+  const seq = ++dynoSeq;
+  $('d-status').textContent = 'RUNNING…';
+  try {
+    const v = await garage.benchVehicles();
+    const fit = await dynoOf(v.fitted);
+    const bench = v.pending ? await dynoOf(v.pending) : null;
+    if (seq !== dynoSeq) return;
+    const sheets = bench ? [fit, bench] : [fit];
+    const xMax = Math.max(...sheets.map((d) => d.redline_rpm)) * 1.02;
+    const yMax = Math.ceil(Math.max(...sheets.flatMap((d) => [...d.power_kw, ...d.torque_nm])) / 50) * 50 + 25;
+    const line = (d: Dyno, key: 'power_kw' | 'torque_nm', color: string, label: string, dash = false) => ({
+      points: d.rpm.map((r, i) => ({ x: r, y: d[key][i] })), color, label, dash,
+    });
+    const lines = [line(fit, 'power_kw', '#8fd3ff', 'Fitted power, kW'), line(fit, 'torque_nm', '#8fd3ff', 'Fitted torque, Nm', true)];
+    if (bench) lines.push(line(bench, 'power_kw', '#ff8a4c', 'Bench power, kW'), line(bench, 'torque_nm', '#ff8a4c', 'Bench torque, Nm', true));
+    $('d-chart').innerHTML = chartSvg(lines, { w: 560, h: 260, xMax, yMin: 0, yMax, unit: 'Power and torque against engine speed' });
+    $('d-key-new').hidden = !bench;
+    const rows: [string, (d: Dyno) => string][] = [
+      ['PEAK POWER', (d) => `${Math.round(d.peak_power_kw)} KW @ ${Math.round(d.peak_power_rpm / 50) * 50}`],
+      ['AT THE WHEELS', (d) => `${Math.round(Math.max(...d.wheel_kw))} KW`],
+      ['PEAK TORQUE', (d) => `${Math.round(d.peak_torque_nm)} NM @ ${Math.round(d.peak_torque_rpm / 50) * 50}`],
+      ['REDLINE', (d) => `${Math.round(d.redline_rpm)} RPM`],
+    ];
+    const head = el('div', 'kv tight g-head');
+    head.append(el('span'), el('span', '', 'FITTED'), el('span', '', bench ? 'BENCH' : ''));
+    $('d-figures').replaceChildren(head, ...rows.map(([label, f]) => {
+      const r = el('div', 'kv tight');
+      r.append(el('span', '', label), el('span', '', f(fit)), el('span', '', bench ? f(bench) : ''));
+      return r;
+    }));
+    $('d-status').textContent = `${Math.round(fit.idle_rpm)}-${Math.round(xMax / 1.02)} RPM`;
+  } catch (e) {
+    if (seq === dynoSeq) $('d-status').textContent = `NO ENGINE DATA: ${e instanceof Error ? e.message : e}`;
+  }
+}
+
+interface CycleSheet {
+  l_per_100km: number; mj_per_km: number; engine_efficiency: number; fuel_mj: number;
+  losses_mj: Record<'engine' | 'aero_drag' | 'rolling' | 'brakes' | 'drivetrain' | 'tyre_slip' | 'engine_braking', number>;
+}
+const cycleCache = new Map<string, Promise<CycleSheet>>();
+function cycleOf(v: string): Promise<CycleSheet> {
+  let c = cycleCache.get(v);
+  if (!c) {
+    c = garageCall('cycle', v).then((t) => JSON.parse(t) as CycleSheet);
+    cycleCache.set(v, c);
+    c.catch(() => cycleCache.delete(v));
+  }
+  return c;
+}
+let cycleSeq = 0;
+async function runCycle() {
+  const seq = ++cycleSeq;
+  const btn = $<HTMLButtonElement>('d-cycle');
+  btn.disabled = true;
+  $('d-eff').replaceChildren(el('span', 'label', 'DRIVING THE CYCLE…'));
+  try {
+    const v = await garage.benchVehicles();
+    const fit = await cycleOf(v.fitted);
+    const bench = v.pending ? await cycleOf(v.pending) : null;
+    if (seq !== cycleSeq) return;
+    const pct = (n: number, of: number) => `${Math.round((100 * n) / Math.max(of, 1e-9))}%`;
+    const rows: [string, (c: CycleSheet) => string][] = [
+      ['FUEL', (c) => `${c.l_per_100km.toFixed(2)} L/100 KM`],
+      ['ENERGY', (c) => `${c.mj_per_km.toFixed(2)} MJ/KM`],
+      ['ENGINE EFF.', (c) => `${(c.engine_efficiency * 100).toFixed(1)}%`],
+      ['ENGINE HEAT', (c) => pct(c.losses_mj.engine, c.fuel_mj)],
+      ['AERO DRAG', (c) => pct(c.losses_mj.aero_drag, c.fuel_mj)],
+      ['ROLLING', (c) => pct(c.losses_mj.rolling, c.fuel_mj)],
+      ['BRAKES + ENGINE BRAKING', (c) => pct(c.losses_mj.brakes + c.losses_mj.engine_braking, c.fuel_mj)],
+      ['GEARBOX + CLUTCH', (c) => pct(c.losses_mj.drivetrain, c.fuel_mj)],
+    ];
+    const head = el('div', 'kv tight g-head');
+    head.append(el('span'), el('span', '', 'FITTED'), el('span', '', bench ? 'BENCH' : ''));
+    $('d-eff').replaceChildren(head, ...rows.map(([label, f]) => {
+      const r = el('div', 'kv tight');
+      r.append(el('span', '', label), el('span', '', f(fit)), el('span', '', bench ? f(bench) : ''));
+      return r;
+    }));
+  } catch (e) {
+    if (seq === cycleSeq) $('d-eff').replaceChildren(el('span', 'warn', `COULD NOT RUN IT: ${e instanceof Error ? e.message : e}`));
+  } finally {
+    if (seq === cycleSeq) btn.disabled = false;
+  }
+}
+$('d-cycle').onclick = () => void runCycle();
+
+// ---------- Collection ----------
+
+const collection = new Collection({ get: (k) => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) });
+
+$('g-save').onclick = () => {
+  const cur = garage.current();
+  const name = `${garage.nameOfCar(cur.car)}${paint.number !== null ? ` #${paint.number}` : ''}`;
+  collection.save({ name, car: cur.car, build: cur.build, paint, buildId });
+  $('g-saved').textContent = 'SAVED';
+};
+
+function fillCollection() {
+  const list = collection.list();
+  $('c-count').textContent = `${list.length} BUILD${list.length === 1 ? '' : 'S'}`;
+  $('c-empty').hidden = list.length > 0;
+  $('c-list').replaceChildren(...list.map((b) => {
+    const card = el('section', 'card c-card');
+    const sw = el('div', 'c-swatch');
+    sw.style.background = swatchCss(cleanPaint(b.paint));
+    const name = document.createElement('input');
+    name.className = 'c-name h2';
+    name.value = b.name;
+    name.maxLength = 32;
+    name.setAttribute('aria-label', 'Build name');
+    name.onchange = () => { collection.save({ ...b, name: name.value }); fillCollection(); };
+    const on = buildId === b.buildId && liveryJson(paint) === liveryJson(cleanPaint(b.paint)) && paint.paint === b.paint.paint;
+    const wear = el('button', on ? 'btn' : 'btn primary', on ? 'FITTED' : 'USE') as HTMLButtonElement;
+    wear.disabled = on;
+    wear.onclick = async () => {
+      paint = cleanPaint(b.paint);
+      save('apex.paint', paint);
+      applyPaint();
+      try {
+        await garage.load(b.car, b.build);
+        flash(`${b.name} IS ON`, 1500);
+      } catch (e) {
+        flash(e instanceof Error ? e.message.toUpperCase() : 'COULD NOT PUT IT ON', 3000);
+      }
+      fillCollection();
+    };
+    const del = el('button', 'btn muted', 'DELETE');
+    del.onclick = () => {
+      if (del.dataset.sure) { collection.remove(b.id); fillCollection(); return; }
+      del.dataset.sure = '1';
+      del.textContent = 'SURE?';
+    };
+    const share = el('button', 'btn', 'SHARE') as HTMLButtonElement;
+    const box = el('div', 'c-share');
+    box.hidden = true;
+    share.onclick = () => void openShare(b, box, share);
+    const actions = el('div', 'actions-3');
+    actions.append(wear, share, del);
+    card.append(sw, name, el('span', 'label', garage.nameOfCar(b.car).toUpperCase()), el('p', 'body', garage.partsLine(b.build)), actions, box);
+    return card;
+  }));
+}
+
+/// A saved build as it is shared: with the files of any imported parts it uses.
+const sharedOf = (b: SavedBuild): SharedBuild => ({ name: b.name, car: b.car, build: b.build, paint: cleanPaint(b.paint), parts: garage.importedTexts(b.build) });
+
+/// The share panel under a collection card: the build code to copy, and publishing to the hub.
+async function openShare(b: SavedBuild, box: HTMLElement, btn: HTMLButtonElement) {
+  if (!box.hidden) { box.hidden = true; btn.textContent = 'SHARE'; return; }
+  box.hidden = false;
+  btn.textContent = 'CLOSE';
+  const code = el('textarea', 'text-input code-input') as HTMLTextAreaElement;
+  code.readOnly = true;
+  code.setAttribute('aria-label', 'Build code');
+  const copy = el('button', 'btn small', 'COPY CODE') as HTMLButtonElement;
+  const publish = el('button', 'btn small primary', 'PUBLISH TO THE HUB') as HTMLButtonElement;
+  const msg = el('p', 'body');
+  box.replaceChildren(code, el('div', 'grid-2'), msg);
+  box.children[1].append(copy, publish);
+  try {
+    code.value = await encodeShare(sharedOf(b));
+  } catch (e) {
+    msg.textContent = e instanceof Error ? e.message : String(e);
+    copy.disabled = publish.disabled = true;
+    return;
+  }
+  code.onfocus = () => code.select();
+  copy.onclick = async () => {
+    code.select();
+    try { await navigator.clipboard.writeText(code.value); msg.textContent = 'Copied. Anyone can paste it in their collection.'; } catch { msg.textContent = 'Select the code and copy it.'; }
+  };
+  publish.disabled = !account.signedIn();
+  if (!account.signedIn()) msg.textContent = serverUrl() ? 'Make an account under COMMUNITY to publish to the share hub.' : 'The share hub needs the game server, which is not switched on yet. The code works without it.';
+  publish.onclick = async () => {
+    publish.disabled = true;
+    msg.textContent = 'Checking the build on the server…';
+    try {
+      await publishBuild(sharedOf(b));
+      msg.textContent = 'Published. Find it in COMMUNITY.';
+    } catch (e) {
+      msg.textContent = e instanceof Error ? e.message : String(e);
+      publish.disabled = false;
+    }
+  };
+}
+
+/// Put a shared build (from a code or the hub) into the collection, after checking any part files it carries.
+async function addShared(b: SharedBuild): Promise<string> {
+  if (!garage.hasCar(b.car)) throw new Error('That build is for a car this copy of the game does not have.');
+  const refused = await garage.adopt(b.parts);
+  if (refused.length) throw new Error(`A part in it does not pass the checks: ${refused[0]}`);
+  collection.save({ name: b.name, car: b.car, build: b.build, paint: b.paint, buildId: '' });
+  return `${b.name} IS IN YOUR COLLECTION`;
+}
+
+$('c-add').onclick = async () => {
+  const msg = $('c-code-msg');
+  const box = $<HTMLTextAreaElement>('c-code');
+  if (!box.value.trim()) { msg.textContent = 'Paste a build code first.'; return; }
+  try {
+    msg.textContent = await addShared(await decodeBuildCode(box.value));
+    box.value = '';
+    fillCollection();
+  } catch (e) {
+    msg.textContent = e instanceof Error ? e.message : String(e);
+  }
+};
+
+// ---------- Community: account and share hub ----------
+
+const hubQuery: HubQuery = { sort: 'top', class: '', car: '', q: '', offset: 0 };
+let hubMine = false;
+let hubSeq = 0;
+let me: account.Me | null = null;
+
+function hubStatus(text: string, bad = false) {
+  const s = $('h-status');
+  s.textContent = text;
+  s.classList.toggle('issue', bad);
+}
+
+async function openHub() {
+  hubStatus(serverUrl() ? '' : 'The share hub and accounts need the game server, which is not switched on for this copy of the game yet. Build codes in your collection work without it.', !serverUrl());
+  for (const id of ['a-create', 'a-signin', 'a-sync', 'h-mine']) $<HTMLButtonElement>(id).disabled = !serverUrl();
+  const cars = $<HTMLSelectElement>('h-car');
+  if (cars.options.length <= 1) {
+    cars.replaceChildren(new Option('ALL CARS', ''), ...garage.carIds().map((id) => new Option(garage.nameOfCar(id).toUpperCase(), id)));
+  }
+  $('h-classes').replaceChildren(...[{ id: '', from: 0 }, ...CLASSES].map((c) => {
+    const chip = el('button', 'chip-btn', c.id || 'ALL CLASSES');
+    chip.setAttribute('aria-pressed', String((hubQuery.class ?? '') === c.id));
+    chip.onclick = () => { hubQuery.class = c.id; void openHub(); };
+    return chip;
+  }));
+  fillAccount();
+  if (account.signedIn() && !me) {
+    try { me = await account.me(); } catch { /* shown signed out */ }
+    fillAccount();
+  }
+  await fillHub(false);
+}
+
+function fillAccount() {
+  const inside = account.signedIn();
+  $('a-out').hidden = inside;
+  $('a-in').hidden = !inside;
+  $('h-who').textContent = inside && me ? me.name.toUpperCase() : '';
+  if (inside && me) $<HTMLInputElement>('a-name').value = me.name;
+  if (!inside) $<HTMLInputElement>('a-name-new').value ||= store<string>('apex.nick', '');
+  $('a-code-box').hidden = true;
+  $('h-mine').hidden = !inside;
+}
+
+async function fillHub(more: boolean) {
+  if (!serverUrl()) { $('h-list').replaceChildren(); $('h-empty').hidden = true; $('h-more').hidden = true; return; }
+  const seq = ++hubSeq;
+  if (!more) hubQuery.offset = 0;
+  try {
+    const q: HubQuery = { ...hubQuery, author: hubMine && me ? me.id : undefined };
+    const r = await listHub(q);
+    if (seq !== hubSeq) return;
+    const cards = r.items.map(hubCard);
+    if (more) $('h-list').append(...cards);
+    else $('h-list').replaceChildren(...cards);
+    hubQuery.offset = (hubQuery.offset ?? 0) + r.items.length;
+    $('h-more').hidden = !r.more;
+    $('h-empty').hidden = $('h-list').children.length > 0;
+  } catch (e) {
+    if (seq === hubSeq) hubStatus(e instanceof Error ? e.message : String(e), true);
+  }
+}
+
+function badge(cls: string, pi: number): HTMLElement {
+  const b = el('span', 'cls-badge', `${cls} ${pi}`);
+  b.style.background = classColor(cls);
+  b.title = `Class ${cls}, performance index ${pi}, measured by the server`;
+  return b;
+}
+
+function hubCard(i: HubItem): HTMLElement {
+  const card = el('section', 'card c-card');
+  const sw = el('div', 'c-swatch');
+  try { sw.style.background = swatchCss(cleanPaint(JSON.parse(i.swatch))); } catch { /* plain */ }
+  const avg = stars(i);
+  const meta = el('div', 'h-meta');
+  const eff = i.l_per_100km != null ? ` · ${i.l_per_100km.toFixed(1)} L/100 KM` : '';
+  meta.append(badge(i.class, i.pi), el('span', 'label', `${avg === null ? 'NO RATINGS' : `★ ${avg.toFixed(1)} (${i.votes})`} · ${i.downloads} USED${eff}`));
+  const get = el('button', 'btn primary', 'GET') as HTMLButtonElement;
+  get.onclick = async () => {
+    get.disabled = true;
+    try {
+      const full = await getHubBuild(i.id);
+      flash(await addShared(full.payload), 2000);
+      get.textContent = 'IN YOUR COLLECTION';
+    } catch (e) {
+      hubStatus(e instanceof Error ? e.message : String(e), true);
+      get.disabled = false;
+    }
+  };
+  const own = me?.id === i.author;
+  const rate = el('div', 'h-stars');
+  rate.setAttribute('role', 'group');
+  rate.setAttribute('aria-label', 'Rate this build');
+  for (let n = 1; n <= 5; n++) {
+    const star = el('button', avg !== null && n <= Math.round(avg) ? 'on' : '', '★') as HTMLButtonElement;
+    star.setAttribute('aria-label', `${n} star${n > 1 ? 's' : ''}`);
+    star.disabled = !account.signedIn() || own;
+    star.onclick = async () => {
+      try {
+        const r = await rateBuild(i.id, n);
+        Object.assign(i, r);
+        card.replaceWith(hubCard(i));
+        flash('THANKS FOR RATING', 1200);
+      } catch (e) {
+        hubStatus(e instanceof Error ? e.message : String(e), true);
+      }
+    };
+    rate.append(star);
+  }
+  const second = own ? el('button', 'btn muted', 'TAKE DOWN') as HTMLButtonElement : el('button', 'btn muted', 'REPORT') as HTMLButtonElement;
+  second.disabled = !account.signedIn();
+  second.onclick = async () => {
+    if (!second.dataset.sure) { second.dataset.sure = '1'; second.textContent = 'SURE?'; return; }
+    try {
+      if (own) { await removeBuild(i.id); card.remove(); }
+      else { await reportBuild(i.id); second.textContent = 'REPORTED'; second.disabled = true; }
+    } catch (e) {
+      hubStatus(e instanceof Error ? e.message : String(e), true);
+    }
+  };
+  const actions = el('div', 'grid-2');
+  actions.append(get, second);
+  card.append(sw, el('h2', 'h2 c-title', i.name), el('span', 'label', `${garage.nameOfCar(i.car).toUpperCase()} · BY ${i.author_name.toUpperCase()}`), meta, rate, actions);
+  return card;
+}
+
+for (const b of all('[data-hsort]')) {
+  b.addEventListener('click', () => {
+    hubQuery.sort = b.dataset.hsort as HubQuery['sort'];
+    for (const o of all('[data-hsort]')) o.setAttribute('aria-pressed', String(o === b));
+    void fillHub(false);
+  });
+}
+$<HTMLSelectElement>('h-car').onchange = () => { hubQuery.car = $<HTMLSelectElement>('h-car').value; void fillHub(false); };
+let hubTyping: ReturnType<typeof setTimeout> | undefined;
+$<HTMLInputElement>('h-q').oninput = () => {
+  clearTimeout(hubTyping);
+  hubTyping = setTimeout(() => { hubQuery.q = $<HTMLInputElement>('h-q').value; void fillHub(false); }, 300);
+};
+$('h-mine').onclick = () => {
+  hubMine = !hubMine;
+  $('h-mine').setAttribute('aria-pressed', String(hubMine));
+  void fillHub(false);
+};
+$('h-more').onclick = () => void fillHub(true);
+
+async function accountAction(f: () => Promise<unknown>) {
+  try {
+    hubStatus('');
+    await f();
+  } catch (e) {
+    hubStatus(e instanceof Error ? e.message : String(e), true);
+  }
+  fillAccount();
+}
+
+$('a-create').onclick = () => void accountAction(async () => {
+  me = await account.createAccount($<HTMLInputElement>('a-name-new').value);
+  await account.syncNow();
+  $('a-sync-state').textContent = 'SAVED TO YOUR ACCOUNT';
+  hubStatus(`Signed in as ${me.name}. Your saves are kept with your account.`);
+});
+$('a-signin').onclick = () => void accountAction(async () => {
+  me = await account.signInWithCode($<HTMLInputElement>('a-code').value);
+  hubStatus('Signed in. Bringing your saves over…');
+  if (await account.syncNow()) location.reload();
+  else hubStatus(`Signed in as ${me.name}.`);
+});
+$('a-sync').onclick = () => void accountAction(async () => {
+  $('a-sync-state').textContent = 'SYNCING…';
+  const pulled = await account.syncNow();
+  $('a-sync-state').textContent = `UP TO DATE ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  if (pulled) location.reload();
+});
+$('a-show-code').onclick = () => {
+  const box = $('a-code-box');
+  box.hidden = !box.hidden;
+  $<HTMLInputElement>('a-code-out').value = box.hidden ? '' : account.token() ?? '';
+};
+$('a-copy').onclick = async () => {
+  const input = $<HTMLInputElement>('a-code-out');
+  input.select();
+  try { await navigator.clipboard.writeText(input.value); flash('SYNC CODE COPIED', 1200); } catch { /* selected for copying */ }
+};
+$<HTMLInputElement>('a-name').onchange = () => void accountAction(async () => {
+  me = await account.rename($<HTMLInputElement>('a-name').value);
+});
+$('a-signout').onclick = () => {
+  account.signOut();
+  me = null;
+  fillAccount();
+  hubStatus('Signed out. Your saves stay on this device.');
+  void fillHub(false);
+};
+$('a-delete').onclick = () => {
+  const b = $<HTMLButtonElement>('a-delete');
+  if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'SURE?'; return; }
+  delete b.dataset.sure;
+  b.textContent = 'DELETE';
+  void accountAction(async () => {
+    await account.deleteAccount();
+    me = null;
+    hubStatus('Your account, its shared builds, votes and rating were deleted. Your saves stay on this device.');
+  });
+};
+
+/// Keep a signed-in player's saves in step: once when the game opens (reloading if another device changed them),
+/// and when they leave the page.
+async function backgroundSync() {
+  if (!account.signedIn()) return;
+  try {
+    const pulled = await account.syncNow();
+    if (pulled && screen === 'title' && !sessionStorage.getItem('apex.synced')) {
+      sessionStorage.setItem('apex.synced', '1');
+      location.reload();
+    }
+  } catch { /* offline: next time */ }
+}
+let syncTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleSync() {
+  if (!account.signedIn()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => void account.syncNow().catch(() => {}), 1500);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && account.signedIn()) void account.syncNow().catch(() => {});
+});
+
+// ---------- Replays, clips and photo mode ----------
+
+const EMPTY = new Float32Array(0);
+const replays = new ReplayRecorder();
+/// The other cars drawn this frame, for the replay.
+let framesOthers: Float32Array = EMPTY;
+
+/// The replay viewer, or (live) watching an online race you are not in.
+interface Viewer { t: number; playing: boolean; speed: number; cam: number; car: number; inT: number | null; outT: number | null; back: string; live?: boolean }
+let viewer: Viewer | null = null;
+interface Photo { yaw: number; pitch: number; dist: number; car: number; back: 'pause' | 'replay' }
+let photo: Photo | null = null;
+let photoShot = false;
+let clip: { rec: MediaRecorder; stopAt: number } | null = null;
+
+const fmtClock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+function carLabel(car: number): string {
+  if (viewer?.live && room) {
+    // Live: the other players, in the order the room sends their cars.
+    const ids = room.othersIds();
+    const p = room.room?.players.find((q) => q.id === ids[car - 1]);
+    if (p) return p.name.toUpperCase();
+  }
+  return car === 0 ? 'YOUR CAR' : `CAR ${car + 1}`;
+}
+
+function aimRig() {
+  if (!game) return;
+  if (photo) game.set_camera_rig(4, photo.car, photo.yaw, photo.pitch, photo.dist);
+  else if (viewer) game.set_camera_rig(CAMERAS[viewer.cam].rig, viewer.car, viewer.t * 0.25, 0.35, 9);
+  else game.set_camera_rig(0, 0, 0, 0, 0);
+}
+
+function openViewer() {
+  if (replays.frames.length < 2) { flash('NOTHING RECORDED YET', 1500); return; }
+  closeDrawers();
+  viewer = { t: replays.start, playing: true, speed: 1, cam: 0, car: 0, inT: null, outT: null, back: screen };
+  game?.set_tv_spots(Float32Array.from(tvSpots(centreline)));
+  audio.update(0, 0, false);
+  fillViewer();
+  aimRig();
+  show('replay');
+}
+
+/// Watch the online race under way in this room (you are not in it): the other players' cars, live, with the
+/// replay cameras.
+function startWatching() {
+  const r = room;
+  const s = r?.room;
+  if (!r || !s || !worker) return;
+  applyConditions();
+  try { game?.set_track(s.track || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
+  // The physics worker loads the track too, for its centreline (the trackside cameras stand along it).
+  worker.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track });
+  game?.set_player_hidden(true);
+  viewer = { t: 0, playing: true, speed: 1, cam: 0, car: 1, inT: null, outT: null, back: 'online', live: true };
+  fillViewer();
+  aimRig();
+  show('replay');
+}
+
+function closeViewer() {
+  if (!viewer) return;
+  if (clip) { clip.rec.stop(); clip = null; }
+  const back = viewer.back;
+  if (viewer.live) {
+    viewer = null;
+    aimRig();
+    game?.set_player_hidden(false);
+    game?.set_others(EMPTY);
+    try { game?.set_track(trackJson || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
+    worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
+    fillLobby();
+    show('online');
+    return;
+  }
+  viewer = null;
+  aimRig();
+  // Back to the live race picture.
+  if (state) game?.set_state(state);
+  show(back === 'replay' || back === 'photo' ? 'results' : back);
+}
+
+function stepViewer(dt: number) {
+  const v = viewer!;
+  if (v.live) {
+    const phase = room?.room?.phase;
+    if (!room || (phase !== 'race' && phase !== 'countdown')) { closeViewer(); return; }
+    const others = room.others(performance.now());
+    game?.set_others(others);
+    const n = Math.floor(others.length / 10);
+    if (n && (v.car < 1 || v.car > n)) { v.car = 1; fillViewer(); aimRig(); }
+    if (CAMERAS[v.cam].id === 'orbit') { v.t += dt; aimRig(); }
+    return;
+  }
+  if (v.playing) {
+    v.t += dt * v.speed;
+    if (v.t >= replays.end) { v.t = replays.end; v.playing = false; }
+  }
+  if (clip && v.t >= clip.stopAt) { clip.rec.stop(); clip = null; v.playing = false; }
+  const f = sample(replays.frames, v.t);
+  if (!f || !game) return;
+  game.set_state(f.state);
+  game.set_others(f.others);
+  game.set_ghost(EMPTY);
+  if (v.car >= carsAt(replays.frames, v.t)) { v.car = 0; fillViewer(); aimRig(); }
+  if (CAMERAS[v.cam].id === 'orbit') aimRig(); // the orbit turns slowly as the replay plays
+  if (screen === 'replay') {
+    $<HTMLInputElement>('rp-scrub').value = String(Math.round(((v.t - replays.start) / Math.max(0.001, replays.duration)) * 1000));
+    $('rp-time').textContent = `${fmtClock(v.t - replays.start)} / ${fmtClock(replays.duration)}`;
+    $('rp-play').textContent = v.playing ? 'PAUSE' : 'PLAY';
+  }
+}
+
+function fillViewer() {
+  const v = viewer;
+  if (!v) return;
+  $('rp-camera').textContent = `CAMERA: ${CAMERAS[v.cam].name}`;
+  $('rp-car').textContent = carLabel(v.car);
+  for (const b of all('[data-rp-speed]')) b.setAttribute('aria-pressed', String(Number(b.dataset.rpSpeed) === v.speed));
+  $('rp-title').textContent = v.live ? `LIVE · ROOM ${room?.code ?? ''}` : 'REPLAY';
+  for (const id of ['rp-timeline', 'rp-speeds', 'rp-clipping']) $(id).hidden = !!v.live;
+  $('rp-hint').textContent = v.live ? 'C changes camera · [ ] changes car' : 'Space plays and pauses · ← → jump 5 s · C changes camera · [ ] changes car';
+  $('rp-exit').textContent = v.live ? 'STOP WATCHING' : 'DONE';
+  $('rp-in').textContent = v.inT === null ? 'MARK IN' : `IN ${fmtClock(v.inT - replays.start)}`;
+  $('rp-out').textContent = v.outT === null ? 'MARK OUT' : `OUT ${fmtClock(v.outT - replays.start)}`;
+  $<HTMLButtonElement>('rp-clip').disabled = !clipFormat((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m));
+  $('rp-rec').hidden = !clip;
+}
+
+function viewerCar(step: number) {
+  if (!viewer) return;
+  if (viewer.live) {
+    // Live, only the other players' cars (yours isn't in the race).
+    const n = Math.max(1, Math.floor((room?.others(performance.now()).length ?? 0) / 10));
+    viewer.car = ((viewer.car - 1 + step + n) % n) + 1;
+    fillViewer();
+    aimRig();
+    return;
+  }
+  const n = Math.max(1, carsAt(replays.frames, viewer.t));
+  viewer.car = (viewer.car + step + n) % n;
+  fillViewer();
+  aimRig();
+}
+
+function viewerSeek(t: number) {
+  if (!viewer) return;
+  viewer.t = Math.min(replays.end, Math.max(replays.start, t));
+  game?.set_camera_rig(0, 0, 0, 0, 0); // a jump is a cut
+  aimRig();
+}
+
+/// Record the marked part of the replay (or the next 20 s) as a video, playing it at normal speed.
+function saveClip() {
+  const v = viewer;
+  if (!v || clip) return;
+  const fmt = clipFormat((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m));
+  if (!fmt) { flash('THIS BROWSER CAN\'T RECORD VIDEO', 2000); return; }
+  const from = v.inT ?? v.t;
+  const to = Math.min(replays.end, v.outT !== null && v.outT > from ? v.outT : from + 20);
+  const stream = canvas.captureStream(30);
+  const rec = new MediaRecorder(stream, { mimeType: fmt.mime, videoBitsPerSecond: 8_000_000 });
+  const chunks: Blob[] = [];
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = () => {
+    stream.getTracks().forEach((t) => t.stop());
+    download(new Blob(chunks, { type: fmt.mime }), mediaName('clip', fmt.ext));
+    flash('CLIP SAVED', 1500);
+    fillViewer();
+  };
+  viewerSeek(from);
+  v.speed = 1;
+  v.playing = true;
+  clip = { rec, stopAt: to };
+  rec.start(250);
+  fillViewer();
+}
+
+function download(blob: Blob, name: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+
+function openPhoto(back: 'pause' | 'replay') {
+  if (back === 'pause' && !paused) return;
+  closeDrawers();
+  const car = viewer?.car ?? 0;
+  if (viewer) viewer.playing = false;
+  // Start from behind the car, a little above, like the chase view.
+  const st = viewer ? sample(replays.frames, viewer.t)?.state : state;
+  let yaw = Math.PI;
+  if (st && car === 0) {
+    const [x, y, z, w] = [st[3], st[4], st[5], st[6]];
+    yaw = Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) + Math.PI * 0.8;
+  }
+  photo = { yaw, pitch: 0.25, dist: 7, car, back };
+  $('ph-car').textContent = carLabel(car);
+  $('ph-bar').hidden = false;
+  aimRig();
+  show('photo');
+}
+
+function closePhoto() {
+  if (!photo) return;
+  const back = photo.back;
+  photo = null;
+  aimRig();
+  show(back);
+}
+
+function photoCar(step: number) {
+  if (!photo) return;
+  const frames = viewer ? carsAt(replays.frames, viewer.t) : 1 + Math.floor(framesOthers.length / 10);
+  photo.car = (photo.car + step + Math.max(1, frames)) % Math.max(1, frames);
+  $('ph-car').textContent = carLabel(photo.car);
+  aimRig();
+}
+
+/// Called straight after a frame is drawn, while the picture is still on the canvas.
+function savePhoto() {
+  canvas.toBlob((b) => {
+    if (b) download(b, mediaName('photo', 'png'));
+    $('ph-bar').hidden = false;
+    flash('PHOTO SAVED', 1200);
+  }, 'image/png');
+}
+
+for (const b of all('[data-rp-speed]')) {
+  b.addEventListener('click', () => { if (viewer) { viewer.speed = Number(b.dataset.rpSpeed); fillViewer(); } });
+}
+$('rp-play').onclick = () => {
+  if (!viewer) return;
+  if (!viewer.playing && viewer.t >= replays.end) viewerSeek(replays.start);
+  viewer.playing = !viewer.playing;
+};
+$<HTMLInputElement>('rp-scrub').oninput = () => {
+  viewerSeek(replays.start + (Number($<HTMLInputElement>('rp-scrub').value) / 1000) * replays.duration);
+};
+$('rp-camera').onclick = () => { if (viewer) { viewer.cam = (viewer.cam + 1) % CAMERAS.length; fillViewer(); aimRig(); } };
+$('rp-prev').onclick = () => viewerCar(-1);
+$('rp-next').onclick = () => viewerCar(1);
+$('rp-in').onclick = () => { if (viewer) { viewer.inT = viewer.t; if (viewer.outT !== null && viewer.outT <= viewer.t) viewer.outT = null; fillViewer(); } };
+$('rp-out').onclick = () => { if (viewer) { viewer.outT = viewer.t; fillViewer(); } };
+$('rp-clip').onclick = saveClip;
+$('rp-photo').onclick = () => openPhoto('replay');
+$('rp-exit').onclick = closeViewer;
+$('ph-prev').onclick = () => photoCar(-1);
+$('ph-next').onclick = () => photoCar(1);
+$('ph-done').onclick = closePhoto;
+$('ph-save').onclick = () => { $('ph-bar').hidden = true; photoShot = true; };
+
+// Photo mode: drag to circle the car, wheel or pinch to zoom.
+{
+  const surface = $('photo');
+  const points = new Map<number, { x: number; y: number }>();
+  let pinch = 0;
+  surface.addEventListener('pointerdown', (e) => {
+    if ((e.target as HTMLElement).closest('.ph-bar')) return;
+    surface.setPointerCapture(e.pointerId);
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    surface.classList.add('dragging');
+  });
+  surface.addEventListener('pointermove', (e) => {
+    const p = points.get(e.pointerId);
+    if (!p || !photo) return;
+    if (points.size === 2) {
+      const [a, b] = [...points.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch) photo.dist = Math.min(40, Math.max(2.5, photo.dist * (pinch / Math.max(1, d))));
+      pinch = d;
+    } else {
+      photo.yaw -= (e.clientX - p.x) * 0.008;
+      photo.pitch = Math.min(1.4, Math.max(-0.02, photo.pitch + (e.clientY - p.y) * 0.006));
+    }
+    p.x = e.clientX;
+    p.y = e.clientY;
+    aimRig();
+  });
+  const up = (e: PointerEvent) => { points.delete(e.pointerId); pinch = 0; if (!points.size) surface.classList.remove('dragging'); };
+  surface.addEventListener('pointerup', up);
+  surface.addEventListener('pointercancel', up);
+  surface.addEventListener('wheel', (e) => {
+    if (!photo) return;
+    e.preventDefault();
+    photo.dist = Math.min(40, Math.max(2.5, photo.dist * Math.exp(e.deltaY * 0.001)));
+    aimRig();
+  }, { passive: false });
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+  if (screen === 'photo') {
+    if (e.code === 'KeyH') $('ph-bar').hidden = !$('ph-bar').hidden;
+    else if (e.code === 'Escape') closePhoto();
+    else if (e.code === 'BracketLeft') photoCar(-1);
+    else if (e.code === 'BracketRight') photoCar(1);
+    return;
+  }
+  if (screen !== 'replay' || !viewer) return;
+  switch (e.code) {
+    case 'Space': e.preventDefault(); $('rp-play').click(); break;
+    case 'ArrowLeft': viewerSeek(viewer.t - 5); break;
+    case 'ArrowRight': viewerSeek(viewer.t + 5); break;
+    case 'KeyC': $('rp-camera').click(); break;
+    case 'BracketLeft': viewerCar(-1); break;
+    case 'BracketRight': viewerCar(1); break;
+    case 'Escape': closeViewer(); break;
+  }
+});
+
+// ---------- Lap traces ----------
+
+const traces = new LapTraces();
+
+/// Draw the last lap against the best into the telemetry drawer (`tele`) or the results (`r-tele`).
+function drawTraces(prefix: 'tele' | 'r-tele') {
+  const last = traces.last;
+  const best = traces.best;
+  if (prefix === 'r-tele') $('r-tele').hidden = !last;
+  else $('tele-laps-empty').hidden = !!last;
+  for (const id of ['speed', 'delta', 'pedals']) $(`${prefix}-${id}`).replaceChildren();
+  $(`${prefix === 'tele' ? 'tele-laps' : 'r-tele'}-key`).textContent = '';
+  if (!last) return;
+  const other: Trace | null = best && best !== last ? best : null;
+  const xMax = Math.max(last.samples.at(-1)!.d, other?.samples.at(-1)!.d ?? 0);
+  const pts = (t: Trace, f: (s: Trace['samples'][number]) => number) => t.samples.map((s) => ({ x: s.d, y: f(s) }));
+  const top = Math.max(...last.samples.map((s) => s.v), ...(other?.samples.map((s) => s.v) ?? [0]));
+  const speed = [{ points: pts(last, (s) => s.v), color: '#ff8a4c', label: `Lap ${last.lap}, km/h` }];
+  if (other) speed.unshift({ points: pts(other, (s) => s.v), color: '#8fd3ff', label: `Best lap ${other.lap}, km/h` });
+  const w = 520;
+  $(`${prefix}-speed`).innerHTML = chartSvg(speed, { w, h: 110, xMax, yMin: 0, yMax: Math.ceil(top / 20) * 20 + 10, unit: 'Speed against distance' });
+  if (other) {
+    const d = deltaTrace(last, other);
+    const span = Math.max(0.5, ...d.map((p) => Math.abs(p.dt)));
+    $(`${prefix}-delta`).innerHTML = chartSvg([{ points: d.map((p) => ({ x: p.d, y: p.dt })), color: '#f2c230', label: 'Time against best, s (up is slower)' }],
+      { w, h: 60, xMax, yMin: -span, yMax: span, unit: 'Time gained or lost against the best lap' });
+  }
+  $(`${prefix}-pedals`).innerHTML = chartSvg([
+    { points: pts(last, (s) => s.thr), color: '#2f9e44', label: 'Throttle' },
+    { points: pts(last, (s) => -s.brk), color: '#d92924', label: 'Brake' },
+  ], { w, h: 60, xMax, yMin: -1.05, yMax: 1.05, unit: 'Throttle up, brake down' });
+  $(`${prefix === 'tele' ? 'tele-laps' : 'r-tele'}-key`).innerHTML = other
+    ? `<span class="key k-last">LAP ${last.lap} ${fmtTime(last.time)}</span> <span class="key k-best">BEST ${fmtTime(other.time)}</span>`
+    : `<span class="key k-last">LAP ${last.lap} ${fmtTime(last.time)}</span>`;
+}
+
+
 // For automated browser tests only: ?test exposes a way to end the race early.
 if (new URLSearchParams(location.search).has('test')) {
-  (window as unknown as { apexTest: object }).apexTest = { finishRace };
+  (window as unknown as { apexTest: object }).apexTest = {
+    finishRace, traces, drawTraces, bench, finishDaily, judgeDaily, daily: () => dailyRun,
+    state: () => state && [state[S.speed], state[S.throttle], state[S.brake], state[S.gear], state[S.simTime]],
+  };
 }
 
 setMode(mode);
 showKeymap('keyboard');
 syncSettings();
-boot();
+void boot().then(() => backgroundSync());

@@ -22,6 +22,34 @@ Real-time races by link, refereed by the game's own physics. Runs on Cloudflare 
 - **Leaderboards.** One Durable Object per track layout keeps the 20 best referee-checked laps per mode, one per
   driver and build. Names are not verified (no accounts), times are.
 
+## Public rooms, ratings and shared ghosts
+
+- **Public rooms.** A room created with "list it publicly" (or switched to public by its host) reports itself to the `Lobby` object every 15 s and whenever its players or phase change. `GET /rooms?mode=` lists the open ones; `GET /match?mode=&rating=` picks the one nearest the player's rating (within 400 points, preferring rooms waiting in the lobby), or answers `{code: null}` so the browser opens a new public room.
+- **Skill ratings.** Elo, extended to multi-car races (every pair of drivers counts as a head-to-head result, scaled by the field size; see `src/rank.ts`). Players are known by an id their browser makes up (`apex.pid`), or by their account once they make one (the account takes over the browser's id, so the rating comes with it). A signed-in player joins with their account token; a bare browser id that an account has claimed races unrated, so nobody can race under someone else's rating. `GET /rating?pid=` reads one. Finished races update everyone in them; drivers who didn't finish share last place.
+- **Shared ghosts.** After the referee counts a player's lap, their browser may send that lap's ghost. The room checks the lap time against the laps the referee counted and the ghost's shape (`checkGhost`), and the track's `Board` keeps the three fastest per mode (one per driver and build). `GET /ghost/<track key>?mode=&i=` downloads one; `GET /board/<track key>` reads the leaderboard.
+
+- **Classes.** Every player's car is measured here when they join (`vehicle_class`: an estimated lap of `tracks/class-reference.json` from the car's own limits, turned into an index from 100 to 999 and a class D, C, B, A, S1, S2 or X). A host can limit a room to a class and slower; faster cars watch. `/match?class=` only offers rooms the car is allowed in.
+
+## Accounts, saves and the share hub (v0.11)
+
+- **Accounts** (`Account`, one object per account). No email or password: the browser makes an id and a secret, and the server keeps a SHA-256 of the secret. The "sync code" (`id.secret`) signs another device in. `POST /account {id, secret, name}` makes one (5 an hour per address); `GET /account`, `POST /account/name`, `DELETE /account` (also deletes its shared builds, votes and rating). Requests carry `Authorization: Bearer <id>.<secret>`.
+- **Saves** (`GET /save`, `PUT /save {rev, body}`): one saved game per account, up to 1 MB, with a revision number. A save from a device that hadn't seen the latest revision is refused (409), and the browser merges and tries again (`web/src/sync.ts`).
+- **Share hub** (`Hub`, SQLite). `POST /hub {payload}` shares a build: the server rebuilds it from its stock car, the built-in parts it names and the part files it carries, through the validator and physics (`hub_check`), and measures its class and its NEDC drive-cycle fuel use itself (`sort=efficient` ranks by energy per km). Ten a day per account, thirty a day per address, and the same build is only listed once. `GET /hub?sort=top|new|downloads&class=&car=&q=&offset=&author=` lists builds (top uses a Bayesian average, so a single 5-star vote doesn't top it); `GET /hub/<id>?get=1` downloads one; `POST /hub/<id>/rate {stars}` (one vote per account, not your own, accounts over an hour old); `POST /hub/<id>/report` (hidden after three players report it); `DELETE /hub/<id>` (its author).
+- **Rate limits** (`Limits`): fixed windows per address, in memory.
+
+Deploying this version adds migration `v3` (the `Account`, `Hub` and `Limits` classes); `wrangler deploy` applies it.
+
+## Daily challenge (v0.12)
+
+- **One challenge a day** for everyone: a stock car, a built-in track and a mode, picked from the UTC day number by `crates/web-sim/src/daily.rs` (the browser and the server run the same code). Two clean laps from a standing start.
+- **Runs are judged here** (`Daily`, SQLite). `POST /daily {day, pid, name, inputs}` sends the run's packed inputs (base64, one per 10 ms tick, at most ten minutes). The referee replays them from the grid (`daily_check`) and keeps the time that gives, never a time the browser claims; a lap off the track or a reset refuses the run. Each player keeps their best per day. Runs are taken for today, and for yesterday's in the first hour after midnight. 30 runs an hour per address. A browser id an account has claimed needs that account's token.
+- `GET /daily?day=&pid=` gives the challenge (without the car and track files), the top 20, the number of entries and the player's own place. Boards are kept 30 days; deleting an account deletes its runs.
+- Judging a run costs about a second of CPU (a 2.5-minute run replays 15,000 ticks), so this needs the Workers paid plan's CPU limits, like the race referee.
+
+Deploying this version adds migration `v4` (the `Daily` class).
+
+`npm test` runs the rating, matchmaking, ghost, account, hub and daily checks.
+
 ## Running it
 
 ```sh

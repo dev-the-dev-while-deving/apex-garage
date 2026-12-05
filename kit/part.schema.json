@@ -66,6 +66,17 @@
               ],
               "description": "Number of cylinders (rotors for a rotary). Shapes the engine sound."
             },
+            "displacement_l": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Swept volume, litres (for a rotary, the chambers' volume as quoted, e.g. 1.3 for a 13B). Sets the\nengine's internal friction, so it matters for fuel use and engine braking. Without it, friction is\nestimated from peak torque, which overstates it for turbocharged engines."
+            },
             "firing_angles_deg": {
               "anyOf": [
                 {

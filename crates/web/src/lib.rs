@@ -3,9 +3,15 @@
 //! The physics runs separately in a Web Worker (`apex-web-sim`) and posts its state each tick; the page
 //! passes the newest state to [`Game::set_state`] and calls [`Game::frame`] once per animation frame.
 
+mod particles;
+
+pub use particles::{Effects, Particles, TyreSource};
+
 use apex_render::{
-    car_items, racing_line_mesh, scenery_items, track_mesh, Camera, CarDims, CarLook, CarMeshes,
-    CarPose, DrawItem, EndlessScene, MeshId, Renderer, Scene, StyleDials, WheelPose, PRESETS,
+    atmosphere, car_items, cockpit_items, driver_eye, racing_line_mesh, scenery_items, track_mesh,
+    Atmosphere, Camera, CarDims, CarLook, CarMeshes, CarPose, Conditions, DrawItem, EndlessScene,
+    Lamp, Livery, LiveryGpu, MeshId, Renderer, Scene, StyleDials, Weather, WheelPose, MAX_LIVERIES,
+    PRESETS,
 };
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
@@ -19,13 +25,16 @@ pub enum View {
     Chase,
     Far,
     Bonnet,
+    /// From the driver's seat.
+    Cockpit,
 }
 
 impl View {
     fn from_index(i: u32) -> Self {
-        match i % 3 {
+        match i % 4 {
             1 => View::Far,
             2 => View::Bonnet,
+            3 => View::Cockpit,
             _ => View::Chase,
         }
     }
@@ -61,6 +70,136 @@ pub struct World {
     /// The canvas's width over its height and the look's field of view, from the last frame.
     pub aspect: f32,
     pub fov_deg: f32,
+    /// Camera effects the player chose, and what the car is doing that drives them.
+    pub fx: CameraFx,
+    motion: Motion,
+    /// The player's livery, if any (the paint is in `look`).
+    pub livery: Option<Livery>,
+    /// Time of day and weather, and what they make the renderer draw this frame.
+    pub conditions: Conditions,
+    pub atmosphere: Atmosphere,
+    pub particles: Particles,
+    /// The player's tyres: how fast each slides (m/s) and the ground under it (see the physics state).
+    slide: [f32; 4],
+    surface: [u8; 4],
+    /// Other cars' velocities, estimated from how they move: (last position, velocity, time since it moved).
+    others_motion: Vec<(Vec3, Vec3, f32)>,
+    last_eye: Vec3,
+    camera_velocity: Vec3,
+    /// Who the camera watches and how, for replays, spectating and photos (`Rig::Driver` is the normal views).
+    pub rig: Rig,
+    /// Hide the player's own car (spectating a race you are not in).
+    pub player_hidden: bool,
+    /// Trackside camera positions for the TV rig, and the one in use.
+    pub tv_spots: Vec<Vec3>,
+    tv_spot: Option<usize>,
+}
+
+/// The camera's job.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rig {
+    /// The player's chosen view of their own car.
+    Driver,
+    /// A chase view of car `car` (0 the player's, then the others in order).
+    Follow { car: usize, far: bool },
+    /// Trackside cameras watching car `car`, cutting to the next camera as it passes.
+    Tv { car: usize },
+    /// Circling car `car`: angle round it and above it (radians), distance (m).
+    Orbit {
+        car: usize,
+        yaw: f32,
+        pitch: f32,
+        dist: f32,
+    },
+}
+
+/// The trackside camera for a car at `car`: the nearest spot, kept while the car is still close to it (so the
+/// picture doesn't flick between two spots), and `None` when there are none.
+pub fn pick_tv_spot(spots: &[Vec3], car: Vec3, current: Option<usize>) -> Option<usize> {
+    let d = |i: usize| (spots[i] - car).truncate().length();
+    let nearest = (0..spots.len()).min_by(|&a, &b| d(a).total_cmp(&d(b)))?;
+    match current {
+        Some(c) if c < spots.len() && d(c) < 70.0 => Some(c),
+        _ => Some(nearest),
+    }
+}
+
+/// Camera effects: shake from the road and kerbs, and the field of view widening with speed and acceleration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraFx {
+    /// 0 (still) to 1 (full).
+    pub shake: f32,
+    /// 0 (off) to 1 (full).
+    pub fov_kick: f32,
+}
+
+impl Default for CameraFx {
+    fn default() -> Self {
+        Self {
+            shake: 0.6,
+            fov_kick: 0.6,
+        }
+    }
+}
+
+/// What the car is doing, from the physics state: speed m/s, accelerations in g (forward, left, bumps), road
+/// texture (front suspension speed, m/s), and the time the shake runs on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Motion {
+    speed: f32,
+    long: f32,
+    lat: f32,
+    bump: f32,
+    road: f32,
+    t: f32,
+    /// Smoothed versions for the field of view and head movement.
+    long_s: f32,
+    lat_s: f32,
+    kick: f32,
+}
+
+/// Glowing head and tail lamps for a simple body at `p`, `q`.
+fn lamp_items(d: &CarDims, p: Vec3, q: Quat, boxes: MeshId, out: &mut Vec<DrawItem>) {
+    let front = d.cg_to_front + (d.length - d.wheelbase) * 0.53 - 0.03;
+    let rear = front - d.length + 0.06;
+    let z = 0.55 - d.cg_height;
+    let body = Mat4::from_rotation_translation(q, p);
+    let mut lamp = |at: Vec3, size: Vec3, color: [f32; 3]| {
+        out.push(DrawItem {
+            mesh: boxes,
+            model: body * Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, at),
+            color: [color[0], color[1], color[2], 0.0],
+        });
+    };
+    let formula = d.style == apex_spec::BodyStyle::Formula;
+    if formula {
+        lamp(
+            Vec3::new(rear, 0.0, z + 0.1),
+            Vec3::new(0.06, 0.12, 0.08),
+            [1.0, 0.15, 0.12],
+        );
+        return;
+    }
+    for side in [-1.0, 1.0] {
+        lamp(
+            Vec3::new(front, side * d.width * 0.34, z),
+            Vec3::new(0.08, 0.24, 0.09),
+            [1.0, 0.96, 0.82],
+        );
+        lamp(
+            Vec3::new(rear, side * d.width * 0.36, z + 0.1),
+            Vec3::new(0.06, 0.26, 0.08),
+            [1.0, 0.14, 0.1],
+        );
+    }
+}
+
+/// Smooth noise in about -1..1: sums of sines at unrelated frequencies (cheap, and never repeats visibly).
+fn wobble(t: f32, seed: f32) -> f32 {
+    ((t * 13.7 + seed).sin() * 0.5
+        + (t * 23.1 + seed * 2.3).sin() * 0.3
+        + (t * 41.3 + seed * 4.1).sin() * 0.2)
+        .clamp(-1.0, 1.0)
 }
 
 /// A car on a turntable in the garage: its own body (the car being looked at, not the one being driven),
@@ -104,6 +243,7 @@ impl Showroom {
             target: centre - shift,
             near: 0.2,
             far: 200.0,
+            fov_scale: 1.0,
         }
     }
 }
@@ -150,6 +290,21 @@ impl World {
             showroom: None,
             aspect: 16.0 / 9.0,
             fov_deg: 55.0,
+            fx: CameraFx::default(),
+            motion: Motion::default(),
+            livery: None,
+            conditions: Conditions::default(),
+            atmosphere: Atmosphere::default(),
+            particles: Particles::default(),
+            slide: [0.0; 4],
+            surface: [0; 4],
+            others_motion: Vec::new(),
+            last_eye: Vec3::ZERO,
+            rig: Rig::Driver,
+            player_hidden: false,
+            tv_spots: Vec::new(),
+            tv_spot: None,
+            camera_velocity: Vec3::ZERO,
         })
     }
 
@@ -213,6 +368,107 @@ impl World {
                 steer: s[o + 4],
             };
         }
+        if s.len() >= 55 {
+            let m = &mut self.motion;
+            m.speed = s[27].abs() / 3.6;
+            m.road = s[51];
+            m.lat = s[52];
+            m.long = s[53];
+            m.bump = s[54];
+        }
+        if s.len() >= 64 {
+            for i in 0..4 {
+                self.slide[i] = s[56 + i];
+                self.surface[i] = s[60 + i] as u8;
+            }
+        }
+    }
+
+    /// Emit and move particles for a frame of `dt` s (after the camera has moved).
+    pub fn update_particles(&mut self, dt: f32) {
+        if self.showroom.is_some() || dt <= 0.0 {
+            return;
+        }
+        let d = &self.dims;
+        let wet = self.atmosphere.wet;
+        let rot = self.pose.rotation;
+        let (fwd, up) = (rot * Vec3::X, rot * Vec3::Z);
+        let mut tyres = [TyreSource::default(); 4];
+        for (i, t) in tyres.iter_mut().enumerate() {
+            let centre = self.pose.position + rot * self.pose.wheels[i].centre;
+            *t = TyreSource {
+                contact: centre - up * d.tyre_radius,
+                slide: self.slide[i],
+                surface: self.surface[i],
+                rear: i >= 2,
+            };
+        }
+        let speed = self.motion.speed;
+        self.particles.emit(0, &tyres, fwd * speed, wet, dt);
+        // Other cars throw spray in the wet: their speed comes from how far they moved.
+        self.others_motion
+            .resize(self.others.len(), (Vec3::ZERO, Vec3::ZERO, 0.0));
+        let rear_x = d.cg_to_front - d.wheelbase;
+        let half = (d.width - d.tyre_width) / 2.0;
+        for (j, &(p, q, _)) in self.others.iter().enumerate() {
+            let m = &mut self.others_motion[j];
+            m.2 += dt;
+            if p != m.0 {
+                let v = (p - m.0) / m.2.max(1e-3);
+                m.1 = if m.0 == Vec3::ZERO || v.length() > 120.0 {
+                    Vec3::ZERO
+                } else {
+                    v
+                };
+                m.0 = p;
+                m.2 = 0.0;
+            }
+            if wet <= 0.0 {
+                continue;
+            }
+            let wheel = |side: f32| {
+                q * Vec3::new(rear_x, side * half, d.tyre_radius - d.cg_height) + p
+                    - q * Vec3::Z * d.tyre_radius
+            };
+            let t = |side, rear| TyreSource {
+                contact: wheel(side),
+                slide: 0.0,
+                surface: 0,
+                rear,
+            };
+            let tyres = [t(1.0, false), t(-1.0, false), t(1.0, true), t(-1.0, true)];
+            self.particles.emit(j + 1, &tyres, m.1, wet, dt);
+        }
+        let eye = self.camera.eye;
+        let v = (eye - self.last_eye) / dt;
+        self.camera_velocity = if v.length() < 150.0 { v } else { Vec3::ZERO };
+        self.last_eye = eye;
+        self.particles.update(dt, eye, self.atmosphere.rain);
+    }
+
+    /// Slot 0 is the player's livery; the rest are the other cars', one each from their paint.
+    fn liveries(&self) -> Vec<LiveryGpu> {
+        let d = &self.dims;
+        let mut out = vec![self.livery.unwrap_or_default().gpu(d)];
+        for (j, &(_, _, paint)) in self.others.iter().take(MAX_LIVERIES - 1).enumerate() {
+            out.push(Livery::for_rival(j, paint).gpu(d));
+        }
+        out
+    }
+
+    /// The player's headlights, when the conditions call for them.
+    fn lamp(&self) -> Option<Lamp> {
+        if !self.atmosphere.headlights {
+            return None;
+        }
+        let d = &self.dims;
+        let rot = self.pose.rotation;
+        let front = d.cg_to_front + (d.length - d.wheelbase) * 0.5;
+        let height = 0.62 - d.cg_height;
+        Some(Lamp {
+            position: self.pose.position + rot * Vec3::new(front, 0.0, height),
+            direction: (rot * Vec3::new(1.0, 0.0, -0.07)).normalize(),
+        })
     }
 
     fn ground_z(&self, p: Vec3) -> f32 {
@@ -220,6 +476,72 @@ impl World {
             return e.height(p.x, p.y);
         }
         self.terrain.height(p.x as f64, p.y as f64) as f32
+    }
+
+    /// Where car `car` is: 0 is the player's, then the others in order (the player's when out of range).
+    fn car_at(&self, car: usize) -> (Vec3, Quat) {
+        match car.checked_sub(1).and_then(|i| self.others.get(i)) {
+            Some(&(p, q, _)) => (p, q),
+            None => (self.pose.position, self.pose.rotation),
+        }
+    }
+
+    /// The camera the rig wants this frame (`None` for the driver's own views).
+    fn rig_camera(&mut self) -> Option<Camera> {
+        match self.rig {
+            Rig::Driver => None,
+            Rig::Follow { car, far } => {
+                let (pos, rot) = self.car_at(car);
+                let fwd = rot * Vec3::X;
+                let flat = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X);
+                Some(if far {
+                    Camera::chase(pos, flat, 13.0, 5.0)
+                } else {
+                    Camera::chase(pos, flat, 7.5, 2.6)
+                })
+            }
+            Rig::Tv { car } => {
+                let (pos, _) = self.car_at(car);
+                let spot = pick_tv_spot(&self.tv_spots, pos, self.tv_spot);
+                if spot != self.tv_spot {
+                    // A cut, not a pan.
+                    self.camera_ready = false;
+                    self.tv_spot = spot;
+                }
+                let eye = match spot {
+                    Some(i) => self.tv_spots[i],
+                    None => pos + Vec3::new(-12.0, 8.0, 4.0),
+                };
+                // Zoom in on a distant car, out as it passes close.
+                let dist = (pos - eye).length();
+                Some(Camera {
+                    eye,
+                    target: pos + Vec3::Z * 0.6,
+                    fov_scale: (14.0 / dist.max(1.0)).clamp(0.3, 1.0),
+                    ..Default::default()
+                })
+            }
+            Rig::Orbit {
+                car,
+                yaw,
+                pitch,
+                dist,
+            } => {
+                let (pos, _) = self.car_at(car);
+                let target = pos + Vec3::Z * 0.6;
+                let (sy, cy) = yaw.sin_cos();
+                let (sp, cp) = pitch.clamp(-0.05, 1.45).sin_cos();
+                let mut eye = target + Vec3::new(cy * cp, sy * cp, sp) * dist.clamp(2.0, 60.0);
+                // Never below the ground.
+                eye.z = eye.z.max(self.ground_z(eye) + 0.25);
+                Some(Camera {
+                    eye,
+                    target,
+                    near: 0.1,
+                    ..Default::default()
+                })
+            }
+        }
     }
 
     fn target_camera(&self) -> Camera {
@@ -239,7 +561,49 @@ impl World {
                     ..Default::default()
                 }
             }
+            View::Cockpit => {
+                // The driver's eyes: behind the middle of the wheelbase, on the left, at head height. The head leans
+                // against the g-forces a little, and the view follows the car's pitch and roll only partly, as a
+                // driver's neck keeps the horizon steadier than the body.
+                let d = &self.dims;
+                let r = self.pose.rotation;
+                let (left, up) = (r * Vec3::Y, r * Vec3::Z);
+                let m = &self.motion;
+                let seat = driver_eye(d);
+                let lean = -fwd * (m.long_s * 0.05) - left * (m.lat_s * 0.06);
+                let eye = pos + fwd * seat.x + left * seat.y + up * seat.z + lean;
+                let level = (fwd * 0.4 + flat * 0.6).normalize_or(flat);
+                Camera {
+                    eye,
+                    target: eye + level * 20.0 - Vec3::Z * 1.2,
+                    near: 0.05,
+                    ..Default::default()
+                }
+            }
         }
+    }
+
+    /// Shake and the field of view from what the car is doing, for a frame of `dt` seconds.
+    fn camera_fx(&mut self, dt: f32) -> (Vec3, f32) {
+        let fx = self.fx;
+        let m = &mut self.motion;
+        m.t += dt;
+        let k = 1.0 - (-dt * 4.0).exp();
+        m.long_s += (m.long.clamp(-1.5, 1.5) - m.long_s) * k;
+        m.lat_s += (m.lat.clamp(-1.5, 1.5) - m.lat_s) * k;
+        // Wider with speed (up to about 12% at 200 km/h) and a kick under hard acceleration.
+        let fast = (m.speed / 55.0).clamp(0.0, 1.0);
+        let kick_target = 0.12 * fast * fast + 0.05 * m.long_s.clamp(0.0, 1.0);
+        m.kick += (kick_target - m.kick) * (1.0 - (-dt * 2.5).exp());
+        let inside = matches!(self.view, View::Bonnet | View::Cockpit);
+        let fov = 1.0 + fx.fov_kick * m.kick * if inside { 0.6 } else { 1.0 };
+        // Shake: a buzz that grows with speed and road texture, and jolts from bumps and kerbs.
+        let texture = (0.002 * fast + 0.01 * m.road.min(0.5)) * if inside { 1.5 } else { 1.0 };
+        let jolt = 0.02 * m.bump.abs().min(2.0);
+        let amp = fx.shake * (texture + jolt);
+        let t = m.t;
+        let shake = Vec3::new(wobble(t, 0.0), wobble(t, 1.7), wobble(t, 3.1)) * amp;
+        (shake, fov)
     }
 
     /// Switch to Endless mode's world generated from `seed` (`None` goes back to the track).
@@ -261,9 +625,29 @@ impl World {
 
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
-        let target = self.target_camera();
-        if !self.camera_ready || self.view == View::Bonnet {
+        let (shake, fov) = self.camera_fx(dt);
+        if let Some(target) = self.rig_camera() {
+            // Replays, spectating and photos: no shake; the TV and orbit cameras are placed, not eased.
+            let snap = !self.camera_ready || !matches!(self.rig, Rig::Follow { .. });
+            if snap {
+                self.camera = target;
+                self.camera_ready = true;
+            } else {
+                let k_eye = 1.0 - (-dt * 7.0).exp();
+                let k_target = 1.0 - (-dt * 12.0).exp();
+                self.camera.eye = self.camera.eye.lerp(target.eye, k_eye);
+                self.camera.target = self.camera.target.lerp(target.target, k_target);
+                self.camera.near = target.near;
+                self.camera.fov_scale = target.fov_scale;
+            }
+            return;
+        }
+        let mut target = self.target_camera();
+        target.fov_scale = fov;
+        if !self.camera_ready || matches!(self.view, View::Bonnet | View::Cockpit) {
             self.camera = target;
+            self.camera.eye += shake;
+            self.camera.target += shake * 2.0;
             self.camera_ready = true;
             return;
         }
@@ -273,6 +657,10 @@ impl World {
         self.camera.eye = self.camera.eye.lerp(target.eye, k_eye);
         self.camera.target = self.camera.target.lerp(target.target, k_target);
         self.camera.near = target.near;
+        self.camera.fov_scale = target.fov_scale;
+        // Shake rides on top of the eased camera (eased, it would smear away).
+        self.camera.eye += shake;
+        self.camera.target += shake * 1.5;
     }
 
     pub fn scene(&self, renderer: &Renderer) -> Scene {
@@ -297,8 +685,18 @@ impl World {
             }
             items.extend(self.scenery.iter().copied());
         }
-        let _ = renderer;
-        items.extend(car_items(&self.dims, &self.pose, &self.look, &self.meshes));
+        if self.player_hidden {
+            // Spectating: the player's own car is not in this race.
+        } else if self.view == View::Cockpit && self.rig == Rig::Driver {
+            items.extend(cockpit_items(
+                &self.dims,
+                &self.pose,
+                &self.look,
+                &self.meshes,
+            ));
+        } else {
+            items.extend(car_items(&self.dims, &self.pose, &self.look, &self.meshes));
+        }
         if let Some((position, rotation)) = self.ghost {
             let pose = CarPose {
                 position,
@@ -308,7 +706,7 @@ impl World {
             };
             items.extend(car_items(&self.dims, &pose, &self.ghost_look, &self.meshes));
         }
-        for &(position, rotation, paint) in &self.others {
+        for (j, &(position, rotation, paint)) in self.others.iter().enumerate() {
             let pose = CarPose {
                 position,
                 rotation,
@@ -317,13 +715,33 @@ impl World {
             };
             let look = CarLook {
                 paint,
+                livery: Some((1 + j % (MAX_LIVERIES - 1)) as u8),
                 ..Default::default()
             };
             items.extend(car_items(&self.dims, &pose, &look, &self.meshes));
         }
+        if self.atmosphere.headlights && self.dims.detailed.is_none() {
+            // Simple bodies have no lamp mesh: small glowing boxes front and back, so cars show up in the dark.
+            let mut cars: Vec<(Vec3, Quat)> = self.others.iter().map(|&(p, q, _)| (p, q)).collect();
+            if (self.view != View::Cockpit || self.rig != Rig::Driver) && !self.player_hidden {
+                cars.push((self.pose.position, self.pose.rotation));
+            }
+            for (p, q) in cars {
+                lamp_items(&self.dims, p, q, renderer.box_mesh(), &mut items);
+            }
+        }
+        self.particles.items(
+            renderer.box_mesh(),
+            self.camera.eye,
+            self.camera_velocity,
+            &mut items,
+        );
         Scene {
             camera: self.camera,
             items,
+            atmosphere: self.atmosphere,
+            lamp: self.lamp(),
+            liveries: self.liveries(),
         }
     }
 }
@@ -413,6 +831,8 @@ impl World {
         Scene {
             camera: s.camera(self.aspect, fov),
             items,
+            liveries: vec![self.livery.unwrap_or_default().gpu(d)],
+            ..Default::default()
         }
     }
 }
@@ -444,6 +864,9 @@ pub struct Game {
     world: World,
     style: StyleDials,
     backend: String,
+    /// The coarsest the quality setting lets the world be drawn: the frame uses the larger of this and the
+    /// look's own pixel size, so a slow device keeps its frame rate without the player's look changing.
+    pixel_floor: u32,
 }
 
 #[wasm_bindgen]
@@ -514,6 +937,7 @@ impl Game {
             world,
             style: StyleDials::preset("arcade").unwrap_or_default(),
             backend,
+            pixel_floor: 1,
         })
     }
 
@@ -547,13 +971,99 @@ impl Game {
         self.world.set_state(state);
     }
 
-    /// 0 chase, 1 far chase, 2 bonnet.
+    /// Time of day (hours, 0 to 24; negative keeps the look as authored) and weather ("clear", "cloudy", "rain",
+    /// "fog").
+    pub fn set_conditions(&mut self, hour: f32, weather: &str) {
+        self.world.conditions = Conditions {
+            hour: (hour >= 0.0).then_some(hour.rem_euclid(24.0)),
+            weather: Weather::from_name(weather),
+        };
+    }
+
+    /// The smallest pixel size frames are drawn at (1 = the look's own). See `pixel_floor`.
+    pub fn set_pixel_floor(&mut self, floor: u32) {
+        self.pixel_floor = floor.clamp(1, 16);
+    }
+
+    /// Particle effects: 0 off, 1 low, 2 high.
+    pub fn set_effects(&mut self, level: u32) {
+        self.world.particles.effects = Effects::from_index(level);
+        if self.world.particles.effects == Effects::Off {
+            self.world.particles.clear();
+        }
+    }
+
+    /// 0 chase, 1 far chase, 2 bonnet, 3 cockpit.
     pub fn set_view(&mut self, view: u32) {
         self.world.view = View::from_index(view);
     }
 
+    /// The camera's job: 0 the driver's own views, 1 chase car `car`, 2 far chase, 3 trackside TV cameras on
+    /// `car`, 4 circling `car` (`a` angle round, `b` angle above, `c` distance in m). Car 0 is the player's, then
+    /// the others in the order `set_others` gave them.
+    pub fn set_camera_rig(&mut self, mode: u32, car: u32, a: f32, b: f32, c: f32) {
+        let car = car as usize;
+        let rig = match mode {
+            1 => Rig::Follow { car, far: false },
+            2 => Rig::Follow { car, far: true },
+            3 => Rig::Tv { car },
+            4 => Rig::Orbit {
+                car,
+                yaw: a,
+                pitch: b,
+                dist: c,
+            },
+            _ => Rig::Driver,
+        };
+        let w = &mut self.world;
+        // Changing who or how is a cut; turning the orbit is not.
+        let same_kind = std::mem::discriminant(&w.rig) == std::mem::discriminant(&rig);
+        if !same_kind || !matches!(rig, Rig::Orbit { .. }) && w.rig != rig {
+            w.camera_ready = false;
+            w.tv_spot = None;
+        }
+        w.rig = rig;
+    }
+
+    /// Trackside camera spots for the TV rig: `[x, y, ...]` on the ground (the camera stands 4 m above it).
+    pub fn set_tv_spots(&mut self, points: &[f32]) {
+        let w = &mut self.world;
+        w.tv_spots = points
+            .chunks_exact(2)
+            .map(|p| {
+                let g = Vec3::new(p[0], p[1], 0.0);
+                Vec3::new(p[0], p[1], w.ground_z(g) + 4.0)
+            })
+            .collect();
+        w.tv_spot = None;
+    }
+
+    /// Hide the player's own car (watching a race you are not in).
+    pub fn set_player_hidden(&mut self, hidden: bool) {
+        self.world.player_hidden = hidden;
+    }
+
+    /// Camera effects: `shake` and `fov_kick` from 0 (off) to 1 (full).
+    pub fn set_camera_fx(&mut self, shake: f32, fov_kick: f32) {
+        self.world.fx = CameraFx {
+            shake: shake.clamp(0.0, 1.0),
+            fov_kick: fov_kick.clamp(0.0, 1.0),
+        };
+    }
+
     pub fn set_paint(&mut self, r: f32, g: f32, b: f32) {
         self.world.look.paint = [r, g, b];
+    }
+
+    /// The player's livery as JSON (see `apex_render::Livery`); empty for plain paint.
+    pub fn set_livery(&mut self, json: &str) -> Result<(), JsError> {
+        self.world.livery = if json.trim().is_empty() {
+            None
+        } else {
+            Some(Livery::from_json(json).map_err(|e| JsError::new(&e.to_string()))?)
+        };
+        self.world.look.livery = self.world.livery.map(|_| 0);
+        Ok(())
     }
 
     /// Place the best-lap ghost: `[x, y, z, qx, qy, qz, qw]`. An empty array hides it.
@@ -669,6 +1179,9 @@ impl Game {
         self.world.update_showroom(dt.clamp(0.0, 0.1));
         self.world.update_endless(&mut self.renderer, &self.device);
         self.world.update_camera(dt.clamp(0.0, 0.1));
+        let (outdoor, atmo) = atmosphere::apply(&self.style, &self.world.conditions);
+        self.world.atmosphere = atmo;
+        self.world.update_particles(dt.clamp(0.0, 0.1));
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -691,7 +1204,17 @@ impl Game {
             };
             &indoor
         } else {
-            &self.style
+            &outdoor
+        };
+        let coarser;
+        let style = if self.pixel_floor > style.pixel_size {
+            coarser = StyleDials {
+                pixel_size: self.pixel_floor,
+                ..style.clone()
+            };
+            &coarser
+        } else {
+            style
         };
         let info = self.renderer.render(
             &self.device,
@@ -704,5 +1227,30 @@ impl Game {
         );
         self.queue.present(texture);
         vec![info.low_res.0, info.low_res.1]
+    }
+}
+
+#[cfg(test)]
+mod rig_tests {
+    use super::*;
+
+    #[test]
+    fn the_tv_camera_keeps_its_spot_until_the_car_has_gone_by() {
+        let spots = [Vec3::new(0.0, 0.0, 4.0), Vec3::new(150.0, 0.0, 4.0)];
+        assert_eq!(
+            pick_tv_spot(&spots, Vec3::new(10.0, 5.0, 0.0), None),
+            Some(0)
+        );
+        // Past halfway but still close to the first camera: no cut yet.
+        assert_eq!(
+            pick_tv_spot(&spots, Vec3::new(65.0, 0.0, 0.0), Some(0)),
+            Some(0)
+        );
+        // Gone by: cut to the nearest.
+        assert_eq!(
+            pick_tv_spot(&spots, Vec3::new(120.0, 0.0, 0.0), Some(0)),
+            Some(1)
+        );
+        assert_eq!(pick_tv_spot(&[], Vec3::ZERO, None), None);
     }
 }

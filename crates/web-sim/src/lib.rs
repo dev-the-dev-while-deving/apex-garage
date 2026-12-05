@@ -2,8 +2,11 @@
 //! simulation down. The page sends controls; the worker steps the physics and posts back [`Session::state`].
 
 pub mod bake;
+pub mod daily;
 pub mod garage;
+pub mod laps;
 pub mod online;
+pub mod race;
 pub mod session;
 pub mod sound;
 
@@ -26,6 +29,7 @@ pub const STOCK_CARS: &[&str] = &[
 ];
 pub const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
 pub const HILL_LOOP: &str = include_str!("../../../tracks/hill-loop.json");
+pub const PROVING_GROUND: &str = include_str!("../../../tracks/proving-ground.json");
 
 /// One driving session, for JavaScript.
 #[wasm_bindgen]
@@ -238,6 +242,42 @@ impl SimCore {
     pub fn laps(&self) -> Vec<f64> {
         self.session.completed_laps().to_vec()
     }
+
+    /// Start a race on this session's track (`config` is a [`race::RaceConfig`] as JSON). Answers what the
+    /// computer drivers learned in practice ([`race::Learned`] as JSON), for the page to keep and pass back as
+    /// `learned` next time on the same track and car.
+    pub fn start_race(&mut self, config: &str) -> Result<String, JsError> {
+        let cfg: race::RaceConfig =
+            serde_json::from_str(config).map_err(|e| JsError::new(&e.to_string()))?;
+        let learned = self.session.start_race(cfg).map_err(|e| JsError::new(&e))?;
+        Ok(serde_json::to_string(&learned).unwrap_or_default())
+    }
+
+    /// The race's numbers for the HUD (see [`race::Race::state`]); empty without a race.
+    pub fn race_state(&self) -> Vec<f32> {
+        self.session.race_state()
+    }
+
+    /// The race standings as JSON (see [`race::Race::results_json`]); `null` without a race.
+    pub fn race_json(&self) -> String {
+        self.session.race_json()
+    }
+
+    /// Driver aids over the mode's own ([`race::Assists`] as JSON); empty restores the mode's.
+    /// Water on the road, 0 dry to 1 soaked (rain). Before `start_race`, so the field plans for it.
+    pub fn set_wetness(&mut self, wetness: f64) {
+        self.session.set_wetness(wetness);
+    }
+
+    pub fn set_assists(&mut self, json: &str) -> Result<(), JsError> {
+        let a = if json.trim().is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?)
+        };
+        self.session.set_assists(a);
+        Ok(())
+    }
 }
 
 /// Pack driver inputs for an online tick: see [`online::pack`].
@@ -288,10 +328,26 @@ pub fn check_track_json(text: &str) -> String {
     check_track(text).to_string()
 }
 
+/// The daily challenge of day `day` (days since 1970-01-01 UTC): see [`daily::challenge`].
+#[wasm_bindgen]
+pub fn daily_json(day: u32) -> String {
+    daily::challenge(day).to_json().to_string()
+}
+
+/// Time a daily run from its packed inputs exactly as the server will (see [`daily::judge`]):
+/// `{ok: true, time, laps}` or `{ok: false, error}`.
+#[wasm_bindgen]
+pub fn daily_judge_json(day: u32, inputs: &[u32]) -> String {
+    match daily::judge(&daily::challenge(day), inputs) {
+        Ok(r) => serde_json::json!({ "ok": true, "time": r.time, "laps": r.laps }).to_string(),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+    }
+}
+
 /// The built-in tracks, as a JSON array of track files.
 #[wasm_bindgen]
 pub fn stock_tracks_json() -> String {
-    format!("[{TEST_LOOP},{HILL_LOOP}]")
+    format!("[{TEST_LOOP},{HILL_LOOP},{PROVING_GROUND}]")
 }
 
 /// The stock cars, as a JSON array of vehicle files.
@@ -345,6 +401,49 @@ pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
     };
     let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
     garage::performance(&car)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// The dyno sheet for a vehicle file (empty means the standard car): see [`garage::dyno`].
+#[wasm_bindgen]
+pub fn dyno_json(vehicle: &str) -> Result<String, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    garage::dyno(&car)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// The NEDC drive cycle for a vehicle file (empty means the standard car): fuel per distance and where the
+/// energy went. See [`apex_sim::cycle`]. Takes about a second.
+#[wasm_bindgen]
+pub fn cycle_json(vehicle: &str) -> Result<String, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    garage::efficiency(&car)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e))
+}
+
+/// A vehicle file's performance class (empty means the standard car): see [`garage::class_of`].
+#[wasm_bindgen]
+pub fn class_json(vehicle: &str) -> Result<String, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    garage::class_of(&car)
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e.to_string()))
 }

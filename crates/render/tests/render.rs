@@ -100,6 +100,7 @@ fn car_scene(r: &mut Renderer, device: &wgpu::Device) -> Scene {
             ..Default::default()
         },
         items,
+        ..Default::default()
     }
 }
 

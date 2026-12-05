@@ -100,6 +100,8 @@ pub struct CarLook {
     pub roof: [f32; 3],
     /// Draw as a see-through ghost (best-lap replay).
     pub ghost: bool,
+    /// Which of the scene's liveries to paint the body with ([`crate::Scene::liveries`]).
+    pub livery: Option<u8>,
 }
 
 impl Default for CarLook {
@@ -108,6 +110,7 @@ impl Default for CarLook {
             paint: [0.85, 0.16, 0.14],
             roof: [0.1, 0.1, 0.11],
             ghost: false,
+            livery: None,
         }
     }
 }
@@ -922,7 +925,18 @@ pub fn car_items(d: &CarDims, pose: &CarPose, look: &CarLook, meshes: &CarMeshes
     items.push(DrawItem {
         mesh: meshes.body,
         model: body,
-        color: [paint[0], paint[1], paint[2], lit(1.0)],
+        // A livery is marked by a light amount of 10 + its index (the shader paints it, lit normally).
+        color: [
+            paint[0],
+            paint[1],
+            paint[2],
+            match look.livery {
+                Some(i) if !look.ghost && (i as usize) < crate::livery::MAX_LIVERIES => {
+                    10.0 + f32::from(i)
+                }
+                _ => lit(1.0),
+            },
+        ],
     });
     items.push(DrawItem {
         mesh: meshes.trim,
@@ -1041,5 +1055,132 @@ pub fn car_items(d: &CarDims, pose: &CarPose, look: &CarLook, meshes: &CarMeshes
         model: shadow,
         color: [0.07, 0.07, 0.08, 0.0],
     });
+    items
+}
+
+/// Where the driver's eyes are, in the body frame: behind the middle of the wheelbase, on the left (in the middle
+/// of a single-seater), at head height.
+pub fn driver_eye(d: &CarDims) -> Vec3 {
+    if d.style == apex_spec::BodyStyle::Formula {
+        let seat = d.cg_to_front - d.wheelbase * 0.66;
+        return Vec3::new(seat, 0.0, (d.height * 0.78 - d.cg_height).max(0.35));
+    }
+    let seat = d.cg_to_front - d.wheelbase * 0.62;
+    Vec3::new(
+        seat,
+        d.width * 0.21,
+        (d.height * 0.9 - d.cg_height).max(0.5),
+    )
+}
+
+/// The car seen from the driver's seat, in place of [`car_items`] (whose body would wrap the camera): dashboard,
+/// steering wheel, windscreen pillars and header, and the bonnet (or a single-seater's nose and front wheels) ahead.
+pub fn cockpit_items(
+    d: &CarDims,
+    pose: &CarPose,
+    look: &CarLook,
+    meshes: &CarMeshes,
+) -> Vec<DrawItem> {
+    let body = Mat4::from_rotation_translation(pose.rotation, pose.position);
+    let eye = driver_eye(d);
+    let front = d.cg_to_front + overhang_front(d);
+    let paint = look.paint;
+    let trim = [0.07, 0.07, 0.08];
+    let dash = [0.12, 0.12, 0.13];
+    let mut items = Vec::with_capacity(12);
+    let mut part = |centre: Vec3, size: Vec3, rot: Quat, color: [f32; 3]| {
+        items.push(DrawItem {
+            mesh: meshes.boxes,
+            model: body * Mat4::from_scale_rotation_translation(size, rot, centre),
+            color: [color[0], color[1], color[2], 1.0],
+        });
+    };
+    let none = Quat::IDENTITY;
+    // Steering wheel: a rim of four bars facing the driver, tilted back a little.
+    let wheel_at = eye + Vec3::new(0.48, 0.0, -0.36);
+    let tilt = Quat::from_rotation_y(-0.35);
+    let r = if d.style == apex_spec::BodyStyle::Formula {
+        0.13
+    } else {
+        0.18
+    };
+    for (dy, dz, sy, sz) in [
+        (0.0, r, 2.0 * r, 0.035),
+        (0.0, -r, 2.0 * r, 0.035),
+        (r, 0.0, 0.035, 2.0 * r),
+        (-r, 0.0, 0.035, 2.0 * r),
+    ] {
+        part(
+            wheel_at + tilt * Vec3::new(0.0, dy, dz),
+            Vec3::new(0.03, sy, sz),
+            tilt,
+            trim,
+        );
+    }
+    if d.style == apex_spec::BodyStyle::Formula {
+        // Cockpit sides, the nose running out ahead, and the front wheels out on their arms.
+        let side = d.width * 0.17;
+        for s in [-1.0, 1.0] {
+            part(
+                eye + Vec3::new(0.2, s * side, -0.3),
+                Vec3::new(1.2, 0.08, 0.16),
+                none,
+                paint,
+            );
+        }
+        let nose_len = (front - eye.x - 0.5).max(0.5);
+        part(
+            Vec3::new(eye.x + 0.5 + nose_len / 2.0, 0.0, eye.z - 0.42),
+            Vec3::new(nose_len, 0.3, 0.14),
+            none,
+            paint,
+        );
+        let ground = -d.cg_height;
+        let half_track = (d.width - d.tyre_width) / 2.0;
+        for s in [-1.0, 1.0] {
+            let c = Vec3::new(d.cg_to_front, s * half_track, ground + d.tyre_radius);
+            part(
+                c,
+                Vec3::new(d.tyre_radius * 2.0, d.tyre_width, d.tyre_radius * 2.0),
+                none,
+                [0.05, 0.05, 0.05],
+            );
+        }
+        return items;
+    }
+    // Dashboard across the car, its top just under the line of sight.
+    let dash_x = eye.x + 0.78;
+    part(
+        Vec3::new(dash_x, 0.0, eye.z - 0.41),
+        Vec3::new(0.4, d.width * 0.9, 0.12),
+        none,
+        dash,
+    );
+    // Bonnet from the scuttle to the nose, falling slightly towards the front.
+    let start = dash_x + 0.2;
+    let len = (front - start).max(0.4);
+    let fall = Quat::from_rotation_y(0.06);
+    part(
+        Vec3::new(start + len / 2.0, 0.0, eye.z - 0.47 - 0.03 * len),
+        Vec3::new(len, d.width * 0.88, 0.06),
+        fall,
+        paint,
+    );
+    // Windscreen pillars, raked back, and the header rail across the top of the screen.
+    let rake = Quat::from_rotation_y(-0.62);
+    for s in [-1.0, 1.0] {
+        part(
+            Vec3::new(dash_x - 0.05, s * d.width * 0.45, eye.z - 0.05),
+            Vec3::new(0.05, 0.06, 0.62),
+            rake,
+            trim,
+        );
+    }
+    part(
+        Vec3::new(dash_x - 0.32, 0.0, eye.z + 0.2),
+        Vec3::new(0.08, d.width * 0.9, 0.05),
+        none,
+        trim,
+    );
     items
 }
