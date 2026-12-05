@@ -130,7 +130,10 @@ impl CarMeshes {
         let (body, trim, lamps) = car_mesh_data(d);
         Self {
             boxes: renderer.box_mesh(),
-            wheels: renderer.wheel_mesh(),
+            wheels: match d.detailed {
+                Some(which) => renderer.add_mesh(device, &MeshData::rim_wheel(&which.rim())),
+                None => renderer.wheel_mesh(),
+            },
             body: renderer.add_mesh(device, &body),
             trim: renderer.add_mesh(device, &trim),
             lamps: lamps.map(|l| renderer.add_mesh(device, &l)),

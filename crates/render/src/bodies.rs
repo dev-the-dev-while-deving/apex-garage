@@ -44,6 +44,96 @@ impl Detailed {
         })
     }
 
+    /// The car's wheels, after its standard rims (sizes from the published tyre sizes).
+    pub fn rim(self) -> crate::mesh::Rim {
+        const SILVER: [f32; 3] = [0.74, 0.76, 0.8];
+        const GUNMETAL: [f32; 3] = [0.4, 0.41, 0.45];
+        const BLACK: [f32; 3] = [0.1, 0.1, 0.11];
+        const MACHINED: [f32; 3] = [0.82, 0.83, 0.86];
+        const TITANIUM: [f32; 3] = [0.46, 0.47, 0.5];
+        const POCKET: [f32; 3] = [0.05, 0.05, 0.06];
+        let r = crate::mesh::Rim {
+            spokes: 5,
+            split: 0.0,
+            rim_share: 0.7,
+            w_hub: 0.035,
+            w_rim: 0.035,
+            hub: 0.075,
+            dish: 0.05,
+            face: SILVER,
+            pocket: POCKET,
+            lip: SILVER,
+            centre: BLACK,
+        };
+        match self {
+            // ND2 Sport, 17-inch on 205/45: ten thin gunmetal spokes.
+            Self::Roadster => crate::mesh::Rim {
+                spokes: 10,
+                rim_share: 0.70,
+                w_hub: 0.018,
+                w_rim: 0.022,
+                face: GUNMETAL,
+                lip: GUNMETAL,
+                ..r
+            },
+            // GTI, 18-inch on 225/40: five machined twin spokes with black pockets.
+            Self::HotHatch => crate::mesh::Rim {
+                split: 0.13,
+                rim_share: 0.72,
+                w_hub: 0.02,
+                w_rim: 0.02,
+                face: MACHINED,
+                lip: MACHINED,
+                ..r
+            },
+            // RX-8, 18-inch on 225/45: five broad silver spokes.
+            Self::Rotary => crate::mesh::Rim {
+                rim_share: 0.69,
+                w_hub: 0.05,
+                w_rim: 0.065,
+                dish: 0.03,
+                ..r
+            },
+            // GT4, 20-inch on 245/35: five forged twin spokes in satin black.
+            Self::FlatSix => crate::mesh::Rim {
+                split: 0.09,
+                rim_share: 0.75,
+                w_hub: 0.022,
+                w_rim: 0.024,
+                dish: 0.07,
+                face: [0.16, 0.16, 0.18],
+                lip: MACHINED,
+                centre: SILVER,
+                pocket: [0.03; 3],
+                ..r
+            },
+            // AMG GT, 19-inch on 265/35: ten-spoke in titanium grey, deep dish.
+            Self::V8Gt => crate::mesh::Rim {
+                spokes: 10,
+                rim_share: 0.72,
+                w_hub: 0.02,
+                w_rim: 0.026,
+                dish: 0.09,
+                face: TITANIUM,
+                lip: SILVER,
+                ..r
+            },
+            // LFA, forged 20-inch on 265/35: ten slim split spokes round a centre-lock nut.
+            Self::V10 => crate::mesh::Rim {
+                spokes: 5,
+                split: 0.2,
+                rim_share: 0.73,
+                w_hub: 0.016,
+                w_rim: 0.016,
+                hub: 0.09,
+                face: SILVER,
+                lip: SILVER,
+                centre: [0.75, 0.6, 0.25],
+                ..r
+            },
+        }
+    }
+
     pub const ALL: [Detailed; 6] = [
         Self::Roadster,
         Self::HotHatch,

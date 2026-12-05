@@ -21,7 +21,7 @@ pub use car::{
     body_meshes, car_items, car_mesh_data, CarDims, CarLook, CarMeshes, CarPose, WheelPose,
 };
 pub use endless::EndlessScene;
-pub use mesh::{MeshData, Vertex};
+pub use mesh::{MeshData, Rim, Vertex};
 pub use renderer::{FrameInfo, Renderer};
 pub use scene::{Camera, DrawItem, MeshId, Scene};
 pub use style::{StyleDials, MAX_PALETTE, PRESETS};
