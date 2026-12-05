@@ -17,12 +17,12 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 # Material classes, in the order the game reads them (crates/render/src/bodies.rs MODEL_CLASSES).
-CLASSES = ["Paint", "Glass", "Soft", "Dark", "Grille", "Chrome", "Plate", "Under", "Head", "Tail", "Red", "Carbon"]
+CLASSES = ["Paint", "Glass", "Soft", "Dark", "Grille", "Chrome", "Plate", "Under", "Head", "Tail", "Red", "Carbon", "Satin"]
 PREVIEW = {
     "Paint": (0.62, 0.05, 0.06), "Glass": (0.2, 0.26, 0.34), "Soft": (0.075, 0.075, 0.085),
     "Dark": (0.09, 0.09, 0.1), "Grille": (0.035, 0.035, 0.04), "Chrome": (0.66, 0.68, 0.72),
     "Plate": (0.86, 0.86, 0.8), "Under": (0.05, 0.05, 0.055), "Head": (1.0, 0.96, 0.84),
-    "Tail": (0.92, 0.1, 0.08), "Red": (0.85, 0.05, 0.07), "Carbon": (0.07, 0.07, 0.08),
+    "Tail": (0.92, 0.1, 0.08), "Red": (0.85, 0.05, 0.07), "Carbon": (0.07, 0.07, 0.08), "Satin": (0.3, 0.31, 0.34),
 }
 
 
@@ -282,7 +282,7 @@ class Car:
                 x0, x1 = item["x"]
                 for sd in (1, -1):
                     f = self.almond(x0, x1, lo[0], lo[1], hi[0], hi[1], sd * self.HW, pinch, axis="y")
-                    parts.append(self.decal(body, f, (0, -sd, 0), cls, offset=item.get("off", 0.005)))
+                    parts += self.dress(body, f, (0, -sd, 0), item)
                 continue
             for sd in sides:
                 if not item.get("pair", True):
@@ -292,11 +292,75 @@ class Car:
                 # The ray passes through the strip at x = px, so a sloping ray lands where it is meant to.
                 if kind == "front":
                     f = self.almond(a, b, lo[0], lo[1], hi[0], hi[1], item.get("px", 0.12), pinch)
-                    parts.append(self.decal(body, f, (1, 0, dz), cls, offset=item.get("off", 0.005)))
+                    parts += self.dress(body, f, (1, 0, dz), item)
                 else:
                     f = self.almond(a, b, lo[0], lo[1], hi[0], hi[1], self.L - item.get("px", 0.12), pinch)
-                    parts.append(self.decal(body, f, (-1, 0, dz), cls, offset=item.get("off", 0.005)))
+                    parts += self.dress(body, f, (-1, 0, dz), item)
         return parts
+
+    @staticmethod
+    def sub(f, t0, t1, v0, v1, pinch=0.0):
+        """Part of a strip: t0..t1 along it, v0..v1 across it (0 = low edge, 1 = high edge), optionally with
+        pinched ends so it reads as a rounded unit."""
+        def g(t):
+            a, b = f(t0 + (t1 - t0) * t)
+            o = math.sin(math.pi * min(1.0, max(0.0, t))) ** pinch if pinch > 0 else 1.0
+            vm = (v0 + v1) / 2
+            h = (v1 - v0) / 2 * o
+            return a.lerp(b, vm - h), a.lerp(b, vm + h)
+        return g
+
+    def dress(self, body, f, d, item):
+        """A piece and its detail: a lamp gets a smoked housing, a light strip and lamp units; a grille gets
+        a surround and a mesh or slats."""
+        off = item.get("off", 0.005)
+        lamp, grille = item.get("lamp"), item.get("grille")
+        if lamp:
+            # Smoked bezel, then the silver reflector bowl behind the lens.
+            out = [self.decal(body, f, d, "Dark", offset=off)]
+            out.append(self.decal(body, self.sub(f, 0.03, 0.97, 0.14, 0.86, 0.15), d, "Satin", offset=off + 0.002))
+            edge, t0, t1 = lamp.get("drl", ("top", 0.0, 1.0))
+            v0, v1 = (0.74, 0.95) if edge == "top" else (0.05, 0.26) if edge == "bottom" else (0.4, 0.6)
+            out.append(self.decal(body, self.sub(f, t0, t1, v0, v1, 0.3), d, item["cls"], offset=off + 0.004))
+            n, ua, ub, w = lamp.get("units", (0, 0.3, 0.7, 0.1))
+            uv0, uv1 = lamp.get("unit_v", (0.24, 0.6) if edge == "top" else (0.4, 0.76))
+            for k in range(n):
+                tc = ua + (ub - ua) * (k + 0.5) / n
+                w2 = w * 0.65
+                g = self.sub(f, tc - w2, tc + w2, uv0, uv1, 0.6)
+                out.append(self.decal(body, g, d, item["cls"], offset=off + 0.004, rows=3, n=8))
+            return out
+        if grille:
+            surround = grille.get("surround")
+            out = []
+            if surround:
+                out.append(self.decal(body, f, d, surround, offset=off))
+                out.append(self.decal(body, self.sub(f, 0.025, 0.975, 0.1, 0.9, 0.05), d, "Grille", offset=off + 0.003))
+            else:
+                out.append(self.decal(body, f, d, "Grille", offset=off))
+            kind = grille.get("pattern", ("none",))
+            hi = off + 0.006
+            if kind[0] == "mesh":
+                nx, ny = kind[1], kind[2]
+                for i in range(nx):
+                    for j in range(ny):
+                        if (i + j) % 2:
+                            continue
+                        g = self.sub(f, (i + 0.15) / nx, (i + 0.85) / nx, 0.12 + 0.76 * (j + 0.15) / ny,
+                                     0.12 + 0.76 * (j + 0.85) / ny)
+                        out.append(self.decal(body, g, d, grille.get("cell", "Satin"), offset=hi, rows=1, n=2))
+            elif kind[0] == "hslats":
+                for k in range(kind[1]):
+                    v = 0.12 + 0.76 * (k + 1) / (kind[1] + 1)
+                    g = self.sub(f, 0.04, 0.96, v - 0.07, v + 0.07)
+                    out.append(self.decal(body, g, d, kind[2], offset=hi, rows=1))
+            elif kind[0] == "vslats":
+                for k in range(kind[1]):
+                    t = 0.06 + 0.88 * (k + 0.5) / kind[1]
+                    g = self.sub(f, t - 0.012, t + 0.012, 0.14, 0.86)
+                    out.append(self.decal(body, g, d, kind[2], offset=hi, rows=4, n=2))
+            return out
+        return [self.decal(body, f, d, item["cls"], offset=off)]
 
     def extras(self):
         objs = []
