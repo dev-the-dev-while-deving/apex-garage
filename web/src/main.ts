@@ -173,7 +173,7 @@ function maybeWelcome() {
   };
   window.addEventListener('keydown', onKey, true);
   $('w-later').onclick = done;
-  $('w-go').onclick = () => { done(); pickEndless(false); show('setup'); };
+  $('w-go').onclick = () => { done(); show('play'); };
   $('w-go').focus();
 }
 
@@ -203,9 +203,18 @@ let LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'collection', 'hub', 'replay', 'photo', 'career'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'play', 'hub', 'replay', 'photo', 'career'];
 let screen = 'loading';
 let controlsReturn = 'title';
+/// Where Escape goes from each menu screen: one step back up the menu tree.
+const ESCAPE_TO: Record<string, string> = { play: 'title', setup: 'play', career: 'play', tracks: 'setup', garage: 'title', results: 'title', controls: 'title', hub: 'online' };
+
+/// The Play screen: what QUICK RACE will start, and whether online is on (shown on the title's ONLINE hint).
+function fillPlay() {
+  const track = endlessPicked ? trackCard.name : ($('setup-track').textContent ?? '');
+  const parts = [FORMATS[raceSetup.format]?.name ?? 'TIME TRIAL', track, `${mode.toUpperCase()} MODE`];
+  $('play-last').textContent = parts.filter(Boolean).join(' · ').toUpperCase();
+}
 
 function show(name: string) {
   if (screen === 'tracks' && name !== 'tracks') leaveTracks();
@@ -220,8 +229,10 @@ function show(name: string) {
   // After unhiding, so the editor can measure its canvas to frame the track.
   if (opening) openTracks();
   if (name === 'online' && !room) openOnline();
+  if (name === 'play') fillPlay();
   if (name !== 'hud' && name !== 'pause') closeDrawers();
-  const first = $(name).querySelector<HTMLElement>('.btn.primary, button:not([disabled])');
+  // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
+  const first = $(name).querySelector<HTMLElement>('.primary:not([disabled]):not([hidden])') ?? $(name).querySelector<HTMLElement>('button:not([disabled])');
   if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
 }
 
@@ -279,6 +290,11 @@ let previewCar = '';
 garage.onPreviewCar = (car, name) => {
   previewCar = car;
   $('g-show-name').textContent = name.toUpperCase();
+  const at = garage.onShow();
+  $('g-desc').textContent = at.description;
+  $('g-count').textContent = `CAR ${at.index + 1} OF ${at.count}`;
+  $('g-dots').replaceChildren(...Array.from({ length: at.count }, (_, i) => el('i', i === at.index ? 'on' : '')));
+  ($('g-prev') as HTMLButtonElement).disabled = ($('g-next') as HTMLButtonElement).disabled = at.count < 2;
   if (screen === 'garage') showPreview();
 };
 function showPreview() {
@@ -286,7 +302,7 @@ function showPreview() {
   try { game.set_showroom(previewCar); } catch (e) { console.warn('could not show this car:', e); }
 }
 function framePreview() {
-  const r = $('g-show').getBoundingClientRect();
+  const r = $('g-frame').getBoundingClientRect();
   const W = canvas.clientWidth || 1, H = canvas.clientHeight || 1;
   game?.frame_showroom((r.left + r.width / 2) / W, (r.top + r.height / 2) / H, r.width / W, r.height / H);
 }
@@ -327,6 +343,7 @@ async function boot() {
       try { game.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
     }
     $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
+    if (!serverUrl()) $('title-online-hint').textContent = 'RACE PEOPLE · COMING SOON';
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
     worker.onerror = (e) => fail(`The physics worker stopped: ${e.message}`);
@@ -432,13 +449,19 @@ window.addEventListener('keydown', (e) => {
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
     keys.add(k);
   } else if (screen === 'title' && k === 'Enter' && document.activeElement === document.body) {
-    pickEndless(false);
-    show('setup');
+    show('play');
   } else if (screen === 'tracks' && (k === 'Delete' || k === 'Backspace') && !(e.target instanceof HTMLInputElement)) {
     editor.removeSelected();
-  } else if ((screen === 'setup' || screen === 'controls' || screen === 'results' || screen === 'garage' || screen === 'tracks') && k === 'Escape') {
+  } else if (k === 'Escape' && screen === 'garage' && garageTab) {
+    $('g-sheet-close').click();
+  } else if (k === 'Escape' && screen in ESCAPE_TO) {
     if (screen === 'controls') $('controls-back').click();
-    else show('title');
+    else {
+      // Press the screen's own BACK so its side effects run too.
+      const back = document.querySelector<HTMLButtonElement>(`#${screen} header [data-go]`);
+      if (back) back.click();
+      else show(ESCAPE_TO[screen]);
+    }
   } else if (k === 'Escape') {
     closeDrawers();
   }
@@ -1443,7 +1466,7 @@ function quit() {
     show('career');
     return;
   }
-  show('title');
+  show('play');
 }
 
 function resetCar() {
@@ -2117,12 +2140,11 @@ for (const b of all('[data-go]')) {
     }
     if (to === 'controls') controlsReturn = screen === 'pause' ? 'pause' : 'title';
     if (to === 'setup' && finished) quit();
-    if (to === 'setup' && screen === 'title') pickEndless(false);
-    if (to === 'garage') { garage.mode = mode; garage.open(); showGarageTab('parts'); }
-    if (to === 'collection') fillCollection();
+    if (to === 'setup' && screen === 'play') pickEndless(false);
+    if (to === 'garage') { garage.mode = mode; garage.open(); showGarageTab(''); }
     if (to === 'hub') openHub();
     if (to === 'career') void openCareer();
-    if (to === 'title' || to === 'setup') endCareer();
+    if (to === 'title' || to === 'play' || to === 'setup') endCareer();
     show(to);
   });
 }
@@ -2141,13 +2163,29 @@ for (const b of all('[data-action]')) {
 }
 for (const c of all('.mode-card')) c.addEventListener('click', () => setMode(c.dataset.mode!));
 $('start').onclick = start;
-$('free-roam').onclick = () => { leaveEndless(); startRace(true); };
-$('title-endless').onclick = () => { pickEndless(true); show('setup'); };
+$('free-roam').onclick = () => { pickEndless(false); startRace(true); };
+$('play-quick').onclick = () => { pickEndless(false); startRace(); };
+$('play-endless').onclick = () => { pickEndless(true); startEndless(); };
+$('play-daily').onclick = async () => {
+  const c = await loadDaily();
+  if (c) void startDaily(c);
+  else { void openCareer(); show('career'); }
+};
+$('setup-more-btn').onclick = () => {
+  const box = $('setup-more');
+  box.hidden = !box.hidden;
+  $('setup-more-btn').setAttribute('aria-expanded', String(!box.hidden));
+  $('setup-more-hint').textContent = box.hidden ? 'START · TIME · WEATHER · ASSISTS ▾' : 'HIDE ▴';
+};
+function showSettingsTab(tab: string) {
+  for (const b of all('[data-stab]')) b.setAttribute('aria-selected', String(b.dataset.stab === tab));
+  for (const p of all('[data-spanel]')) p.hidden = p.dataset.spanel !== tab;
+}
+for (const b of all('[data-stab]')) b.onclick = () => showSettingsTab(b.dataset.stab!);
 $('g-fit').onclick = () => void garage.fit();
 $('g-stock').onclick = () => garage.stock();
 const fileInput = $<HTMLInputElement>('g-file');
 $('g-import').onclick = () => fileInput.click();
-$('title-import').onclick = () => { garage.mode = mode; garage.open(); show('garage'); fileInput.click(); };
 fileInput.onchange = () => {
   if (fileInput.files?.length) void garage.import(fileInput.files);
   fileInput.value = '';
@@ -2895,16 +2933,52 @@ function fillPaint() {
 
 // ---------- Garage tabs and the dyno ----------
 
-let garageTab = 'parts';
+let garageTab = '';
+const SHEET_TITLES: Record<string, string> = { parts: 'UPGRADES', paint: 'PAINT', dyno: 'DYNO', builds: 'MY BUILDS' };
+/// Open a garage side panel ('' closes it, leaving the car alone on the showroom floor).
 function showGarageTab(tab: string) {
   garageTab = tab;
+  $('g-sheet').hidden = !tab;
+  $('garage').classList.toggle('sheet-open', !!tab);
+  if (tab) $('g-sheet-title').textContent = SHEET_TITLES[tab] ?? tab.toUpperCase();
   for (const b of all('[data-gtab]')) b.setAttribute('aria-selected', String(b.dataset.gtab === tab));
   for (const p of all('[data-gpanel]')) p.hidden = p.dataset.gpanel !== tab;
   $('g-saved').textContent = '';
   if (tab === 'paint') fillPaint();
   if (tab === 'dyno') void refreshDyno();
+  if (tab === 'builds') fillCollection();
 }
 for (const b of all('[data-gtab]')) b.onclick = () => showGarageTab(b.dataset.gtab!);
+$('g-sheet-close').onclick = () => { showGarageTab(''); document.querySelector<HTMLButtonElement>('.g-tile')?.focus(); };
+$('g-prev').onclick = () => garage.stepCar(-1);
+$('g-next').onclick = () => garage.stepCar(1);
+// DRIVE takes what is on show: the car and parts being looked at are fitted first.
+$('g-drive').onclick = async () => {
+  if (garage.changed()) await garage.fit();
+  show('play');
+};
+
+/// The showroom's key figures, as bars against the fastest cars in the garage.
+garage.onFigures = (p) => {
+  const ps = Math.round(p.peak_power_kw * 1.35962);
+  const rows: [string, string, number][] = [
+    ['POWER', `${ps.toLocaleString('en')} PS`, ps / 1000],
+    ['TORQUE', `${Math.round(p.peak_torque_nm).toLocaleString('en')} NM`, p.peak_torque_nm / 900],
+    ['WEIGHT', `${Math.round(p.mass_kg).toLocaleString('en')} KG`, p.mass_kg / 2000],
+    ['TOP SPEED', `${Math.round(p.top_speed_kmh)} KM/H`, p.top_speed_kmh / 360],
+  ];
+  $('g-stats').replaceChildren(...rows.map(([k, v, f]) => {
+    const row = el('div', 'g-stat');
+    const head = el('div', 'bar');
+    head.append(el('span', '', k), el('b', '', v));
+    const meter = el('div', 'g-meter');
+    const on = Math.max(1, Math.min(12, Math.round(f * 12)));
+    for (let i = 0; i < 12; i++) meter.append(el('i', i < on ? 'on' : ''));
+    row.append(head, meter);
+    return row;
+  }));
+  $('g-class').textContent = `CLASS ${p.class} · ${p.pi}`;
+};
 garage.onBench = () => {
   cycleSeq++;
   $('d-eff').replaceChildren();

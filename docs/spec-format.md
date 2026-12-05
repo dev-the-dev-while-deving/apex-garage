@@ -103,7 +103,7 @@ that makes a track unusable: a bad width, fewer than 4 points or points closer t
 200 m or longer than 50 km, or one that runs into itself (two stretches closer than the full width of asphalt
 and kerbs while far apart along the track), or a slope steeper than 30%. The game refuses such a track and the editor shows the reasons.
 
-Players make tracks in the browser (TRACKS on the title screen). Saved tracks live in the browser's storage, and
+Players make tracks in the browser (PLAY › CUSTOM RACE › CHANGE TRACK). Saved tracks live in the browser's storage, and
 a share link carries the whole track in the URL after `#track=`: `[name, width, kerb width, scenery seed, x0, y0,
 x1, y1, ...]` with points in half metres, plus, for a hilly track, one last element listing the corner heights
 in tenths of a metre (older links have none and read as flat), as JSON, deflated and base64url-encoded (`z` prefix; `j` when the
