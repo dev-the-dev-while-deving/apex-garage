@@ -30,7 +30,11 @@ impl Kit<'_> {
         let start = self.m.vertices.len();
         self.m.append(mesh, t);
         for v in &mut self.m.vertices[start..] {
-            v.color = [v.color[0] * col[0], v.color[1] * col[1], v.color[2] * col[2]];
+            v.color = [
+                v.color[0] * col[0],
+                v.color[1] * col[1],
+                v.color[2] * col[2],
+            ];
         }
     }
 
@@ -45,9 +49,17 @@ impl Kit<'_> {
     /// A cone or pyramid (`sides` 4) of base `width` and `height`, base centre at `at`.
     fn spire(&mut self, sides: u32, width: [f32; 2], height: f32, at: [f32; 3], col: [f32; 3]) {
         let cone = MeshData::cone(sides);
-        let spin = if sides == 4 { std::f32::consts::FRAC_PI_4 } else { 0.0 };
+        let spin = if sides == 4 {
+            std::f32::consts::FRAC_PI_4
+        } else {
+            0.0
+        };
         let k = std::f32::consts::SQRT_2;
-        let (wx, wy) = if sides == 4 { (width[0] * k, width[1] * k) } else { (width[0], width[1]) };
+        let (wx, wy) = if sides == 4 {
+            (width[0] * k, width[1] * k)
+        } else {
+            (width[0], width[1])
+        };
         self.add(&cone, Vec3::new(wx, wy, height), Vec3::from(at), spin, col);
     }
 }
@@ -162,7 +174,11 @@ fn barn(k: &mut Kit, pick: f32) {
     // Hay bales or a silo.
     if pick < 0.5 {
         for i in 0..3 {
-            k.block([1.4, 1.4, 1.2], [-6.5 + i as f32 * 1.6, -2.0, 0.0], [0.86, 0.74, 0.38]);
+            k.block(
+                [1.4, 1.4, 1.2],
+                [-6.5 + i as f32 * 1.6, -2.0, 0.0],
+                [0.86, 0.74, 0.38],
+            );
         }
     } else {
         k.block([2.6, 2.6, 9.0], [6.5, 1.0, 0.0], [0.70, 0.72, 0.74]);
@@ -235,7 +251,11 @@ fn stone_hut(k: &mut Kit) {
     k.block([1.0, 0.2, 1.8], [1.2, -2.25, 0.0], DARK);
     // A cairn.
     for (i, s) in [1.6f32, 1.2, 0.8, 0.5].iter().enumerate() {
-        k.block([*s, *s, 0.5], [-5.0, -1.0, i as f32 * 0.5], [0.60, 0.58, 0.56]);
+        k.block(
+            [*s, *s, 0.5],
+            [-5.0, -1.0, i as f32 * 0.5],
+            [0.60, 0.58, 0.56],
+        );
     }
 }
 
@@ -274,14 +294,22 @@ fn prayer_flags(e: &Endless, p: &RoadPoint, m: &mut MeshData) {
         let start = m.vertices.len();
         m.append(&cube, t);
         for v in &mut m.vertices[start..] {
-            v.color = [v.color[0] * col[0], v.color[1] * col[1], v.color[2] * col[2]];
+            v.color = [
+                v.color[0] * col[0],
+                v.color[1] * col[1],
+                v.color[2] * col[2],
+            ];
         }
     };
     for end in [a, b] {
         let g = ground(end);
         let h = top + 0.5 - g;
         put(
-            Mat4::from_scale_rotation_translation(Vec3::new(0.18, 0.18, h), Quat::IDENTITY, end.with_z(g + h * 0.5)),
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(0.18, 0.18, h),
+                Quat::IDENTITY,
+                end.with_z(g + h * 0.5),
+            ),
             TIMBER,
         );
     }
@@ -309,7 +337,9 @@ mod tests {
         e.ensure(60_000.0);
         let mut seen = std::collections::HashSet::new();
         for k in 1..(58_000.0 / (STEP * 64.0)) as u64 {
-            let Some(pts) = chunk_points(&e, k) else { continue };
+            let Some(pts) = chunk_points(&e, k) else {
+                continue;
+            };
             let mut m = MeshData::default();
             landmarks(&e, k, &pts, &mut m);
             if m.vertices.is_empty() {
@@ -319,7 +349,9 @@ mod tests {
             // Nothing low over the asphalt: any vertex above the road surface must be high (flags) or off it.
             for v in &m.vertices {
                 let [x, y, z] = v.pos;
-                if let Some((_, road)) = e.road_near(x as f64, y as f64, apex_spec::endless::ROAD_WIDTH / 2.0) {
+                if let Some((_, road)) =
+                    e.road_near(x as f64, y as f64, apex_spec::endless::ROAD_WIDTH / 2.0)
+                {
                     assert!(
                         (z as f64) < road + 0.05 || (z as f64) > road + 4.5,
                         "landmark at {:.2} m over the road in chunk {k}",

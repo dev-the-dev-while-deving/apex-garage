@@ -253,7 +253,9 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
                     [0.13, 0.38, 0.14].map(|c| c * shade),
                 );
             }
-            Biome::Desert | Biome::Canyon | Biome::Pass if biome != Biome::Pass || h > 60.0 || r1 < 0.5 => {
+            Biome::Desert | Biome::Canyon | Biome::Pass
+                if biome != Biome::Pass || h > 60.0 || r1 < 0.5 =>
+            {
                 // A weathered rock.
                 let s = 1.5 + r1 * 3.0;
                 let t = Mat4::from_scale_rotation_translation(
@@ -269,7 +271,11 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
             }
             Biome::Alpine if h > 40.0 => {}
             _ => {
-                let tall = if matches!(biome, Biome::Alpine | Biome::Pass) { 1.6 } else { 1.0 };
+                let tall = if matches!(biome, Biome::Alpine | Biome::Pass) {
+                    1.6
+                } else {
+                    1.0
+                };
                 let height = (5.0 + r1 * 6.0) * tall;
                 let radius = height * (0.35 + r2 * 0.15) / tall;
                 let shade = 0.8 + r2 * 0.3;
@@ -377,7 +383,11 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
                 continue;
             }
             let k = (p.s / STEP).round() as i64 + i as i64;
-            let col = if (k / 2) % 2 == 0 { [0.96, 0.86, 0.2] } else { [0.95, 0.95, 0.92] };
+            let col = if (k / 2) % 2 == 0 {
+                [0.96, 0.86, 0.2]
+            } else {
+                [0.95, 0.95, 0.92]
+            };
             let pos = Vec3::new(
                 (p.pos[0] + left[0] * OUT * side) as f32,
                 (p.pos[1] + left[1] * OUT * side) as f32,
@@ -391,7 +401,11 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
             let start = m.vertices.len();
             m.append(&cube, t);
             for v in &mut m.vertices[start..] {
-                v.color = [v.color[0] * col[0], v.color[1] * col[1], v.color[2] * col[2]];
+                v.color = [
+                    v.color[0] * col[0],
+                    v.color[1] * col[1],
+                    v.color[2] * col[2],
+                ];
             }
         }
     }

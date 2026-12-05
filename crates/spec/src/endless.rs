@@ -436,8 +436,7 @@ impl Endless {
                     Biome::Canyon => {
                         let m = noise2(sd ^ 2, x / 170.0, y / 170.0)
                             + 0.3 * noise2(sd ^ 3, x / 60.0, y / 60.0);
-                        MESA * smooth((m + 0.2) / 0.85)
-                            + d * noise2(sd ^ 4, x / 30.0, y / 30.0)
+                        MESA * smooth((m + 0.2) / 0.85) + d * noise2(sd ^ 4, x / 30.0, y / 30.0)
                     }
                     // Craggy peaks.
                     Biome::Alpine | Biome::Pass => {
@@ -806,7 +805,10 @@ mod biome_tests {
         }
         let per_km = |b: Biome| climb[b as usize] / (seen[b as usize] as f64 * STEP) * 1000.0;
         assert!(per_km(Biome::Ghat) > 1.5 * per_km(Biome::Meadow));
-        assert!(tightest[Biome::Ghat as usize] < 50.0, "ghats need hairpin-ish bends");
+        assert!(
+            tightest[Biome::Ghat as usize] < 50.0,
+            "ghats need hairpin-ish bends"
+        );
     }
 
     /// Off the road there are no sheer cliffs, for several seeds. Alpine banks already reach about 55 degrees
@@ -835,8 +837,17 @@ mod biome_tests {
         }
         eprintln!("steepest bank per biome (rise/run): {worst:.2?}");
         for b in Biome::ALL {
-            let limit = if matches!(b, Biome::Pass | Biome::Canyon) { 2.0 } else { 1.45 };
-            assert!(worst[b as usize] <= limit, "{}: {:.2}", b.name(), worst[b as usize]);
+            let limit = if matches!(b, Biome::Pass | Biome::Canyon) {
+                2.0
+            } else {
+                1.45
+            };
+            assert!(
+                worst[b as usize] <= limit,
+                "{}: {:.2}",
+                b.name(),
+                worst[b as usize]
+            );
         }
     }
 }

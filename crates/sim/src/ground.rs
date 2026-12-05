@@ -167,7 +167,10 @@ impl Ground for EndlessGround {
             apex_spec::Patch::Asphalt => Surface::ASPHALT,
             apex_spec::Patch::Kerb => Surface::KERB,
             apex_spec::Patch::Grass
-                if matches!(e.biome(x), apex_spec::Biome::Desert | apex_spec::Biome::Canyon) =>
+                if matches!(
+                    e.biome(x),
+                    apex_spec::Biome::Desert | apex_spec::Biome::Canyon
+                ) =>
             {
                 Surface::SAND
             }
