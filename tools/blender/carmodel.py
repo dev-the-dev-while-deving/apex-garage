@@ -258,7 +258,10 @@ class Car:
         def f(t):
             u = y0 + (y1 - y0) * t
             o = math.sin(math.pi * min(1.0, max(0.0, t))) ** pinch if pinch > 0 else 1.0
-            lo, hi = lo0 + (lo1 - lo0) * t, hi0 + (hi1 - hi0) * t
+            if callable(lo0):
+                lo, hi = lo0(t), hi0(t)
+            else:
+                lo, hi = lo0 + (lo1 - lo0) * t, hi0 + (hi1 - hi0) * t
             mid = (lo + hi) / 2
             z0, z1 = mid - (mid - lo) * o, mid + (hi - mid) * o
             if axis == "x":
@@ -266,15 +269,34 @@ class Car:
             return Vector((u, plane, z0)), Vector((u, plane, z1))
         return f
 
+    @staticmethod
+    def curve(pts):
+        """A smooth height line through (t, z) control points, t from the strip's start to its end."""
+        def z(t):
+            t = min(1.0, max(0.0, t))
+            for (ta, za), (tb, zb) in zip(pts, pts[1:]):
+                if t <= tb:
+                    k = (t - ta) / max(1e-6, tb - ta)
+                    k = k * k * (3 - 2 * k)
+                    return za + (zb - za) * k
+            return pts[-1][1]
+        return z
+
     def details(self, body):
         parts = []
         hw = self.HW
         for item in self.d["pieces"]:
             kind, cls = item["at"], item["cls"]
             y0, y1 = item.get("y", (0, 0))
-            lo, hi = item["z"]
-            lo = lo if isinstance(lo, tuple) else (lo, lo)
-            hi = hi if isinstance(hi, tuple) else (hi, hi)
+            if "shape" in item:
+                # Traced outline: low and high edges as control points, mirrored for the far-side piece.
+                lp, hp = item["shape"]
+                lo = (self.curve(lp), None)
+                hi = (self.curve(hp), None)
+            else:
+                lo, hi = item["z"]
+                lo = lo if isinstance(lo, tuple) else (lo, lo)
+                hi = hi if isinstance(hi, tuple) else (hi, hi)
             pinch = item.get("pinch", 0.0)
             dz = item.get("dz", 0.0)
             sides = (1, -1) if item.get("pair", True) and kind != "side" else (1,)
