@@ -1,0 +1,51 @@
+// Endless mode's journey: the sky changes as you drive. Each new stretch of land brings weather that suits it
+// (monsoon rain and mist on the ghats, cloud on the passes, clear skies over the desert and canyons), and the
+// clock runs with the distance, so a long run drives on through sunset and night into the next morning.
+// Pure functions, so the page and the tests agree.
+
+export type Sky = 'clear' | 'cloudy' | 'rain' | 'fog';
+
+/// Hours of in-game time per kilometre driven: about 25 minutes of fast driving from noon to nightfall.
+export const HOURS_PER_KM = 0.3;
+
+/// Chance of clear, cloudy, rain and fog, per biome (meadow, forest, desert, alpine, ghat, pass, canyon).
+const ODDS: readonly (readonly [number, number, number, number])[] = [
+  [0.6, 0.25, 0.1, 0.05],
+  [0.45, 0.25, 0.15, 0.15],
+  [0.9, 0.1, 0, 0],
+  [0.5, 0.25, 0.1, 0.15],
+  [0.25, 0.2, 0.35, 0.2],
+  [0.35, 0.3, 0.05, 0.3],
+  [0.85, 0.15, 0, 0],
+];
+const SKIES: readonly Sky[] = ['clear', 'cloudy', 'rain', 'fog'];
+
+function rand(seed: number, a: number): number {
+  let h = (seed ^ Math.imul(a + 1, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/// Weather for the `n`th stretch of land of a run (0 is the start, which keeps the weather the player chose).
+export function skyFor(seed: number, n: number, biome: number, start: Sky): Sky {
+  if (n === 0) return start;
+  const odds = ODDS[biome] ?? ODDS[0];
+  let r = rand(seed, n);
+  for (let i = 0; i < 4; i++) {
+    if (r < odds[i]) return SKIES[i];
+    r -= odds[i];
+  }
+  return 'clear';
+}
+
+/// The hour on the clock after `km` kilometres, starting at `startHour` (0 to 24).
+export function hourAt(startHour: number, km: number): number {
+  return (((startHour + km * HOURS_PER_KM) % 24) + 24) % 24;
+}
+
+/// Moves wetness towards its target at a pace a road really dries or soaks (about 20 s for a full change).
+export function stepWetness(wet: number, target: number, dt: number): number {
+  const rate = dt / 20;
+  return target > wet ? Math.min(target, wet + rate) : Math.max(target, wet - rate);
+}
