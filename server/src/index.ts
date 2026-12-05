@@ -21,6 +21,7 @@ import { raceDeltas, pickRoom, isOpen, validPid, checkGhost, START_RATING, type 
 import { bearer, parseToken, cleanName, cleanText, cleanPayload, MessageBudget, CLASS_IDS } from './community';
 import { MAX_SAVE } from './objects';
 import { dayOf, dayOpen, decodeInputs } from './daily';
+import { lookOf, type Look } from './look';
 
 export { Account, Hub, Limits, Daily } from './objects';
 
@@ -251,6 +252,8 @@ interface Player {
   car: string;
   build: string;
   vehicle: string;
+  /// How their car looks to the others: paint and livery (see `lookOf`).
+  look: Look;
   /// In the current race (false: joined during it, or their car was refused; they watch).
   racing: boolean;
   /// Lap times the referee counted in this race, s (for checking a ghost upload).
@@ -426,7 +429,7 @@ export class Room extends DurableObject<Env> {
     const pid = claimed && !this.players.some((q) => q.pid === claimed) ? claimed : '';
     const p: Player = {
       id, ws, pid, rating: START_RATING, name: clean(m.name), car: '', build: label(m.build, 'stock'),
-      vehicle: String(m.vehicle ?? ''), racing: false, verified: [], pi: null, cls: '',
+      vehicle: String(m.vehicle ?? ''), look: lookOf(m.look), racing: false, verified: [], pi: null, cls: '',
     };
     measure(p);
     if (this.players.length === 0) {
@@ -449,6 +452,12 @@ export class Room extends DurableObject<Env> {
     }
     this.players.push(p);
     send(ws, { t: 'you', id });
+    // Everyone draws everyone's car as its driver built it: the newcomer's goes to all, the others' to them.
+    const carOf = (q: Player) => ({ t: 'car', id: q.id, vehicle: q.vehicle, look: q.look });
+    for (const q of this.players) {
+      if (q.id === id) this.broadcast(carOf(q));
+      else send(ws, carOf(q));
+    }
     this.broadcastRoom();
     if (this.board) send(ws, { t: 'board', top: this.board, ghosts: this.ghosts });
     if (pid) void this.loadRating(p);

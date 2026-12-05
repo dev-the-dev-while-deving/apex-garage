@@ -30,7 +30,7 @@ import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { skyFor, hourAt, stepWetness, type Sky } from './journey.ts';
 import {
-  OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
+  OnlineRoom, newRoomCode, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
 } from './online';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
@@ -2502,7 +2502,7 @@ function joinRoom(code: string, makePublic = false, classCap = '') {
     setOnlineStatus('Disconnected from the room.', true);
     fillLobby();
   };
-  r.connect({ name, vehicle, build: buildId, track: trackJson, trackName: current, mode, laps: 3, public: makePublic,
+  r.connect({ name, vehicle, look: { paint: hexToRgb(paint.paint), livery: liveryJson(paint) }, build: buildId, track: trackJson, trackName: current, mode, laps: 3, public: makePublic,
     classCap, token: account.token() });
   history.replaceState(null, '', `${location.pathname}${location.search}#room=${r.code}`);
   setOnlineStatus(`Joining room ${r.code}…`);
@@ -2579,7 +2579,7 @@ function fillOrder() {
   room?.order.forEach((o, i) => {
     const item = el('li', o.id === room!.me ? 'me' : '');
     const swatch = el('i');
-    const [r, g, b] = o.id === room!.me ? [0.85, 0.16, 0.14] : paintFor(o.id);
+    const [r, g, b] = o.id === room!.me ? hexToRgb(paint.paint) : room!.paintOf(o.id);
     swatch.style.background = `rgb(${r * 255},${g * 255},${b * 255})`;
     item.append(el('span', '', `${i + 1}`), swatch, el('span', '', o.name.toUpperCase()), el('span', 'dim', o.finish ? fmtTime(o.finish) : `L${Math.min(o.laps + 1, LAPS)}`));
     list.append(item);
@@ -2818,6 +2818,7 @@ function loop(now: number) {
 
   if (!game) return;
   if (viewer) {
+    syncOtherCars(null);
     stepViewer(dt);
   } else if (state) {
     framesOthers = EMPTY;
@@ -2836,11 +2837,13 @@ function loop(now: number) {
       if (pts) game.set_racing_line(pts);
     }
     if (raceOn && raceState) {
+      syncOtherCars(null);
       game.set_others(framesOthers = othersFrom(raceState));
       game.set_ghost(new Float32Array(0));
       updateRaceDots(raceState);
     } else if (onlineRace && room) {
       if (racing && !paused) lapRec.record(state[S.lap], state[S.lapTime], state);
+      syncOtherCars(room);
       game.set_others(framesOthers = room.others(now));
       game.set_ghost(new Float32Array(0));
       if (now - orderAt > 250) { orderAt = now; fillOrder(); }
@@ -2874,6 +2877,30 @@ function loop(now: number) {
 // ---------- Go ----------
 
 // ---------- Paint and livery ----------
+
+/// Which cars the renderer was last told to draw as their drivers built them (see `syncOtherCars`).
+let otherCarsKey = '';
+
+/// Draw each other player's car with its own body, upgrades and livery, re-telling the renderer only when who is
+/// on track (or what we know of their cars) changes. `null`: no online cars, so draw any others like ours.
+function syncOtherCars(r: OnlineRoom | null) {
+  if (!game) return;
+  const ids = r ? r.othersIds() : [];
+  const key = r ? `${r.code}|${ids.map((id) => `${id}${r.cars.has(id) ? '+' : ''}`).join(',')}` : '';
+  if (key === otherCarsKey) return;
+  otherCarsKey = key;
+  game.clear_other_cars();
+  ids.forEach((id, slot) => {
+    const car = r!.cars.get(id);
+    if (!car) return;
+    try {
+      game!.set_other_car(slot, car.vehicle, car.look.livery);
+    } catch (e) {
+      // A car we can't draw stays in our own shape, in its driver's paint.
+      console.warn(`could not draw player ${id}'s car:`, e);
+    }
+  });
+}
 
 let paint: Paint = cleanPaint(store<Partial<Paint>>('apex.paint', DEFAULT_PAINT));
 
@@ -3809,6 +3836,8 @@ function drawTraces(prefix: 'tele' | 'r-tele') {
 if (new URLSearchParams(location.search).has('test')) {
   (window as unknown as { apexTest: object }).apexTest = {
     finishRace, traces, drawTraces, bench, finishDaily, judgeDaily, daily: () => dailyRun,
+    remoteCars: () => (room ? [...room.cars].map(([id, c]) => ({ id, vehicle: c.vehicle.length, look: c.look })) : []),
+    otherCarsKey: () => otherCarsKey,
     state: () => state && [state[S.speed], state[S.throttle], state[S.brake], state[S.gear], state[S.simTime]],
   };
 }
