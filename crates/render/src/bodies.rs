@@ -538,8 +538,107 @@ pub struct Placement {
     pub tyre_radius: f32,
 }
 
+/// A body modelled in Blender (tools/blender), as published dimensions and the exported mesh.
+struct Model {
+    bytes: &'static [u8],
+    length: f32,
+    width: f32,
+    height: f32,
+}
+
+fn modelled(which: Detailed) -> Option<Model> {
+    match which {
+        Detailed::Roadster => Some(Model {
+            bytes: include_bytes!("../assets/mx5.mesh"),
+            length: 3.915,
+            width: 1.735,
+            height: 1.23,
+        }),
+        _ => None,
+    }
+}
+
+/// Material classes in the order tools/blender writes them.
+const MODEL_CLASSES: [Col; 11] = [
+    Paint, Glass, Soft, Dark, Grille, Chrome, Plate, Under, Head, Tail, Red,
+];
+
+/// Read a modelled body: smooth normals across curves, sharp across creases, one mesh per draw group.
+fn from_model(m: Model, at: &Placement) -> BodyMeshes {
+    let b = m.bytes;
+    let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let f32_at = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let (nv, ni) = (u32_at(0) as usize, u32_at(4) as usize);
+    let s = Vec3::new(
+        at.length / m.length,
+        at.width / m.width,
+        at.height / m.height,
+    );
+    let mut out = BodyMeshes {
+        body: MeshData::default(),
+        trim: MeshData::default(),
+        lamps: MeshData::default(),
+    };
+    // Where each model vertex lands in each output mesh, made on first use.
+    let mut slot: Vec<Option<(u8, u32)>> = vec![None; nv];
+    let idx0 = 8 + nv * 16;
+    let pos_of = |v: usize| {
+        let o = 8 + v * 16;
+        Vec3::new(f32_at(o), f32_at(o + 4), f32_at(o + 8))
+    };
+    let nrm_of = |v: usize| {
+        let o = 8 + v * 16 + 12;
+        Vec3::new(
+            b[o] as i8 as f32,
+            b[o + 1] as i8 as f32,
+            b[o + 2] as i8 as f32,
+        )
+    };
+    for k in 0..ni {
+        // Wind every triangle to face the way its normals point: the shader flips the normal of a back face.
+        let t = k - k % 3;
+        let tri = [0, 1, 2].map(|j| u32_at(idx0 + (t + j) * 4) as usize);
+        let geo = (pos_of(tri[1]) - pos_of(tri[0])).cross(pos_of(tri[2]) - pos_of(tri[0]));
+        let flip = geo.dot(nrm_of(tri[0]) + nrm_of(tri[1]) + nrm_of(tri[2])) < 0.0;
+        let j = if flip { [0, 2, 1][k % 3] } else { k % 3 };
+        let v = tri[j];
+        let o = 8 + v * 16;
+        let col = MODEL_CLASSES[(b[o + 15] as usize).min(MODEL_CLASSES.len() - 1)];
+        let (which, mesh) = match col {
+            Paint => (0u8, &mut out.body),
+            c if c.glows() => (2, &mut out.lamps),
+            _ => (1, &mut out.trim),
+        };
+        let i = match slot[v] {
+            Some((w, i)) if w == which => i,
+            _ => {
+                let p = Vec3::new(f32_at(o), f32_at(o + 4), f32_at(o + 8)) * s;
+                let n = Vec3::new(
+                    b[o + 12] as i8 as f32,
+                    b[o + 13] as i8 as f32,
+                    b[o + 14] as i8 as f32,
+                ) / s;
+                let pos = Vec3::new(at.front_axle + p.x, p.y, at.ground + p.z);
+                mesh.vertices.push(crate::mesh::Vertex {
+                    pos: pos.to_array(),
+                    normal: n.normalize_or_zero().to_array(),
+                    color: col.rgb(),
+                });
+                let i = mesh.vertices.len() as u32 - 1;
+                slot[v] = Some((which, i));
+                i
+            }
+        };
+        mesh.indices.push(i);
+    }
+    out
+}
+
 /// Build a detailed body.
 pub fn build(which: Detailed, at: &Placement) -> BodyMeshes {
+    if let Some(m) = modelled(which) {
+        return from_model(m, at);
+    }
     let def = which.def();
     let sx = at.length / def.length;
     let half = at.width / 2.0;
