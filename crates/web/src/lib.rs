@@ -624,11 +624,14 @@ impl World {
         let fwd = self.pose.rotation * Vec3::X;
         let flat = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X);
         let pos = self.pose.position;
-        // A little lower at speed, so more of the ground rushing past is in view.
+        // The camera stretches back as speed builds (up to about 3.5 m at 250 km/h) and a little more while the
+        // car is pulling hard, and sits a little lower, so more of the ground rushing past is in view. A chosen
+        // amount: the old easing let it fall back by speed / rate, which grew without limit.
         let low = (self.motion.speed / 70.0).clamp(0.0, 1.0);
+        let pull = 3.5 * low.powf(1.5) + 1.2 * self.motion.long_s.clamp(0.0, 1.0);
         match self.view {
-            View::Chase => Camera::chase(pos, flat, 7.5, 2.6 - 0.45 * low),
-            View::Far => Camera::chase(pos, flat, 13.0, 5.0 - 0.8 * low),
+            View::Chase => Camera::chase(pos, flat, 7.5 + pull, 2.6 - 0.45 * low),
+            View::Far => Camera::chase(pos, flat, 13.0 + 1.4 * pull, 5.0 - 0.8 * low),
             View::Bonnet => {
                 let up = self.pose.rotation * Vec3::Z;
                 let eye = pos + fwd * 0.2 + up * (1.05 - self.dims.cg_height + 0.25);
