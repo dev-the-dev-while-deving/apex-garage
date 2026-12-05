@@ -8,6 +8,7 @@ pub mod atmosphere;
 pub mod bodies;
 pub mod car;
 pub mod endless;
+pub mod landmarks;
 pub mod livery;
 pub mod mesh;
 pub mod renderer;

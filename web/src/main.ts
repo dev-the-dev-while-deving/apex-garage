@@ -28,6 +28,7 @@ import { TrackEditor } from './editor';
 import { Governor, pixelFloor, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
+import { skyFor, hourAt, stepWetness, type Sky } from './journey.ts';
 import {
   OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
@@ -568,6 +569,8 @@ let endlessBiome = 0;
 /// Biomes crossed this run, in order, and the next distance milestone to announce, m.
 let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
+/// The endless run's sky: the clock it started at, the weather now, and the water on the road sent to the physics.
+const journey = { startHour: 12, sky: 'clear' as Sky, wet: 0, lastAt: 0 };
 let trackCard = { name: '', line: '' };
 
 function pickEndless(on: boolean) {
@@ -612,6 +615,10 @@ function startEndless() {
   endlessBiome = 0;
   endlessTrail = [0];
   endlessMilestone = 5000;
+  journey.startHour = conditions.hour >= 0 ? conditions.hour : new Date().getHours() + new Date().getMinutes() / 60;
+  journey.sky = conditions.weather;
+  journey.wet = wetness();
+  journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
   if (settings.sound) driveMusic.start(endlessSeed, 0);
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson() });
@@ -636,6 +643,7 @@ function leaveEndless() {
   endlessSeed = null;
   driveMusic.stop();
   game?.clear_endless();
+  applyConditions();
   $('hud-lap-label').textContent = 'LAP';
   $('hud-map-box').hidden = false;
   $('p-lap-label').textContent = 'LAP';
@@ -657,12 +665,33 @@ function updateEndlessHud(s: Float32Array) {
   if (biome >= 0 && biome !== endlessBiome) {
     endlessBiome = biome;
     endlessTrail.push(biome);
-    flash(`ENTERING · ${Game.biome_name(biome).toUpperCase()}`, 2500);
+    const sky = skyFor(endlessSeed ?? 0, endlessTrail.length - 1, biome, conditions.weather);
+    const news = sky !== journey.sky ? SKY_NEWS[sky] : '';
+    journey.sky = sky;
+    flash(`ENTERING · ${Game.biome_name(biome).toUpperCase()}${news}`, 3000);
   } else if (s[S.road] >= endlessMilestone) {
     flash(`${endlessMilestone / 1000} KM · KEEP GOING`, 2000);
     endlessMilestone += 5000;
   }
   driveMusic.update(Math.abs(s[S.speed]), endlessBiome);
+  updateJourney(s);
+}
+
+const SKY_NEWS: Record<Sky, string> = { clear: ' · SKIES CLEARING', cloudy: ' · CLOUD ROLLING IN', rain: ' · RAIN AHEAD', fog: ' · MIST AHEAD' };
+
+/// Run the endless clock and weather: the sky about once a second, the road's water a little at a time.
+function updateJourney(s: Float32Array) {
+  const now = performance.now();
+  if (now - journey.lastAt < 1000) return;
+  const dt = journey.lastAt ? (now - journey.lastAt) / 1000 : 0;
+  journey.lastAt = now;
+  game?.set_conditions(hourAt(journey.startHour, Math.max(0, s[S.road]) / 1000), journey.sky);
+  const target = journey.sky === 'rain' && !onlineRace ? 1 : 0;
+  const wet = stepWetness(journey.wet, target, Math.min(dt, 2));
+  if (wet !== journey.wet) {
+    journey.wet = wet;
+    worker?.postMessage({ type: 'wetness', value: wet });
+  }
 }
 
 const start = () => (endlessPicked ? startEndless() : startRace());

@@ -1,5 +1,5 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
-// Messages in: start (mode, optional vehicle and track JSON, or an endless road's seed), controls, pause, reset, mode, telemetry, stop, and garage requests.
+// Messages in: start (mode, optional vehicle and track JSON, or an endless road's seed), controls, wetness, pause, reset, mode, telemetry, stop, and garage requests.
 // A start with `race` (a RaceConfig as JSON) puts computer drivers on the grid: the state message then carries the
 // race's numbers too, and standings follow four times a second.
 // Messages out: ready, state, standings, telemetry, and garage answers (same id as the request).
@@ -13,6 +13,7 @@ type In =
   | { type: 'check'; tick: number; x: number; y: number }
   | { type: 'controls'; throttle: number; brake: number; steer: number; handbrake: number; clutch: number; shiftUp: boolean; shiftDown: boolean }
   | { type: 'pause'; paused: boolean }
+  | { type: 'wetness'; value: number }
   | { type: 'reset' }
   | { type: 'mode'; mode: string }
   | { type: 'telemetry' }
@@ -183,6 +184,10 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       ctx.postMessage({ type: 'inputs', from: sent, i: pending, flushed: true });
       sent += pending.length;
       pending = [];
+      break;
+    case 'wetness':
+      // Endless mode's weather changes as the road goes on (never online).
+      if (!online) core?.set_wetness(m.value);
       break;
     case 'pause':
       paused = m.paused;

@@ -86,12 +86,12 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
             shade(c, 0.93 + 0.09 * n)
         }
         Biome::Pass => {
-            let c = if z + 8.0 * n > 70.0 && steep < 1.0 {
+            let c = if z + 8.0 * n > 62.0 && steep < 1.0 {
                 [0.94, 0.95, 0.98]
             } else if steep > 0.5 {
                 [0.46, 0.44, 0.45]
             } else {
-                [0.46, 0.45, 0.32]
+                [0.40, 0.46, 0.32]
             };
             shade(c, 0.95 + 0.06 * n)
         }
@@ -104,7 +104,7 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
                     [0.79, 0.46, 0.28]
                 }
             } else {
-                [0.85, 0.63, 0.41]
+                [0.82, 0.55, 0.35]
             };
             shade(c, 0.95 + 0.07 * n)
         }
@@ -361,7 +361,7 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
 }
 
 /// Parapet blocks on the drop-off side of mountain roads (ghats and passes), painted in alternating yellow and
-/// black as on Indian ghat roads. Only scenery: the physics does not know about them.
+/// white as on Indian ghat roads. Only scenery: the physics does not know about them.
 pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
     const OUT: f64 = EDGE + 0.9;
     let cube = MeshData::unit_box();
@@ -377,14 +377,14 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
                 continue;
             }
             let k = (p.s / STEP).round() as i64 + i as i64;
-            let col = if (k / 2) % 2 == 0 { [0.95, 0.78, 0.12] } else { [0.12, 0.12, 0.12] };
+            let col = if (k / 2) % 2 == 0 { [0.96, 0.86, 0.2] } else { [0.95, 0.95, 0.92] };
             let pos = Vec3::new(
                 (p.pos[0] + left[0] * OUT * side) as f32,
                 (p.pos[1] + left[1] * OUT * side) as f32,
-                p.z as f32 + 0.3,
+                p.z as f32 + 0.22,
             );
             let t = Mat4::from_scale_rotation_translation(
-                Vec3::new(1.6, 0.35, 0.6),
+                Vec3::new(1.1, 0.3, 0.45),
                 Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32),
                 pos,
             );
@@ -490,6 +490,7 @@ impl EndlessScene {
             };
             let mut mesh = road_mesh(&pts);
             roadside(&self.road, &pts, &mut mesh);
+            crate::landmarks::landmarks(&self.road, k, &pts, &mut mesh);
             let id = self.upload(renderer, device, &mesh);
             self.chunks.insert(k, id);
         }
@@ -587,11 +588,12 @@ mod tests {
 
     #[test]
     fn land_never_covers_the_road_at_any_detail() {
+        // Seed 2024 passes every biome in its first 56 km (canyon last, at about 54 km).
         let mut e = Endless::new(2024);
-        e.ensure(12_000.0);
+        e.ensure(56_000.0);
         e.ensure_x(e.road().back().unwrap().pos[0] + 400.0);
         for cell in [4.0, 8.0, 16.0] {
-            for s in (200..11_000).step_by(300) {
+            for s in (200..55_000).step_by(300) {
                 let p = e.at(s as f64).unwrap();
                 let (ix, iy) = (
                     (p.pos[0] / TILE).floor() as i32,

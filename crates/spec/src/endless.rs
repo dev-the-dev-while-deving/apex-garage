@@ -146,7 +146,7 @@ impl Biome {
                 wave: 500.0,
                 detail: 1.5,
                 twist: 0.7,
-                follow: 0.6,
+                follow: 0.3,
                 lift: 0.0,
                 bends: 0.0,
             },
@@ -218,7 +218,7 @@ pub struct Endless {
 const BENDS: f64 = 0.42;
 const BENDS_WAVE: f64 = 70.0;
 /// Height of a canyon's mesas, m.
-const MESA: f64 = 34.0;
+const MESA: f64 = 42.0;
 
 /// The ridge a lifted biome rises into: 0 at the ends of its cell, 1 in the middle, smooth throughout.
 fn ridge(x: f64) -> f64 {
@@ -434,9 +434,9 @@ impl Endless {
                     Biome::Desert => d * (1.0 - noise2(sd ^ 2, x / 70.0, y / 45.0).abs() * 2.0),
                     // Mesas: flat tops with steep (but drivable-looking) walls, rising from the canyon floor.
                     Biome::Canyon => {
-                        let m = noise2(sd ^ 2, x / 260.0, y / 260.0)
-                            + 0.3 * noise2(sd ^ 3, x / 90.0, y / 90.0);
-                        MESA * smooth((m + 0.1) / 0.7)
+                        let m = noise2(sd ^ 2, x / 170.0, y / 170.0)
+                            + 0.3 * noise2(sd ^ 3, x / 60.0, y / 60.0);
+                        MESA * smooth((m + 0.2) / 0.85)
                             + d * noise2(sd ^ 4, x / 30.0, y / 30.0)
                     }
                     // Craggy peaks.
@@ -810,7 +810,7 @@ mod biome_tests {
     }
 
     /// Off the road there are no sheer cliffs, for several seeds. Alpine banks already reach about 55 degrees
-    /// where the road cuts deep; a mountain pass's rock cuttings may go to about 63 degrees (rise/run 2).
+    /// where the road cuts deep; the rock cuttings of passes and canyons may go to about 63 degrees (rise/run 2).
     #[test]
     fn no_cliffs_beside_the_road_anywhere() {
         let mut worst = [0.0f64; 7];
@@ -835,7 +835,7 @@ mod biome_tests {
         }
         eprintln!("steepest bank per biome (rise/run): {worst:.2?}");
         for b in Biome::ALL {
-            let limit = if b == Biome::Pass { 2.0 } else { 1.45 };
+            let limit = if matches!(b, Biome::Pass | Biome::Canyon) { 2.0 } else { 1.45 };
             assert!(worst[b as usize] <= limit, "{}: {:.2}", b.name(), worst[b as usize]);
         }
     }

@@ -34,8 +34,10 @@ fn main() {
         world.road.ensure(s + 2000.0);
         let p = world.road.at(s).unwrap();
         let biome = world.road.biome(p.pos[0]);
-        // A shot in the middle of each new biome.
+        // A shot in the middle of each new biome, where lifted biomes are at their highest.
+        let mid = (p.pos[0] / apex_spec::endless::BIOME_LENGTH).fract();
         if seen.last() != Some(&biome)
+            && (0.42..0.58).contains(&mid)
             && world.road.biomes(p.pos[0]).len() == 1
             && !seen.contains(&biome)
         {
@@ -105,6 +107,6 @@ fn main() {
             );
             seen.push(biome);
         }
-        s += 100.0;
+        s += 40.0;
     }
 }
