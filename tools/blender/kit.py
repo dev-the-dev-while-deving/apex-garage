@@ -18,12 +18,17 @@ from carmodel import CLASSES, link, mi
 
 
 class Kit:
-    def __init__(self, car, body):
+    def __init__(self, car, body, cabin=None):
         self.car = car
         bm = bmesh.new()
         bm.from_mesh(body.data)
         self.tree = BVHTree.FromBMesh(bm)
         self.body = body
+        self.cabin_tree = None
+        if cabin is not None:
+            bc = bmesh.new()
+            bc.from_mesh(cabin.data)
+            self.cabin_tree = BVHTree.FromBMesh(bc)
 
     # --- probing the body ---------------------------------------------------------------------------------
     def hit(self, origin, direction):
@@ -371,6 +376,72 @@ class Kit:
                 bm.faces.new([o[k], o[j], i[j], i[k]]).material_index = mi(cls)
         return self.finish(bm, "exhaust")
 
+    def calipers(self, cls="Caliper", size=1.0):
+        """Big brake calipers, seen through the spokes: one block on each disc, behind the axle at the front and
+        ahead of it at the rear, where real calipers sit."""
+        c = self.car
+        bm = bmesh.new()
+        rr = c.TR * 0.62
+        for x, ang in ((c.FA, 150), (c.RA, 30)):
+            a = math.radians(ang)
+            for sd in (1, -1):
+                y = sd * (c.HW * 0.86 + 0.045)
+                cx, cz = x + rr * 0.72 * math.cos(a), c.TR + rr * 0.72 * math.sin(a)
+                # A curved block following the disc's edge.
+                outline = []
+                for k in range(7):
+                    t = a + math.radians(-28 + 56 * k / 6) * size
+                    outline.append((x + rr * 0.92 * math.cos(t), c.TR + rr * 0.92 * math.sin(t)))
+                for k in range(7):
+                    t = a + math.radians(28 - 56 * k / 6) * size
+                    outline.append((x + rr * 0.55 * math.cos(t), c.TR + rr * 0.55 * math.sin(t)))
+                self.prism(bm, outline, y - sd * 0.03, y + sd * 0.012, cls)
+        return self.finish(bm, "calipers")
+
+    def lightroof(self, cls="Carbon"):
+        """A carbon roof panel (or a carbon hardtop on a roadster), laid over the cabin's roof."""
+        c = self.car
+        cab = c.d["cabin"]
+        x0, x1 = cab[1][0] + 0.06, cab[-2][0] - 0.04
+        bm = bmesh.new()
+        grid = []
+        nx, ny = 12, 8
+        for i in range(nx + 1):
+            x = x0 + (x1 - x0) * i / nx
+            roof, _ = c.roof_at(x)
+            hw = c.HW * min(r[4] for r in cab) * 0.78
+            row = []
+            for j in range(ny + 1):
+                y = -hw + 2 * hw * j / ny
+                h = self.cabin_tree.ray_cast(Vector((x, y, 3.0)), Vector((0, 0, -1)))[0] if self.cabin_tree else None
+                z = (h.z if h else roof) + 0.006
+                row.append(bm.verts.new((x, y, z)))
+            grid.append(row)
+        for a, b in zip(grid, grid[1:]):
+            for j in range(ny):
+                bm.faces.new([a[j], a[j + 1], b[j + 1], b[j]]).material_index = mi(cls)
+        return self.finish(bm, "lightroof")
+
+    def ducts(self, x=0.55, y=0.32, length=0.34, width=0.11, cls="Grille"):
+        """A pair of carbon-edged air ducts let into the panel at `x` (m back from the bumper): a tuned
+        engine's cold-air intakes."""
+        c = self.car
+        bm = bmesh.new()
+        for sd in (1, -1):
+            yc = sd * c.HW * y
+            for w, cl, off in ((width, "Carbon", 0.007), (width * 0.6, cls, 0.011)):
+                rows = []
+                for k in range(6):
+                    t = k / 5
+                    xx = x + length * t
+                    ww = w * (0.35 + 0.65 * t)
+                    zs = [(self.top(xx, yc + d) or c.H * 0.6) + off for d in (-ww / 2, ww / 2)]
+                    rows.append([(xx, yc - ww / 2, zs[0]), (xx, yc + ww / 2, zs[1])])
+                vs = [[bm.verts.new(p) for p in r] for r in rows]
+                for a, b in zip(vs, vs[1:]):
+                    bm.faces.new([a[0], a[1], b[1], b[0]]).material_index = mi(cl)
+        return self.finish(bm, "ducts")
+
     def box(self, boxes):
         """Stock pieces kept as boxes in cars.py (a stock wing, a stock lip)."""
         bm = bmesh.new()
@@ -383,7 +454,7 @@ class Kit:
 BUILDERS = {
     "wing": Kit.wing, "ducktail": Kit.ducktail, "splitter": Kit.splitter, "diffuser": Kit.diffuser,
     "skirts": Kit.skirts, "flares": Kit.flares, "bonnet": Kit.bonnet, "roof_spoiler": Kit.roof_spoiler,
-    "exhaust": Kit.exhaust, "box": Kit.box,
+    "exhaust": Kit.exhaust, "box": Kit.box, "calipers": Kit.calipers, "ducts": Kit.ducts, "lightroof": Kit.lightroof,
 }
 
 

@@ -1,0 +1,25 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "lfa-tune",
+  "name": "Intake and engine tune",
+  "description": "Cold-air intakes and a remap: more pull everywhere in the rev range. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "v10-supercar-lfa"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "scale": 1.04,
+      "est": "Intake and tune: torque x1.04 at every rpm; an intake and remap on a highly tuned naturally aspirated V10 gain only 3-5%."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

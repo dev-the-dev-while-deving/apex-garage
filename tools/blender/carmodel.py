@@ -17,12 +17,14 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 # Material classes, in the order the game reads them (crates/render/src/bodies.rs MODEL_CLASSES).
-CLASSES = ["Paint", "Glass", "Soft", "Dark", "Grille", "Chrome", "Plate", "Under", "Head", "Tail", "Red", "Carbon", "Satin"]
+CLASSES = ["Paint", "Glass", "Soft", "Dark", "Grille", "Chrome", "Plate", "Under", "Head", "Tail", "Red", "Carbon", "Satin",
+           "Caliper"]
 PREVIEW = {
     "Paint": (0.62, 0.05, 0.06), "Glass": (0.2, 0.26, 0.34), "Soft": (0.075, 0.075, 0.085),
     "Dark": (0.09, 0.09, 0.1), "Grille": (0.035, 0.035, 0.04), "Chrome": (0.66, 0.68, 0.72),
     "Plate": (0.86, 0.86, 0.8), "Under": (0.05, 0.05, 0.055), "Head": (1.0, 0.96, 0.84),
     "Tail": (0.92, 0.1, 0.08), "Red": (0.85, 0.05, 0.07), "Carbon": (0.07, 0.07, 0.08), "Satin": (0.3, 0.31, 0.34),
+    "Caliper": (0.95, 0.72, 0.08),
 }
 
 

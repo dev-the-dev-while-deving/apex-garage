@@ -1,0 +1,65 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-tyres-semi",
+  "name": "Track semi-slicks",
+  "description": "A stickier, track-focused compound than the car's already sporty tyres. Values are estimates.",
+  "category": "tyres",
+  "group": "tyres",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "peak_mu",
+      "scale": 1.07,
+      "est": "Track semi-slicks: peak grip x1.07 the car's own tyres, as skidpad tests of this kind of compound against sports tyres show."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "load_sensitivity",
+      "scale": 0.92,
+      "est": "Track semi-slicks: a stiffer carcass loses less grip under load, x0.92."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "rolling_resistance",
+      "scale": 1.08,
+      "est": "Track semi-slicks: a softer compound rolls with more loss, x1.08."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "peak_mu_long",
+      "scale": 1.07,
+      "est": "Track semi-slicks: braking and traction grip rise with cornering grip, x1.07."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "peak_mu",
+      "scale": 1.07,
+      "est": "Track semi-slicks: peak grip x1.07 the car's own tyres, as skidpad tests of this kind of compound against sports tyres show."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "load_sensitivity",
+      "scale": 0.92,
+      "est": "Track semi-slicks: a stiffer carcass loses less grip under load, x0.92."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "rolling_resistance",
+      "scale": 1.08,
+      "est": "Track semi-slicks: a softer compound rolls with more loss, x1.08."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "peak_mu_long",
+      "scale": 1.07,
+      "est": "Track semi-slicks: braking and traction grip rise with cornering grip, x1.07."
+    }
+  ],
+  "look": {
+    "tyre": "semi"
+  },
+  "sources": []
+}

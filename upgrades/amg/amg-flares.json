@@ -37,13 +37,25 @@
       "slot": "tyre.front",
       "field": "width_mm",
       "set": 275,
-      "est": "Wide arches: 275 mm tyres to fill the arches."
+      "est": "Wide arches: 275 mm tyres."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.078431,
+      "est": "Wide arches: a 275 mm tread spreads each newton over 1.08 times the 255 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
     },
     {
       "slot": "tyre.rear",
       "field": "width_mm",
       "set": 305,
-      "est": "Wide arches: 305 mm tyres to fill the arches."
+      "est": "Wide arches: 305 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.033898,
+      "est": "Wide arches: a 305 mm tread spreads each newton over 1.03 times the 295 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
     },
     {
       "slot": "body",

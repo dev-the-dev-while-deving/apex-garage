@@ -1,0 +1,25 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gti-tune",
+  "name": "Intake and engine tune",
+  "description": "Cold-air intakes and a remap: more pull everywhere in the rev range. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "hot-hatch-gti-mk8"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "scale": 1.18,
+      "est": "Intake and tune: torque x1.18 at every rpm; a stage-1 remap of a 2.0 turbo four raises boost: 15-20% more torque is typical."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

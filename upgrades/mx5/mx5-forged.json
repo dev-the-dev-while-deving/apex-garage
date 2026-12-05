@@ -29,6 +29,12 @@
     },
     {
       "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.051282,
+      "est": "17-inch forged six-spoke: a 205 mm tread spreads each newton over 1.05 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "tyre.front",
       "field": "wheel_inertia_kgm2",
       "scale": 0.92,
       "est": "17-inch forged six-spoke: Forged rims are about 1 kg lighter a corner than the stock cast 16s, despite the extra inch. Wheel and tyre inertia scales with the mass at the rim, 0.92 of stock."
@@ -50,6 +56,12 @@
       "field": "width_mm",
       "set": 205,
       "est": "17-inch forged six-spoke: 205 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.051282,
+      "est": "17-inch forged six-spoke: a 205 mm tread spreads each newton over 1.05 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
     },
     {
       "slot": "tyre.rear",

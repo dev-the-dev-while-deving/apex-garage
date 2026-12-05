@@ -27,6 +27,12 @@
       "add": 6.0,
       "front_share": -0.277056,
       "est": "GT wing: +6.0 kg for the part and its mounts. Its weight sits 2.95 m behind the front axle, so -28% of the change lands on the front wheels."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 0.808,
+      "est": "GT wing: set-up to suit it, front bar softened to x0.81 so the extra rear grip doesn't turn into understeer."
     }
   ],
   "look": {

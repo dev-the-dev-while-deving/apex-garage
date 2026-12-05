@@ -47,12 +47,6 @@
     },
     {
       "slot": "suspension.front",
-      "field": "anti_roll_bar_n_per_m",
-      "scale": 1.3,
-      "est": "Track coilovers: stiffer adjustable bar, x1.30."
-    },
-    {
-      "slot": "suspension.front",
       "field": "roll_centre_height_m",
       "add": -0.035,
       "est": "Track coilovers: on these linkages the roll centre drops by about as much as the body."
@@ -83,15 +77,27 @@
     },
     {
       "slot": "suspension.rear",
-      "field": "anti_roll_bar_n_per_m",
-      "scale": 1.3,
-      "est": "Track coilovers: stiffer adjustable bar, x1.30."
-    },
-    {
-      "slot": "suspension.rear",
       "field": "roll_centre_height_m",
       "add": -0.035,
       "est": "Track coilovers: on these linkages the roll centre drops by about as much as the body."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "static_camber_deg",
+      "add": -0.9,
+      "est": "Track coilovers: track alignment, -0.9 degrees of camber, a usual track-day setting."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "static_camber_deg",
+      "add": -0.5,
+      "est": "Track coilovers: track alignment, -0.5 degrees of camber, a usual track-day setting."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 1.8,
+      "est": "Track coilovers: a much stiffer rear bar, as front-drive track cars run, so the car rotates instead of pushing wide."
     }
   ],
   "look": {

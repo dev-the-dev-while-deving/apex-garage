@@ -69,6 +69,9 @@ MX5 = dict(
     mirror=(1.88, 0.875),
     exhausts=[(0.50, 0.25, 0.045), (-0.50, 0.25, 0.045)],
     kit={
+        "intake-ducts": ("ducts", dict(x=0.45)),
+        "brakes-big": ("calipers", dict()),
+        "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.50, 0.25, 0.045), (-0.50, 0.25, 0.045)])),
         "splitter-lip": ("splitter", dict(proud=0.03, depth=0.2, lip=True)),
         "ducktail": ("ducktail", dict(lift=0.045)),
@@ -130,6 +133,9 @@ GTI = dict(
     exhausts=[(0.55, 0.30, 0.045), (0.64, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.64, 0.30, 0.045)],
     boxes=[((3.88, 4.14), (-0.70, 0.70), (1.37, 1.41), "Paint")],
     kit={
+        "intake-ducts": ("ducts", dict(x=0.55)),
+        "brakes-big": ("calipers", dict()),
+        "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.55, 0.30, 0.045), (0.64, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.64, 0.30, 0.045)])),
         "roof-stock": ("box", dict(boxes=[((3.88, 4.14), (-0.70, 0.70), (1.37, 1.41), "Paint")])),
         "splitter-cs": ("splitter", dict(proud=0.05, depth=0.28, canards=1)),
@@ -186,6 +192,9 @@ RX8 = dict(
     mirror=(1.95, 1.02),
     exhausts=[(0.50, 0.30, 0.048), (-0.50, 0.30, 0.048)],
     kit={
+        "intake-ducts": ("ducts", dict(x=0.55)),
+        "brakes-big": ("calipers", dict()),
+        "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.50, 0.30, 0.048), (-0.50, 0.30, 0.048)])),
         "splitter-lip": ("splitter", dict(proud=0.03, depth=0.22, lip=True)),
         "wing-r": ("wing", dict(chord=0.22, span=0.84, rise=0.13, angle=7, mount="pedestal", plate=0.09)),
@@ -251,6 +260,9 @@ GT4 = dict(
         ((-0.03, 0.30), (-0.82, 0.82), (0.10, 0.125), "Carbon"),
     ],
     kit={
+        "intake-ducts": ("ducts", dict(x=3.55, y=0.3)),
+        "brakes-big": ("calipers", dict()),
+        "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.10, 0.29, 0.05), (-0.10, 0.29, 0.05)])),
         "wing-stock": ("box", dict(boxes=[
             ((4.05, 4.36), (-0.80, 0.80), (1.14, 1.18), "Carbon"),
@@ -317,6 +329,9 @@ AMG = dict(
     exhausts=[(0.55, 0.30, 0.045), (0.66, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.66, 0.30, 0.045)],
     boxes=[((4.30, 4.50), (-0.74, 0.74), (0.965, 1.005), "Paint")],
     kit={
+        "intake-ducts": ("ducts", dict(x=0.55, y=0.28)),
+        "brakes-big": ("calipers", dict()),
+        "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.55, 0.30, 0.045), (0.66, 0.30, 0.045), (-0.55, 0.30, 0.045), (-0.66, 0.30, 0.045)])),
         "wing-stock": ("box", dict(boxes=[((4.30, 4.50), (-0.74, 0.74), (0.965, 1.005), "Paint")])),
         "wing-twin": ("wing", dict(chord=0.32, span=0.92, rise=0.26, angle=10, mount="pedestal", elements=2, plate=0.2)),
@@ -383,6 +398,9 @@ LFA = dict(
         ((-0.03, 0.30), (-0.84, 0.84), (0.09, 0.115), "Carbon"),
     ],
     kit={
+        "intake-ducts": ("ducts", dict(x=0.6)),
+        "brakes-big": ("calipers", dict()),
+        "lightroof": ("lightroof", dict()),
         "exhaust-stock": ("exhaust", dict(tips=[(0.0, 0.44, 0.045), (0.08, 0.36, 0.045), (-0.08, 0.36, 0.045)])),
         "wing-stock": ("box", dict(boxes=[((4.22, 4.45), (-0.78, 0.78), (0.98, 1.01), "Carbon")])),
         "splitter-stock": ("box", dict(boxes=[((-0.03, 0.30), (-0.84, 0.84), (0.09, 0.115), "Carbon")])),
@@ -421,7 +439,7 @@ if __name__ == "__main__":
         parts = car.build()
         nv, nt = car.export(parts, f"{out}/{name}.mesh")
         print(f"{name}: {nv} vertices, {nt} triangles")
-        kit = Kit(car, parts[0])
+        kit = Kit(car, parts[0], parts[1])
         pieces = {}
         os.makedirs(f"{out}/kit", exist_ok=True)
         for piece, spec in car.d.get("kit", {}).items():

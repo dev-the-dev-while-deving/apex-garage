@@ -29,6 +29,12 @@
     },
     {
       "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.039216,
+      "est": "20-inch forged ten-spoke: a 265 mm tread spreads each newton over 1.04 times the 255 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "tyre.front",
       "field": "wheel_inertia_kgm2",
       "scale": 0.93,
       "est": "20-inch forged ten-spoke: Forged 20s weigh about 1.5 kg less a corner than the cast 19s. Wheel and tyre inertia scales with the mass at the rim, 0.93 of stock."
@@ -50,6 +56,12 @@
       "field": "width_mm",
       "set": 305,
       "est": "20-inch forged ten-spoke: 305 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.033898,
+      "est": "20-inch forged ten-spoke: a 305 mm tread spreads each newton over 1.03 times the 295 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
     },
     {
       "slot": "tyre.rear",

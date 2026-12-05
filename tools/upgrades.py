@@ -55,6 +55,14 @@ def mass(car, kg, why, where):
               f"{share * 100:.0f}% of the change lands on the front wheels.", add=kg, front_share=share)
 
 
+def rebalance(car, what, cla):
+    """Rear downforce alone makes a car push wide in fast corners: a tuner fitting a wing softens the front bar
+    a step to keep the balance."""
+    k = max(0.7, 1 - abs(cla) * 0.6)
+    return [ch("suspension.front", "anti_roll_bar_n_per_m", f"{what}: set-up to suit it, front bar softened to "
+               f"x{k:.2f} so the extra rear grip doesn't turn into understeer.", scale=k)]
+
+
 def downforce(car, axle, cla, dcd, what, kg, where):
     a = "front" if axle == "front" else "rear"
     out = [ch("aero", f"lift_area_{a}_m2",
@@ -68,6 +76,8 @@ def downforce(car, axle, cla, dcd, what, kg, where):
                       add=dcd))
     if kg:
         out.append(mass(car, kg, f"{what}: {kg:+.1f} kg for the part and its mounts.", where))
+    if axle == "rear" and abs(cla) >= 0.05:
+        out += rebalance(car, what, cla)
     return out
 
 
@@ -90,7 +100,7 @@ def wheels(car, name, rim_in, widths, per_wheel_kg, inertia, rim_name, why):
                           f"{name}: profile chosen to keep the tyre's {d:.0f} mm overall diameter on the new rim.",
                           set=a))
         if w != val(car, f"tyre.{axle}", "width_mm"):
-            out.append(ch(f"tyre.{axle}", "width_mm", f"{name}: {w} mm tyres.", set=w))
+            out += widen(car, axle, w, name)
         out.append(ch(f"tyre.{axle}", "wheel_inertia_kgm2",
                       f"{name}: {why} Wheel and tyre inertia scales with the mass at the rim, {inertia:.2f} of stock.",
                       scale=inertia))
@@ -98,6 +108,36 @@ def wheels(car, name, rim_in, widths, per_wheel_kg, inertia, rim_name, why):
     out.append(ch("body", "mass_kg", f"{name}: {per_wheel_kg:+.1f} kg per wheel, four wheels, split evenly "
                   f"between the axles.", add=4 * per_wheel_kg, front_share=0.5))
     return out
+
+
+def widen(car, axle, w, name):
+    """A wider tyre: the same load spreads over a wider contact patch, so the load at which grip starts to fall
+    away rises with the width."""
+    w0 = val(car, f"tyre.{axle}", "width_mm")
+    return [
+        ch(f"tyre.{axle}", "width_mm", f"{name}: {w} mm tyres.", set=w),
+        ch(f"tyre.{axle}", "nominal_load_n", f"{name}: a {w} mm tread spreads each newton over {w / w0:.2f} times "
+           f"the {w0:.0f} mm tread's width, so the load where grip per newton starts to fall rises by that ratio.",
+           scale=w / w0),
+    ]
+
+
+def alignment(car, name):
+    """A track alignment with the coilovers: more negative camber, so the outside tyres stand flatter when the
+    body rolls."""
+    out = []
+    for axle, d in (("front", -0.9), ("rear", -0.5)):
+        if CARS[car][f"suspension.{axle}"].get("static_camber_deg"):
+            out.append(ch(f"suspension.{axle}", "static_camber_deg", f"{name}: track alignment, {d:+.1f} degrees of "
+                          "camber, a usual track-day setting.", add=d))
+    if driven(car) == "front":
+        out.append(ch("suspension.rear", "anti_roll_bar_n_per_m", f"{name}: a much stiffer rear bar, as front-drive "
+                      "track cars run, so the car rotates instead of pushing wide.", scale=1.8))
+    return out
+
+
+def driven(car):
+    return CARS[car]["differential"]["driven_axle"]
 
 
 def lowering(car, name, mm, spring, damper, bar):
@@ -118,8 +158,15 @@ def lowering(car, name, mm, spring, damper, bar):
             for f in ("damper_bump_ns_per_m", "damper_rebound_ns_per_m"):
                 out.append(ch(s, f, f"{name}: damping scaled with the square root of the spring rate to keep the "
                               f"damping ratio, x{damper:.2f}.", scale=damper))
-        if bar != 1:
-            out.append(ch(s, "anti_roll_bar_n_per_m", f"{name}: stiffer adjustable bar, x{bar:.2f}.", scale=bar))
+        b = bar
+        if bar != 1 and driven(car) == "front":
+            # Front-drive cars are tuned with a much stiffer rear bar and the front left alone, so the car
+            # rotates instead of pushing wide.
+            b = 1.0 if axle == "front" else bar * 1.5
+        if b != 1:
+            out.append(ch(s, "anti_roll_bar_n_per_m", f"{name}: stiffer adjustable bar, x{b:.2f}"
+                          + (", the rear set stiffest as is usual on front-drive cars." if driven(car) == "front" else "."),
+                          scale=b))
         rc = CARS[car][s].get("roll_centre_height_m")
         if rc:
             out.append(ch(s, "roll_centre_height_m", f"{name}: on these linkages the roll centre drops by about as "
@@ -144,7 +191,8 @@ def exhaust(car, name, kg_saved, torque, loud, muffling, crackle, header="equal_
     )
 
 
-def U(car, uid, name, category, group, desc, changes=(), pieces=(), rim=None, ride=0, track=0, component=None):
+def U(car, uid, name, category, group, desc, changes=(), pieces=(), rim=None, ride=0, track=0, component=None,
+      tyre=None):
     u = dict(format="apex-upgrade/0.1", id=uid, name=name, description=desc + " Values are estimates.",
              category=category, group=group, fits=[car], changes=list(changes))
     if component:
@@ -154,6 +202,8 @@ def U(car, uid, name, category, group, desc, changes=(), pieces=(), rim=None, ri
         look["pieces"] = list(pieces)
     if rim:
         look["rim"] = rim
+    if tyre:
+        look["tyre"] = tyre
     if ride:
         look["ride_mm"] = ride
     if track:
@@ -174,11 +224,14 @@ def common(car, short, rims, bonnet_kg=None, bonnet_piece="bonnet-carbon", lower
         out.append(U(car, f"{short}-coilovers", "Track coilovers", "suspension", "suspension",
                      "Height-adjustable coilovers set 35 mm down, with stiffer springs, matched dampers and a "
                      "stiffer bar for track days.",
-                     lowering(car, "Track coilovers", -35, 1.6, 1.26, 1.3), ride=-35))
+                     lowering(car, "Track coilovers", -35, 1.6 if driven(car) == "front" else 1.3,
+                              1.26 if driven(car) == "front" else 1.14, 1.0) + alignment(car, "Track coilovers"),
+                     ride=-35))
     for r in rims:
         out.append(U(car, f"{short}-{r['id']}", r["name"], "wheels", "wheels", r["desc"],
                      wheels(car, r["name"], r["rim_in"], r["widths"], r["kg"], r["inertia"], r["rim"], r["why"]),
                      rim=r["rim"], track=r.get("track", 0)))
+    out += extras(car, short)
     out.append(U(car, f"{short}-skirts", "Side skirts", "aero", "skirts",
                  "Carbon side skirts that stop air spilling under the sills.",
                  downforce(car, "front", -0.02, 0, "Side skirts", 0, 0)
@@ -198,6 +251,72 @@ def common(car, short, rims, bonnet_kg=None, bonnet_piece="bonnet-carbon", lower
     return out
 
 
+TUNE = {  # torque gain, and why
+    "mazda-mx5-nd2-sport-6mt": (1.06, "a cold-air intake, 4-2-1 header and remap on a 2.0 naturally aspirated four "
+                                "typically gain 5-8%"),
+    "hot-hatch-gti-mk8": (1.18, "a stage-1 remap of a 2.0 turbo four raises boost: 15-20% more torque is typical"),
+    "rotary-rx8": (1.05, "an intake and remap on the naturally aspirated rotary gain about 5%"),
+    "flat6-cayman-gt4": (1.05, "an intake and remap on a 4.0 naturally aspirated flat six gain about 5%"),
+    "v8-gt-amg-gt": (1.15, "a remap of a twin-turbo V8 raises boost: 12-18% more torque is typical"),
+    "v10-supercar-lfa": (1.04, "an intake and remap on a highly tuned naturally aspirated V10 gain only 3-5%"),
+}
+WEIGHT = {"mazda-mx5-nd2-sport-6mt": 22, "hot-hatch-gti-mk8": 45, "rotary-rx8": 40, "flat6-cayman-gt4": 30,
+          "v8-gt-amg-gt": 40, "v10-supercar-lfa": 20}
+
+
+def extras(car, short):
+    """Tyres, engine tune, brakes and weight: the upgrades a driver feels most."""
+    out = []
+    mu = val(car, "tyre.front", "peak_mu")
+    tyres = ([("sport", "Sport tyres", 1.06, 0.95, 1.0, "sport", "Ultra-high-performance road tyres."),
+              ("semi", "Semi-slick tyres", 1.14, 0.9, 1.1, "semi", "Road-legal track tyres with a shallow tread."),
+              ("slick", "Track slicks", 1.3, 0.85, 1.15, "slick", "Racing slicks: far more grip, dry track only.")]
+             if mu < 1.05 else
+             [("semi", "Track semi-slicks", 1.07, 0.92, 1.08, "semi", "A stickier, track-focused compound than the "
+               "car's already sporty tyres."),
+              ("slick", "Track slicks", 1.18, 0.85, 1.15, "slick", "Racing slicks: far more grip, dry track only.")])
+    for tid, name, k, ls, rr, mark, desc in tyres:
+        changes = []
+        for axle in ("front", "rear"):
+            t = f"tyre.{axle}"
+            changes += [
+                ch(t, "peak_mu", f"{name}: peak grip x{k:.2f} the car's own tyres, as skidpad tests of this kind of "
+                   f"compound against {'road' if mu < 1.05 else 'sports'} tyres show.", scale=k),
+                ch(t, "load_sensitivity", f"{name}: a stiffer carcass loses less grip under load, x{ls:.2f}.",
+                   scale=ls),
+                ch(t, "rolling_resistance", f"{name}: a softer compound rolls with more loss, x{rr:.2f}.",
+                   scale=rr),
+            ]
+            if CARS[car][t].get("peak_mu_long"):
+                changes.append(ch(t, "peak_mu_long", f"{name}: braking and traction grip rise with cornering "
+                                  f"grip, x{k:.2f}.", scale=k))
+        out.append(U(car, f"{short}-tyres-{tid}", name, "tyres", "tyres", desc, changes, tyre=mark))
+    k, why = TUNE[car]
+    out.append(U(car, f"{short}-tune", "Intake and engine tune", "engine", "engine",
+                 "Cold-air intakes and a remap: more pull everywhere in the rev range.",
+                 [ch("engine", "torque_curve", f"Intake and tune: torque x{k:.2f} at every rpm; {why}.", scale=k)],
+                 pieces=["intake-ducts"]))
+    out.append(U(car, f"{short}-brakes", "Big brake kit", "brakes", "brakes",
+                 "Bigger two-piece discs and six-piston calipers in yellow: more stopping power and less fade.",
+                 [ch("brakes.front", "max_torque_nm", "Big brakes: bigger discs and pistons, about 30% more torque.",
+                     scale=1.3),
+                  ch("brakes.front", "disc_diameter_mm", "Big brakes: 30 mm larger discs.", add=30),
+                  ch("brakes.rear", "max_torque_nm", "Big brakes: rear uprated about 20% to keep the balance.",
+                     scale=1.2),
+                  ch("body", "mass_kg", "Big brakes: two-piece discs save about 0.5 kg a corner despite their size.",
+                     add=-2, front_share=0.5)],
+                 pieces=["brakes-big"]))
+    kg = WEIGHT[car]
+    out.append(U(car, f"{short}-weight", "Lightweight pack", "body", "weight",
+                 "Carbon roof, light seats, a lithium battery and less sound deadening.",
+                 [mass(car, -kg, f"Lightweight pack: {kg} kg out, typical for a carbon roof, bucket seats, a "
+                       "lithium battery and stripped deadening on this kind of car.", val(car, "body", "wheelbase_m") * 0.5),
+                  ch("body", "cg_height_m", "Lightweight pack: weight taken mostly from up high (roof, seats).",
+                     add=-0.004)],
+                 pieces=["lightroof"]))
+    return out
+
+
 def flares(car, short, width_front, width_rear, mm, piece="flares", rivets=False):
     name = "Riveted over-fenders" if rivets else "Wide arches"
     changes = [
@@ -206,8 +325,8 @@ def flares(car, short, width_front, width_rear, mm, piece="flares", rivets=False
         ch("aero", "frontal_area_m2", f"{name}: {2 * mm} mm of extra width over the wheels, about 0.35 m tall.",
            add=2 * mm / 1000 * 0.35),
         ch("aero", "drag_coefficient", f"{name}: wider, more exposed wheels add a little drag.", add=0.008),
-        ch("tyre.front", "width_mm", f"{name}: {width_front} mm tyres to fill the arches.", set=width_front),
-        ch("tyre.rear", "width_mm", f"{name}: {width_rear} mm tyres to fill the arches.", set=width_rear),
+        *widen(car, "front", width_front, name),
+        *widen(car, "rear", width_rear, name),
         mass(car, 6, f"{name}: {6} kg for the panels and the wider tyres.", val(car, "body", "wheelbase_m") / 2),
     ]
     return U(car, f"{short}-{piece}", name, "body", "arches",

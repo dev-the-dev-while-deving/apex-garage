@@ -171,6 +171,7 @@ enum Col {
     Soft,
     Under,
     Satin,
+    Caliper,
 }
 
 impl Col {
@@ -189,6 +190,7 @@ impl Col {
             Col::Soft => [0.075, 0.075, 0.085],
             Col::Under => [0.05, 0.05, 0.055],
             Col::Satin => [0.3, 0.31, 0.34],
+            Col::Caliper => [0.95, 0.72, 0.08],
         }
     }
     fn glows(self) -> bool {
@@ -773,8 +775,8 @@ fn modelled(which: Detailed) -> Option<Model> {
 }
 
 /// Material classes in the order tools/blender writes them.
-const MODEL_CLASSES: [Col; 13] = [
-    Paint, Glass, Soft, Dark, Grille, Chrome, Plate, Under, Head, Tail, Red, Carbon, Satin,
+const MODEL_CLASSES: [Col; 14] = [
+    Paint, Glass, Soft, Dark, Grille, Chrome, Plate, Under, Head, Tail, Red, Carbon, Satin, Caliper,
 ];
 
 /// Read a modelled body: smooth normals across curves, sharp across creases, one mesh per draw group.

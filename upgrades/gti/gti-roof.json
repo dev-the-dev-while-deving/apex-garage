@@ -27,6 +27,12 @@
       "add": 1.5,
       "front_share": -0.254276,
       "est": "Roof spoiler: +1.5 kg for the part and its mounts. Its weight sits 3.30 m behind the front axle, so -25% of the change lands on the front wheels."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 0.928,
+      "est": "Roof spoiler: set-up to suit it, front bar softened to x0.93 so the extra rear grip doesn't turn into understeer."
     }
   ],
   "look": {

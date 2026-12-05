@@ -1,0 +1,44 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-brakes",
+  "name": "Big brake kit",
+  "description": "Bigger two-piece discs and six-piston calipers in yellow: more stopping power and less fade. Values are estimates.",
+  "category": "brakes",
+  "group": "brakes",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [
+    {
+      "slot": "brakes.front",
+      "field": "max_torque_nm",
+      "scale": 1.3,
+      "est": "Big brakes: bigger discs and pistons, about 30% more torque."
+    },
+    {
+      "slot": "brakes.front",
+      "field": "disc_diameter_mm",
+      "add": 30,
+      "est": "Big brakes: 30 mm larger discs."
+    },
+    {
+      "slot": "brakes.rear",
+      "field": "max_torque_nm",
+      "scale": 1.2,
+      "est": "Big brakes: rear uprated about 20% to keep the balance."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -2,
+      "front_share": 0.5,
+      "est": "Big brakes: two-piece discs save about 0.5 kg a corner despite their size."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "brakes-big"
+    ]
+  },
+  "sources": []
+}

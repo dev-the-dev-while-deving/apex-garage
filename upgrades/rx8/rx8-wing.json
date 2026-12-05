@@ -27,6 +27,12 @@
       "add": 4.0,
       "front_share": -0.222222,
       "est": "Boot-lid wing: +4.0 kg for the part and its mounts. Its weight sits 3.30 m behind the front axle, so -22% of the change lands on the front wheels."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 0.868,
+      "est": "Boot-lid wing: set-up to suit it, front bar softened to x0.87 so the extra rear grip doesn't turn into understeer."
     }
   ],
   "look": {

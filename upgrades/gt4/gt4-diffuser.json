@@ -27,6 +27,12 @@
       "add": 3,
       "front_share": -0.281804,
       "est": "Rear diffuser: +3.0 kg for the part and its mounts. Its weight sits 3.18 m behind the front axle, so -28% of the change lands on the front wheels."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 0.952,
+      "est": "Rear diffuser: set-up to suit it, front bar softened to x0.95 so the extra rear grip doesn't turn into understeer."
     }
   ],
   "look": {

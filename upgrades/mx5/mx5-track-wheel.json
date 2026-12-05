@@ -29,6 +29,12 @@
     },
     {
       "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.051282,
+      "est": "15-inch track wheel: a 205 mm tread spreads each newton over 1.05 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "tyre.front",
       "field": "wheel_inertia_kgm2",
       "scale": 0.82,
       "est": "15-inch track wheel: A 15-inch lightweight rim saves about 2.2 kg a corner. Wheel and tyre inertia scales with the mass at the rim, 0.82 of stock."
@@ -50,6 +56,12 @@
       "field": "width_mm",
       "set": 205,
       "est": "15-inch track wheel: 205 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.051282,
+      "est": "15-inch track wheel: a 205 mm tread spreads each newton over 1.05 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
     },
     {
       "slot": "tyre.rear",

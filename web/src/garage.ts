@@ -77,16 +77,19 @@ interface UpgradeFile {
 /// Upgrades sit in a build under `up.<group>`, one per group.
 const UP = 'up.';
 const CATEGORY_LABELS: [string, string][] = [
-  ['aero', 'AERO'], ['body', 'BODY'], ['wheels', 'WHEELS'], ['suspension', 'SUSPENSION'], ['exhaust', 'EXHAUST'],
+  ['tyres', 'TYRES'], ['engine', 'ENGINE'], ['aero', 'AERO'], ['body', 'BODY'], ['wheels', 'WHEELS'],
+  ['suspension', 'SUSPENSION'], ['brakes', 'BRAKES'], ['exhaust', 'EXHAUST'],
 ];
 const GROUP_LABELS: Record<string, string> = {
   splitter: 'FRONT SPLITTER', wing: 'REAR WING', roof: 'ROOF SPOILER', diffuser: 'DIFFUSER', skirts: 'SIDE SKIRTS',
-  bonnet: 'BONNET', arches: 'ARCHES', wheels: 'WHEELS', suspension: 'RIDE HEIGHT', exhaust: 'EXHAUST',
+  bonnet: 'BONNET', arches: 'ARCHES', weight: 'WEIGHT', tyres: 'TYRES', engine: 'ENGINE', brakes: 'BRAKES', wheels: 'WHEELS', suspension: 'RIDE HEIGHT', exhaust: 'EXHAUST',
 };
 
 /// The garage's figures for one build (crates/web-sim/src/garage.rs `performance`).
 interface Perf {
   pi: number;
+  /// Estimated flying lap of the class circuit: the clearest single measure of what an upgrade does.
+  lap_s: number;
   class: string;
   mass_kg: number;
   front_weight_pct: number;
@@ -130,6 +133,7 @@ const SLOT_ORDER = Object.keys(SLOT_LABELS);
 /// Which way is better for a figure: -1 lower is better, 1 higher is better, 0 neither.
 const METRICS: { key: keyof Perf | 'best'; label: string; digits: number; better: number; unit?: string }[] = [
   { key: 'pi', label: 'CLASS', digits: 0, better: 1 },
+  { key: 'lap_s', label: 'TEST LAP (S)', digits: 2, better: -1 },
   { key: 'mass_kg', label: 'MASS (KG)', digits: 0, better: -1 },
   { key: 'front_weight_pct', label: 'ON FRONT AXLE (%)', digits: 1, better: 0 },
   { key: 'peak_power_kw', label: 'PEAK POWER (KW)', digits: 0, better: 1 },

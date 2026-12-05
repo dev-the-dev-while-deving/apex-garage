@@ -170,6 +170,11 @@ impl MeshData {
     /// A tyre on a styled rim, 1 m across and 1 m wide (instances scale it to the tyre). Both faces carry the
     /// rim, so it reads right on either side of the car.
     pub fn rim_wheel(r: &Rim) -> Self {
+        Self::rim_wheel_marked(r, None)
+    }
+
+    /// A wheel whose tyre carries a band of sidewall lettering in `mark`'s colour (a performance tyre).
+    pub fn rim_wheel_marked(r: &Rim, mark: Option<[f32; 3]>) -> Self {
         let mut m = Self::default();
         let tau = std::f32::consts::TAU;
         let seg = 40u32;
@@ -217,17 +222,37 @@ impl MeshData {
                     wall,
                     radial + side,
                 );
-                face(
-                    &mut m,
-                    [
-                        at(a, 0.47, s * 0.5),
-                        at(a, rr + 0.012, s * 0.48),
-                        at(b, rr + 0.012, s * 0.48),
-                        at(b, 0.47, s * 0.5),
-                    ],
-                    wall,
-                    side,
-                );
+                // Lettering: two arcs of the brand name, opposite each other, in a band round the sidewall.
+                let lettered = mark.filter(|_| matches!(i % 20, 2..=8));
+                if let Some(c) = lettered {
+                    let (r1, r2) = (0.462, rr + 0.03);
+                    let y = |rad: f32| s * (0.48 + 0.02 * (rad - rr) / (0.47 - rr));
+                    for (o, i2, col) in [(0.47, r1, wall), (r1, r2, c), (r2, rr + 0.012, wall)] {
+                        face(
+                            &mut m,
+                            [
+                                at(a, o, y(o)),
+                                at(a, i2, y(i2)),
+                                at(b, i2, y(i2)),
+                                at(b, o, y(o)),
+                            ],
+                            col,
+                            side,
+                        );
+                    }
+                } else {
+                    face(
+                        &mut m,
+                        [
+                            at(a, 0.47, s * 0.5),
+                            at(a, rr + 0.012, s * 0.48),
+                            at(b, rr + 0.012, s * 0.48),
+                            at(b, 0.47, s * 0.5),
+                        ],
+                        wall,
+                        side,
+                    );
+                }
                 // Rim lip, then the dark barrel down to the hub face.
                 face(
                     &mut m,

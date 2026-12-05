@@ -33,6 +33,10 @@ pub struct Fitted {
     pub pieces: u64,
     /// Rim design, as 1 + its index in [`crate::bodies::RIMS`] (0 = the car's own).
     pub rim: u8,
+    /// Big brakes: the discs show bright through the spokes.
+    pub big_brakes: bool,
+    /// Sidewall marking: 0 none, 1 sport (white), 2 semi-slick (yellow), 3 slick (red).
+    pub tyre: u8,
     /// Body height change, mm (negative is lower).
     pub ride_mm: i16,
     /// Each wheel moved out by this much, mm.
@@ -54,6 +58,15 @@ impl Fitted {
                 if let Some(i) = crate::bodies::RIMS.iter().position(|(n, _)| n == r) {
                     f.rim = i as u8 + 1;
                 }
+            }
+            f.big_brakes |= l.pieces.iter().any(|p| p == "brakes-big");
+            if let Some(t) = &l.tyre {
+                f.tyre = match t.as_str() {
+                    "sport" => 1,
+                    "semi" => 2,
+                    "slick" => 3,
+                    _ => 0,
+                };
             }
             f.ride_mm += l.ride_mm.round() as i16;
             f.track_mm += l.track_mm.round() as i16;
@@ -174,11 +187,21 @@ impl CarMeshes {
             boxes: renderer.box_mesh(),
             wheels: match d.detailed {
                 Some(which) => {
-                    let rim = match d.fitted.rim {
+                    let mut rim = match d.fitted.rim {
                         0 => which.rim(),
                         i => crate::bodies::RIMS[i as usize - 1].1,
                     };
-                    renderer.add_mesh(device, &MeshData::rim_wheel(&rim))
+                    if d.fitted.big_brakes {
+                        // Big drilled discs and bright calipers fill the gaps between the spokes.
+                        rim.pocket = [0.62, 0.5, 0.16];
+                    }
+                    let mark = match d.fitted.tyre {
+                        1 => Some([0.92, 0.92, 0.9]),
+                        2 => Some([1.0, 0.82, 0.1]),
+                        3 => Some([0.85, 0.12, 0.1]),
+                        _ => None,
+                    };
+                    renderer.add_mesh(device, &MeshData::rim_wheel_marked(&rim, mark))
                 }
                 None => renderer.wheel_mesh(),
             },

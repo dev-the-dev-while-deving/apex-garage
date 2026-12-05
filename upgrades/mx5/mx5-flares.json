@@ -37,13 +37,25 @@
       "slot": "tyre.front",
       "field": "width_mm",
       "set": 225,
-      "est": "Riveted over-fenders: 225 mm tyres to fill the arches."
+      "est": "Riveted over-fenders: 225 mm tyres."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.153846,
+      "est": "Riveted over-fenders: a 225 mm tread spreads each newton over 1.15 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
     },
     {
       "slot": "tyre.rear",
       "field": "width_mm",
       "set": 225,
-      "est": "Riveted over-fenders: 225 mm tyres to fill the arches."
+      "est": "Riveted over-fenders: 225 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.153846,
+      "est": "Riveted over-fenders: a 225 mm tread spreads each newton over 1.15 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
     },
     {
       "slot": "body",

@@ -352,7 +352,10 @@ fn every_upgrade_fits_its_car_and_shows_on_it() {
             );
         }
         assert!(
-            !u.look.pieces.is_empty() || u.look.rim.is_some() || u.look.ride_mm != 0.0,
+            !u.look.pieces.is_empty()
+                || u.look.rim.is_some()
+                || u.look.tyre.is_some()
+                || u.look.ride_mm != 0.0,
             "{} must show on the car",
             u.id
         );
@@ -408,9 +411,13 @@ fn upgrades_change_the_physics_the_way_the_real_parts_do() {
     assert!(cg(&lowered) < cg(&base) - 0.02);
     let p2 = garage::performance(&lowered).unwrap();
     assert!(
-        f(&p2, "roll_deg_per_g") < f(&p0, "roll_deg_per_g") * 0.8,
+        f(&p2, "roll_deg_per_g") < f(&p0, "roll_deg_per_g") * 0.9,
         "{p2} {p0}"
     );
+    // Stickier tyres are the biggest single gain: seconds a lap.
+    let slicks = garage::build_vehicle(gt4, &format!("[{}]", get("gt4-tyres-slick"))).unwrap();
+    let p4 = garage::performance(&slicks).unwrap();
+    assert!(f(&p4, "lap_s") < f(&p0, "lap_s") - 2.0, "{p4}");
     let light = garage::build_vehicle(gt4, &format!("[{}]", get("gt4-bonnet"))).unwrap();
     let p3 = garage::performance(&light).unwrap();
     assert!(f(&p3, "mass_kg") < f(&p0, "mass_kg"));

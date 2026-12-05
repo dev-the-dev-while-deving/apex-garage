@@ -76,6 +76,9 @@ pub struct Look {
     /// A rim design by name, such as "forged6".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rim: Option<String>,
+    /// A tyre's sidewall marking by name: "sport", "semi" or "slick".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tyre: Option<String>,
     /// Body height change, mm (negative is lower).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ride_mm: f64,
@@ -134,6 +137,34 @@ impl Vehicle {
             let field = v
                 .get_mut(&ch.field)
                 .ok_or_else(|| format!("{}: {} has no field {}", u.id, ch.slot, ch.field))?;
+            if let Some(pts) = field.get("points").cloned() {
+                // A curve (an engine's torque curve) only scales, every point by the same factor.
+                let k = ch.scale.ok_or_else(|| {
+                    format!(
+                        "{}: {}.{} is a curve: only scale applies",
+                        u.id, ch.slot, ch.field
+                    )
+                })?;
+                let mut tag = field.clone();
+                if let Some(o) = tag.as_object_mut() {
+                    o.remove("points");
+                }
+                let prov: Provenance = serde_json::from_value(tag)
+                    .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
+                let pts: Vec<[f64; 2]> = serde_json::from_value(pts)
+                    .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
+                let pts: Vec<[f64; 2]> = pts.iter().map(|[x, y]| [*x, y * k]).collect();
+                let note = format!(
+                    "{} with the {} upgrade: {}",
+                    provenance_note(&prov),
+                    u.name,
+                    ch.why()
+                );
+                *field = serde_json::json!({ "points": pts, "est": note });
+                *comp = serde_json::from_value(v)
+                    .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
+                continue;
+            }
             let old = field
                 .get("v")
                 .and_then(|x| x.as_f64())

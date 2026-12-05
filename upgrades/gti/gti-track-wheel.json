@@ -17,6 +17,12 @@
     },
     {
       "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.044444,
+      "est": "18-inch track wheel: a 235 mm tread spreads each newton over 1.04 times the 225 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "tyre.front",
       "field": "wheel_inertia_kgm2",
       "scale": 0.85,
       "est": "18-inch track wheel: Flow-formed 18s save about 2.5 kg a corner. Wheel and tyre inertia scales with the mass at the rim, 0.85 of stock."
@@ -26,6 +32,12 @@
       "field": "width_mm",
       "set": 235,
       "est": "18-inch track wheel: 235 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.044444,
+      "est": "18-inch track wheel: a 235 mm tread spreads each newton over 1.04 times the 225 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
     },
     {
       "slot": "tyre.rear",

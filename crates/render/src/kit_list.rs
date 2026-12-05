@@ -6,6 +6,18 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
     match which {
         Detailed::Roadster => &[
             (
+                "intake-ducts",
+                include_bytes!("../assets/kit/mx5-intake-ducts.mesh"),
+            ),
+            (
+                "brakes-big",
+                include_bytes!("../assets/kit/mx5-brakes-big.mesh"),
+            ),
+            (
+                "lightroof",
+                include_bytes!("../assets/kit/mx5-lightroof.mesh"),
+            ),
+            (
                 "exhaust-stock",
                 include_bytes!("../assets/kit/mx5-exhaust-stock.mesh"),
             ),
@@ -35,6 +47,18 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
         ],
         Detailed::HotHatch => &[
             (
+                "intake-ducts",
+                include_bytes!("../assets/kit/gti-intake-ducts.mesh"),
+            ),
+            (
+                "brakes-big",
+                include_bytes!("../assets/kit/gti-brakes-big.mesh"),
+            ),
+            (
+                "lightroof",
+                include_bytes!("../assets/kit/gti-lightroof.mesh"),
+            ),
+            (
                 "exhaust-stock",
                 include_bytes!("../assets/kit/gti-exhaust-stock.mesh"),
             ),
@@ -63,6 +87,18 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
         ],
         Detailed::Rotary => &[
             (
+                "intake-ducts",
+                include_bytes!("../assets/kit/rx8-intake-ducts.mesh"),
+            ),
+            (
+                "brakes-big",
+                include_bytes!("../assets/kit/rx8-brakes-big.mesh"),
+            ),
+            (
+                "lightroof",
+                include_bytes!("../assets/kit/rx8-lightroof.mesh"),
+            ),
+            (
                 "exhaust-stock",
                 include_bytes!("../assets/kit/rx8-exhaust-stock.mesh"),
             ),
@@ -87,6 +123,18 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
             ),
         ],
         Detailed::FlatSix => &[
+            (
+                "intake-ducts",
+                include_bytes!("../assets/kit/gt4-intake-ducts.mesh"),
+            ),
+            (
+                "brakes-big",
+                include_bytes!("../assets/kit/gt4-brakes-big.mesh"),
+            ),
+            (
+                "lightroof",
+                include_bytes!("../assets/kit/gt4-lightroof.mesh"),
+            ),
             (
                 "exhaust-stock",
                 include_bytes!("../assets/kit/gt4-exhaust-stock.mesh"),
@@ -120,6 +168,18 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
         ],
         Detailed::V8Gt => &[
             (
+                "intake-ducts",
+                include_bytes!("../assets/kit/amg-intake-ducts.mesh"),
+            ),
+            (
+                "brakes-big",
+                include_bytes!("../assets/kit/amg-brakes-big.mesh"),
+            ),
+            (
+                "lightroof",
+                include_bytes!("../assets/kit/amg-lightroof.mesh"),
+            ),
+            (
                 "exhaust-stock",
                 include_bytes!("../assets/kit/amg-exhaust-stock.mesh"),
             ),
@@ -151,6 +211,18 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
             ),
         ],
         Detailed::V10 => &[
+            (
+                "intake-ducts",
+                include_bytes!("../assets/kit/lfa-intake-ducts.mesh"),
+            ),
+            (
+                "brakes-big",
+                include_bytes!("../assets/kit/lfa-brakes-big.mesh"),
+            ),
+            (
+                "lightroof",
+                include_bytes!("../assets/kit/lfa-lightroof.mesh"),
+            ),
             (
                 "exhaust-stock",
                 include_bytes!("../assets/kit/lfa-exhaust-stock.mesh"),

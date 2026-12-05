@@ -342,6 +342,7 @@ pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
     let class = class_of(car)?;
     Ok(json!({
         "pi": class["pi"],
+        "lap_s": class["lap_s"],
         "class": class["class"],
         "mass_kg": p.mass,
         "front_weight_pct": 100.0 * p.cg_to_rear / p.wheelbase,
