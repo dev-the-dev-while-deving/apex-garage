@@ -1,0 +1,65 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "rx8-tyres-sport",
+  "name": "Sport tyres",
+  "description": "Ultra-high-performance road tyres. Values are estimates.",
+  "category": "tyres",
+  "group": "tyres",
+  "fits": [
+    "rotary-rx8"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "peak_mu",
+      "scale": 1.06,
+      "est": "Sport tyres: peak grip x1.06 the car's own tyres, as skidpad tests of this kind of compound against road tyres show."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "load_sensitivity",
+      "scale": 0.95,
+      "est": "Sport tyres: a stiffer carcass loses less grip under load, x0.95."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "rolling_resistance",
+      "scale": 1.0,
+      "est": "Sport tyres: a softer compound rolls with more loss, x1.00."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "peak_mu_long",
+      "scale": 1.06,
+      "est": "Sport tyres: braking and traction grip rise with cornering grip, x1.06."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "peak_mu",
+      "scale": 1.06,
+      "est": "Sport tyres: peak grip x1.06 the car's own tyres, as skidpad tests of this kind of compound against road tyres show."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "load_sensitivity",
+      "scale": 0.95,
+      "est": "Sport tyres: a stiffer carcass loses less grip under load, x0.95."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "rolling_resistance",
+      "scale": 1.0,
+      "est": "Sport tyres: a softer compound rolls with more loss, x1.00."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "peak_mu_long",
+      "scale": 1.06,
+      "est": "Sport tyres: braking and traction grip rise with cornering grip, x1.06."
+    }
+  ],
+  "look": {
+    "tyre": "sport"
+  },
+  "sources": []
+}

@@ -547,7 +547,9 @@ impl Vehicle {
                 throttle = throttle.min(((in_rpm + 500.0 - rpm) / 300.0 + 1.0).clamp(0.0, 1.0));
             }
         }
-        let t_eng = eng.torque(rpm, throttle);
+        pt.boost = eng.spool(pt.boost, throttle, rpm, dt);
+        let boost = pt.boost;
+        let t_eng = eng.torque_on_boost(rpm, throttle, boost);
         pt.effective_throttle = throttle;
         pt.engine_torque = t_eng;
         let capacity = engagement * tr.clutch_capacity;
@@ -722,7 +724,7 @@ impl Vehicle {
         if crank < 0.0 {
             self.energy.engine_braking_j += -crank;
         }
-        let fuel = eng.fuel_power(omega_to_rpm(engine_mid), throttle) * dt;
+        let fuel = eng.fuel_power_on_boost(omega_to_rpm(engine_mid), throttle, boost) * dt;
         self.energy.fuel_j += fuel;
         self.energy.fuel_kg += fuel / eng.fuel_energy_j_per_kg;
         if connected {

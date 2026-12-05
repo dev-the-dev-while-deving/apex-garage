@@ -324,3 +324,154 @@ fn upgrades_raise_the_index() {
         assert!(pi >= stock + 5, "{id}: {pi} against {stock}");
     }
 }
+
+fn stock(id: &str) -> &'static str {
+    apex_web_sim::STOCK_CARS
+        .iter()
+        .find(|t| t.contains(&format!("\"id\": \"{id}\"")))
+        .unwrap_or_else(|| panic!("no car {id}"))
+}
+
+/// Every upgrade passes the validator, fits the car it names, leaves a car that validates and still drives,
+/// and records what it looks like.
+#[test]
+fn every_upgrade_fits_its_car_and_shows_on_it() {
+    for text in garage::UPGRADES {
+        let u = apex_spec::parse_upgrade(text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        let r = apex_spec::validate_upgrade(&u);
+        assert!(r.errors().next().is_none(), "{}: {:?}", u.id, r.issues);
+        for car_id in &u.fits {
+            let car = garage::build_vehicle(stock(car_id), &format!("[{text}]"))
+                .unwrap_or_else(|e| panic!("{}: {e}", u.id));
+            assert!(car.looks.iter().any(|l| l.group == u.group), "{}", u.id);
+            let perf = garage::performance(&car).unwrap();
+            assert!(
+                perf["top_speed_kmh"].as_f64().unwrap() > 150.0,
+                "{}: {perf}",
+                u.id
+            );
+        }
+        assert!(
+            !u.look.pieces.is_empty()
+                || u.look.rim.is_some()
+                || u.look.tyre.is_some()
+                || u.look.ride_mm != 0.0,
+            "{} must show on the car",
+            u.id
+        );
+    }
+}
+
+/// Each road car gets its own list, and a full kit of one upgrade per group builds.
+#[test]
+fn each_car_has_its_own_upgrades_and_a_full_kit_builds() {
+    for t in apex_web_sim::STOCK_CARS {
+        let car = apex_spec::parse_vehicle(t).unwrap();
+        let ups = garage::upgrades_for(&car.id);
+        if car.id == "f1-2025" {
+            continue;
+        }
+        assert!(ups.len() >= 7, "{}: {}", car.id, ups.len());
+        let mut seen = std::collections::HashSet::new();
+        let kit: Vec<String> = ups
+            .iter()
+            .filter(|u| seen.insert(u["group"].as_str().unwrap().to_string()))
+            .map(|u| u.to_string())
+            .collect();
+        let built = garage::build_vehicle(t, &format!("[{}]", kit.join(","))).unwrap();
+        assert_eq!(built.looks.len(), kit.len());
+        // Two from one group are refused.
+        let wheels: Vec<String> = ups
+            .iter()
+            .filter(|u| u["group"] == "suspension")
+            .map(|u| u.to_string())
+            .collect();
+        assert!(garage::build_vehicle(t, &format!("[{}]", wheels.join(","))).is_err());
+    }
+}
+
+/// The physics follows the parts: a wing costs top speed, coilovers drop the centre of gravity and cut roll,
+/// a carbon bonnet takes weight off the nose.
+#[test]
+fn upgrades_change_the_physics_the_way_the_real_parts_do() {
+    let gt4 = stock("flat6-cayman-gt4");
+    let ups = garage::upgrades_for("flat6-cayman-gt4");
+    let get = |id: &str| ups.iter().find(|u| u["id"] == id).unwrap().to_string();
+    let base = apex_spec::parse_vehicle(gt4).unwrap();
+    let p0 = garage::performance(&base).unwrap();
+    let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
+    let winged = garage::build_vehicle(gt4, &format!("[{}]", get("gt4-wing"))).unwrap();
+    let p1 = garage::performance(&winged).unwrap();
+    assert!(f(&p1, "top_speed_kmh") < f(&p0, "top_speed_kmh"), "{p1}");
+    let lowered = garage::build_vehicle(gt4, &format!("[{}]", get("gt4-coilovers"))).unwrap();
+    let cg = |v: &apex_spec::Vehicle| match v.component("body") {
+        Some(apex_spec::Component::Body { cg_height_m, .. }) => cg_height_m.v,
+        _ => unreachable!(),
+    };
+    assert!(cg(&lowered) < cg(&base) - 0.02);
+    let p2 = garage::performance(&lowered).unwrap();
+    assert!(
+        f(&p2, "roll_deg_per_g") < f(&p0, "roll_deg_per_g") * 0.9,
+        "{p2} {p0}"
+    );
+    // Stickier tyres are the biggest single gain: seconds a lap.
+    let slicks = garage::build_vehicle(gt4, &format!("[{}]", get("gt4-tyres-slick"))).unwrap();
+    let p4 = garage::performance(&slicks).unwrap();
+    assert!(f(&p4, "lap_s") < f(&p0, "lap_s") - 2.0, "{p4}");
+    let light = garage::build_vehicle(gt4, &format!("[{}]", get("gt4-bonnet"))).unwrap();
+    let p3 = garage::performance(&light).unwrap();
+    assert!(f(&p3, "mass_kg") < f(&p0, "mass_kg"));
+    assert!(f(&p3, "front_weight_pct") < f(&p0, "front_weight_pct"));
+}
+
+#[test]
+fn a_turbo_kit_adds_power_on_boost_with_lag() {
+    let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
+    for (car, short) in [
+        ("mazda-mx5-nd2-sport-6mt", "mx5"),
+        ("hot-hatch-gti-mk8", "gti"),
+        ("rotary-rx8", "rx8"),
+        ("flat6-cayman-gt4", "gt4"),
+        ("v8-gt-amg-gt", "amg"),
+        ("v10-supercar-lfa", "lfa"),
+    ] {
+        let json = stock(car);
+        let ups = garage::upgrades_for(car);
+        let get = |id: &str| ups.iter().find(|u| u["id"] == id).unwrap().to_string();
+        let p0 = garage::performance(&apex_spec::parse_vehicle(json).unwrap()).unwrap();
+        let tune =
+            garage::build_vehicle(json, &format!("[{}]", get(&format!("{short}-tune")))).unwrap();
+        let turbo =
+            garage::build_vehicle(json, &format!("[{}]", get(&format!("{short}-turbo")))).unwrap();
+        assert!(apex_spec::validate_vehicle(&turbo).is_ok(), "{car}");
+        let pt = garage::performance(&tune).unwrap();
+        let pk = garage::performance(&turbo).unwrap();
+        // A turbo kit is the big power step: well past the realistic tune.
+        assert!(
+            f(&pk, "peak_power_kw") > f(&p0, "peak_power_kw") * 1.25,
+            "{car} {pk}"
+        );
+        assert!(f(&pk, "peak_power_kw") > f(&pt, "peak_power_kw"), "{car}");
+        assert!(f(&pk, "lap_s") < f(&pt, "lap_s"), "{car} {pk} {pt}");
+        // Boost builds behind the throttle: a tenth of a second after flooring it, the turbo is still spooling.
+        let e = apex_sim::VehicleParams::from_spec(&turbo).unwrap().engine;
+        let rpm = e.peak_torque_rpm();
+        let mut b = 0.0;
+        for _ in 0..100 {
+            b = e.spool(b, 1.0, rpm, 0.001);
+        }
+        assert!(b > 0.05 && b < 0.4, "{car} boost {b}");
+        assert!(
+            e.torque_on_boost(rpm, 1.0, b) < 0.9 * e.full_torque(rpm),
+            "{car}"
+        );
+        let stock_e = apex_sim::VehicleParams::from_spec(&apex_spec::parse_vehicle(json).unwrap())
+            .unwrap()
+            .engine;
+        assert_eq!(
+            stock_e.spool(0.0, 1.0, rpm, 0.001),
+            1.0,
+            "{car}: stock boost follows the throttle"
+        );
+    }
+}

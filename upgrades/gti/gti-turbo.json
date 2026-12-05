@@ -1,0 +1,77 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gti-turbo",
+  "name": "Hybrid turbo",
+  "description": "Forced induction with a front-mount intercooler: far more power once on boost, with a moment of lag as the turbo spools up. Replaces the intake tune. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "hot-hatch-gti-mk8"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "shape": [
+        [
+          1600,
+          0.92
+        ],
+        [
+          2500,
+          1.15
+        ],
+        [
+          3500,
+          1.42
+        ],
+        [
+          5000,
+          1.5
+        ],
+        [
+          6000,
+          1.55
+        ],
+        [
+          6800,
+          1.5
+        ]
+      ],
+      "est": "Hybrid turbo: a larger hybrid turbo, bigger intercooler and stage-2 map: about 50% more torque from 3500 rpm, a touch less low down where the bigger turbine is slower to spool. Torque rises by rpm as the shape gives."
+    },
+    {
+      "slot": "engine",
+      "field": "boost_share",
+      "set": 0.35,
+      "est": "Hybrid turbo: off boost the engine makes about its own torque, so 35% of the boosted torque waits for the turbo."
+    },
+    {
+      "slot": "engine",
+      "field": "spool_s",
+      "set": 0.4,
+      "est": "Hybrid turbo: a turbo of this size builds boost in about 0.40 s at peak-torque revs, longer lower down."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 4,
+      "front_share": 1.076017,
+      "est": "Hybrid turbo: 4 kg of turbo, manifold and lines at the engine. Its weight sits -0.20 m behind the front axle, so 108% of the change lands on the front wheels."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 6,
+      "front_share": 1.22805,
+      "est": "Hybrid turbo: 6 kg of intercooler and pipes in the nose. Its weight sits -0.60 m behind the front axle, so 123% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intercooler",
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

@@ -1,0 +1,40 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "lfa-exhaust",
+  "name": "Titanium triple",
+  "description": "Bigger titanium triple tips, and an even harder wail. Values are estimates.",
+  "category": "exhaust",
+  "group": "exhaust",
+  "fits": [
+    "v10-supercar-lfa"
+  ],
+  "changes": [],
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "equal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 14,
+      "est": "Titanium triple: thin-wall titanium or stainless saves about 4 kg over the stock system."
+    },
+    "torque_scale": {
+      "v": 1.01,
+      "est": "Titanium triple: freer flow, typically a 1% gain on a naturally aspirated engine."
+    },
+    "sound": {
+      "loudness": 1.75,
+      "muffling": 0.3,
+      "resonance_hz": 140,
+      "crackle": 0.2,
+      "est": "Titanium triple: tuned by ear from the stock note: louder by x1.25, less muffled, more overrun crackle, as recordings of sport systems on this kind of engine sound."
+    }
+  },
+  "look": {
+    "pieces": [
+      "exhaust-ti"
+    ]
+  },
+  "sources": []
+}

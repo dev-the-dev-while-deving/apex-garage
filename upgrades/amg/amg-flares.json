@@ -1,0 +1,75 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "amg-flares",
+  "name": "Wide arches",
+  "description": "Wide arches 30 mm a side, with wider tyres underneath: a wider track and more rubber on the road. Values are estimates.",
+  "category": "body",
+  "group": "arches",
+  "fits": [
+    "v8-gt-amg-gt"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "track_front_m",
+      "add": 0.06,
+      "est": "Wide arches: wheels spaced out 30 mm each side to fill them."
+    },
+    {
+      "slot": "body",
+      "field": "track_rear_m",
+      "add": 0.06,
+      "est": "Wide arches: wheels spaced out 30 mm each side to fill them."
+    },
+    {
+      "slot": "aero",
+      "field": "frontal_area_m2",
+      "add": 0.021,
+      "est": "Wide arches: 60 mm of extra width over the wheels, about 0.35 m tall."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.008,
+      "est": "Wide arches: wider, more exposed wheels add a little drag."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "width_mm",
+      "set": 275,
+      "est": "Wide arches: 275 mm tyres."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.078431,
+      "est": "Wide arches: a 275 mm tread spreads each newton over 1.08 times the 255 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "width_mm",
+      "set": 305,
+      "est": "Wide arches: 305 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.033898,
+      "est": "Wide arches: a 305 mm tread spreads each newton over 1.03 times the 295 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 6,
+      "front_share": 0.5,
+      "est": "Wide arches: 6 kg for the panels and the wider tyres. Its weight sits 1.31 m behind the front axle, so 50% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "flares"
+    ],
+    "track_mm": 30
+  },
+  "sources": []
+}

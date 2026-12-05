@@ -369,7 +369,13 @@ pub fn part_changes_json(vehicle: &str, part: &str) -> Result<String, JsError> {
         .map_err(|e| JsError::new(&e))
 }
 
-/// The built-in parts, as a JSON array of part files.
+/// The upgrades made for a car (by vehicle id), as a JSON array of upgrade files.
+#[wasm_bindgen]
+pub fn upgrades_json(car_id: &str) -> String {
+    serde_json::Value::Array(garage::upgrades_for(car_id)).to_string()
+}
+
+/// Every built-in part file, as a JSON array.
 #[wasm_bindgen]
 pub fn parts_catalogue_json() -> String {
     format!("[{}]", garage::CATALOGUE.join(","))

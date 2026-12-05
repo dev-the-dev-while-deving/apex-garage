@@ -1,0 +1,25 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-tune",
+  "name": "Intake and engine tune",
+  "description": "Cold-air intakes and a remap: more pull everywhere in the rev range. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "scale": 1.05,
+      "est": "Intake and tune: torque x1.05 at every rpm; an intake and remap on a 4.0 naturally aspirated flat six gain about 5%."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

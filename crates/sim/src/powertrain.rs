@@ -21,6 +21,10 @@ pub struct PowertrainState {
     pub effective_throttle: f64,
     /// Engine torque this step, Nm.
     pub engine_torque: f64,
+    /// How far the turbo is to the boost the throttle asks for, 0 to 1 (follows the throttle at once on an
+    /// engine without noticeable lag).
+    #[serde(default)]
+    pub boost: f64,
 }
 
 impl PowertrainState {
@@ -35,6 +39,7 @@ impl PowertrainState {
             auto_clutch: 0.0,
             effective_throttle: 0.0,
             engine_torque: 0.0,
+            boost: 0.0,
         }
     }
 

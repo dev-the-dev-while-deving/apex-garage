@@ -171,6 +171,7 @@ enum Col {
     Soft,
     Under,
     Satin,
+    Caliper,
 }
 
 impl Col {
@@ -185,10 +186,11 @@ impl Col {
             Col::Red => [0.85, 0.05, 0.07],
             Col::Plate => [0.86, 0.86, 0.8],
             Col::Glass => [0.2, 0.26, 0.34],
-            Col::Carbon => [0.07, 0.07, 0.08],
+            Col::Carbon => [0.17, 0.175, 0.19],
             Col::Soft => [0.075, 0.075, 0.085],
             Col::Under => [0.05, 0.05, 0.055],
             Col::Satin => [0.3, 0.31, 0.34],
+            Col::Caliper => [0.95, 0.72, 0.08],
         }
     }
     fn glows(self) -> bool {
@@ -617,6 +619,123 @@ impl BodyMeshes {
     }
 }
 
+const BASE_RIM: crate::mesh::Rim = crate::mesh::Rim {
+    spokes: 5,
+    split: 0.0,
+    rim_share: 0.72,
+    w_hub: 0.03,
+    w_rim: 0.03,
+    hub: 0.075,
+    dish: 0.05,
+    face: [0.74, 0.76, 0.8],
+    pocket: [0.05, 0.05, 0.06],
+    lip: [0.74, 0.76, 0.8],
+    centre: [0.1, 0.1, 0.11],
+};
+
+/// Upgrade rims by the name upgrade files give them (`look.rim`).
+pub const RIMS: &[(&str, crate::mesh::Rim)] = &[
+    // Forged six-spoke in bronze, the classic track-day look.
+    (
+        "forged6-bronze",
+        crate::mesh::Rim {
+            spokes: 6,
+            w_hub: 0.032,
+            w_rim: 0.026,
+            dish: 0.07,
+            face: [0.62, 0.48, 0.24],
+            lip: [0.62, 0.48, 0.24],
+            ..BASE_RIM
+        },
+    ),
+    (
+        "forged6-gunmetal",
+        crate::mesh::Rim {
+            spokes: 6,
+            w_hub: 0.034,
+            w_rim: 0.028,
+            dish: 0.06,
+            face: [0.34, 0.35, 0.38],
+            lip: [0.55, 0.56, 0.6],
+            ..BASE_RIM
+        },
+    ),
+    // A small light wheel with a fine white cross-spoke mesh.
+    (
+        "mesh-white",
+        crate::mesh::Rim {
+            spokes: 8,
+            split: 0.22,
+            rim_share: 0.66,
+            w_hub: 0.012,
+            w_rim: 0.012,
+            hub: 0.07,
+            dish: 0.04,
+            face: [0.9, 0.9, 0.88],
+            lip: [0.82, 0.83, 0.86],
+            centre: [0.9, 0.9, 0.88],
+            ..BASE_RIM
+        },
+    ),
+    (
+        "twin5-black",
+        crate::mesh::Rim {
+            split: 0.12,
+            rim_share: 0.75,
+            w_hub: 0.022,
+            w_rim: 0.022,
+            dish: 0.06,
+            face: [0.11, 0.11, 0.12],
+            lip: [0.11, 0.11, 0.12],
+            centre: [0.74, 0.76, 0.8],
+            ..BASE_RIM
+        },
+    ),
+    // Ten slim spokes round a big centre-lock nut.
+    (
+        "centrelock10",
+        crate::mesh::Rim {
+            spokes: 10,
+            rim_share: 0.76,
+            w_hub: 0.016,
+            w_rim: 0.02,
+            hub: 0.1,
+            dish: 0.08,
+            face: [0.2, 0.2, 0.22],
+            lip: [0.82, 0.83, 0.86],
+            centre: [0.85, 0.2, 0.12],
+            ..BASE_RIM
+        },
+    ),
+    (
+        "forged10-black",
+        crate::mesh::Rim {
+            spokes: 10,
+            rim_share: 0.75,
+            w_hub: 0.018,
+            w_rim: 0.024,
+            dish: 0.09,
+            face: [0.1, 0.1, 0.11],
+            lip: [0.1, 0.1, 0.11],
+            centre: [0.6, 0.6, 0.64],
+            ..BASE_RIM
+        },
+    ),
+    (
+        "forged10",
+        crate::mesh::Rim {
+            spokes: 10,
+            rim_share: 0.75,
+            w_hub: 0.016,
+            w_rim: 0.02,
+            dish: 0.08,
+            face: [0.8, 0.81, 0.85],
+            lip: [0.8, 0.81, 0.85],
+            ..BASE_RIM
+        },
+    ),
+];
+
 /// Where a detailed body goes in the car's body frame (x forward, y left, z up, origin at the centre of gravity).
 pub struct Placement {
     /// Body frame x of the front axle.
@@ -656,8 +775,8 @@ fn modelled(which: Detailed) -> Option<Model> {
 }
 
 /// Material classes in the order tools/blender writes them.
-const MODEL_CLASSES: [Col; 13] = [
-    Paint, Glass, Soft, Dark, Grille, Chrome, Plate, Under, Head, Tail, Red, Carbon, Satin,
+const MODEL_CLASSES: [Col; 14] = [
+    Paint, Glass, Soft, Dark, Grille, Chrome, Plate, Under, Head, Tail, Red, Carbon, Satin, Caliper,
 ];
 
 /// Read a modelled body: smooth normals across curves, sharp across creases, one mesh per draw group.
@@ -731,10 +850,46 @@ fn from_model(m: Model, at: &Placement) -> BodyMeshes {
     out
 }
 
-/// Build a detailed body.
-pub fn build(which: Detailed, at: &Placement) -> BodyMeshes {
+pub use crate::kit_list::kit_pieces;
+
+/// Whether kit piece `i` of a car is drawn, given the fitted pieces (bits over [`kit_pieces`]): a fitted piece
+/// is, and a group's stock piece ("wing-stock") is unless a fitted piece of that group ("wing-...") replaces it.
+pub fn piece_drawn(kit: &[(&str, &[u8])], fitted: u64, i: usize) -> bool {
+    if fitted & (1 << i) != 0 {
+        return true;
+    }
+    let Some(group) = kit[i].0.strip_suffix("-stock") else {
+        return false;
+    };
+    !kit.iter()
+        .enumerate()
+        .any(|(j, (n, _))| fitted & (1 << j) != 0 && n.split('-').next() == Some(group))
+}
+
+/// Build a detailed body with its kit: the stock pieces, and the upgrade pieces in `fitted` (bits over
+/// [`kit_pieces`]).
+pub fn build(which: Detailed, at: &Placement, fitted: u64) -> BodyMeshes {
     if let Some(m) = modelled(which) {
-        return from_model(m, at);
+        let (length, width, height) = (m.length, m.width, m.height);
+        let mut out = from_model(m, at);
+        let kit = kit_pieces(which);
+        for i in 0..kit.len() {
+            if piece_drawn(kit, fitted, i) {
+                let p = from_model(
+                    Model {
+                        bytes: kit[i].1,
+                        length,
+                        width,
+                        height,
+                    },
+                    at,
+                );
+                out.body.append(&p.body, glam::Mat4::IDENTITY);
+                out.trim.append(&p.trim, glam::Mat4::IDENTITY);
+                out.lamps.append(&p.lamps, glam::Mat4::IDENTITY);
+            }
+        }
+        return out;
     }
     let def = which.def();
     let sx = at.length / def.length;
@@ -1066,7 +1221,7 @@ mod tests {
                 height: d.height,
                 tyre_radius: 0.32,
             };
-            let m = build(which, &at);
+            let m = build(which, &at, 0);
             assert!(
                 !m.trim.indices.is_empty() && !m.lamps.indices.is_empty(),
                 "{which:?}"

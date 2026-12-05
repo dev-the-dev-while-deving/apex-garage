@@ -1,0 +1,25 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "mx5-tune",
+  "name": "Intake and engine tune",
+  "description": "Cold-air intakes and a remap: more pull everywhere in the rev range. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "mazda-mx5-nd2-sport-6mt"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "scale": 1.06,
+      "est": "Intake and tune: torque x1.06 at every rpm; a cold-air intake, 4-2-1 header and remap on a 2.0 naturally aspirated four typically gain 5-8%."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

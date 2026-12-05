@@ -1,0 +1,25 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "amg-tune",
+  "name": "Intake and engine tune",
+  "description": "Cold-air intakes and a remap: more pull everywhere in the rev range. Values are estimates.",
+  "category": "engine",
+  "group": "engine",
+  "fits": [
+    "v8-gt-amg-gt"
+  ],
+  "changes": [
+    {
+      "slot": "engine",
+      "field": "torque_curve",
+      "scale": 1.15,
+      "est": "Intake and tune: torque x1.15 at every rpm; a remap of a twin-turbo V8 raises boost: 12-18% more torque is typical."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "intake-ducts"
+    ]
+  },
+  "sources": []
+}

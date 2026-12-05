@@ -1,0 +1,65 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gti-tyres-slick",
+  "name": "Track slicks",
+  "description": "Racing slicks: far more grip, dry track only. Values are estimates.",
+  "category": "tyres",
+  "group": "tyres",
+  "fits": [
+    "hot-hatch-gti-mk8"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "peak_mu",
+      "scale": 1.3,
+      "est": "Track slicks: peak grip x1.30 the car's own tyres, as skidpad tests of this kind of compound against road tyres show."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "load_sensitivity",
+      "scale": 0.85,
+      "est": "Track slicks: a stiffer carcass loses less grip under load, x0.85."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "rolling_resistance",
+      "scale": 1.15,
+      "est": "Track slicks: a softer compound rolls with more loss, x1.15."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "peak_mu_long",
+      "scale": 1.3,
+      "est": "Track slicks: braking and traction grip rise with cornering grip, x1.30."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "peak_mu",
+      "scale": 1.3,
+      "est": "Track slicks: peak grip x1.30 the car's own tyres, as skidpad tests of this kind of compound against road tyres show."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "load_sensitivity",
+      "scale": 0.85,
+      "est": "Track slicks: a stiffer carcass loses less grip under load, x0.85."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "rolling_resistance",
+      "scale": 1.15,
+      "est": "Track slicks: a softer compound rolls with more loss, x1.15."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "peak_mu_long",
+      "scale": 1.3,
+      "est": "Track slicks: braking and traction grip rise with cornering grip, x1.30."
+    }
+  ],
+  "look": {
+    "tyre": "slick"
+  },
+  "sources": []
+}

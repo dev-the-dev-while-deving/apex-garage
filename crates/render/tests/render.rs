@@ -176,3 +176,35 @@ fn without_a_palette_the_car_is_red() {
     let share = red as f32 / (w * h) as f32;
     assert!(share > 0.01, "red share {share}");
 }
+
+/// Fitted upgrades show on the body: their kit pieces are drawn, a stock piece they replace is not, and the
+/// body sits lower on lowered suspension.
+#[test]
+fn fitted_upgrades_change_the_body() {
+    use apex_render::bodies::{kit_pieces, piece_drawn, Detailed};
+    let gt4 = Detailed::FlatSix;
+    let kit = kit_pieces(gt4);
+    let idx = |n: &str| kit.iter().position(|(k, _)| *k == n).unwrap();
+    let (stock, cs) = (idx("wing-stock"), idx("wing-cs"));
+    assert!(piece_drawn(kit, 0, stock));
+    assert!(!piece_drawn(kit, 0, cs));
+    assert!(piece_drawn(kit, 1 << cs, cs));
+    assert!(!piece_drawn(kit, 1 << cs, stock));
+    let mut d = CarDims::from_spec(
+        &apex_spec::parse_vehicle(&root("vehicles/flat6-cayman-gt4.json")).unwrap(),
+    )
+    .unwrap();
+    let low = |d: &CarDims| {
+        let (b, _, _) = car_mesh_data(d);
+        (
+            b.vertices.len(),
+            b.vertices.iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min),
+        )
+    };
+    let (n0, z0) = low(&d);
+    d.fitted.pieces = 1 << idx("bonnet-vented") | 1 << idx("skirts");
+    d.fitted.ride_mm = -30;
+    let (n1, z1) = low(&d);
+    assert!(n1 >= n0);
+    assert!((z0 - z1 - 0.03).abs() < 1e-3, "{z0} {z1}");
+}

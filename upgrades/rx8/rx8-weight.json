@@ -1,0 +1,32 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "rx8-weight",
+  "name": "Lightweight pack",
+  "description": "Carbon roof, light seats, a lithium battery and less sound deadening. Values are estimates.",
+  "category": "body",
+  "group": "weight",
+  "fits": [
+    "rotary-rx8"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -40,
+      "front_share": 0.5,
+      "est": "Lightweight pack: 40 kg out, typical for a carbon roof, bucket seats, a lithium battery and stripped deadening on this kind of car. Its weight sits 1.35 m behind the front axle, so 50% of the change lands on the front wheels."
+    },
+    {
+      "slot": "body",
+      "field": "cg_height_m",
+      "add": -0.004,
+      "est": "Lightweight pack: weight taken mostly from up high (roof, seats)."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "lightroof"
+    ]
+  },
+  "sources": []
+}

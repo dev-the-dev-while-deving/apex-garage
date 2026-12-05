@@ -1,0 +1,84 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "mx5-track-wheel",
+  "name": "15-inch track wheel",
+  "description": "Small, very light white mesh wheels for track days, on taller tyres. Values are estimates.",
+  "category": "wheels",
+  "group": "wheels",
+  "fits": [
+    "mazda-mx5-nd2-sport-6mt"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "rim_in",
+      "set": 15,
+      "est": "15-inch track wheel: 15-inch rims."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "aspect_pct",
+      "set": 55,
+      "est": "15-inch track wheel: profile chosen to keep the tyre's 601 mm overall diameter on the new rim."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "width_mm",
+      "set": 205,
+      "est": "15-inch track wheel: 205 mm tyres."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.051282,
+      "est": "15-inch track wheel: a 205 mm tread spreads each newton over 1.05 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.82,
+      "est": "15-inch track wheel: A 15-inch lightweight rim saves about 2.2 kg a corner. Wheel and tyre inertia scales with the mass at the rim, 0.82 of stock."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "rim_in",
+      "set": 15,
+      "est": "15-inch track wheel: 15-inch rims."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "aspect_pct",
+      "set": 55,
+      "est": "15-inch track wheel: profile chosen to keep the tyre's 601 mm overall diameter on the new rim."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "width_mm",
+      "set": 205,
+      "est": "15-inch track wheel: 205 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.051282,
+      "est": "15-inch track wheel: a 205 mm tread spreads each newton over 1.05 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.82,
+      "est": "15-inch track wheel: A 15-inch lightweight rim saves about 2.2 kg a corner. Wheel and tyre inertia scales with the mass at the rim, 0.82 of stock."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -8.8,
+      "front_share": 0.5,
+      "est": "15-inch track wheel: -2.2 kg per wheel, four wheels, split evenly between the axles."
+    }
+  ],
+  "look": {
+    "rim": "mesh-white"
+  },
+  "sources": []
+}

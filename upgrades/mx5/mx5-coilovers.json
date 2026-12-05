@@ -1,0 +1,101 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "mx5-coilovers",
+  "name": "Track coilovers",
+  "description": "Height-adjustable coilovers set 35 mm down, with stiffer springs, matched dampers and a stiffer bar for track days. Values are estimates.",
+  "category": "suspension",
+  "group": "suspension",
+  "fits": [
+    "mazda-mx5-nd2-sport-6mt"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "cg_height_m",
+      "add": -0.02975,
+      "est": "Track coilovers: the sprung mass, about 85% of the car, drops 35 mm, so the centre of gravity drops about 30 mm."
+    },
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "add": -0.02,
+      "est": "Track coilovers: a lower nose seals the underbody a little: about -0.02 m2."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "spring_rate_n_per_m",
+      "scale": 1.3,
+      "est": "Track coilovers: springs 1.30 times stock, as typical for a 35 mm drop that must not bottom out."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "travel_m",
+      "add": -0.035,
+      "est": "Track coilovers: lowering by 35 mm takes about that much off the bump travel."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "damper_bump_ns_per_m",
+      "scale": 1.14,
+      "est": "Track coilovers: damping scaled with the square root of the spring rate to keep the damping ratio, x1.14."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "damper_rebound_ns_per_m",
+      "scale": 1.14,
+      "est": "Track coilovers: damping scaled with the square root of the spring rate to keep the damping ratio, x1.14."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "roll_centre_height_m",
+      "add": -0.035,
+      "est": "Track coilovers: on these linkages the roll centre drops by about as much as the body."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "spring_rate_n_per_m",
+      "scale": 1.3,
+      "est": "Track coilovers: springs 1.30 times stock, as typical for a 35 mm drop that must not bottom out."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "travel_m",
+      "add": -0.035,
+      "est": "Track coilovers: lowering by 35 mm takes about that much off the bump travel."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "damper_bump_ns_per_m",
+      "scale": 1.14,
+      "est": "Track coilovers: damping scaled with the square root of the spring rate to keep the damping ratio, x1.14."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "damper_rebound_ns_per_m",
+      "scale": 1.14,
+      "est": "Track coilovers: damping scaled with the square root of the spring rate to keep the damping ratio, x1.14."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "roll_centre_height_m",
+      "add": -0.035,
+      "est": "Track coilovers: on these linkages the roll centre drops by about as much as the body."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "static_camber_deg",
+      "add": -0.9,
+      "est": "Track coilovers: track alignment, -0.9 degrees of camber, a usual track-day setting."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "static_camber_deg",
+      "add": -0.5,
+      "est": "Track coilovers: track alignment, -0.5 degrees of camber, a usual track-day setting."
+    }
+  ],
+  "look": {
+    "ride_mm": -35
+  },
+  "sources": []
+}

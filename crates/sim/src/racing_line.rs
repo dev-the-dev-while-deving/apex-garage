@@ -74,19 +74,23 @@ impl CarLimits {
             peak = peak.max(e.full_torque(rpm) * rpm * std::f64::consts::TAU / 60.0);
             rpm += 50.0;
         }
-        // Static load on the driven axle limits traction (no weight transfer, so slightly cautious for RWD).
+        // Load on the driven axle limits traction, and accelerating moves load rearward by a h / L of the
+        // weight: a rear-drive car gains traction as it squats, a front-drive car loses some. With grip mu on the
+        // driven axle's load m g (s + k a h / (g L)), a = mu g s / (1 - k mu h / L), k = +1 rear, -1 front.
         let front_share = p.cg_to_rear / p.wheelbase;
-        let driven_share = match p.transmission.driven_axle {
-            apex_spec::Axle::Front => front_share,
-            apex_spec::Axle::Rear => 1.0 - front_share,
+        let (driven_share, k) = match p.transmission.driven_axle {
+            apex_spec::Axle::Front => (front_share, -1.0),
+            apex_spec::Axle::Rear => (1.0 - front_share, 1.0),
         };
         let lateral = corner.max_lateral_g * G;
+        let mu = lateral / G * 1.1;
+        let transfer = (1.0 - k * mu * p.cg_height / p.wheelbase).max(0.5);
         Ok(Self {
             mass: p.mass,
             lateral,
             braking: (v0 * v0 / (2.0 * brake.distance_m.max(1.0))).max(lateral * 0.7),
             wheel_power: peak * p.transmission.efficiency,
-            traction: lateral * driven_share * 1.1,
+            traction: mu * G * driven_share / transfer,
             drag_area: p.aero.drag_area,
             downforce_area: -(p.aero.lift_area_front + p.aero.lift_area_rear),
         })

@@ -19,6 +19,8 @@ export interface SoundProfile {
   muffling: number;
   resonance_hz: number;
   crackle: number;
+  turbo?: number;
+  spool_s?: number;
 }
 
 // The worklet runs on the audio thread. Kept as a string and loaded from a Blob, so it needs no extra build step.
@@ -63,6 +65,9 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.phase = 0; // 0 to 1 through the current cycle
     this.cur = 0; this.prev = 0; this.fade = 0; this.fadeLen = 1;
     this.pop = 0; this.popTone = new Biquad();
+    // A turbo kit: boost builds behind the throttle (as the physics models it), the turbine whistles with it, and
+    // the blow-off valve hisses when the throttle snaps shut on boost.
+    this.boost = 0; this.whistle = 0; this.bov = 0; this.bovTone = new Biquad(); this.lastThrottle = 0;
     this.seed = 12345;
     this.port.onmessage = (e) => {
       const m = e.data;
@@ -119,6 +124,19 @@ class EngineProcessor extends AudioWorkletProcessor {
     const redline = p ? p.redline_rpm : 7000;
     const popRate = (p ? p.crackle : 0) * 25 * (this.throttle < 0.08 && rpm > Math.max(3000, 0.45 * redline) ? 1 : 0);
     this.popTone.bandpass(900, 0.8, sr);
+    const turbo = p ? (p.turbo || 0) : 0;
+    if (turbo > 0) {
+      const dt = n / sr;
+      const tau = Math.max(0.02, (p.spool_s || 0.5) * Math.min(3, Math.max(0.5, 0.55 * redline / Math.max(rpm, 1))));
+      const k = this.throttle < this.boost ? 3.3 : 1;
+      this.boost += (this.throttle - this.boost) * Math.min(1, dt * k / tau);
+      if (this.lastThrottle - this.throttle > 0.25 && this.boost > 0.45) this.bov = Math.max(this.bov, this.boost);
+      this.lastThrottle = this.throttle;
+      this.bovTone.bandpass(2800, 0.7, sr);
+    }
+    // The turbine's pitch rises with its speed, which follows engine speed and boost.
+    const whistleHz = 1800 + 6500 * Math.min(1, rpm / redline) * (0.4 + 0.6 * this.boost);
+    const whistleAmp = turbo * 0.09 * this.boost * this.boost;
     const gain = this.volume * this.on * (p ? p.loudness : 1) * 1.6;
     const cycles = b.cycles;
     for (let s = 0; s < n; s++) {
@@ -152,8 +170,18 @@ class EngineProcessor extends AudioWorkletProcessor {
       if (popRate > 0 && this.rand() < popRate / sr) this.pop = 0.6 + 0.8 * this.rand();
       const pop = this.pop > 0.001 ? this.popTone.run((this.rand() * 2 - 1) * this.pop) * 0.6 : 0;
       this.pop *= 0.996;
-      left[s] = Math.tanh((l + pop) * gain);
-      right[s] = Math.tanh((r + pop) * gain);
+      let tb = 0;
+      if (turbo > 0) {
+        this.whistle += whistleHz / sr;
+        if (this.whistle >= 1) this.whistle -= 1;
+        tb = whistleAmp * Math.sin(this.whistle * 6.283185307);
+        if (this.bov > 0.001) {
+          tb += this.bovTone.run((this.rand() * 2 - 1) * this.bov) * turbo * 0.9;
+          this.bov *= 0.99985;
+        }
+      }
+      left[s] = Math.tanh((l + pop + tb) * gain);
+      right[s] = Math.tanh((r + pop + tb) * gain);
     }
     return true;
   }

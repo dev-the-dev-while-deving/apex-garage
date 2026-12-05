@@ -31,7 +31,7 @@ Every car fills these slots exactly once:
 
 | Slot | Component `type` | Key values |
 | --- | --- | --- |
-| `engine` | `engine` | `torque_curve` points `[rpm, Nm]`, `idle_rpm`, `redline_rpm`, `inertia_kgm2`, `peak_efficiency`, `fuel_energy_mj_per_kg`; optional `mass_kg`, and for the sound `cylinders`, `layout` (`inline`, `v`, `flat`, `rotary`), `bank_angle_deg`, `firing_order`, `firing_angles_deg` (odd-firing engines), `left_bank` |
+| `engine` | `engine` | `torque_curve` points `[rpm, Nm]`, `idle_rpm`, `redline_rpm`, `inertia_kgm2`, `peak_efficiency`, `fuel_energy_mj_per_kg`; optional `mass_kg`, and for the sound `cylinders`, `layout` (`inline`, `v`, `flat`, `rotary`), `bank_angle_deg`, `firing_order`, `firing_angles_deg` (odd-firing engines), `left_bank`; for a turbo with noticeable lag `boost_share` (share of full-throttle torque that waits for boost) and `spool_s` (boost time constant at peak-torque rpm) |
 | `transmission` | `transmission` | `gear_ratios` (first gear up), `reverse_ratio`, `efficiency`, `shift_time_s` |
 | `differential` | `differential` | `final_drive`, `kind` (`open`, `limited_slip`, `locked`), `driven_axle`, `locking` (limited-slip only) |
 | `tyre.front`, `tyre.rear` | `tyre` | `width_mm`, `aspect_pct`, `rim_in`, `peak_mu` (cornering), optional `peak_mu_long` (braking and acceleration, defaults to `peak_mu`), `rolling_resistance`, `wheel_inertia_kgm2`, `nominal_load_n`, `load_sensitivity`, `shape` (magic-formula `[B, C, E]`); optional `relaxation_length_long_m` (default 0.15), `relaxation_length_lat_m` (default 0.4), `camber_stiffness_ratio` (default 0.1) |
@@ -119,6 +119,26 @@ choices (a differential's kind) come from the part; `driven_axle` stays as the c
 different length (gear ratios on a car with more gears) is left alone. On the reference car itself the part's
 values apply exactly. All the built-in upgrades are written for the MX-5; engines and exhausts are whole units
 and replace what's fitted.
+
+## Per-car upgrades (`apex-upgrade/0.1`)
+
+Files in `upgrades/<car>/` are written by `tools/upgrades.py` (edit that, then run it). An upgrade is made for
+particular cars (`fits`, vehicle ids) and, unlike a part, changes some of the car's own values instead of
+replacing a whole component:
+
+- `changes`: `{slot, field, add | scale | set | shape, est | src}`. `shape` is for a curve: `[x, factor]` points multiplying it by a factor that changes along it (a turbo kit's torque gain by rpm). `set` can give a value the car does not have yet (a turbo kit's `boost_share`). Every change says why (`est`) or cites a source; the
+  changed value becomes an estimate whose note keeps the car's own provenance and adds the upgrade's reason. A
+  change to `body.mass_kg` can give `front_share`, the share of the added mass on the front axle, so the weight
+  distribution moves too.
+- `component` (optional): replaces the car's component in that slot, as a part would (an exhaust system).
+- `category` (where the garage lists it) and `group` (one upgrade per group: a car carries one wing).
+- `look`: what shows on the car. `pieces` name the car's kit pieces (modelled in `tools/blender/kit.py`, listed per
+  car in `tools/blender/cars.py` `kit=`); a piece named `<group>-stock` is the car's own and is hidden when an
+  upgrade fits a piece of that group. `rim` names a rim design (`crates/render/src/bodies.rs` `RIMS`), `ride_mm`
+  lowers the body, `track_mm` moves the wheels out.
+
+A built car records its fitted looks in the vehicle file's `looks`, so the renderer draws the same car the
+physics drives, in the garage and on track.
 
 ## Body `style`
 

@@ -1,0 +1,44 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gt4-wing",
+  "name": "Clubsport twin-element wing",
+  "description": "A taller, two-element swan-neck wing in place of the stock fixed wing. Values are estimates.",
+  "category": "aero",
+  "group": "wing",
+  "fits": [
+    "flat6-cayman-gt4"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_rear_m2",
+      "add": -0.42,
+      "est": "Clubsport wing: lift coefficient x area of -0.42 m2 (negative is downforce), about 52 kg of rear downforce at 160 km/h from 1/2 x 1.225 x 44.4^2 x 0.42."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.03,
+      "est": "Clubsport wing: +0.030 on the drag coefficient, typical of the drag a device this size adds for its downforce (lift-to-drag around 7)."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 3.0,
+      "front_share": -0.207729,
+      "est": "Clubsport wing: +3.0 kg for the part and its mounts. Its weight sits 3.00 m behind the front axle, so -21% of the change lands on the front wheels."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 0.748,
+      "est": "Clubsport wing: set-up to suit it, front bar softened to x0.75 so the extra rear grip doesn't turn into understeer."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "wing-cs"
+    ]
+  },
+  "sources": []
+}

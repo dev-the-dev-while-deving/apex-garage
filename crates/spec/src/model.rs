@@ -152,6 +152,15 @@ pub enum Component {
         /// Cylinders on the left bank, for V and flat engines whose numbering is not odd-left, even-right.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left_bank: Option<Q<Vec<u32>>>,
+        /// For a turbocharged engine whose boost builds noticeably: the share of full-throttle torque that only
+        /// comes once the turbo is on boost (1 - off-boost torque / on-boost torque, typically 0.2 to 0.45).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boost_share: Option<Q>,
+        /// Time constant of boost building after the throttle opens, seconds, at peak-torque rpm. It is longer
+        /// at lower revs (less exhaust flow) and shorter above. Leave out for an engine whose boost lag is
+        /// negligible.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spool_s: Option<Q>,
     },
     /// Gearbox. Forward ratios from first gear up.
     Transmission {
@@ -386,7 +395,7 @@ impl Component {
     }
 }
 
-fn provenance_note(p: &Provenance) -> String {
+pub(crate) fn provenance_note(p: &Provenance) -> String {
     match p {
         Provenance::Published(s) => format!("Published value (source {s})"),
         Provenance::Measured(s) => format!("Measured value (source {s})"),
@@ -457,6 +466,9 @@ pub struct Vehicle {
     pub reference_performance: Vec<Reference>,
     #[serde(default)]
     pub sources: Vec<Source>,
+    /// What the fitted upgrades look like, one per group (see [`crate::Upgrade`]). Stock cars have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<crate::Look>,
 }
 
 impl Vehicle {

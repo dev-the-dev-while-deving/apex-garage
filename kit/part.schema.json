@@ -55,6 +55,17 @@
               ],
               "description": "Angle between the cylinder banks of a V engine, degrees."
             },
+            "boost_share": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "For a turbocharged engine whose boost builds noticeably: the share of full-throttle torque that only\ncomes once the turbo is on boost (1 - off-boost torque / on-boost torque, typically 0.2 to 0.45)."
+            },
             "cylinders": {
               "anyOf": [
                 {
@@ -148,6 +159,17 @@
             },
             "redline_rpm": {
               "$ref": "#/$defs/Q"
+            },
+            "spool_s": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Time constant of boost building after the throttle opens, seconds, at peak-torque rpm. It is longer\nat lower revs (less exhaust flow) and shorter above. Leave out for an engine whose boost lag is\nnegligible."
             },
             "torque_curve": {
               "$ref": "#/$defs/Curve"

@@ -1,0 +1,26 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "mx5-bonnet",
+  "name": "Carbon bonnet",
+  "description": "A carbon-fibre bonnet, lighter than the stock panel. Values are estimates.",
+  "category": "body",
+  "group": "bonnet",
+  "fits": [
+    "mazda-mx5-nd2-sport-6mt"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -4,
+      "front_share": 1.12987,
+      "est": "Carbon bonnet: 4 kg lighter than the stock panel, typical of carbon replacements. Its weight sits -0.30 m behind the front axle, so 113% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "bonnet-carbon"
+    ]
+  },
+  "sources": []
+}

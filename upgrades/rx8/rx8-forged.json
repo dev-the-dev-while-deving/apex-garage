@@ -1,0 +1,36 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "rx8-forged",
+  "name": "18-inch forged six-spoke",
+  "description": "Gunmetal forged six-spokes. Values are estimates.",
+  "category": "wheels",
+  "group": "wheels",
+  "fits": [
+    "rotary-rx8"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.9,
+      "est": "18-inch forged six-spoke: Forged 18s save about 1.8 kg a corner over the stock cast wheels. Wheel and tyre inertia scales with the mass at the rim, 0.90 of stock."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "wheel_inertia_kgm2",
+      "scale": 0.9,
+      "est": "18-inch forged six-spoke: Forged 18s save about 1.8 kg a corner over the stock cast wheels. Wheel and tyre inertia scales with the mass at the rim, 0.90 of stock."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -7.2,
+      "front_share": 0.5,
+      "est": "18-inch forged six-spoke: -1.8 kg per wheel, four wheels, split evenly between the axles."
+    }
+  ],
+  "look": {
+    "rim": "forged6-gunmetal"
+  },
+  "sources": []
+}

@@ -55,16 +55,41 @@ function pct(a: unknown, b: unknown): string {
   return Math.abs(d) < 0.5 ? '' : ` (${d > 0 ? '+' : ''}${d.toFixed(0)}%)`;
 }
 
-/// One part in the garage, built in or imported, with its file text.
+/// One part in the garage, built in or imported, with its file text. A per-car upgrade is kept as an entry too,
+/// with its file in `upgrade`, so builds, saved builds and shared builds carry it by id like any part.
 interface Entry {
   part: PartFile;
   text: string;
   imported: boolean;
+  upgrade?: UpgradeFile;
 }
+
+/// A per-car upgrade file (docs/spec-format.md, upgrades/). Only the fields the garage reads.
+interface UpgradeFile {
+  id: string;
+  name: string;
+  description?: string;
+  category: string;
+  group: string;
+  fits: string[];
+}
+
+/// Upgrades sit in a build under `up.<group>`, one per group.
+const UP = 'up.';
+const CATEGORY_LABELS: [string, string][] = [
+  ['tyres', 'TYRES'], ['engine', 'ENGINE'], ['aero', 'AERO'], ['body', 'BODY'], ['wheels', 'WHEELS'],
+  ['suspension', 'SUSPENSION'], ['brakes', 'BRAKES'], ['exhaust', 'EXHAUST'],
+];
+const GROUP_LABELS: Record<string, string> = {
+  splitter: 'FRONT SPLITTER', wing: 'REAR WING', roof: 'ROOF SPOILER', diffuser: 'DIFFUSER', skirts: 'SIDE SKIRTS',
+  bonnet: 'BONNET', arches: 'ARCHES', weight: 'WEIGHT', tyres: 'TYRES', engine: 'ENGINE', brakes: 'BRAKES', wheels: 'WHEELS', suspension: 'RIDE HEIGHT', exhaust: 'EXHAUST',
+};
 
 /// The garage's figures for one build (crates/web-sim/src/garage.rs `performance`).
 export interface Perf {
   pi: number;
+  /// Estimated flying lap of the class circuit: the clearest single measure of what an upgrade does.
+  lap_s: number;
   class: string;
   mass_kg: number;
   front_weight_pct: number;
@@ -108,6 +133,7 @@ const SLOT_ORDER = Object.keys(SLOT_LABELS);
 /// Which way is better for a figure: -1 lower is better, 1 higher is better, 0 neither.
 const METRICS: { key: keyof Perf | 'best'; label: string; digits: number; better: number; unit?: string }[] = [
   { key: 'pi', label: 'CLASS', digits: 0, better: 1 },
+  { key: 'lap_s', label: 'TEST LAP (S)', digits: 2, better: -1 },
   { key: 'mass_kg', label: 'MASS (KG)', digits: 0, better: -1 },
   { key: 'front_weight_pct', label: 'ON FRONT AXLE (%)', digits: 1, better: 0 },
   { key: 'peak_power_kw', label: 'PEAK POWER (KW)', digits: 0, better: 1 },
@@ -197,6 +223,12 @@ export class Garage {
     this.pendingCar = this.car;
     const builtIn = JSON.parse(await this.call('catalogue')) as PartFile[];
     for (const p of builtIn) this.entries.set(p.id, { part: p, text: JSON.stringify(p), imported: false });
+    for (const { car } of this.cars) {
+      for (const u of JSON.parse(await this.call('upgrades', car.id)) as UpgradeFile[]) {
+        const part = { id: u.id, name: u.name, description: u.description, component: { type: `upgrade:${u.group}` } };
+        this.entries.set(u.id, { part, text: JSON.stringify(u), imported: false, upgrade: u });
+      }
+    }
     const imported = load<Record<string, string>>('apex.parts', {});
     for (const text of Object.values(imported)) {
       try {
@@ -232,7 +264,9 @@ export class Garage {
     const k = this.key(b);
     let v = this.vehicles.get(k);
     if (!v) {
-      const parts = Object.values(b).map((id) => this.entries.get(id)!.text);
+      // Part swaps first, then the car's own upgrades, which change the car as it then is.
+      const ids = [...Object.entries(b).filter(([s]) => !s.startsWith(UP)), ...Object.entries(b).filter(([s]) => s.startsWith(UP))];
+      const parts = ids.map(([, id]) => this.entries.get(id)!.text);
       v = this.call('build', this.carText(this.carOf(b)), `[${parts.join(',')}]`);
       this.vehicles.set(k, v);
       v.catch(() => this.vehicles.delete(k));
@@ -258,7 +292,8 @@ export class Garage {
   }
 
   private nameOf(b: Build): string {
-    const names = SLOT_ORDER.filter((s) => b[s]).map((s) => this.entries.get(b[s])!.part.name);
+    const names = [...SLOT_ORDER.filter((s) => b[s]), ...Object.keys(b).filter((s) => s.startsWith(UP))]
+      .map((s) => this.entries.get(b[s])!.part.name);
     return names.length ? names.join(' · ') : 'Stock';
   }
 
@@ -283,12 +318,75 @@ export class Garage {
 
   private slots(): string[] {
     const set = new Set(['engine', 'exhaust']);
-    for (const e of this.entries.values()) set.add(slotOf(e.part));
+    for (const e of this.entries.values()) if (!e.upgrade) set.add(slotOf(e.part));
     return [...set].sort((a, b) => SLOT_ORDER.indexOf(a) - SLOT_ORDER.indexOf(b));
   }
 
+  /// Upgrades only fit their own car: drop the ones that don't fit the car on the bench.
+  private keepFitting(b: Build, car: string) {
+    for (const [s, id] of Object.entries(b)) {
+      const u = this.entries.get(id)?.upgrade;
+      if (u && u.fits.length && !u.fits.includes(car)) delete b[s];
+    }
+  }
+
+  /// Show the build on the bench on the turntable, upgrades and all (the stock car if it can't be built).
+  private preview() {
+    if (!this.pendingCar) return;
+    const name = this.carName(this.pendingCar);
+    const ticket = ++this.previewed;
+    this.vehicleFor(this.pending)
+      .catch(() => this.carText(this.pendingCar))
+      .then((v) => { if (ticket === this.previewed) this.onPreviewCar(v, name); });
+  }
+  private previewed = 0;
+
+  /// The car's own upgrades, by category, one choice per group. Choosing one puts it on the turntable straight away.
+  private renderUpgrades(host: HTMLElement) {
+    const mine = [...this.entries.values()].filter((e) => e.upgrade && (!e.upgrade.fits.length || e.upgrade.fits.includes(this.pendingCar)));
+    if (!mine.length) return;
+    host.append(el('h2', 'label g-upgrades-head', 'UPGRADES'));
+    for (const [cat, label] of CATEGORY_LABELS) {
+      const inCat = mine.filter((e) => e.upgrade!.category === cat);
+      const groups = [...new Set(inCat.map((e) => e.upgrade!.group))];
+      for (const g of groups) {
+        const slot = UP + g;
+        const card = el('div', 'card stack-8 g-upgrade');
+        card.dataset.category = cat;
+        const title = GROUP_LABELS[g] ?? g.toUpperCase();
+        card.append(el('h2', 'label', groups.length > 1 || title !== label ? `${label} · ${title}` : label));
+        const opts = el('div', 'slot-opts');
+        opts.setAttribute('role', 'radiogroup');
+        opts.setAttribute('aria-label', title);
+        const chosen = this.pending[slot] ?? '';
+        const choices: [string, string][] = [['', 'STOCK'], ...inCat.filter((e) => e.upgrade!.group === g).map((e): [string, string] => [e.part.id, e.part.name.toUpperCase()])];
+        for (const [id, text] of choices) {
+          const b = el('button', 'chip-btn', text);
+          b.setAttribute('aria-pressed', String(chosen === id));
+          b.onclick = () => {
+            if (id) this.pending[slot] = id;
+            else delete this.pending[slot];
+            this.render();
+          };
+          opts.append(b);
+        }
+        card.append(opts);
+        const e = chosen ? this.entries.get(chosen) : null;
+        if (e) {
+          card.append(el('p', 'body', e.part.description ?? ''));
+          const list = el('div', 'stack-4');
+          card.append(list);
+          void this.changes(e.text, list);
+        }
+        host.append(card);
+      }
+    }
+    host.append(el('h2', 'label g-upgrades-head', 'PART SWAPS'));
+  }
+
   private render() {
-    if (this.pendingCar) this.onPreviewCar(this.carText(this.pendingCar), this.carName(this.pendingCar));
+    this.keepFitting(this.pending, this.pendingCar);
+    this.preview();
     this.onBench();
     const host = document.getElementById('g-slots')!;
     host.replaceChildren();
@@ -311,6 +409,7 @@ export class Garage {
       card.append(opts, el('p', 'body', this.cars.find((c) => c.car.id === this.pendingCar)?.car.description ?? ''));
       host.append(card);
     }
+    this.renderUpgrades(host);
     for (const slot of this.slots()) {
       const card = el('div', 'card stack-8');
       card.append(el('h2', 'label', SLOT_LABELS[slot] ?? slot.toUpperCase()));

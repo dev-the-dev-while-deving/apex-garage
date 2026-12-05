@@ -1,0 +1,40 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "amg-exhaust",
+  "name": "Titanium centre exit",
+  "description": "Twin titanium tips in the middle and a louder cross-plane rumble. Values are estimates.",
+  "category": "exhaust",
+  "group": "exhaust",
+  "fits": [
+    "v8-gt-amg-gt"
+  ],
+  "changes": [],
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "unequal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 16,
+      "est": "Titanium centre exit: thin-wall titanium or stainless saves about 12 kg over the stock system."
+    },
+    "torque_scale": {
+      "v": 1.02,
+      "est": "Titanium centre exit: freer flow, typically a 2% gain on a naturally aspirated engine."
+    },
+    "sound": {
+      "loudness": 1.76,
+      "muffling": 0.35,
+      "resonance_hz": 75,
+      "crackle": 0.6,
+      "est": "Titanium centre exit: tuned by ear from the stock note: louder by x1.35, less muffled, more overrun crackle, as recordings of sport systems on this kind of engine sound."
+    }
+  },
+  "look": {
+    "pieces": [
+      "exhaust-ti"
+    ]
+  },
+  "sources": []
+}

@@ -1,0 +1,32 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "lfa-weight",
+  "name": "Lightweight pack",
+  "description": "Carbon roof, light seats, a lithium battery and less sound deadening. Values are estimates.",
+  "category": "body",
+  "group": "weight",
+  "fits": [
+    "v10-supercar-lfa"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": -20,
+      "front_share": 0.5,
+      "est": "Lightweight pack: 20 kg out, typical for a carbon roof, bucket seats, a lithium battery and stripped deadening on this kind of car. Its weight sits 1.30 m behind the front axle, so 50% of the change lands on the front wheels."
+    },
+    {
+      "slot": "body",
+      "field": "cg_height_m",
+      "add": -0.004,
+      "est": "Lightweight pack: weight taken mostly from up high (roof, seats)."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "lightroof"
+    ]
+  },
+  "sources": []
+}

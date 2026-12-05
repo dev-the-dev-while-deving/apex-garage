@@ -1,0 +1,40 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "gti-exhaust",
+  "name": "Titanium quad",
+  "description": "Four bigger titanium tips and a freer system with more overrun crackle. Values are estimates.",
+  "category": "exhaust",
+  "group": "exhaust",
+  "fits": [
+    "hot-hatch-gti-mk8"
+  ],
+  "changes": [],
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "equal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 14,
+      "est": "Titanium quad: thin-wall titanium or stainless saves about 8 kg over the stock system."
+    },
+    "torque_scale": {
+      "v": 1.02,
+      "est": "Titanium quad: freer flow, typically a 2% gain on a naturally aspirated engine."
+    },
+    "sound": {
+      "loudness": 1.5,
+      "muffling": 0.45,
+      "resonance_hz": 110,
+      "crackle": 0.4,
+      "est": "Titanium quad: tuned by ear from the stock note: louder by x1.50, less muffled, more overrun crackle, as recordings of sport systems on this kind of engine sound."
+    }
+  },
+  "look": {
+    "pieces": [
+      "exhaust-ti"
+    ]
+  },
+  "sources": []
+}

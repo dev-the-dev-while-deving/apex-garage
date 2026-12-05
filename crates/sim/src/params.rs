@@ -37,6 +37,10 @@ pub struct EngineParams {
     pub torque_scale: f64,
     /// Swept volume as a four-stroke would count it, litres (a rotary's quoted volume doubled), when known.
     pub displacement_l: Option<f64>,
+    /// Share of full-throttle torque that waits for boost (0 for an engine without noticeable lag).
+    pub boost_share: f64,
+    /// Boost time constant at peak-torque rpm, seconds (0: boost follows the throttle at once).
+    pub spool_s: f64,
 }
 
 impl EngineParams {
@@ -84,7 +88,26 @@ impl EngineParams {
 
     /// Net crank torque for a throttle position: full curve at 1, engine braking at 0.
     pub fn torque(&self, rpm: f64, throttle: f64) -> f64 {
-        throttle * self.full_torque(rpm) - (1.0 - throttle) * self.friction_torque(rpm)
+        self.torque_on_boost(rpm, throttle, 1.0)
+    }
+
+    /// Net crank torque with the turbo `boost` (0 to 1) of the way to the boost the throttle asks for. Off boost
+    /// the engine makes `1 - boost_share` of its curve.
+    pub fn torque_on_boost(&self, rpm: f64, throttle: f64, boost: f64) -> f64 {
+        let lag = 1.0 - self.boost_share * (1.0 - boost.clamp(0.0, 1.0));
+        throttle * lag * self.full_torque(rpm) - (1.0 - throttle) * self.friction_torque(rpm)
+    }
+
+    /// Boost after `dt` seconds, chasing the throttle. Exhaust flow drives the turbo, so it spools slower at low
+    /// revs and faster high up (time constant scaled by peak-torque rpm over rpm, held between 0.5x and 3x).
+    pub fn spool(&self, boost: f64, throttle: f64, rpm: f64, dt: f64) -> f64 {
+        if self.spool_s <= 0.0 || self.boost_share <= 0.0 {
+            return throttle;
+        }
+        let tau = self.spool_s * (self.peak_torque_rpm() / rpm.max(1.0)).clamp(0.5, 3.0);
+        // Boost bleeds off (wastegate, blow-off valve) faster than it builds.
+        let tau = if throttle < boost { tau * 0.3 } else { tau };
+        boost + (throttle - boost) * (dt / tau).min(1.0)
     }
 
     /// Indicated efficiency used for fuel use, chosen so brake efficiency at full load and peak torque equals `peak_efficiency`.
@@ -98,12 +121,18 @@ impl EngineParams {
 
     /// Fuel power in watts. Fuel is cut on a closed throttle above idle, as modern engines do.
     pub fn fuel_power(&self, rpm: f64, throttle: f64) -> f64 {
+        self.fuel_power_on_boost(rpm, throttle, 1.0)
+    }
+
+    /// Fuel power with the turbo part-way to boost: less air, so less fuel for the torque made.
+    pub fn fuel_power_on_boost(&self, rpm: f64, throttle: f64, boost: f64) -> f64 {
         let omega = rpm.max(0.0) * std::f64::consts::TAU / 60.0;
         if rpm < 1.0 || (throttle < 0.01 && rpm > self.idle_rpm + 300.0) {
             return 0.0;
         }
         // Indicated torque is what combustion produces: net torque plus what friction eats.
-        let indicated = (self.torque(rpm, throttle) + self.friction_torque(rpm)).max(0.0);
+        let indicated =
+            (self.torque_on_boost(rpm, throttle, boost) + self.friction_torque(rpm)).max(0.0);
         indicated * omega / self.indicated_efficiency(throttle)
     }
 }
@@ -235,7 +264,9 @@ macro_rules! get {
 
 impl VehicleParams {
     pub fn from_spec(v: &Vehicle) -> Result<Self, ParamsError> {
-        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, displacement_l, layout, .. } => EngineParams {
+        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, displacement_l, layout, boost_share, spool_s, .. } => EngineParams {
+            boost_share: boost_share.as_ref().map_or(0.0, |q| q.v),
+            spool_s: spool_s.as_ref().map_or(0.0, |q| q.v),
             displacement_l: displacement_l.as_ref().map(|d| {
                 let rotary = matches!(layout.as_ref().map(|l| l.v), Some(apex_spec::EngineLayout::Rotary));
                 if rotary { 2.0 * d.v } else { d.v }

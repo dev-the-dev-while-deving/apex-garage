@@ -1,0 +1,75 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "mx5-flares",
+  "name": "Riveted over-fenders",
+  "description": "Riveted over-fenders 35 mm a side, with wider tyres underneath: a wider track and more rubber on the road. Values are estimates.",
+  "category": "body",
+  "group": "arches",
+  "fits": [
+    "mazda-mx5-nd2-sport-6mt"
+  ],
+  "changes": [
+    {
+      "slot": "body",
+      "field": "track_front_m",
+      "add": 0.07,
+      "est": "Riveted over-fenders: wheels spaced out 35 mm each side to fill them."
+    },
+    {
+      "slot": "body",
+      "field": "track_rear_m",
+      "add": 0.07,
+      "est": "Riveted over-fenders: wheels spaced out 35 mm each side to fill them."
+    },
+    {
+      "slot": "aero",
+      "field": "frontal_area_m2",
+      "add": 0.0245,
+      "est": "Riveted over-fenders: 70 mm of extra width over the wheels, about 0.35 m tall."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "add": 0.008,
+      "est": "Riveted over-fenders: wider, more exposed wheels add a little drag."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "width_mm",
+      "set": 225,
+      "est": "Riveted over-fenders: 225 mm tyres."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "nominal_load_n",
+      "scale": 1.153846,
+      "est": "Riveted over-fenders: a 225 mm tread spreads each newton over 1.15 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "width_mm",
+      "set": 225,
+      "est": "Riveted over-fenders: 225 mm tyres."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "nominal_load_n",
+      "scale": 1.153846,
+      "est": "Riveted over-fenders: a 225 mm tread spreads each newton over 1.15 times the 195 mm tread's width, so the load where grip per newton starts to fall rises by that ratio."
+    },
+    {
+      "slot": "body",
+      "field": "mass_kg",
+      "add": 6,
+      "front_share": 0.5,
+      "est": "Riveted over-fenders: 6 kg for the panels and the wider tyres. Its weight sits 1.16 m behind the front axle, so 50% of the change lands on the front wheels."
+    }
+  ],
+  "look": {
+    "pieces": [
+      "flares"
+    ],
+    "track_mm": 35
+  },
+  "sources": []
+}

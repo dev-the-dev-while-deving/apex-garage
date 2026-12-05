@@ -1,0 +1,40 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "rx8-exhaust",
+  "name": "Twin oval",
+  "description": "Large oval tips and a free-flowing system: the rotary's buzz becomes a howl. Values are estimates.",
+  "category": "exhaust",
+  "group": "exhaust",
+  "fits": [
+    "rotary-rx8"
+  ],
+  "changes": [],
+  "component": {
+    "type": "exhaust",
+    "header": {
+      "v": "equal_length",
+      "est": "Defines the part."
+    },
+    "mass_kg": {
+      "v": 13,
+      "est": "Twin oval: thin-wall titanium or stainless saves about 7 kg over the stock system."
+    },
+    "torque_scale": {
+      "v": 1.03,
+      "est": "Twin oval: freer flow, typically a 3% gain on a naturally aspirated engine."
+    },
+    "sound": {
+      "loudness": 1.54,
+      "muffling": 0.35,
+      "resonance_hz": 130,
+      "crackle": 0.5,
+      "est": "Twin oval: tuned by ear from the stock note: louder by x1.40, less muffled, more overrun crackle, as recordings of sport systems on this kind of engine sound."
+    }
+  },
+  "look": {
+    "pieces": [
+      "exhaust-oval"
+    ]
+  },
+  "sources": []
+}
