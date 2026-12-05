@@ -17,6 +17,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--pixel); overflow: hidden; }
 canvas#view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; image-rendering: pixelated; touch-action: none; }
+canvas#speed-fx { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; image-rendering: pixelated; pointer-events: none; }
 [hidden] { display: none !important; }
 button { font: inherit; color: inherit; }
 h1, h2, p { margin: 0; }

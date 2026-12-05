@@ -131,12 +131,22 @@ fn livery_color(l: Livery, q: vec3f, base: vec3f) -> vec3f {
     return c;
 }
 
+/// A repeatable random number 0 to 1 for a grid cell.
+fn hash2(c: vec2i) -> f32 {
+    var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u);
+    h = (h ^ (h >> 13u)) * 0x5bd1e995u;
+    h = h ^ (h >> 15u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
 @fragment
 fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     // A negative light amount marks a ghost car: drawn as a checkerboard dither, so it reads as see-through
     // in the pixel style without needing blending. Light amount for a ghost is -1 - lit.
     var lit_amount = i.lit;
     var base_color = i.color;
+    // Plain lit surfaces (not cars, ghosts, particles or glows) get the ground grain below.
+    let grain_ok = lit_amount > 0.5 && lit_amount < 1.5;
     if (lit_amount > 9.5) {
         // A livered body: paint panels (near-white vertex colour) take the livery; trim keeps the paint tint.
         let l = g.liveries[min(u32(lit_amount - 10.0 + 0.5), 15u)];
@@ -166,6 +176,19 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     var n = normalize(i.normal);
     if (!front) {
         n = -n;
+    }
+    // Ground grain: flat surfaces get a faint patchwork fixed to the world, in cells about a metre across. The
+    // palette dither is fixed to the screen, so without it a big field of grass or asphalt looks the same from
+    // frame to frame and gives no cue of how fast it passes under the car. Fades out with distance, where the
+    // cells would be smaller than a pixel and shimmer.
+    if (grain_ok && n.z > 0.75) {
+        let cam_d = distance(i.world, g.camera_pos.xyz);
+        let near = 1.0 - smoothstep(25.0, 70.0, cam_d);
+        if (near > 0.0) {
+            let cell = vec2i(floor(i.world.xy / vec2f(1.1, 0.9)));
+            let h = hash2(cell) - 0.5;
+            base_color *= 1.0 + 0.2 * h * near;
+        }
     }
     let ndl = max(dot(n, g.sun_dir.xyz), 0.0);
     let steps = g.sun_dir.w;
