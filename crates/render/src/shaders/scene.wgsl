@@ -9,7 +9,7 @@ struct Globals {
     fog: vec4f,        // rgb = fog colour, w = density
     lamp_pos: vec4f,   // headlights: xyz, w = strength (0 = off)
     lamp_dir: vec4f,   // xyz unit direction, w = range, m
-    extra: vec4f,      // x = wetness, y = night
+    extra: vec4f,      // x = wetness, y = night, z = how much of each light step's edge is dithered
     liveries: array<Livery, 16>,
 };
 
@@ -171,7 +171,14 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     let steps = g.sun_dir.w;
     var light = ndl;
     if (steps > 0.5) {
-        light = floor(ndl * steps + 0.5) / steps;
+        // With the clock running, the edge between two steps is dithered, so a whole flat field lit by a sinking
+        // sun moves down a step pixel by pixel instead of all at once.
+        let p = vec2u(i.clip.xy);
+        let a = (p.x ^ p.y) & 3u;
+        let b = p.y & 3u;
+        let v = ((a & 1u) << 3u) | ((b & 1u) << 2u) | (a & 2u) | ((b & 2u) >> 1u);
+        let jitter = ((f32(v) + 0.5) / 16.0 - 0.5) * g.extra.z;
+        light = floor(ndl * steps + 0.5 + jitter) / steps;
     }
     let ambient = g.sun_color.w;
     var lit = vec3f(ambient) + (1.0 - ambient) * light * g.sun_color.rgb;

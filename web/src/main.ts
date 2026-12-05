@@ -28,7 +28,7 @@ import { TrackEditor } from './editor';
 import { Governor, pixelFloor, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
-import { skyFor, hourAt, stepWetness, type Sky } from './journey.ts';
+import { skyFor, advanceClock, weatherFade, stepWetness, type Sky } from './journey.ts';
 import {
   OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
@@ -592,8 +592,9 @@ let endlessBiome = 0;
 /// Biomes crossed this run, in order, and the next distance milestone to announce, m.
 let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
-/// The endless run's sky: the clock it started at, the weather now, and the water on the road sent to the physics.
-const journey = { startHour: 12, sky: 'clear' as Sky, wet: 0, lastAt: 0 };
+/// The endless run's sky: the clock and the distance it was last moved at, the weather now and the weather it is
+/// rolling in over (since `changedAt`), and the water on the road sent to the physics.
+const journey = { hour: 12, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0 };
 let trackCard = { name: '', line: '' };
 
 function pickEndless(on: boolean) {
@@ -638,8 +639,11 @@ function startEndless() {
   endlessBiome = 0;
   endlessTrail = [0];
   endlessMilestone = 5000;
-  journey.startHour = conditions.hour >= 0 ? conditions.hour : new Date().getHours() + new Date().getMinutes() / 60;
+  journey.hour = conditions.hour >= 0 ? conditions.hour : new Date().getHours() + new Date().getMinutes() / 60;
+  journey.road = 0;
   journey.sky = conditions.weather;
+  journey.was = conditions.weather;
+  journey.changedAt = 0;
   journey.wet = wetness();
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
@@ -690,6 +694,10 @@ function updateEndlessHud(s: Float32Array) {
     endlessTrail.push(biome);
     const sky = skyFor(endlessSeed ?? 0, endlessTrail.length - 1, biome, conditions.weather);
     const news = sky !== journey.sky ? SKY_NEWS[sky] : '';
+    if (sky !== journey.sky) {
+      journey.was = journey.sky;
+      journey.changedAt = performance.now();
+    }
     journey.sky = sky;
     flash(`ENTERING · ${Game.biome_name(biome).toUpperCase()}${news}`, 3000);
   } else if (s[S.road] >= endlessMilestone) {
@@ -702,13 +710,20 @@ function updateEndlessHud(s: Float32Array) {
 
 const SKY_NEWS: Record<Sky, string> = { clear: ' · SKIES CLEARING', cloudy: ' · CLOUD ROLLING IN', rain: ' · RAIN AHEAD', fog: ' · MIST AHEAD' };
 
-/// Run the endless clock and weather: the sky about once a second, the road's water a little at a time.
+/// Run the endless clock and weather: the sky every frame, so dusk and a change of weather roll in smoothly, and
+/// the road's water about once a second.
 function updateJourney(s: Float32Array) {
   const now = performance.now();
+  const road = Math.max(0, s[S.road]);
+  // The clock runs with new road only (not backing up), and ignores a jump such as a reset to the start.
+  const moved = road - journey.road;
+  if (moved > 0 && moved < 500) journey.hour = advanceClock(journey.hour, moved / 1000);
+  journey.road = road;
+  const fading = journey.was !== journey.sky ? weatherFade(now - journey.changedAt) : 0;
+  game?.set_sky(journey.hour, journey.sky, journey.was, fading);
   if (now - journey.lastAt < 1000) return;
   const dt = journey.lastAt ? (now - journey.lastAt) / 1000 : 0;
   journey.lastAt = now;
-  game?.set_conditions(hourAt(journey.startHour, Math.max(0, s[S.road]) / 1000), journey.sky);
   const target = journey.sky === 'rain' && !onlineRace ? 1 : 0;
   const wet = stepWetness(journey.wet, target, Math.min(dt, 2));
   if (wet !== journey.wet) {

@@ -66,6 +66,8 @@ impl Camera {
 pub struct Lamp {
     pub position: Vec3,
     pub direction: Vec3,
+    /// Brightness, 0 to 1 (full beam).
+    pub strength: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
