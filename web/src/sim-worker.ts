@@ -1,10 +1,14 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
 // Messages in: start (mode, optional vehicle and track JSON, or an endless road's seed), controls, pause, reset, mode, telemetry, stop, and garage requests.
-// Messages out: ready, state, telemetry, and garage answers (same id as the request).
+// A start with `race` (a RaceConfig as JSON) puts computer drivers on the grid: the state message then carries the
+// race's numbers too, and standings follow four times a second.
+// Messages out: ready, state, standings, telemetry, and garage answers (same id as the request).
 import init, { SimCore, parts_catalogue_json, stock_cars_json, part_changes_json, check_part_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json, pack_input } from './pkg/apex_web_sim.js';
 
 type In =
-  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number }
+  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number; race?: string; assists?: string }
+  | { type: 'assists'; json: string }
+  | { type: 'standings' }
   | { type: 'kick'; tick: number; k: number[] }
   | { type: 'check'; tick: number; x: number; y: number }
   | { type: 'controls'; throttle: number; brake: number; steer: number; handbrake: number; clutch: number; shiftUp: boolean; shiftDown: boolean }
@@ -36,6 +40,8 @@ let paused = false;
 let last = 0;
 let timer = 0;
 let ready: Promise<unknown> | null = null;
+let inRace = false;
+let standingsAt = 0;
 
 // Online races step in fixed 10 ms ticks with packed inputs, exactly as the server's referee replays them, and send
 // those inputs to the page (which forwards them to the server) ten times a second.
@@ -83,7 +89,16 @@ function tick() {
   if (online) stepOnline();
   else if (!paused) core.step(dt);
   const state = core.state();
-  ctx.postMessage({ type: 'state', state }, [state.buffer]);
+  if (inRace) {
+    const race = new Float32Array(core.race_state());
+    ctx.postMessage({ type: 'state', state, race }, [state.buffer, race.buffer]);
+    if (now - standingsAt > 250) {
+      standingsAt = now;
+      ctx.postMessage({ type: 'standings', json: core.race_json() });
+    }
+  } else {
+    ctx.postMessage({ type: 'state', state }, [state.buffer]);
+  }
   timer = setTimeout(tick, 4) as unknown as number;
 }
 
@@ -95,18 +110,32 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
     case 'start':
       clearTimeout(timer);
       core?.free();
+      core = null;
+      inRace = false;
       try {
         core = m.endless !== undefined
           ? SimCore.endless(m.mode, m.vehicle ?? '', m.endless)
           : new SimCore(m.mode, m.vehicle ?? '', m.track ?? '');
         online = !!m.online;
         if (online) core.grid_slot(m.slot ?? 0);
+        if (m.assists) core.set_assists(m.assists);
+        if (m.race && !online) {
+          // Computer drivers practise first if they haven't learnt this track and car (a second or two).
+          try {
+            const learned = core.start_race(m.race);
+            inRace = true;
+            ctx.postMessage({ type: 'learned', json: learned });
+          } catch (err) {
+            ctx.postMessage({ type: 'race-error', message: String(err) });
+          }
+        }
         onlineStart = performance.now();
         onlineTick = sent = 0;
         pending = [];
         history.clear();
       } catch (err) {
         ctx.postMessage({ type: 'error', message: String(err) });
+        core?.free();
         core = new SimCore(m.mode, '', '');
       }
       paused = false;
@@ -149,6 +178,12 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
     case 'mode':
       core?.set_mode(m.mode);
       break;
+    case 'assists':
+      try { core?.set_assists(m.json); } catch (err) { ctx.postMessage({ type: 'error', message: String(err) }); }
+      break;
+    case 'standings':
+      if (core && inRace) ctx.postMessage({ type: 'standings', json: core.race_json() });
+      break;
     case 'telemetry':
       if (core) ctx.postMessage({ type: 'telemetry', json: core.telemetry_json(), laps: Array.from(core.laps()) });
       break;
@@ -162,6 +197,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       break;
     case 'stop':
       online = false;
+      inRace = false;
       clearTimeout(timer);
       core?.free();
       core = null;

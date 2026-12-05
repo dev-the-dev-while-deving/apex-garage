@@ -825,6 +825,8 @@ impl Race {
     /// | 15 | format: 0 time trial, 1 sprint, 2 elimination, 3 drift, 4 endurance |
     /// | 16 | drift chain just lost (seconds to show it) |
     /// | 17 | pit stops made |
+    /// | 18 | the pit box ahead, m along the road (endurance; -1 otherwise) |
+    /// | 19 | the pit box's side: how far left of the car, m |
     /// | 20-31 | tyres FL FR RL RR: temperature °C, wear 0-1, flat spot 0-1 |
     /// | 32-35 | damage: front, rear, left, right (0-1) |
     /// | 36 | tyre heat modelled (1/0) |
@@ -872,6 +874,13 @@ impl Race {
         };
         s[16] = d.lost as f32;
         s[17] = self.player_stops as f32;
+        s[18] = -1.0;
+        if self.format == Format::Endurance {
+            let p = pv.body.pos;
+            let i = player_clock.index;
+            s[18] = self.course.gap(i, self.pit_box.index) as f32;
+            s[19] = (self.pit_box.lateral - self.course.lateral(i, p.x, p.y)) as f32;
+        }
         for (i, t) in c.tyres.iter().enumerate() {
             s[20 + i * 3..23 + i * 3].copy_from_slice(&[t.temp_c as f32, t.wear as f32, t.flat_spot as f32]);
         }

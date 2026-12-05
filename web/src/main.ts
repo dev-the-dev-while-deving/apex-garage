@@ -9,6 +9,10 @@ import { Garage, type Fitted } from './garage';
 import { TrackEditor } from './editor';
 import { OnlineRoom, newRoomCode, paintFor, serverUrl, type Standing, type Board } from './online';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
+import {
+  type RaceSetup, type Assists, type Standings, type Format, type Grid, DEFAULT_SETUP, FORMATS, R, PHASE, LearnedCache,
+  modeAssists, sameAssists, difficultyName, plannedLaps, hasField, raceConfig, othersFrom, tyreClass, ordinal,
+} from './race-ui';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -226,6 +230,17 @@ function onWorker(e: MessageEvent) {
   const m = e.data;
   if (m.type === 'state') {
     state = m.state as Float32Array;
+    raceState = (m.race as Float32Array | undefined) ?? null;
+  } else if (m.type === 'standings') {
+    standings = JSON.parse(m.json) as Standings | null;
+    if (finished && raceOn) fillRaceResults();
+  } else if (m.type === 'learned') {
+    learned.put(learnedKey(), m.json);
+    if (raceOn) flash(raceIntro(), 3000);
+  } else if (m.type === 'race-error') {
+    console.warn('race unavailable:', m.message);
+    raceOn = false;
+    flash('NO RACE ON THIS TRACK: PRACTICE INSTEAD', 3000);
   } else if (m.type === 'garage') {
     const w = garageWaiting.get(m.id);
     garageWaiting.delete(m.id);
@@ -403,15 +418,16 @@ function startEndless() {
   laps = [];
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
+  leaveFieldRace();
   if (settings.sound) void audio.start();
   endlessSeed = (Math.random() * 0xffffffff) >>> 0;
   game?.set_ghost(new Float32Array(0));
   game?.set_endless(endlessSeed);
-  worker.postMessage({ type: 'start', mode, vehicle, endless: endlessSeed });
+  worker.postMessage({ type: 'start', mode, vehicle, endless: endlessSeed, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
   $('p-mode').textContent = label;
-  $('hud-assists').hidden = mode !== 'fun';
+  showAssistChips();
   $('hud-delta').textContent = '';
   $('hud-lap-label').textContent = 'KM';
   $('hud-laps').textContent = '';
@@ -460,13 +476,15 @@ function setMode(m: string) {
   settings.mode = m;
   saveSettings();
   for (const c of all('.mode-card')) c.setAttribute('aria-checked', String(c.dataset.mode === m));
-  $('setup-gearbox').textContent = m === 'fun' ? 'AUTOMATIC' : 'MANUAL (E / Q)';
+  fillSetup();
 }
 
 function startRace() {
+  if (raceSetup.format !== 'time_trial') return startFieldRace();
   if (!worker) return;
   if (onlineRace) endOnlineRace();
   leaveEndless();
+  leaveFieldRace();
   LAPS = 3;
   $('hud-laps').textContent = `/${LAPS}`;
   finished = false;
@@ -479,14 +497,284 @@ function startRace() {
   ghost.use(buildId, mode, trackKey);
   ghostClock = { lap: 0, lastT: 0, base: 0, start: 0 };
   game?.set_ghost(new Float32Array(0));
-  worker.postMessage({ type: 'start', mode, vehicle, track: trackJson });
+  worker.postMessage({ type: 'start', mode, vehicle, track: trackJson, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
   $('p-mode').textContent = label;
-  $('hud-assists').hidden = mode !== 'fun';
+  showAssistChips();
   $('hud-delta').textContent = '';
-  flash(mode === 'fun' ? 'GO! CROSS THE LINE TO START THE CLOCK' : 'GO! E SHIFTS UP, Q SHIFTS DOWN', 3500);
+  flash(assists().auto_shift ? 'GO! CROSS THE LINE TO START THE CLOCK' : 'GO! E SHIFTS UP, Q SHIFTS DOWN', 3500);
   show('hud');
+}
+
+// ---------- Races against the field ----------
+
+const learned = new LearnedCache();
+let raceSetup: RaceSetup = store('apex.race', DEFAULT_SETUP);
+if (!(raceSetup.format in FORMATS)) raceSetup = { ...DEFAULT_SETUP };
+/// The assists you chose per mode; a mode missing here uses its own.
+const assistsByMode: Record<string, Assists> = store('apex.assists', {});
+/// A race against the field is under way (or just finished).
+let raceOn = false;
+let raceState: Float32Array | null = null;
+let standings: Standings | null = null;
+let lightsShown = -1;
+let racePhase = 0;
+let raceMsg = '';
+
+const assists = (): Assists => assistsByMode[mode] ?? modeAssists(mode);
+/// What to send the worker: nothing when the mode's own assists are in use.
+const assistsJson = () => (assistsByMode[mode] ? JSON.stringify(assistsByMode[mode]) : '');
+const learnedKey = () => `${buildId}|${trackKey || 'stock'}|${mode}`;
+
+function raceIntro(): string {
+  const f = FORMATS[raceSetup.format].name;
+  return raceSetup.format === 'endurance' ? `${f} · THE PIT BOX IS JUST PAST THE LINE, ON THE RIGHT` : `${f} · GET READY`;
+}
+
+function showAssistChips() {
+  const a = assists();
+  $('hud-assists').hidden = !(a.abs || a.traction_control || a.stability_control);
+  $('as-abs').hidden = !a.abs;
+  $('as-tc').hidden = !a.traction_control;
+  $('as-esc').hidden = !a.stability_control;
+}
+
+function fillSetup() {
+  const s = raceSetup;
+  for (const b of all('[data-format]')) b.setAttribute('aria-checked', String(b.dataset.format === s.format));
+  for (const b of all('[data-grid]')) b.setAttribute('aria-checked', String(b.dataset.grid === s.grid));
+  $('setup-format-line').textContent = FORMATS[s.format].line;
+  const field = hasField(s.format);
+  $('setup-opp-row').hidden = !field;
+  $('setup-diff-row').hidden = !field;
+  $('setup-grid-row').hidden = !field;
+  $('setup-laps-row').hidden = s.format === 'elimination' || s.format === 'time_trial';
+  $<HTMLInputElement>('setup-opp').value = String(s.opponents);
+  $('setup-opp-v').textContent = `${s.opponents} CAR${s.opponents === 1 ? '' : 'S'}`;
+  $<HTMLInputElement>('setup-diff').value = String(s.difficulty);
+  $('setup-diff-v').textContent = difficultyName(s.difficulty);
+  const lapsIn = $<HTMLInputElement>('setup-laps-in');
+  lapsIn.max = s.format === 'drift' ? '5' : '30';
+  lapsIn.value = String(s.laps);
+  $('setup-laps-v').textContent = `${s.format === 'drift' ? Math.min(s.laps, 5) : s.laps}`;
+  const a = assists();
+  for (const b of all('[data-assist]')) b.setAttribute('aria-pressed', String(a[b.dataset.assist as keyof Assists]));
+  $('setup-assists-reset').hidden = !assistsByMode[mode];
+  $('setup-gearbox').textContent = a.auto_shift ? 'AUTOMATIC' : 'MANUAL (E / Q)';
+  save('apex.race', s);
+}
+
+for (const b of all('[data-format]')) b.onclick = () => { raceSetup.format = b.dataset.format as Format; fillSetup(); };
+for (const b of all('[data-grid]')) b.onclick = () => { raceSetup.grid = b.dataset.grid as Grid; fillSetup(); };
+$<HTMLInputElement>('setup-opp').oninput = (e) => { raceSetup.opponents = Number((e.target as HTMLInputElement).value); fillSetup(); };
+$<HTMLInputElement>('setup-diff').oninput = (e) => { raceSetup.difficulty = Number((e.target as HTMLInputElement).value); fillSetup(); };
+$<HTMLInputElement>('setup-laps-in').oninput = (e) => { raceSetup.laps = Number((e.target as HTMLInputElement).value); fillSetup(); };
+for (const b of all('[data-assist]')) b.onclick = () => {
+  const a = { ...assists() };
+  const k = b.dataset.assist as keyof Assists;
+  a[k] = !a[k];
+  if (sameAssists(a, modeAssists(mode))) delete assistsByMode[mode];
+  else assistsByMode[mode] = a;
+  save('apex.assists', assistsByMode);
+  fillSetup();
+};
+$('setup-assists-reset').onclick = () => {
+  delete assistsByMode[mode];
+  save('apex.assists', assistsByMode);
+  fillSetup();
+};
+
+function startFieldRace() {
+  if (!worker) return;
+  if (onlineRace) endOnlineRace();
+  leaveEndless();
+  finished = false;
+  paused = false;
+  racing = true;
+  raceOn = true;
+  raceState = null;
+  standings = null;
+  lightsShown = -1;
+  racePhase = 0;
+  raceMsg = '';
+  lastLap = 0;
+  laps = [];
+  steer = 0;
+  LAPS = plannedLaps(raceSetup);
+  $('hud-laps').textContent = `/${LAPS}`;
+  if (settings.sound) void audio.start();
+  game?.set_ghost(new Float32Array(0));
+  const seed = (Math.random() * 0x7fffffff) >>> 0;
+  const known = learned.get(learnedKey());
+  worker.postMessage({
+    type: 'start', mode, vehicle, track: trackJson, assists: assistsJson(),
+    race: raceConfig(raceSetup, seed, known),
+  });
+  const label = mode.toUpperCase();
+  $('hud-mode').textContent = `${label} MODE`;
+  $('p-mode').textContent = label;
+  showAssistChips();
+  $('hud-delta').textContent = '';
+  const field = hasField(raceSetup.format);
+  $('hud-pos-box').hidden = !field;
+  $('hud-order').hidden = !field;
+  $('hud-drift').hidden = raceSetup.format !== 'drift';
+  $('hud-cond').hidden = false;
+  $('hud-fuel-row').hidden = raceSetup.format !== 'endurance';
+  if (known) flash(raceIntro(), 3000);
+  else flash('THE FIELD IS LEARNING THE TRACK…', 4000);
+  show('hud');
+}
+
+/// Back from a race to driving alone.
+function leaveFieldRace() {
+  if (!raceOn && $('hud-pos-box').hidden) return;
+  raceOn = false;
+  raceState = null;
+  $('hud-pos-box').hidden = true;
+  $('hud-drift').hidden = true;
+  $('hud-cond').hidden = true;
+  $('hud-lights').hidden = true;
+  if (!onlineRace) $('hud-order').hidden = true;
+  game?.set_others(new Float32Array(0));
+  rivalDots?.replaceChildren();
+}
+
+const fmtGap = (g: number) => (g < 0 ? '' : g < 60 ? `${g.toFixed(1)}` : fmtTime(g));
+
+let raceHudTick = 0;
+function updateRaceHud(r: Float32Array) {
+  const phase = r[R.phase];
+  // Start lights: one more lit each second, then all out for GO.
+  const lights = $('hud-lights');
+  if (phase === PHASE.countdown) {
+    const lit = Math.max(0, Math.min(5, Math.floor(5 - r[R.countdown] + 1)));
+    if (lit !== lightsShown) {
+      lightsShown = lit;
+      lights.hidden = false;
+      lights.classList.remove('go');
+      all('i', lights).forEach((el, i) => el.classList.toggle('on', i < lit));
+    }
+  } else if (racePhase === PHASE.countdown && phase === PHASE.green) {
+    lights.classList.add('go');
+    all('i', lights).forEach((el) => el.classList.remove('on'));
+    setTimeout(() => { lights.hidden = true; }, 900);
+  }
+  if (phase === PHASE.finished && racePhase !== PHASE.finished && racing) finishRace();
+  racePhase = phase;
+
+  if (hasField(raceSetup.format)) {
+    $('hud-pos').textContent = String(r[R.position] | 0);
+    $('hud-of').textContent = `/${r[R.inRace] | 0}`;
+    const ahead = fmtGap(r[R.ahead]);
+    const behind = fmtGap(r[R.behind]);
+    $('hud-gaps').textContent = [ahead && `▲ ${ahead}`, behind && `▼ ${behind}`].filter(Boolean).join('  ');
+  }
+  if (raceSetup.format === 'drift') {
+    $('hud-drift-score').textContent = Math.round(r[R.driftScore]).toLocaleString('en-US');
+    const chain = r[R.chain];
+    $('hud-drift-chain').textContent = chain > 0 ? `+${Math.round(chain)} x${r[R.multiplier].toFixed(1)}` : '';
+  }
+  if (++raceHudTick % 6) return;
+  // Car condition.
+  const heat = r[R.heat] > 0.5;
+  $('hud-tyre-label').textContent = heat ? 'TYRES' : 'TYRE WEAR';
+  all('#hud-tyre-cond i').forEach((el, i) => {
+    const t = r[R.tyres + i * 3];
+    const w = r[R.tyres + i * 3 + 1];
+    el.className = tyreClass(t, w, heat);
+    el.title = heat ? `${Math.round(t)} °C · ${Math.round(w * 100)}% worn` : `${Math.round(w * 100)}% worn`;
+  });
+  const dmg = Math.min(1, (r[R.damage] + r[R.damage + 1] + r[R.damage + 2] + r[R.damage + 3]) / 2);
+  const bar = $('hud-damage');
+  (bar.firstElementChild as HTMLElement).style.width = `${Math.round(dmg * 100)}%`;
+  bar.classList.toggle('bad', dmg > 0.5);
+  if (raceSetup.format === 'endurance') {
+    const fuel = r[R.fuel];
+    const perLap = r[R.fuelLap];
+    const lapsLeft = perLap > 0 ? fuel / perLap : 0;
+    const el = $('hud-fuel-left');
+    el.textContent = `${lapsLeft.toFixed(1)} LAPS`;
+    el.title = `${fuel.toFixed(2)} L in the tank`;
+    el.className = lapsLeft < 1.2 ? 'strong warn' : 'strong';
+    if (r[R.service] > 0) {
+      flash(`IN THE PITS · ${r[R.service].toFixed(1)} S`, 300);
+    } else if (state && state[S.lap] >= 1 && state[S.lap] <= LAPS) {
+      // Guide the car into the box when it needs fuel, tyres or repairs (decided as the AI does).
+      const left = LAPS - state[S.lap] + 1;
+      let worn = 0;
+      for (let i = 0; i < 4; i++) worn = Math.max(worn, r[R.tyres + i * 3 + 1]);
+      const need = lapsLeft < Math.min(left, 1.3) || (worn > 0.6 && left > 1) || dmg > 0.5;
+      const box = r[R.box];
+      if (need && box > -2 && box < 150) {
+        const side = r[R.boxSide] < -0.8 ? 'RIGHT' : r[R.boxSide] > 0.8 ? 'LEFT' : '';
+        const speed = Math.abs(state[S.speed]);
+        flash(box < 4 ? (speed > 2 ? 'BRAKE! STOP IN THE BOX' : 'STOP') : `PIT BOX ${Math.round(box)} M${side ? ` · KEEP ${side}` : ''}`, 300);
+      } else if (need && box >= 150 && box < 400) {
+        flash('BOX THIS LAP', 300);
+      }
+    }
+  }
+  if (standings) {
+    fillRaceOrder(standings);
+    const m = standings.message ?? '';
+    if (m && m !== raceMsg) flash(m, 2000);
+    raceMsg = m;
+  }
+}
+
+function fillRaceOrder(st: Standings) {
+  const list = $('hud-order');
+  // Only the cars around you on a small screen; all of them otherwise.
+  const me = st.cars.findIndex((c) => c.player);
+  const room = innerHeight < 560 ? 2 : 6;
+  const from = Math.max(0, Math.min(me - room, st.cars.length - (2 * room + 1)));
+  const shown = st.cars.slice(from, from + 2 * room + 1);
+  list.replaceChildren(...shown.map((c) => {
+    const item = el('li', `${c.player ? 'me' : ''}${c.out !== null ? ' out' : ''}`);
+    const status = c.out !== null ? 'OUT' : c.finish !== null ? fmtTime(c.finish) : c.stops > 0 ? `${c.stops} STOP${c.stops > 1 ? 'S' : ''}` : '';
+    item.append(el('span', '', String(c.position)), el('span', '', c.name), el('span', 'gap', status));
+    return item;
+  }));
+}
+
+function fillRaceResults() {
+  const st = standings;
+  if (!st) return;
+  const me = st.cars.find((c) => c.player);
+  const f = FORMATS[st.format].name;
+  if (st.format === 'drift') {
+    $('r-mode').textContent = `${f} · ${mode.toUpperCase()}`;
+  } else if (me?.out !== null && me?.out !== undefined) {
+    $('r-mode').textContent = `${f} · ELIMINATED ON LAP ${me.out} · ${ordinal(me.position)}`;
+  } else {
+    $('r-mode').textContent = `${f} · ${me ? `${ordinal(me.position)} OF ${st.cars.length}` : ''} · ${mode.toUpperCase()}`;
+  }
+  const list = $('r-standings');
+  list.hidden = st.format === 'drift';
+  const winner = st.cars[0]?.finish ?? null;
+  list.replaceChildren(...st.cars.map((c) => {
+    const item = el('li', c.player ? 'me' : '');
+    let result: string;
+    if (c.out !== null) result = `OUT · LAP ${c.out}`;
+    else if (c.finish !== null) result = winner !== null && c.position > 1 ? `+${(c.finish - winner).toFixed(2)}` : fmtTime(c.finish);
+    else if (c.projected !== null && c.laps >= 1) result = `~${fmtTime(c.projected)}`;
+    else result = st.finished ? 'DNF' : `${c.laps} LAP${c.laps === 1 ? '' : 'S'}`;
+    const sub = el('span', 'sub', `BEST ${c.best ? fmtTime(c.best) : '-'}${c.stops ? ` · ${c.stops} STOP${c.stops > 1 ? 'S' : ''}` : ''}`);
+    const name = el('span', 'stack-0');
+    name.append(el('span', '', c.name), sub);
+    item.append(el('span', '', String(c.position)), name, el('span', '', result));
+    return item;
+  }));
+  if (st.format === 'drift') {
+    $('r-total').textContent = `${Math.round(st.drift.score).toLocaleString('en-US')} PTS`;
+    $('r-total').previousElementSibling!.textContent = 'SCORE';
+  } else {
+    $('r-total').textContent = me?.finish != null ? fmtTime(me.finish) : '-';
+    $('r-total').previousElementSibling!.textContent = 'RACE TIME';
+  }
+  $('r-laps').hidden = laps.length === 0;
 }
 
 function togglePause() {
@@ -509,6 +797,7 @@ function quit() {
   finished = false;
   if (endlessSeed !== null) save('apex.endless.best', endlessBest);
   leaveEndless();
+  leaveFieldRace();
   worker?.postMessage({ type: 'start', mode: 'fun', vehicle, track: trackJson });
   if (onlineRace) {
     endOnlineRace();
@@ -545,6 +834,13 @@ function finishRace() {
   worker?.postMessage({ type: 'telemetry' });
   $('r-mode').textContent = `TIME TRIAL COMPLETE · ${mode.toUpperCase()}`;
   $('r-track').textContent = $('setup-track').textContent ?? '';
+  $('r-standings').hidden = true;
+  $('r-total').previousElementSibling!.textContent = 'TOTAL';
+  if (raceOn) {
+    // The final order, once the worker has it (it keeps answering while paused).
+    worker?.postMessage({ type: 'standings' });
+    fillRaceResults();
+  }
   show('results');
 }
 
@@ -562,6 +858,27 @@ const rpmBars: HTMLElement[] = [];
 }
 const tyreEls = all('#hud-tyres i');
 let carDot: SVGCircleElement | null = null;
+let rivalDots: SVGGElement | null = null;
+
+/// The field on the minimap, in their paint.
+function updateRaceDots(r: Float32Array) {
+  if (!rivalDots || screen !== 'hud' || hudTick % 6) return;
+  const k = r[R.cars] | 0;
+  while (rivalDots.childElementCount < k) {
+    const c = document.createElementNS(SVG, 'circle');
+    c.setAttribute('r', '3.5');
+    rivalDots.append(c);
+  }
+  while (rivalDots.childElementCount > k) rivalDots.lastElementChild!.remove();
+  for (let j = 0; j < k; j++) {
+    const o = R.first + j * R.stride;
+    const [x, y] = mapTransform(r[o], r[o + 1]);
+    const c = rivalDots.children[j] as SVGCircleElement;
+    c.setAttribute('cx', x.toFixed(1));
+    c.setAttribute('cy', y.toFixed(1));
+    c.setAttribute('fill', `rgb(${r[o + 7] * 255 | 0},${r[o + 8] * 255 | 0},${r[o + 9] * 255 | 0})`);
+  }
+}
 let mapTransform = (x: number, y: number) => [x, y];
 
 function drawMaps() {
@@ -597,6 +914,8 @@ function drawMaps() {
     start.setAttribute('fill', '#8FE0A8');
     svg.append(start);
     if (id === 'hud-map') {
+      rivalDots = document.createElementNS(SVG, 'g');
+      svg.append(rivalDots);
       carDot = document.createElementNS(SVG, 'circle');
       carDot.setAttribute('r', '5');
       carDot.setAttribute('fill', '#FF8A4C');
@@ -635,7 +954,7 @@ function updateHud(s: Float32Array, now: number) {
       const best = s[S.best];
       const last = s[S.last];
       const d = $('hud-delta');
-      const newGhost = ghost.lapFinished(last, Math.abs(last - best) < 1e-3);
+      const newGhost = !raceOn && ghost.lapFinished(last, Math.abs(last - best) < 1e-3);
       if (Math.abs(last - best) < 1e-3) {
         d.textContent = newGhost ? `NEW GHOST ${fmtTime(last)}` : lastLap === 1 ? `LAP ${fmtTime(last)}` : `NEW BEST ${fmtTime(last)}`;
         d.className = 'good small';
@@ -644,18 +963,26 @@ function updateHud(s: Float32Array, now: number) {
         d.className = 'warn small';
       }
     } else if (lastLap > 0) {
-      ghost.lapFinished(s[S.last], false);
+      if (!raceOn) ghost.lapFinished(s[S.last], false);
       $('hud-delta').textContent = 'LAP NOT COUNTED';
       $('hud-delta').className = 'warn small';
     }
-    if (lastLap === 0 && lap === 1) flash('CLOCK RUNNING', 1200);
+    if (lastLap === 0 && lap === 1 && !raceOn) flash('CLOCK RUNNING', 1200);
+    if (raceOn && lap > 1 && lap === LAPS && LAPS > 1) flash('FINAL LAP', 1500);
     lastLap = lap;
-    if (racing && lap > LAPS) {
+    if (racing && lap > LAPS && !raceOn) {
       if (onlineRace) flash('FINISHED! WAITING FOR THE OTHERS', 4000);
       else finishRace();
     }
   }
   $('hud-offtrack').hidden = !(lap > 0 && s[S.valid] < 0.5);
+  if (raceOn && raceState) {
+    if (raceState[R.laps] > 0 && raceState[R.laps] !== LAPS) {
+      LAPS = raceState[R.laps];
+      $('hud-laps').textContent = `/${LAPS}`;
+    }
+    updateRaceHud(raceState);
+  }
   }
 
   // Every few frames is plenty for the rest.
@@ -666,7 +993,7 @@ function updateHud(s: Float32Array, now: number) {
     const g = s[S.grip + i];
     el.className = g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '';
   });
-  if (mode === 'fun') {
+  if (!$('hud-assists').hidden) {
     $('as-abs').className = `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`;
     $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;
     $('as-esc').className = 'chip on';
@@ -772,6 +1099,8 @@ function fillResults(t: Telemetry) {
   $('r-laps').replaceChildren(...rows);
   const total = laps.slice(0, LAPS).reduce((a, b) => a + Math.abs(b), 0);
   $('r-total').textContent = fmtTime(total);
+  $('r-laps').hidden = false;
+  if (raceOn) fillRaceResults();
 
   const e = t.energy;
   $('r-fuel').textContent = state ? `${state[S.fuel].toFixed(2)} L` : '-';
@@ -1324,6 +1653,7 @@ function leaveRoom() {
 
 /// The race starts in `inMs`: lay out the room's track, then start the physics on the dot.
 async function goOnline(inMs: number, grid: number[]) {
+  leaveFieldRace();
   const r = room;
   if (!r?.room || !worker) return;
   const s = r.room;
@@ -1500,7 +1830,11 @@ function loop(now: number) {
       const pts = liveLine.update(state[0], state[1], Math.abs(state[S.speed]) / 3.6);
       if (pts) game.set_racing_line(pts);
     }
-    if (onlineRace && room) {
+    if (raceOn && raceState) {
+      game.set_others(othersFrom(raceState));
+      game.set_ghost(new Float32Array(0));
+      updateRaceDots(raceState);
+    } else if (onlineRace && room) {
       game.set_others(room.others(now));
       game.set_ghost(new Float32Array(0));
       if (now - orderAt > 250) { orderAt = now; fillOrder(); }
