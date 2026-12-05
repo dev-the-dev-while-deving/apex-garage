@@ -3,6 +3,9 @@
 // agreed, the two are merged: saved builds, imported parts and custom tracks are put together, the faster ghost
 // and the longer endless run are kept, and for settings this device wins (it is the one in the player's hands).
 
+import { cleanProgress, mergeProgress } from './career.ts';
+import { cleanBests, mergeBests } from './daily.ts';
+
 export interface Store {
   get(key: string): string | null;
   set(key: string, value: string): void;
@@ -13,8 +16,8 @@ export interface Snapshot { v: 1; keys: Record<string, string> }
 
 /// The keys that travel. Not: the browser's player id, the account itself, or caches the game rebuilds.
 const KEYS = [
-  'apex.assists', 'apex.build', 'apex.car', 'apex.collection', 'apex.conditions', 'apex.endless.best', 'apex.nick',
-  'apex.paint', 'apex.parts', 'apex.race', 'apex.settings', 'apex.style', 'apex.track', 'apex.tracks',
+  'apex.assists', 'apex.build', 'apex.car', 'apex.career', 'apex.collection', 'apex.conditions', 'apex.daily',
+  'apex.endless.best', 'apex.nick', 'apex.paint', 'apex.parts', 'apex.race', 'apex.settings', 'apex.style', 'apex.track', 'apex.tracks',
 ];
 const GHOST = 'apex.ghost.';
 
@@ -71,6 +74,12 @@ const MERGE: Record<string, Merger> = {
   'apex.collection': byId,
   'apex.tracks': byId,
   'apex.parts': (mine, theirs) => JSON.stringify({ ...parse(theirs, {}), ...parse(mine, {}) }),
+  'apex.career': (mine, theirs) =>
+    JSON.stringify(mergeProgress(cleanProgress(parse(mine, null)), cleanProgress(parse(theirs, null)))),
+  'apex.daily': (mine, theirs) => {
+    const day = Math.floor(Date.now() / 86_400_000);
+    return JSON.stringify(mergeBests(cleanBests(parse(mine, {}), day), cleanBests(parse(theirs, {}), day)));
+  },
   'apex.endless.best': (mine, theirs) => String(Math.max(Number(parse(mine, 0)) || 0, Number(parse(theirs, 0)) || 0)),
 };
 

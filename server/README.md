@@ -39,7 +39,16 @@ Real-time races by link, refereed by the game's own physics. Runs on Cloudflare 
 
 Deploying this version adds migration `v3` (the `Account`, `Hub` and `Limits` classes); `wrangler deploy` applies it.
 
-`npm test` runs the rating, matchmaking, ghost, account and hub checks.
+## Daily challenge (v0.12)
+
+- **One challenge a day** for everyone: a stock car, a built-in track and a mode, picked from the UTC day number by `crates/web-sim/src/daily.rs` (the browser and the server run the same code). Two clean laps from a standing start.
+- **Runs are judged here** (`Daily`, SQLite). `POST /daily {day, pid, name, inputs}` sends the run's packed inputs (base64, one per 10 ms tick, at most ten minutes). The referee replays them from the grid (`daily_check`) and keeps the time that gives, never a time the browser claims; a lap off the track or a reset refuses the run. Each player keeps their best per day. Runs are taken for today, and for yesterday's in the first hour after midnight. 30 runs an hour per address. A browser id an account has claimed needs that account's token.
+- `GET /daily?day=&pid=` gives the challenge (without the car and track files), the top 20, the number of entries and the player's own place. Boards are kept 30 days; deleting an account deletes its runs.
+- Judging a run costs about a second of CPU (a 2.5-minute run replays 15,000 ticks), so this needs the Workers paid plan's CPU limits, like the race referee.
+
+Deploying this version adds migration `v4` (the `Daily` class).
+
+`npm test` runs the rating, matchmaking, ghost, account, hub and daily checks.
 
 ## Running it
 

@@ -6,6 +6,7 @@ import {
   sha256Hex, sameText, cleanName, Limiter, voteRefusal, hubQuery, buildFingerprint, itemId,
   HIDE_AFTER_REPORTS, PRIOR_STARS, PRIOR_VOTES, type HubPayload,
 } from './community';
+import { KEEP_DAYS, TOP, type DailyBoard } from './daily';
 
 /// Largest saved game, bytes.
 export const MAX_SAVE = 1024 * 1024;
@@ -185,6 +186,62 @@ export class Hub extends DurableObject {
           const t = this.sql<{ s: number; n: number }>('SELECT COALESCE(SUM(stars), 0) AS s, COUNT(*) AS n FROM votes WHERE item = ?', v.item)[0];
           this.sql('UPDATE items SET star_sum = ?, votes = ? WHERE id = ?', t.s, t.n, v.item);
         }
+        return json({ ok: true });
+      }
+    }
+    return json({ error: 'not found' }, 404);
+  }
+}
+
+/// The daily challenge's boards: each player's best judged run per day (the routes judge the run first).
+export class Daily extends DurableObject {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS runs (
+        day INTEGER NOT NULL, pid TEXT NOT NULL, name TEXT NOT NULL, time REAL NOT NULL, laps TEXT NOT NULL,
+        at INTEGER NOT NULL, PRIMARY KEY (day, pid));
+      CREATE INDEX IF NOT EXISTS runs_board ON runs (day, time);
+    `);
+  }
+
+  private board(day: number, pid: string): DailyBoard {
+    const sql = this.ctx.storage.sql;
+    const top = sql.exec<{ name: string; time: number }>('SELECT name, time FROM runs WHERE day = ? ORDER BY time, at LIMIT ?', day, TOP).toArray()
+      .map((r) => ({ name: String(r.name), time: Number(r.time) }));
+    const entries = Number(sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM runs WHERE day = ?', day).one().n);
+    const mine = pid ? sql.exec<{ time: number; at: number }>('SELECT time, at FROM runs WHERE day = ? AND pid = ?', day, pid).toArray()[0] : undefined;
+    let me: DailyBoard['me'] = null;
+    if (mine) {
+      const ahead = Number(sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM runs WHERE day = ? AND (time < ? OR (time = ? AND at < ?))',
+        day, mine.time, mine.time, mine.at).one().n);
+      me = { time: Number(mine.time), rank: ahead + 1 };
+    }
+    return { day, top, entries, me };
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    switch (url.pathname) {
+      case '/board':
+        return json(this.board(Number(url.searchParams.get('day')), url.searchParams.get('pid') ?? ''));
+      case '/put': {
+        const b = (await req.json()) as { day: number; pid: string; name: string; time: number; laps: number[] };
+        const now = Date.now();
+        const old = this.ctx.storage.sql.exec<{ time: number }>('SELECT time FROM runs WHERE day = ? AND pid = ?', b.day, b.pid).toArray()[0];
+        const better = !old || b.time < Number(old.time);
+        if (better) {
+          this.ctx.storage.sql.exec('INSERT OR REPLACE INTO runs (day, pid, name, time, laps, at) VALUES (?, ?, ?, ?, ?, ?)',
+            b.day, b.pid, b.name, b.time, JSON.stringify(b.laps), now);
+        } else {
+          this.ctx.storage.sql.exec('UPDATE runs SET name = ? WHERE day = ? AND pid = ?', b.name, b.day, b.pid);
+        }
+        this.ctx.storage.sql.exec('DELETE FROM runs WHERE day < ?', b.day - KEEP_DAYS);
+        return json({ ...this.board(b.day, b.pid), better });
+      }
+      case '/forget': {
+        const b = (await req.json()) as { pid: string };
+        this.ctx.storage.sql.exec('DELETE FROM runs WHERE pid = ?', b.pid);
         return json({ ok: true });
       }
     }

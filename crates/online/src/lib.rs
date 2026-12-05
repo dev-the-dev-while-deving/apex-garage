@@ -472,3 +472,25 @@ pub fn vehicle_class(vehicle: &str) -> Result<String, JsError> {
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e))
 }
+
+/// The daily challenge of day `day`, without its car and track files: `{day, track_id, track_name, car_id,
+/// car_name, mode, laps}`.
+#[wasm_bindgen]
+pub fn daily_info(day: u32) -> String {
+    let mut v = apex_web_sim::daily::challenge(day).to_json();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("track");
+        o.remove("vehicle");
+    }
+    v.to_string()
+}
+
+/// Judge a daily run by replaying its packed inputs (see [`apex_web_sim::daily::judge`]): `{ok: true, time, laps}`
+/// or `{ok: false, error}`.
+#[wasm_bindgen]
+pub fn daily_check(day: u32, inputs: &[u32]) -> String {
+    match apex_web_sim::daily::judge(&apex_web_sim::daily::challenge(day), inputs) {
+        Ok(r) => serde_json::json!({ "ok": true, "time": r.time, "laps": r.laps }).to_string(),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+    }
+}

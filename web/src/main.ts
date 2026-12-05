@@ -13,13 +13,20 @@ import { Garage, type Fitted } from './garage';
 import { PATTERNS, SWATCHES, DEFAULT_PAINT, cleanPaint, hexToRgb, liveryJson, swatchCss, type Paint } from './livery';
 import { LapTraces, chartSvg, deltaTrace, type Trace } from './telemetry';
 import { Collection, type SavedBuild } from './collection';
+import {
+  TIERS, cleanProgress, starsFor, record as recordStars, totalStars, tierOpen, tierStars, starsBefore, classAllowed, tierOf,
+  eventSetup, starText, MAX_STARS, type CareerEvent,
+} from './career.ts';
+import { today, untilTomorrow, cleanBests, recordBest, encodeInputs, RunRecorder, type Challenge as DailyChallenge, type Board as DailyBoard } from './daily.ts';
+import { TestBench, fmtBench, type BenchResult } from './testbench.ts';
+import { ReplayRecorder, sample, carsAt, tvSpots, mediaName, clipFormat, CAMERAS } from './replay.ts';
 import { CLASSES, classColor } from './classes.ts';
 import { encodeShare, decodeShare as decodeBuildCode, type SharedBuild } from './share.ts';
 import * as account from './account.ts';
 import { listHub, getHubBuild, publishBuild, rateBuild, reportBuild, removeBuild, stars, type HubItem, type HubQuery } from './hub.ts';
 import { TrackEditor } from './editor';
 import {
-  OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost,
+  OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
 } from './online';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
@@ -106,7 +113,7 @@ let LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'collection', 'hub'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'collection', 'hub', 'replay', 'photo', 'career'];
 let screen = 'loading';
 let controlsReturn = 'title';
 
@@ -283,11 +290,15 @@ function onWorker(e: MessageEvent) {
     centreline = Array.from(m.centreline as Float32Array);
     liveLine = new LiveLine(m.racingLine as Float32Array);
     game?.set_racing_line(liveLine.points);
+    if (viewer) game?.set_tv_spots(Float32Array.from(tvSpots(centreline)));
     drawMaps();
     if (m.sound) audio.setProfile(JSON.parse(m.sound) as SoundProfile);
     bakeSound(vehicle);
   } else if (m.type === 'inputs') {
-    room?.send({ t: 'in', from: m.from, i: m.i });
+    if (dailyRun) {
+      dailyRun.rec.add(m.from, m.i);
+      if (m.flushed && dailyRun.finishing) void judgeDaily();
+    } else room?.send({ t: 'in', from: m.from, i: m.i });
   } else if (m.type === 'desync') {
     console.warn(`out of step with the server at tick ${m.tick} (${m.off.toFixed(3)} m)`);
     if (!desyncShown) { desyncShown = true; flash('OUT OF STEP WITH THE SERVER: ITS TIMES COUNT', 3000); }
@@ -482,6 +493,9 @@ function pickEndless(on: boolean) {
 }
 
 function startEndless() {
+  leaveFreeRoam();
+  endDaily();
+  endCareer();
   if (!worker) return;
   if (onlineRace) endOnlineRace();
   finished = false;
@@ -489,6 +503,7 @@ function startEndless() {
   racing = true;
   lastLap = 0;
   traces.restart();
+  replays.clear();
   laps = [];
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
@@ -553,19 +568,27 @@ function setMode(m: string) {
   fillSetup();
 }
 
-function startRace() {
-  if (raceSetup.format !== 'time_trial') return startFieldRace();
+function startRace(free = false) {
+  if (!free && raceSetup.format !== 'time_trial') return startFieldRace();
+  endCareer();
+  endDaily();
   if (!worker) return;
   if (onlineRace) endOnlineRace();
   leaveEndless();
   leaveFieldRace();
-  LAPS = 3;
-  $('hud-laps').textContent = `/${LAPS}`;
+  freeRoam = free;
+  LAPS = free ? FREE_ROAM_LAPS : 3;
+  $('hud-laps').textContent = free ? '' : `/${LAPS}`;
+  $('hud-bench').hidden = !free;
+  bench.reset();
+  benchDist = 0;
+  benchT = -1;
   finished = false;
   paused = false;
   racing = true;
   lastLap = 0;
   traces.restart();
+  replays.clear();
   laps = [];
   steer = 0;
   if (settings.sound) void audio.start();
@@ -578,8 +601,348 @@ function startRace() {
   $('p-mode').textContent = label;
   showAssistChips();
   $('hud-delta').textContent = '';
-  flash(assists().auto_shift ? 'GO! CROSS THE LINE TO START THE CLOCK' : 'GO! E SHIFTS UP, Q SHIFTS DOWN', 3500);
+  if (free) flash('FREE ROAM · STOP, THEN LAUNCH TO TIME IT', 3500);
+  else flash(assists().auto_shift ? 'GO! CROSS THE LINE TO START THE CLOCK' : 'GO! E SHIFTS UP, Q SHIFTS DOWN', 3500);
   show('hud');
+}
+
+// ---------- Career: tiers of races by class, stars for results ----------
+
+let career = cleanProgress(store('apex.career', null));
+/// The career event being raced (its setup stands in for the player's own until it ends).
+let careerEvent: CareerEvent | null = null;
+let careerScored = false;
+/// The track picked before a career event borrowed the track, to put back after.
+let trackBeforeCareer = '';
+
+async function openCareer() {
+  career = cleanProgress(store('apex.career', null));
+  $('k-stars').textContent = `${totalStars(career)} / ${MAX_STARS} ★`;
+  $('k-msg').hidden = true;
+  fillDaily();
+  fillCareer(null);
+  const fc = await garage.fittedClass();
+  fillCareer(fc?.cls ?? null);
+  $('k-car').textContent = fc
+    ? `YOUR CAR: ${($('car-name').textContent ?? '').toUpperCase()} · CLASS ${fc.cls} ${fc.pi}. Each tier takes cars up to its class; build or pick a car in the garage to fit.`
+    : '';
+}
+
+function fillCareer(cls: string | null) {
+  $('k-tiers').replaceChildren(...TIERS.map((tier) => {
+    const open = tierOpen(career, tier);
+    const fits = cls === null || classAllowed(cls, tier);
+    const box = el('section', `card k-tier${open ? '' : ' locked'}`);
+    const head = el('header');
+    const badge = el('span', 'badge', `CLASS ${tier.maxClass} AND BELOW`);
+    badge.style.background = classColor(tier.maxClass);
+    head.append(el('h2', 'h2', tier.name), badge,
+      el('span', 'label', open ? `${tierStars(career, tier)} / ${tier.events.length * 3} ★` : `🔒 ${starsBefore(career, tier)} / ${tier.needStars} ★ TO ENTER`));
+    const events = el('div', 'k-events');
+    for (const e of tier.events) {
+      const card = el('div', 'card k-event');
+      const track = stockTracks.find((t) => t.id === e.track)?.name ?? e.track;
+      const laps = e.format === 'elimination' ? `${e.opponents + 1} CARS` : `${e.laps} LAPS`;
+      const go = el('button', 'btn primary small', 'RACE') as HTMLButtonElement;
+      go.disabled = !open || !fits;
+      go.title = !open ? 'Win more stars to open this tier' : !fits ? `Your car is above class ${tier.maxClass}` : '';
+      go.onclick = () => void startCareerEvent(e);
+      card.append(
+        el('span', 'strong', e.name),
+        el('span', 'small', `${track.toUpperCase()} · ${FORMATS[e.format].name} · ${laps}`),
+        el('span', 'k-stars', starText(career.stars[e.id] ?? 0)),
+        go,
+      );
+      events.append(card);
+    }
+    box.append(head, events);
+    return box;
+  }));
+}
+
+function careerMessage(text: string) {
+  $('k-msg').textContent = text;
+  $('k-msg').hidden = false;
+}
+
+async function startCareerEvent(e: CareerEvent) {
+  const tier = tierOf(e.id);
+  if (!tier || !tierOpen(career, tier)) return;
+  const fc = await garage.fittedClass();
+  if (fc && !classAllowed(fc.cls, tier)) {
+    careerMessage(`Your car is class ${fc.cls}: ${tier.name} takes class ${tier.maxClass} and below. Change parts or cars in the garage.`);
+    return;
+  }
+  const t = stockTracks.find((x) => x.id === e.track);
+  if (!careerEvent) trackBeforeCareer = currentId();
+  if (!t || !(await useTrack(t))) {
+    careerMessage("That event's track isn't available. Try again in a moment.");
+    return;
+  }
+  careerEvent = e;
+  raceSetup = eventSetup(e);
+  startFieldRace();
+}
+
+/// Leave the career event: the player's own race setup and track come back.
+function endCareer() {
+  if (!careerEvent) return;
+  careerEvent = null;
+  raceSetup = store('apex.race', DEFAULT_SETUP);
+  if (!(raceSetup.format in FORMATS)) raceSetup = { ...DEFAULT_SETUP };
+  const back = [...savedTracks, ...stockTracks].find((t) => t.id === trackBeforeCareer) ?? stockTracks[0];
+  if (back) void useTrack(back);
+  fillSetup();
+}
+
+function scoreCareer(e: CareerEvent, me: { position: number; finish: number | null; out: number | null } | null) {
+  careerScored = true;
+  const tier = tierOf(e.id)!;
+  const next = TIERS[TIERS.indexOf(tier) + 1];
+  const wasOpen = next ? tierOpen(career, next) : true;
+  const stars = me ? starsFor(me.position, me.finish !== null || me.out !== null) : 0;
+  const better = recordStars(career, e.id, stars);
+  if (better) {
+    save('apex.career', career);
+    scheduleSync();
+  }
+  let line = `${e.name} · ${starText(stars)}${better ? ' · NEW BEST' : ''}`;
+  if (next && !wasOpen && tierOpen(career, next)) line += ` · ${next.name} IS OPEN`;
+  $('r-career').textContent = line;
+  $('r-career').hidden = false;
+}
+
+// ---------- Daily challenge: today's car, track and mode for everyone; runs judged by the server ----------
+
+let dailyToday: DailyChallenge | null = null;
+let dailyBests = cleanBests(store('apex.daily', {}), today());
+/// A daily run under way (or just finished): its challenge and the inputs of every tick.
+let dailyRun: { c: DailyChallenge; rec: RunRecorder; finishing: boolean } | null = null;
+/// True while the daily's car and track stand in for the player's own.
+let dailyOn = false;
+
+async function loadDaily(): Promise<DailyChallenge | null> {
+  const d = today();
+  if (dailyToday?.day === d) return dailyToday;
+  try {
+    dailyToday = JSON.parse(await garageCall('daily', String(d))) as DailyChallenge;
+  } catch (e) {
+    console.warn('no daily challenge:', e);
+    return null;
+  }
+  return dailyToday;
+}
+
+async function fillDaily() {
+  const box = $('k-daily');
+  const c = await loadDaily();
+  if (!c) {
+    box.replaceChildren(el('p', 'body', "Today's challenge could not load."));
+    return;
+  }
+  const best = dailyBests[String(c.day)];
+  const info = el('div', 'stack-4');
+  info.append(
+    el('span', 'eyebrow accent', `DAILY CHALLENGE · NEW ONE IN ${untilTomorrow()}`),
+    el('span', 'h2', `${c.car_name.toUpperCase()} · ${c.track_name.toUpperCase()}`),
+    el('span', 'small', `${c.mode.toUpperCase()} MODE · STANDING START · ${c.laps} CLEAN LAPS · YOUR BEST ${best ? fmtTime(best) : '-'}`),
+  );
+  const go = el('button', 'btn primary', 'DRIVE IT');
+  go.onclick = () => void startDaily(c);
+  const board = el('ol', 'stack-4 o-list');
+  board.id = 'k-board';
+  board.setAttribute('aria-label', "Today's board");
+  box.replaceChildren(info, go, board);
+  void fillDailyBoard(c.day);
+}
+
+function boardRows(b: DailyBoard): HTMLElement[] {
+  const rows = b.top.map((e, i) => {
+    const li = el('li', b.me && b.me.rank === i + 1 ? 'me' : '');
+    li.append(el('span', '', String(i + 1)), el('span', '', e.name), el('span', '', fmtTime(e.time)));
+    return li;
+  });
+  if (b.me && b.me.rank > b.top.length) {
+    const li = el('li', 'me');
+    li.append(el('span', '', String(b.me.rank)), el('span', '', 'YOU'), el('span', '', fmtTime(b.me.time)));
+    rows.push(li);
+  }
+  if (!rows.length) rows.push(el('li', 'sub', 'No runs yet today. Be the first.'));
+  return rows;
+}
+
+async function fillDailyBoard(day: number) {
+  const list = document.getElementById('k-board');
+  if (!list) return;
+  if (!serverUrl()) {
+    list.replaceChildren(el('li', 'sub', 'The global board opens once the game server is switched on. Your best is kept here.'));
+    return;
+  }
+  try {
+    const b = await account.api<DailyBoard>('GET', `/daily?day=${day}&pid=${playerId()}`);
+    list.replaceChildren(...boardRows(b));
+  } catch (e) {
+    list.replaceChildren(el('li', 'sub', e instanceof Error ? e.message : "Couldn't load the board."));
+  }
+}
+
+async function startDaily(c: DailyChallenge) {
+  if (!worker) return;
+  if (onlineRace) endOnlineRace();
+  endCareer();
+  leaveEndless();
+  leaveFieldRace();
+  leaveFreeRoam();
+  dailyRun = { c, rec: new RunRecorder(), finishing: false };
+  dailyOn = true;
+  applyConditions();
+  mode = c.mode;
+  LAPS = c.laps;
+  finished = false;
+  paused = false;
+  racing = false;
+  lastLap = 0;
+  traces.restart();
+  replays.clear();
+  laps = [];
+  steer = 0;
+  try {
+    game?.set_track(c.track);
+    game?.set_vehicle(c.vehicle);
+  } catch (e) { console.warn(e); }
+  game?.set_ghost(new Float32Array(0));
+  $('hud-laps').textContent = `/${LAPS}`;
+  $('hud-mode').textContent = `${mode.toUpperCase()} MODE · DAILY`;
+  $('p-mode').textContent = mode.toUpperCase();
+  $('hud-assists').hidden = mode !== 'fun';
+  $('hud-delta').textContent = '';
+  show('hud');
+  if (settings.sound) void audio.start();
+  // On the grid, still, until the lights: the clock starts with the first tick.
+  worker.postMessage({ type: 'start', wetness: 0, mode: 'fun', vehicle: c.vehicle, track: c.track });
+  worker.postMessage({ type: 'pause', paused: true });
+  const run = dailyRun;
+  for (const [i, n] of ['3', '2', '1'].entries()) setTimeout(() => { if (dailyRun === run) flash(n, 900); }, i * 1000);
+  setTimeout(() => {
+    if (dailyRun !== run) return;
+    racing = true;
+    worker!.postMessage({ type: 'start', mode: c.mode, vehicle: c.vehicle, track: c.track, online: true, slot: 0 });
+    flash('GO!', 1200);
+  }, 3000);
+}
+
+function finishDaily() {
+  if (!dailyRun || dailyRun.finishing) return;
+  dailyRun.finishing = true;
+  finished = true;
+  racing = false;
+  worker?.postMessage({ type: 'pause', paused: true });
+  worker?.postMessage({ type: 'flush' });
+  $('r-mode').textContent = `DAILY CHALLENGE · ${dailyRun.c.car_name.toUpperCase()} · ${dailyRun.c.mode.toUpperCase()}`;
+  $('r-track').textContent = dailyRun.c.track_name.toUpperCase();
+  $('r-standings').hidden = true;
+  $('r-total').previousElementSibling!.textContent = 'RUN TIME';
+  $('r-total').textContent = '…';
+  $('r-career').textContent = 'CHECKING THE RUN…';
+  $('r-career').hidden = false;
+  show('results');
+}
+
+/// Time the run here exactly as the server will, keep the best, and send it to the board.
+async function judgeDaily() {
+  const run = dailyRun;
+  if (!run) return;
+  const c = run.c;
+  const line = $('r-career');
+  if (run.rec.broken) { line.textContent = "THIS RUN WASN'T RECORDED WHOLE, SO IT CAN'T COUNT"; return; }
+  let r: { ok: boolean; time?: number; laps?: number[]; error?: string };
+  try {
+    r = JSON.parse(await garageCall('daily-judge', String(c.day), JSON.stringify(run.rec.inputs)));
+  } catch (e) {
+    r = { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  if (dailyRun !== run) return;
+  if (!r.ok || r.time === undefined) {
+    $('r-total').textContent = '-';
+    line.textContent = `THIS RUN DOESN'T COUNT: ${String(r.error).toUpperCase()}`;
+    return;
+  }
+  $('r-total').textContent = fmtTime(r.time);
+  const better = recordBest(dailyBests, c.day, r.time);
+  if (better) {
+    save('apex.daily', dailyBests);
+    scheduleSync();
+  }
+  line.textContent = better ? 'NEW PERSONAL BEST TODAY' : `YOUR BEST TODAY ${fmtTime(dailyBests[String(c.day)])}`;
+  if (!serverUrl()) return;
+  line.textContent += ' · SENDING TO THE BOARD…';
+  try {
+    const name = store<string>('apex.nick', '') || 'DRIVER';
+    const b = await account.api<DailyBoard & { better: boolean }>('POST', '/daily', {
+      day: c.day, pid: playerId(), name, inputs: encodeInputs(run.rec.inputs),
+    });
+    if (dailyRun !== run) return;
+    line.textContent = `${better ? 'NEW PERSONAL BEST · ' : ''}${b.me ? `${ordinal(b.me.rank)} OF ${b.entries} TODAY` : 'SENT'}`;
+  } catch (e) {
+    if (dailyRun !== run) return;
+    line.textContent = `${better ? 'NEW PERSONAL BEST · ' : ''}THE BOARD DIDN'T TAKE IT: ${(e instanceof Error ? e.message : String(e)).toUpperCase()}`;
+  }
+}
+
+/// Leave the daily: the player's own car and track come back. Answers whether a daily was on.
+function endDaily(): boolean {
+  if (!dailyRun && !dailyOn) return false;
+  dailyRun = null;
+  dailyOn = false;
+  applyConditions();
+  try {
+    game?.set_vehicle(vehicle);
+    game?.set_track(trackJson || JSON.stringify(stockTracks[0]));
+  } catch (e) { console.warn(e); }
+  return true;
+}
+
+// ---------- Free roam: no finish, and a test bench that times launches, stops and corners ----------
+
+/// Laps in free roam: never reached.
+const FREE_ROAM_LAPS = 1e6;
+let freeRoam = false;
+const bench = new TestBench();
+let benchDist = 0;
+let benchT = -1;
+let benchShown: BenchResult | null = null;
+
+function updateBench(s: Float32Array) {
+  const t = s[S.simTime];
+  const v = Math.abs(s[S.speed]);
+  // Distance from speed over sim time (the worker's own clock, so pauses and slow frames don't count).
+  if (benchT >= 0 && t > benchT) benchDist += (v / 3.6) * (t - benchT);
+  benchT = t;
+  bench.update(t, benchDist, v, s[S.throttle], s[S.brake], s[S.latG]);
+  $('hb-status').textContent = bench.status;
+  $('hb-top').textContent = `TOP ${Math.round(settings.mph ? bench.top * 0.621371 : bench.top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
+  if (bench.last && bench.last !== benchShown) {
+    benchShown = bench.last;
+    const best = bench.best.get(bench.last.id) === bench.last;
+    flash(`${bench.last.label} ${fmtBench(bench.last)}${best ? ' · BEST' : ''}`, 2500);
+    fillBench();
+  } else if (bench.best.has('lateral') && $('hb-lateral').textContent !== fmtBench(bench.best.get('lateral')!)) {
+    fillBench();
+  }
+}
+
+function fillBench() {
+  const list = $('hb-list');
+  list.replaceChildren();
+  for (const id of ['0-100', '0-200', 'quarter', 'trap', '100-0', 'lateral']) {
+    const r = bench.best.get(id);
+    if (!r) continue;
+    const li = el('li', 'kv tight');
+    const v = el('span', 'strong', fmtBench(r));
+    if (id === 'lateral') v.id = 'hb-lateral';
+    li.append(el('span', 'label', r.label), v);
+    list.append(li);
+  }
 }
 
 // ---------- Races against the field ----------
@@ -614,11 +977,11 @@ const WEATHER_LINES: Record<Weather['weather'], string> = {
 };
 /// Water on the road for the physics (rain only, and never online).
 function wetness(): number {
-  return conditions.weather === 'rain' && !onlineRace ? 1 : 0;
+  return conditions.weather === 'rain' && !onlineRace && !dailyOn ? 1 : 0;
 }
 /// Show the chosen conditions (online races are drawn clear, as they are raced dry).
 function applyConditions() {
-  game?.set_conditions(conditions.hour, onlineRace ? 'clear' : conditions.weather);
+  game?.set_conditions(conditions.hour, onlineRace || dailyOn ? 'clear' : conditions.weather);
 }
 function fillConditions() {
   for (const b of all('[data-hour]')) b.setAttribute('aria-checked', String(Number(b.dataset.hour) === conditions.hour));
@@ -696,6 +1059,10 @@ $('setup-assists-reset').onclick = () => {
 };
 
 function startFieldRace() {
+  leaveFreeRoam();
+  endDaily();
+  careerScored = false;
+  $('r-career').hidden = true;
   if (!worker) return;
   if (onlineRace) endOnlineRace();
   leaveEndless();
@@ -710,6 +1077,7 @@ function startFieldRace() {
   raceMsg = '';
   lastLap = 0;
   traces.restart();
+  replays.clear();
   laps = [];
   steer = 0;
   LAPS = plannedLaps(raceSetup);
@@ -886,6 +1254,7 @@ function fillRaceResults() {
     $('r-total').previousElementSibling!.textContent = 'RACE TIME';
   }
   $('r-laps').hidden = laps.length === 0;
+  if (careerEvent && st.finished && !careerScored) scoreCareer(careerEvent, me ?? null);
 }
 
 function togglePause() {
@@ -902,8 +1271,15 @@ function togglePause() {
   }
 }
 
+function leaveFreeRoam() {
+  freeRoam = false;
+  $('hud-bench').hidden = true;
+}
+
 function quit() {
   racing = false;
+  leaveFreeRoam();
+  const fromDaily = endDaily();
   paused = false;
   finished = false;
   if (endlessSeed !== null) save('apex.endless.best', endlessBest);
@@ -913,6 +1289,12 @@ function quit() {
   if (onlineRace) {
     endOnlineRace();
     show('online');
+    return;
+  }
+  if (careerEvent || fromDaily) {
+    endCareer();
+    void openCareer();
+    show('career');
     return;
   }
   show('title');
@@ -1053,6 +1435,7 @@ function updateHud(s: Float32Array, now: number) {
   });
   $('hud-rpm-text').textContent = `${Math.round(rpm / 50) * 50} RPM`;
 
+  if (freeRoam) updateBench(s);
   if (endlessSeed !== null) {
     updateEndlessHud(s);
   } else {
@@ -1086,6 +1469,7 @@ function updateHud(s: Float32Array, now: number) {
     lastLap = lap;
     if (racing && lap > LAPS && !raceOn) {
       if (onlineRace) flash('FINISHED! WAITING FOR THE OTHERS', 4000);
+      else if (dailyRun) finishDaily();
       else finishRace();
     }
   }
@@ -1127,7 +1511,7 @@ function fillPause() {
     $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
     $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
   } else {
-    $('p-lap').textContent = s[S.lap] > 0 ? `${Math.min(s[S.lap], LAPS)} / ${LAPS}` : '-';
+    $('p-lap').textContent = s[S.lap] > 0 ? (freeRoam ? String(s[S.lap]) : `${Math.min(s[S.lap], LAPS)} / ${LAPS}`) : '-';
     $('p-best').textContent = s[S.best] > 0 ? fmtTime(s[S.best]) : '-';
   }
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
@@ -1574,6 +1958,8 @@ for (const b of all('[data-go]')) {
     if (to === 'garage') { garage.mode = mode; garage.open(); showGarageTab('parts'); }
     if (to === 'collection') fillCollection();
     if (to === 'hub') openHub();
+    if (to === 'career') void openCareer();
+    if (to === 'title' || to === 'setup') endCareer();
     show(to);
   });
 }
@@ -1581,15 +1967,18 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': if (endlessSeed !== null) startEndless(); else startRace(); break;
+      case 'restart': if (dailyRun) void startDaily(dailyRun.c); else if (endlessSeed !== null) startEndless(); else startRace(freeRoam); break;
       case 'quit': quit(); break;
       case 'look': toggleDrawer('look'); break;
+      case 'replay': openViewer(); break;
+      case 'photo': openPhoto(screen === 'replay' ? 'replay' : 'pause'); break;
       case 'telemetry': toggleDrawer('telemetry'); break;
     }
   });
 }
 for (const c of all('.mode-card')) c.addEventListener('click', () => setMode(c.dataset.mode!));
 $('start').onclick = start;
+$('free-roam').onclick = () => { leaveEndless(); startRace(true); };
 $('title-endless').onclick = () => { pickEndless(true); show('setup'); };
 $('g-fit').onclick = () => void garage.fit();
 $('g-stock').onclick = () => garage.stock();
@@ -1925,6 +2314,8 @@ function leaveRoom() {
 /// The race starts in `inMs`: lay out the room's track, then start the physics on the dot.
 async function goOnline(inMs: number, grid: number[]) {
   leaveFieldRace();
+  leaveFreeRoam();
+  endDaily();
   const r = room;
   if (!r?.room || !worker) return;
   const s = r.room;
@@ -1940,6 +2331,7 @@ async function goOnline(inMs: number, grid: number[]) {
   LAPS = s.laps;
   lastLap = 0;
   traces.restart();
+  replays.clear();
   laps = [];
   steer = 0;
   try { game?.set_track(s.track || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
@@ -2022,6 +2414,8 @@ function fillLobby() {
   ], o.id === r.me ? 'me' : '')));
   $('o-start').hidden = !r.isHost || s.phase !== 'lobby';
   $('o-wait').hidden = r.isHost || s.phase !== 'lobby';
+  const watching = s.players.find((p) => p.id === r.me)?.racing === false || !onlineRace;
+  $('o-watch').hidden = !(watching && (s.phase === 'race' || s.phase === 'countdown')) || onlineRace;
   fillBoard(r.board);
 }
 
@@ -2127,6 +2521,7 @@ async function raceGhost(f: GhostFile) {
 }
 
 $('o-back').onclick = () => { leaveRoom(); show('title'); };
+$('o-watch').onclick = startWatching;
 $('o-create').onclick = () => void createRoom($<HTMLInputElement>('o-public-new').checked);
 $('o-match').onclick = () => void quickMatch();
 $('o-refresh').onclick = () => void fillPublicRooms();
@@ -2212,7 +2607,10 @@ function loop(now: number) {
   if (calibration) pollCalibration();
 
   if (!game) return;
-  if (state) {
+  if (viewer) {
+    stepViewer(dt);
+  } else if (state) {
+    framesOthers = EMPTY;
     game.set_state(state);
     if (screen === 'hud') updateHud(state, now);
     const driving = racing && !finished;
@@ -2225,12 +2623,12 @@ function loop(now: number) {
       if (pts) game.set_racing_line(pts);
     }
     if (raceOn && raceState) {
-      game.set_others(othersFrom(raceState));
+      game.set_others(framesOthers = othersFrom(raceState));
       game.set_ghost(new Float32Array(0));
       updateRaceDots(raceState);
     } else if (onlineRace && room) {
       if (racing && !paused) lapRec.record(state[S.lap], state[S.lapTime], state);
-      game.set_others(room.others(now));
+      game.set_others(framesOthers = room.others(now));
       game.set_ghost(new Float32Array(0));
       if (now - orderAt > 250) { orderAt = now; fillOrder(); }
     } else if (driving && state[S.lap] > 0) {
@@ -2241,10 +2639,13 @@ function loop(now: number) {
       game.set_ghost(new Float32Array(0));
     }
   }
+  if (state && racing && !paused && !finished && !viewer && !photo) replays.record(dt, state, framesOthers);
   if (screen === 'online' && !room && now - roomsAt > 8000) void fillPublicRooms();
   const [w, h] = sizeCanvas();
   if (screen === 'garage') framePreview();
-  const res = game.frame(w, h, paused ? 0 : dt);
+  const frozen = paused || !!photo || (viewer !== null && !viewer.playing);
+  const res = game.frame(w, h, frozen ? 0 : dt * (viewer?.speed ?? 1));
+  if (photoShot) { photoShot = false; savePhoto(); }
 
   fpsCount++;
   if (now - fpsSince > 500) {
@@ -2742,6 +3143,323 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && account.signedIn()) void account.syncNow().catch(() => {});
 });
 
+// ---------- Replays, clips and photo mode ----------
+
+const EMPTY = new Float32Array(0);
+const replays = new ReplayRecorder();
+/// The other cars drawn this frame, for the replay.
+let framesOthers: Float32Array = EMPTY;
+
+/// The replay viewer, or (live) watching an online race you are not in.
+interface Viewer { t: number; playing: boolean; speed: number; cam: number; car: number; inT: number | null; outT: number | null; back: string; live?: boolean }
+let viewer: Viewer | null = null;
+interface Photo { yaw: number; pitch: number; dist: number; car: number; back: 'pause' | 'replay' }
+let photo: Photo | null = null;
+let photoShot = false;
+let clip: { rec: MediaRecorder; stopAt: number } | null = null;
+
+const fmtClock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+function carLabel(car: number): string {
+  if (viewer?.live && room) {
+    // Live: the other players, in the order the room sends their cars.
+    const ids = room.othersIds();
+    const p = room.room?.players.find((q) => q.id === ids[car - 1]);
+    if (p) return p.name.toUpperCase();
+  }
+  return car === 0 ? 'YOUR CAR' : `CAR ${car + 1}`;
+}
+
+function aimRig() {
+  if (!game) return;
+  if (photo) game.set_camera_rig(4, photo.car, photo.yaw, photo.pitch, photo.dist);
+  else if (viewer) game.set_camera_rig(CAMERAS[viewer.cam].rig, viewer.car, viewer.t * 0.25, 0.35, 9);
+  else game.set_camera_rig(0, 0, 0, 0, 0);
+}
+
+function openViewer() {
+  if (replays.frames.length < 2) { flash('NOTHING RECORDED YET', 1500); return; }
+  closeDrawers();
+  viewer = { t: replays.start, playing: true, speed: 1, cam: 0, car: 0, inT: null, outT: null, back: screen };
+  game?.set_tv_spots(Float32Array.from(tvSpots(centreline)));
+  audio.update(0, 0, false);
+  fillViewer();
+  aimRig();
+  show('replay');
+}
+
+/// Watch the online race under way in this room (you are not in it): the other players' cars, live, with the
+/// replay cameras.
+function startWatching() {
+  const r = room;
+  const s = r?.room;
+  if (!r || !s || !worker) return;
+  applyConditions();
+  try { game?.set_track(s.track || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
+  // The physics worker loads the track too, for its centreline (the trackside cameras stand along it).
+  worker.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track });
+  game?.set_player_hidden(true);
+  viewer = { t: 0, playing: true, speed: 1, cam: 0, car: 1, inT: null, outT: null, back: 'online', live: true };
+  fillViewer();
+  aimRig();
+  show('replay');
+}
+
+function closeViewer() {
+  if (!viewer) return;
+  if (clip) { clip.rec.stop(); clip = null; }
+  const back = viewer.back;
+  if (viewer.live) {
+    viewer = null;
+    aimRig();
+    game?.set_player_hidden(false);
+    game?.set_others(EMPTY);
+    try { game?.set_track(trackJson || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
+    worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
+    fillLobby();
+    show('online');
+    return;
+  }
+  viewer = null;
+  aimRig();
+  // Back to the live race picture.
+  if (state) game?.set_state(state);
+  show(back === 'replay' || back === 'photo' ? 'results' : back);
+}
+
+function stepViewer(dt: number) {
+  const v = viewer!;
+  if (v.live) {
+    const phase = room?.room?.phase;
+    if (!room || (phase !== 'race' && phase !== 'countdown')) { closeViewer(); return; }
+    const others = room.others(performance.now());
+    game?.set_others(others);
+    const n = Math.floor(others.length / 10);
+    if (n && (v.car < 1 || v.car > n)) { v.car = 1; fillViewer(); aimRig(); }
+    if (CAMERAS[v.cam].id === 'orbit') { v.t += dt; aimRig(); }
+    return;
+  }
+  if (v.playing) {
+    v.t += dt * v.speed;
+    if (v.t >= replays.end) { v.t = replays.end; v.playing = false; }
+  }
+  if (clip && v.t >= clip.stopAt) { clip.rec.stop(); clip = null; v.playing = false; }
+  const f = sample(replays.frames, v.t);
+  if (!f || !game) return;
+  game.set_state(f.state);
+  game.set_others(f.others);
+  game.set_ghost(EMPTY);
+  if (v.car >= carsAt(replays.frames, v.t)) { v.car = 0; fillViewer(); aimRig(); }
+  if (CAMERAS[v.cam].id === 'orbit') aimRig(); // the orbit turns slowly as the replay plays
+  if (screen === 'replay') {
+    $<HTMLInputElement>('rp-scrub').value = String(Math.round(((v.t - replays.start) / Math.max(0.001, replays.duration)) * 1000));
+    $('rp-time').textContent = `${fmtClock(v.t - replays.start)} / ${fmtClock(replays.duration)}`;
+    $('rp-play').textContent = v.playing ? 'PAUSE' : 'PLAY';
+  }
+}
+
+function fillViewer() {
+  const v = viewer;
+  if (!v) return;
+  $('rp-camera').textContent = `CAMERA: ${CAMERAS[v.cam].name}`;
+  $('rp-car').textContent = carLabel(v.car);
+  for (const b of all('[data-rp-speed]')) b.setAttribute('aria-pressed', String(Number(b.dataset.rpSpeed) === v.speed));
+  $('rp-title').textContent = v.live ? `LIVE · ROOM ${room?.code ?? ''}` : 'REPLAY';
+  for (const id of ['rp-timeline', 'rp-speeds', 'rp-clipping']) $(id).hidden = !!v.live;
+  $('rp-hint').textContent = v.live ? 'C changes camera · [ ] changes car' : 'Space plays and pauses · ← → jump 5 s · C changes camera · [ ] changes car';
+  $('rp-exit').textContent = v.live ? 'STOP WATCHING' : 'DONE';
+  $('rp-in').textContent = v.inT === null ? 'MARK IN' : `IN ${fmtClock(v.inT - replays.start)}`;
+  $('rp-out').textContent = v.outT === null ? 'MARK OUT' : `OUT ${fmtClock(v.outT - replays.start)}`;
+  $<HTMLButtonElement>('rp-clip').disabled = !clipFormat((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m));
+  $('rp-rec').hidden = !clip;
+}
+
+function viewerCar(step: number) {
+  if (!viewer) return;
+  if (viewer.live) {
+    // Live, only the other players' cars (yours isn't in the race).
+    const n = Math.max(1, Math.floor((room?.others(performance.now()).length ?? 0) / 10));
+    viewer.car = ((viewer.car - 1 + step + n) % n) + 1;
+    fillViewer();
+    aimRig();
+    return;
+  }
+  const n = Math.max(1, carsAt(replays.frames, viewer.t));
+  viewer.car = (viewer.car + step + n) % n;
+  fillViewer();
+  aimRig();
+}
+
+function viewerSeek(t: number) {
+  if (!viewer) return;
+  viewer.t = Math.min(replays.end, Math.max(replays.start, t));
+  game?.set_camera_rig(0, 0, 0, 0, 0); // a jump is a cut
+  aimRig();
+}
+
+/// Record the marked part of the replay (or the next 20 s) as a video, playing it at normal speed.
+function saveClip() {
+  const v = viewer;
+  if (!v || clip) return;
+  const fmt = clipFormat((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m));
+  if (!fmt) { flash('THIS BROWSER CAN\'T RECORD VIDEO', 2000); return; }
+  const from = v.inT ?? v.t;
+  const to = Math.min(replays.end, v.outT !== null && v.outT > from ? v.outT : from + 20);
+  const stream = canvas.captureStream(30);
+  const rec = new MediaRecorder(stream, { mimeType: fmt.mime, videoBitsPerSecond: 8_000_000 });
+  const chunks: Blob[] = [];
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = () => {
+    stream.getTracks().forEach((t) => t.stop());
+    download(new Blob(chunks, { type: fmt.mime }), mediaName('clip', fmt.ext));
+    flash('CLIP SAVED', 1500);
+    fillViewer();
+  };
+  viewerSeek(from);
+  v.speed = 1;
+  v.playing = true;
+  clip = { rec, stopAt: to };
+  rec.start(250);
+  fillViewer();
+}
+
+function download(blob: Blob, name: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+
+function openPhoto(back: 'pause' | 'replay') {
+  if (back === 'pause' && !paused) return;
+  closeDrawers();
+  const car = viewer?.car ?? 0;
+  if (viewer) viewer.playing = false;
+  // Start from behind the car, a little above, like the chase view.
+  const st = viewer ? sample(replays.frames, viewer.t)?.state : state;
+  let yaw = Math.PI;
+  if (st && car === 0) {
+    const [x, y, z, w] = [st[3], st[4], st[5], st[6]];
+    yaw = Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) + Math.PI * 0.8;
+  }
+  photo = { yaw, pitch: 0.25, dist: 7, car, back };
+  $('ph-car').textContent = carLabel(car);
+  $('ph-bar').hidden = false;
+  aimRig();
+  show('photo');
+}
+
+function closePhoto() {
+  if (!photo) return;
+  const back = photo.back;
+  photo = null;
+  aimRig();
+  show(back);
+}
+
+function photoCar(step: number) {
+  if (!photo) return;
+  const frames = viewer ? carsAt(replays.frames, viewer.t) : 1 + Math.floor(framesOthers.length / 10);
+  photo.car = (photo.car + step + Math.max(1, frames)) % Math.max(1, frames);
+  $('ph-car').textContent = carLabel(photo.car);
+  aimRig();
+}
+
+/// Called straight after a frame is drawn, while the picture is still on the canvas.
+function savePhoto() {
+  canvas.toBlob((b) => {
+    if (b) download(b, mediaName('photo', 'png'));
+    $('ph-bar').hidden = false;
+    flash('PHOTO SAVED', 1200);
+  }, 'image/png');
+}
+
+for (const b of all('[data-rp-speed]')) {
+  b.addEventListener('click', () => { if (viewer) { viewer.speed = Number(b.dataset.rpSpeed); fillViewer(); } });
+}
+$('rp-play').onclick = () => {
+  if (!viewer) return;
+  if (!viewer.playing && viewer.t >= replays.end) viewerSeek(replays.start);
+  viewer.playing = !viewer.playing;
+};
+$<HTMLInputElement>('rp-scrub').oninput = () => {
+  viewerSeek(replays.start + (Number($<HTMLInputElement>('rp-scrub').value) / 1000) * replays.duration);
+};
+$('rp-camera').onclick = () => { if (viewer) { viewer.cam = (viewer.cam + 1) % CAMERAS.length; fillViewer(); aimRig(); } };
+$('rp-prev').onclick = () => viewerCar(-1);
+$('rp-next').onclick = () => viewerCar(1);
+$('rp-in').onclick = () => { if (viewer) { viewer.inT = viewer.t; if (viewer.outT !== null && viewer.outT <= viewer.t) viewer.outT = null; fillViewer(); } };
+$('rp-out').onclick = () => { if (viewer) { viewer.outT = viewer.t; fillViewer(); } };
+$('rp-clip').onclick = saveClip;
+$('rp-photo').onclick = () => openPhoto('replay');
+$('rp-exit').onclick = closeViewer;
+$('ph-prev').onclick = () => photoCar(-1);
+$('ph-next').onclick = () => photoCar(1);
+$('ph-done').onclick = closePhoto;
+$('ph-save').onclick = () => { $('ph-bar').hidden = true; photoShot = true; };
+
+// Photo mode: drag to circle the car, wheel or pinch to zoom.
+{
+  const surface = $('photo');
+  const points = new Map<number, { x: number; y: number }>();
+  let pinch = 0;
+  surface.addEventListener('pointerdown', (e) => {
+    if ((e.target as HTMLElement).closest('.ph-bar')) return;
+    surface.setPointerCapture(e.pointerId);
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    surface.classList.add('dragging');
+  });
+  surface.addEventListener('pointermove', (e) => {
+    const p = points.get(e.pointerId);
+    if (!p || !photo) return;
+    if (points.size === 2) {
+      const [a, b] = [...points.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch) photo.dist = Math.min(40, Math.max(2.5, photo.dist * (pinch / Math.max(1, d))));
+      pinch = d;
+    } else {
+      photo.yaw -= (e.clientX - p.x) * 0.008;
+      photo.pitch = Math.min(1.4, Math.max(-0.02, photo.pitch + (e.clientY - p.y) * 0.006));
+    }
+    p.x = e.clientX;
+    p.y = e.clientY;
+    aimRig();
+  });
+  const up = (e: PointerEvent) => { points.delete(e.pointerId); pinch = 0; if (!points.size) surface.classList.remove('dragging'); };
+  surface.addEventListener('pointerup', up);
+  surface.addEventListener('pointercancel', up);
+  surface.addEventListener('wheel', (e) => {
+    if (!photo) return;
+    e.preventDefault();
+    photo.dist = Math.min(40, Math.max(2.5, photo.dist * Math.exp(e.deltaY * 0.001)));
+    aimRig();
+  }, { passive: false });
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+  if (screen === 'photo') {
+    if (e.code === 'KeyH') $('ph-bar').hidden = !$('ph-bar').hidden;
+    else if (e.code === 'Escape') closePhoto();
+    else if (e.code === 'BracketLeft') photoCar(-1);
+    else if (e.code === 'BracketRight') photoCar(1);
+    return;
+  }
+  if (screen !== 'replay' || !viewer) return;
+  switch (e.code) {
+    case 'Space': e.preventDefault(); $('rp-play').click(); break;
+    case 'ArrowLeft': viewerSeek(viewer.t - 5); break;
+    case 'ArrowRight': viewerSeek(viewer.t + 5); break;
+    case 'KeyC': $('rp-camera').click(); break;
+    case 'BracketLeft': viewerCar(-1); break;
+    case 'BracketRight': viewerCar(1); break;
+    case 'Escape': closeViewer(); break;
+  }
+});
+
 // ---------- Lap traces ----------
 
 const traces = new LapTraces();
@@ -2781,7 +3499,10 @@ function drawTraces(prefix: 'tele' | 'r-tele') {
 
 // For automated browser tests only: ?test exposes a way to end the race early.
 if (new URLSearchParams(location.search).has('test')) {
-  (window as unknown as { apexTest: object }).apexTest = { finishRace, traces, drawTraces };
+  (window as unknown as { apexTest: object }).apexTest = {
+    finishRace, traces, drawTraces, bench, finishDaily, judgeDaily, daily: () => dailyRun,
+    state: () => state && [state[S.speed], state[S.throttle], state[S.brake], state[S.gear], state[S.simTime]],
+  };
 }
 
 setMode(mode);

@@ -2,6 +2,7 @@
 //! simulation down. The page sends controls; the worker steps the physics and posts back [`Session::state`].
 
 pub mod bake;
+pub mod daily;
 pub mod garage;
 pub mod laps;
 pub mod online;
@@ -28,6 +29,7 @@ pub const STOCK_CARS: &[&str] = &[
 ];
 pub const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
 pub const HILL_LOOP: &str = include_str!("../../../tracks/hill-loop.json");
+pub const PROVING_GROUND: &str = include_str!("../../../tracks/proving-ground.json");
 
 /// One driving session, for JavaScript.
 #[wasm_bindgen]
@@ -326,10 +328,26 @@ pub fn check_track_json(text: &str) -> String {
     check_track(text).to_string()
 }
 
+/// The daily challenge of day `day` (days since 1970-01-01 UTC): see [`daily::challenge`].
+#[wasm_bindgen]
+pub fn daily_json(day: u32) -> String {
+    daily::challenge(day).to_json().to_string()
+}
+
+/// Time a daily run from its packed inputs exactly as the server will (see [`daily::judge`]):
+/// `{ok: true, time, laps}` or `{ok: false, error}`.
+#[wasm_bindgen]
+pub fn daily_judge_json(day: u32, inputs: &[u32]) -> String {
+    match daily::judge(&daily::challenge(day), inputs) {
+        Ok(r) => serde_json::json!({ "ok": true, "time": r.time, "laps": r.laps }).to_string(),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+    }
+}
+
 /// The built-in tracks, as a JSON array of track files.
 #[wasm_bindgen]
 pub fn stock_tracks_json() -> String {
-    format!("[{TEST_LOOP},{HILL_LOOP}]")
+    format!("[{TEST_LOOP},{HILL_LOOP},{PROVING_GROUND}]")
 }
 
 /// The stock cars, as a JSON array of vehicle files.

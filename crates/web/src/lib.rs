@@ -86,6 +86,42 @@ pub struct World {
     others_motion: Vec<(Vec3, Vec3, f32)>,
     last_eye: Vec3,
     camera_velocity: Vec3,
+    /// Who the camera watches and how, for replays, spectating and photos (`Rig::Driver` is the normal views).
+    pub rig: Rig,
+    /// Hide the player's own car (spectating a race you are not in).
+    pub player_hidden: bool,
+    /// Trackside camera positions for the TV rig, and the one in use.
+    pub tv_spots: Vec<Vec3>,
+    tv_spot: Option<usize>,
+}
+
+/// The camera's job.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rig {
+    /// The player's chosen view of their own car.
+    Driver,
+    /// A chase view of car `car` (0 the player's, then the others in order).
+    Follow { car: usize, far: bool },
+    /// Trackside cameras watching car `car`, cutting to the next camera as it passes.
+    Tv { car: usize },
+    /// Circling car `car`: angle round it and above it (radians), distance (m).
+    Orbit {
+        car: usize,
+        yaw: f32,
+        pitch: f32,
+        dist: f32,
+    },
+}
+
+/// The trackside camera for a car at `car`: the nearest spot, kept while the car is still close to it (so the
+/// picture doesn't flick between two spots), and `None` when there are none.
+pub fn pick_tv_spot(spots: &[Vec3], car: Vec3, current: Option<usize>) -> Option<usize> {
+    let d = |i: usize| (spots[i] - car).truncate().length();
+    let nearest = (0..spots.len()).min_by(|&a, &b| d(a).total_cmp(&d(b)))?;
+    match current {
+        Some(c) if c < spots.len() && d(c) < 70.0 => Some(c),
+        _ => Some(nearest),
+    }
 }
 
 /// Camera effects: shake from the road and kerbs, and the field of view widening with speed and acceleration.
@@ -264,6 +300,10 @@ impl World {
             surface: [0; 4],
             others_motion: Vec::new(),
             last_eye: Vec3::ZERO,
+            rig: Rig::Driver,
+            player_hidden: false,
+            tv_spots: Vec::new(),
+            tv_spot: None,
             camera_velocity: Vec3::ZERO,
         })
     }
@@ -438,6 +478,72 @@ impl World {
         self.terrain.height(p.x as f64, p.y as f64) as f32
     }
 
+    /// Where car `car` is: 0 is the player's, then the others in order (the player's when out of range).
+    fn car_at(&self, car: usize) -> (Vec3, Quat) {
+        match car.checked_sub(1).and_then(|i| self.others.get(i)) {
+            Some(&(p, q, _)) => (p, q),
+            None => (self.pose.position, self.pose.rotation),
+        }
+    }
+
+    /// The camera the rig wants this frame (`None` for the driver's own views).
+    fn rig_camera(&mut self) -> Option<Camera> {
+        match self.rig {
+            Rig::Driver => None,
+            Rig::Follow { car, far } => {
+                let (pos, rot) = self.car_at(car);
+                let fwd = rot * Vec3::X;
+                let flat = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X);
+                Some(if far {
+                    Camera::chase(pos, flat, 13.0, 5.0)
+                } else {
+                    Camera::chase(pos, flat, 7.5, 2.6)
+                })
+            }
+            Rig::Tv { car } => {
+                let (pos, _) = self.car_at(car);
+                let spot = pick_tv_spot(&self.tv_spots, pos, self.tv_spot);
+                if spot != self.tv_spot {
+                    // A cut, not a pan.
+                    self.camera_ready = false;
+                    self.tv_spot = spot;
+                }
+                let eye = match spot {
+                    Some(i) => self.tv_spots[i],
+                    None => pos + Vec3::new(-12.0, 8.0, 4.0),
+                };
+                // Zoom in on a distant car, out as it passes close.
+                let dist = (pos - eye).length();
+                Some(Camera {
+                    eye,
+                    target: pos + Vec3::Z * 0.6,
+                    fov_scale: (14.0 / dist.max(1.0)).clamp(0.3, 1.0),
+                    ..Default::default()
+                })
+            }
+            Rig::Orbit {
+                car,
+                yaw,
+                pitch,
+                dist,
+            } => {
+                let (pos, _) = self.car_at(car);
+                let target = pos + Vec3::Z * 0.6;
+                let (sy, cy) = yaw.sin_cos();
+                let (sp, cp) = pitch.clamp(-0.05, 1.45).sin_cos();
+                let mut eye = target + Vec3::new(cy * cp, sy * cp, sp) * dist.clamp(2.0, 60.0);
+                // Never below the ground.
+                eye.z = eye.z.max(self.ground_z(eye) + 0.25);
+                Some(Camera {
+                    eye,
+                    target,
+                    near: 0.1,
+                    ..Default::default()
+                })
+            }
+        }
+    }
+
     fn target_camera(&self) -> Camera {
         let fwd = self.pose.rotation * Vec3::X;
         let flat = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X);
@@ -520,6 +626,22 @@ impl World {
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
         let (shake, fov) = self.camera_fx(dt);
+        if let Some(target) = self.rig_camera() {
+            // Replays, spectating and photos: no shake; the TV and orbit cameras are placed, not eased.
+            let snap = !self.camera_ready || !matches!(self.rig, Rig::Follow { .. });
+            if snap {
+                self.camera = target;
+                self.camera_ready = true;
+            } else {
+                let k_eye = 1.0 - (-dt * 7.0).exp();
+                let k_target = 1.0 - (-dt * 12.0).exp();
+                self.camera.eye = self.camera.eye.lerp(target.eye, k_eye);
+                self.camera.target = self.camera.target.lerp(target.target, k_target);
+                self.camera.near = target.near;
+                self.camera.fov_scale = target.fov_scale;
+            }
+            return;
+        }
         let mut target = self.target_camera();
         target.fov_scale = fov;
         if !self.camera_ready || matches!(self.view, View::Bonnet | View::Cockpit) {
@@ -563,7 +685,9 @@ impl World {
             }
             items.extend(self.scenery.iter().copied());
         }
-        if self.view == View::Cockpit {
+        if self.player_hidden {
+            // Spectating: the player's own car is not in this race.
+        } else if self.view == View::Cockpit && self.rig == Rig::Driver {
             items.extend(cockpit_items(
                 &self.dims,
                 &self.pose,
@@ -599,7 +723,7 @@ impl World {
         if self.atmosphere.headlights && self.dims.detailed.is_none() {
             // Simple bodies have no lamp mesh: small glowing boxes front and back, so cars show up in the dark.
             let mut cars: Vec<(Vec3, Quat)> = self.others.iter().map(|&(p, q, _)| (p, q)).collect();
-            if self.view != View::Cockpit {
+            if (self.view != View::Cockpit || self.rig != Rig::Driver) && !self.player_hidden {
                 cars.push((self.pose.position, self.pose.rotation));
             }
             for (p, q) in cars {
@@ -865,6 +989,51 @@ impl Game {
         self.world.view = View::from_index(view);
     }
 
+    /// The camera's job: 0 the driver's own views, 1 chase car `car`, 2 far chase, 3 trackside TV cameras on
+    /// `car`, 4 circling `car` (`a` angle round, `b` angle above, `c` distance in m). Car 0 is the player's, then
+    /// the others in the order `set_others` gave them.
+    pub fn set_camera_rig(&mut self, mode: u32, car: u32, a: f32, b: f32, c: f32) {
+        let car = car as usize;
+        let rig = match mode {
+            1 => Rig::Follow { car, far: false },
+            2 => Rig::Follow { car, far: true },
+            3 => Rig::Tv { car },
+            4 => Rig::Orbit {
+                car,
+                yaw: a,
+                pitch: b,
+                dist: c,
+            },
+            _ => Rig::Driver,
+        };
+        let w = &mut self.world;
+        // Changing who or how is a cut; turning the orbit is not.
+        let same_kind = std::mem::discriminant(&w.rig) == std::mem::discriminant(&rig);
+        if !same_kind || !matches!(rig, Rig::Orbit { .. }) && w.rig != rig {
+            w.camera_ready = false;
+            w.tv_spot = None;
+        }
+        w.rig = rig;
+    }
+
+    /// Trackside camera spots for the TV rig: `[x, y, ...]` on the ground (the camera stands 4 m above it).
+    pub fn set_tv_spots(&mut self, points: &[f32]) {
+        let w = &mut self.world;
+        w.tv_spots = points
+            .chunks_exact(2)
+            .map(|p| {
+                let g = Vec3::new(p[0], p[1], 0.0);
+                Vec3::new(p[0], p[1], w.ground_z(g) + 4.0)
+            })
+            .collect();
+        w.tv_spot = None;
+    }
+
+    /// Hide the player's own car (watching a race you are not in).
+    pub fn set_player_hidden(&mut self, hidden: bool) {
+        self.world.player_hidden = hidden;
+    }
+
     /// Camera effects: `shake` and `fov_kick` from 0 (off) to 1 (full).
     pub fn set_camera_fx(&mut self, shake: f32, fov_kick: f32) {
         self.world.fx = CameraFx {
@@ -1039,5 +1208,30 @@ impl Game {
         );
         self.queue.present(texture);
         vec![info.low_res.0, info.low_res.1]
+    }
+}
+
+#[cfg(test)]
+mod rig_tests {
+    use super::*;
+
+    #[test]
+    fn the_tv_camera_keeps_its_spot_until_the_car_has_gone_by() {
+        let spots = [Vec3::new(0.0, 0.0, 4.0), Vec3::new(150.0, 0.0, 4.0)];
+        assert_eq!(
+            pick_tv_spot(&spots, Vec3::new(10.0, 5.0, 0.0), None),
+            Some(0)
+        );
+        // Past halfway but still close to the first camera: no cut yet.
+        assert_eq!(
+            pick_tv_spot(&spots, Vec3::new(65.0, 0.0, 0.0), Some(0)),
+            Some(0)
+        );
+        // Gone by: cut to the nearest.
+        assert_eq!(
+            pick_tv_spot(&spots, Vec3::new(120.0, 0.0, 0.0), Some(0)),
+            Some(1)
+        );
+        assert_eq!(pick_tv_spot(&[], Vec3::ZERO, None), None);
     }
 }

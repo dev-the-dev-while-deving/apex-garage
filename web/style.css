@@ -240,6 +240,9 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .dmg.bad i { background: #e8332a; }
 .hud-order li .gap { margin-left: auto; color: var(--muted); }
 .hud-order li.out { opacity: 0.45; }
+.hud-bench { position: absolute; left: 20px; top: 120px; min-width: 230px; font-size: 13px; }
+.hud-bench ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.hud-bench li { gap: 12px; }
 .o-list li.me span { color: var(--accent); }
 @media (max-width: 720px) { .hud-lights i { width: 22px; height: 22px; } }
 
@@ -292,3 +295,30 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .h-stars button:disabled { cursor: default; }
 #h-car { width: auto; max-width: 260px; }
 .o-list li.sub { display: block; }
+
+/* v0.12 Depth: replay viewer and photo mode */
+.screen.overlay { background: transparent; pointer-events: none; }
+.screen.overlay > * { pointer-events: auto; }
+#photo.screen.overlay { pointer-events: auto; cursor: grab; touch-action: none; }
+#photo.dragging { cursor: grabbing; }
+.rp-top { position: absolute; top: 18px; left: 24px; right: 24px; display: flex; gap: 16px; align-items: center; pointer-events: none; }
+#rp-rec { color: #ff4d4d; }
+.rp-bar, .ph-bar { position: absolute; left: 24px; right: 24px; bottom: 18px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ph-bar { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px; cursor: default; }
+.ph-bar p { flex-basis: 100%; margin: 0; }
+.rp-line { align-items: center; }
+#rp-scrub { flex: 1; accent-color: var(--accent); }
+.rp-time { min-width: 110px; text-align: right; }
+.rp-car { min-width: 100px; text-align: center; }
+.gap-4 { gap: 4px; }
+.grow { flex: 1; }
+
+/* Career */
+.k-tier { display: flex; flex-direction: column; gap: 10px; }
+.k-tier.locked { opacity: 0.55; }
+.k-tier header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.k-events { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.k-event { display: flex; flex-direction: column; gap: 6px; }
+.k-stars { color: var(--accent); letter-spacing: 2px; font-size: 18px; }
+.k-daily { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: center; margin-bottom: 14px; }
+.k-daily ol { grid-column: 1 / -1; margin: 0; padding-left: 20px; }

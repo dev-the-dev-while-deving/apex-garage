@@ -1,0 +1,15 @@
+{
+  "format": "apex-track/0.1",
+  "id": "proving-ground",
+  "name": "Proving Ground",
+  "description": "A test facility: a 1.4 km straight for acceleration and braking runs, a constant-radius 180° bend for cornering grip, then a chicane and a tight return. Wide, with plenty of run-off.",
+  "width_m": 14.0,
+  "kerb_width_m": 1.0,
+  "control_points": [
+    [100, 0], [500, 0], [900, 0], [1300, 0],
+    [1450, 13], [1487, 50], [1500, 100], [1487, 150], [1450, 187], [1400, 200],
+    [1150, 200], [1000, 212], [950, 240], [900, 212], [750, 200],
+    [400, 200], [250, 212], [150, 200], [80, 160], [40, 100], [42, 40], [62, 4]
+  ],
+  "scenery": { "trees": 140, "seed": 31 }
+}

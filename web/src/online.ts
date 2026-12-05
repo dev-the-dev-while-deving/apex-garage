@@ -170,6 +170,11 @@ export class OnlineRoom {
     }
   }
 
+  /// The players whose cars `others` gives, in the same order.
+  othersIds(): number[] {
+    return [...this.snaps].filter(([, list]) => list.length).map(([id]) => id);
+  }
+
   /// The other cars for the renderer at time `now`: `[x, y, z, qx, qy, qz, qw, r, g, b]` each.
   others(now: number): Float32Array {
     const t = now - DELAY_MS;

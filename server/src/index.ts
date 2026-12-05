@@ -14,14 +14,15 @@
 // To players: you, room, go, cars, lap, results, rating, board, err. See web/src/online.ts for the other side.
 
 import { DurableObject } from 'cloudflare:workers';
-import { initSync, RaceReferee, track_key, hub_check, vehicle_class } from '../pkg/apex_online.js';
+import { initSync, RaceReferee, track_key, hub_check, vehicle_class, daily_check, daily_info } from '../pkg/apex_online.js';
 // Wrangler turns .wasm imports into a compiled WebAssembly.Module.
 import wasm from '../pkg/apex_online_bg.wasm';
 import { raceDeltas, pickRoom, isOpen, validPid, checkGhost, START_RATING, type PublicRoom, type GhostLap } from './rank';
 import { bearer, parseToken, cleanName, cleanPayload, CLASS_IDS } from './community';
 import { MAX_SAVE } from './objects';
+import { dayOf, dayOpen, decodeInputs } from './daily';
 
-export { Account, Hub, Limits } from './objects';
+export { Account, Hub, Limits, Daily } from './objects';
 
 initSync({ module: wasm as unknown as WebAssembly.Module });
 
@@ -33,6 +34,7 @@ interface Env {
   ACCOUNT: DurableObjectNamespace;
   HUB: DurableObjectNamespace;
   LIMITS: DurableObjectNamespace;
+  DAILY: DurableObjectNamespace;
 }
 
 const TICK_MS = 10;
@@ -58,6 +60,7 @@ const lobby = (env: Env) => env.LOBBY.get(env.LOBBY.idFromName('public'));
 const ratings = (env: Env) => env.RATINGS.get(env.RATINGS.idFromName('global'));
 const hub = (env: Env) => env.HUB.get(env.HUB.idFromName('global'));
 const account = (env: Env, id: string) => env.ACCOUNT.get(env.ACCOUNT.idFromName(id));
+const daily = (env: Env) => env.DAILY.get(env.DAILY.idFromName('global'));
 
 async function withCors(r: Response): Promise<Response> {
   const out = new Response(r.body, r);
@@ -93,6 +96,43 @@ async function body(req: Request): Promise<any> {
   return text ? JSON.parse(text) : {};
 }
 
+/// Who is sending a run: the signed-in player, or a browser id no account has claimed. Answers [id, name].
+async function runner(env: Env, req: Request, b: any): Promise<[string, string] | null> {
+  const who = await signedIn(env, bearer(req));
+  if (who) return [who.id, who.name];
+  if (!validPid(b.pid)) return null;
+  const r = await account(env, b.pid).fetch('https://account/exists');
+  if (((await r.json()) as { exists: boolean }).exists) return null;
+  return [b.pid, cleanName(b.name)];
+}
+
+/// The daily challenge: GET /daily?day=&pid= (today's challenge and board), POST /daily {day, pid, name, inputs}.
+/// A run is replayed here from its inputs (crates/web-sim/src/daily.rs) and only the time that gives is kept.
+async function dailyRoutes(req: Request, env: Env, url: URL): Promise<Response | null> {
+  if (url.pathname !== '/daily') return null;
+  const today = dayOf(Date.now());
+  if (req.method === 'GET') {
+    const asked = Number(url.searchParams.get('day') ?? today);
+    const day = Number.isInteger(asked) && asked <= today && asked > today - 30 ? asked : today;
+    const pid = url.searchParams.get('pid') ?? '';
+    const board = await (await daily(env).fetch(`https://daily/board?day=${day}&pid=${validPid(pid) ? pid : ''}`)).json() as object;
+    return reply({ challenge: JSON.parse(daily_info(day)), ...board });
+  }
+  if (req.method !== 'POST') return null;
+  const b = await body(req);
+  const day = Number(b.day);
+  if (!dayOpen(day, Date.now())) return reply({ error: "That day's challenge is closed." }, 400);
+  const inputs = decodeInputs(b.inputs);
+  if (!inputs) return reply({ error: 'That run is not readable.' }, 400);
+  const who = await runner(env, req, b);
+  if (!who) return reply({ error: 'Sign in to send runs as this player.' }, 401);
+  if (!(await allowed(env, req, 'daily', 30, 3_600_000))) return reply({ error: 'Too many runs sent from here. Try again in a while.' }, 429);
+  const judged = JSON.parse(daily_check(day, inputs)) as { ok: boolean; error?: string; time: number; laps: number[] };
+  if (!judged.ok) return reply({ error: `The run didn't count: ${judged.error}.` }, 422);
+  const r = await daily(env).fetch('https://daily/put', post({ day, pid: who[0], name: who[1], time: judged.time, laps: judged.laps }));
+  return reply({ ...(await r.json() as object), time: judged.time });
+}
+
 /// Accounts, saved games and the share hub.
 async function community(req: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
@@ -118,6 +158,7 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
     if (m === 'DELETE') {
       await hub(env).fetch('https://hub/forget', post({ author: who.id }));
       await ratings(env).fetch('https://ratings/forget', post({ pid: who.id }));
+      await daily(env).fetch('https://daily/forget', post({ pid: who.id }));
       return withCors(await acct.fetch('https://account/delete', post({ secret: who.secret })));
     }
   }
@@ -164,7 +205,7 @@ export default {
       return env.ROOM.get(env.ROOM.idFromName(m[1].toUpperCase())).fetch(req);
     }
     try {
-      const c = await community(req, env, url);
+      const c = (await dailyRoutes(req, env, url)) ?? (await community(req, env, url));
       if (c) return c;
     } catch (e) {
       return reply({ error: e instanceof Error && e.message === 'too big' ? 'That is too big.' : 'That request could not be read.' }, 400);

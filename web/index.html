@@ -31,6 +31,7 @@
     </div>
     <nav class="menu" aria-label="Main menu">
       <button class="btn primary big" data-go="setup"><span>DRIVE</span><span class="hint">ENTER</span></button>
+      <button class="btn" data-go="career"><span>CAREER</span><span class="hint">TIERS · DAILY CHALLENGE</span></button>
       <button class="btn" id="title-endless"><span>ENDLESS</span><span class="hint">NEVER-ENDING ROAD</span></button>
       <button class="btn" data-go="online"><span>ONLINE</span><span class="hint">RACE FRIENDS</span></button>
       <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
@@ -130,6 +131,7 @@
       </section>
     </div>
     <footer class="bar end">
+      <button class="btn big" id="free-roam" title="No finish line: drive the track as long as you like, with launches, stops and corners timed">FREE ROAM</button>
       <button class="btn primary big" id="start">START</button>
     </footer>
   </div>
@@ -161,6 +163,12 @@
     <p class="warn" id="hud-offtrack" hidden>LAP WON'T COUNT</p>
   </div>
   <ol class="hud-order box" id="hud-order" hidden aria-label="Race order"></ol>
+  <div class="hud-bench box stack-4" id="hud-bench" hidden aria-label="Test bench">
+    <span class="label">TEST BENCH</span>
+    <span class="small accent" id="hb-status"></span>
+    <span class="small" id="hb-top"></span>
+    <ul class="stack-4" id="hb-list"></ul>
+  </div>
   <div class="hud-br box">
     <div class="row end gap-14">
       <div class="stack-0 end"><span class="num-xl" id="hud-speed">0</span><span class="label" id="hud-unit">KM/H</span></div>
@@ -186,6 +194,7 @@
       <button class="btn" data-action="restart">RESTART</button>
       <button class="btn" data-action="look">LOOK</button>
       <button class="btn" data-action="telemetry">TELEMETRY</button>
+      <div class="grid-2"><button class="btn" data-action="replay">REPLAY</button><button class="btn" data-action="photo">PHOTO MODE</button></div>
       <button class="btn" data-go="controls">CONTROLS</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
     </nav>
@@ -198,6 +207,55 @@
       <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>
       <p class="body muted-text push">Esc or Start resumes. The physics stops while paused, so lap times stay fair.</p>
     </div>
+  </div>
+</section>
+
+<!-- Replay viewer and photo mode: controls over the picture -->
+<section id="replay" class="screen overlay" hidden aria-label="Replay">
+  <div class="rp-top">
+    <span class="eyebrow accent" id="rp-title">REPLAY</span>
+    <span class="label" id="rp-rec" hidden>● RECORDING CLIP</span>
+  </div>
+  <div class="rp-bar panel">
+    <div class="row gap-8 rp-line" id="rp-timeline">
+      <button class="btn small" id="rp-play" aria-label="Play or pause">PAUSE</button>
+      <input type="range" id="rp-scrub" min="0" max="1000" value="0" aria-label="Position in the replay">
+      <span class="label rp-time" id="rp-time">0:00 / 0:00</span>
+    </div>
+    <div class="row gap-8 wrap rp-line">
+      <div class="row gap-4" role="group" aria-label="Speed" id="rp-speeds">
+        <button class="chip-btn" data-rp-speed="0.25" aria-pressed="false">¼×</button>
+        <button class="chip-btn" data-rp-speed="0.5" aria-pressed="false">½×</button>
+        <button class="chip-btn" data-rp-speed="1" aria-pressed="true">1×</button>
+        <button class="chip-btn" data-rp-speed="2" aria-pressed="false">2×</button>
+      </div>
+      <button class="btn small" id="rp-camera">CAMERA: CHASE</button>
+      <button class="btn small" id="rp-prev" aria-label="Previous car">◀</button>
+      <span class="label rp-car" id="rp-car">YOUR CAR</span>
+      <button class="btn small" id="rp-next" aria-label="Next car">▶</button>
+      <span class="grow"></span>
+      <span class="row gap-8" id="rp-clipping">
+        <button class="btn small" id="rp-in">MARK IN</button>
+        <button class="btn small" id="rp-out">MARK OUT</button>
+        <button class="btn small" id="rp-clip">SAVE CLIP</button>
+      </span>
+      <button class="btn small" id="rp-photo">PHOTO</button>
+      <button class="btn small primary" id="rp-exit">DONE</button>
+    </div>
+    <p class="body muted-text small" id="rp-hint">Space plays and pauses · ← → jump 5 s · C changes camera · [ ] changes car</p>
+  </div>
+</section>
+
+<section id="photo" class="screen overlay" hidden aria-label="Photo mode">
+  <div class="ph-bar panel" id="ph-bar">
+    <span class="eyebrow accent">PHOTO MODE</span>
+    <button class="btn small" id="ph-prev" aria-label="Previous car">◀</button>
+    <span class="label" id="ph-car">YOUR CAR</span>
+    <button class="btn small" id="ph-next" aria-label="Next car">▶</button>
+    <button class="btn small" data-action="look">LOOK</button>
+    <button class="btn small primary" id="ph-save">SAVE PHOTO</button>
+    <button class="btn small" id="ph-done">DONE</button>
+    <p class="body muted-text small">Drag to move round the car · wheel or pinch to zoom · H hides this bar</p>
   </div>
 </section>
 
@@ -243,6 +301,7 @@
   <div class="page grid-2 results">
     <section class="panel pad stack-14" aria-label="Lap times">
       <p class="eyebrow accent" id="r-mode">TIME TRIAL COMPLETE</p>
+      <p class="h2" id="r-career" hidden aria-live="polite"></p>
       <h1 class="h1" id="r-track">GARAGE TEST LOOP</h1>
       <ol id="r-standings" class="stack-4 o-list" hidden aria-label="Final standings"></ol>
       <div id="r-laps" class="stack-0"></div>
@@ -264,6 +323,7 @@
       <div class="split" id="r-split" role="img"></div>
       <div class="legend" id="r-legend"></div>
       <p class="body" id="r-hint"></p>
+      <button class="btn" data-action="replay">WATCH THE REPLAY</button>
       <nav class="grid-3 push" aria-label="Next">
         <button class="btn primary" data-action="restart">RACE AGAIN</button>
         <button class="btn" data-go="setup">SETUP</button>
@@ -391,6 +451,7 @@
           <div id="o-results" class="stack-4" hidden><h2 class="label">LAST RACE</h2><ol id="o-results-list" class="stack-4 o-list"></ol></div>
           <button class="btn primary push" id="o-start">START RACE</button>
           <p class="body" id="o-wait" hidden>Waiting for the host to start the race.</p>
+          <button class="btn primary" id="o-watch" hidden>WATCH THE RACE</button>
         </div>
       </section>
       <section class="card stack-8" aria-label="Leaderboard">
@@ -404,6 +465,20 @@
 </section>
 
 <!-- Track editor: pick, draw, save and share tracks -->
+<section id="career" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">CAREER</h1>
+      <span class="label" id="k-stars"></span>
+    </header>
+    <section class="card k-daily" id="k-daily" aria-label="Daily challenge"></section>
+    <p class="body muted-text" id="k-car"></p>
+    <p class="body warn" id="k-msg" aria-live="polite" hidden></p>
+    <div id="k-tiers" class="stack-14"></div>
+  </div>
+</section>
+
 <section id="collection" class="screen solid" hidden>
   <div class="page">
     <header class="bar">
