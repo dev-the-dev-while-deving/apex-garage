@@ -28,6 +28,7 @@ import { TrackEditor } from './editor';
 import { Governor, pixelFloor, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
+import { TapeDeck } from './tape.ts';
 import { skyFor, advanceClock, weatherFade, stepWetness, type Sky } from './journey.ts';
 import {
   OnlineRoom, newRoomCode, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
@@ -115,15 +116,18 @@ const saveSettings = () => save('apex.settings', settings);
 const menuAudio = new MenuAudio();
 /// Endless mode's adaptive music (shares the menu sound's audio context).
 const driveMusic = new DriveMusic();
+/// The endless road's tape deck (top right): CC0 songs and the generated score, play/pause, next, stop.
+const tapeDeck = new TapeDeck(driveMusic, $('hud-tape'), (t) => save('apex.tape', t));
+tapeDeck.tape.load(store('apex.tape', {}));
 /// Screens where the menu music plays: everywhere but on track.
 const QUIET = new Set(['loading', 'hud', 'pause', 'replay', 'photo']);
 function updateMenuAudio() {
   menuAudio.setSfx(settings.sound);
   menuAudio.setMusicVolume(settings.music);
   menuAudio.setMusic(settings.sound && !QUIET.has(screen));
-  driveMusic.setVolume(settings.music);
-  driveMusic.duck(screen !== 'hud');
-  if (!settings.sound) driveMusic.stop();
+  tapeDeck.setVolume(settings.music);
+  tapeDeck.duck(screen !== 'hud');
+  if (!settings.sound) tapeDeck.mute();
 }
 for (const ev of ['pointerdown', 'keydown'] as const) {
   window.addEventListener(ev, () => { menuAudio.unlock(); driveMusic.attach(menuAudio.context); updateMenuAudio(); }, { capture: true, passive: true });
@@ -446,6 +450,8 @@ window.addEventListener('keydown', (e) => {
       if (k === 'KeyR') resetCar();
       if (k === 'KeyL') toggleDrawer('look');
       if (k === 'KeyT') toggleDrawer('telemetry');
+      if (endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
+      if (endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
     keys.add(k);
@@ -648,7 +654,7 @@ function startEndless() {
   journey.wet = wetness();
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
-  if (settings.sound) driveMusic.start(endlessSeed, 0);
+  tapeDeck.start(endlessSeed, 0, settings.sound);
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
@@ -669,7 +675,7 @@ function startEndless() {
 function leaveEndless() {
   if (endlessSeed === null) return;
   endlessSeed = null;
-  driveMusic.stop();
+  tapeDeck.eject();
   game?.clear_endless();
   applyConditions();
   $('hud-lap-label').textContent = 'LAP';
@@ -705,7 +711,7 @@ function updateEndlessHud(s: Float32Array) {
     flash(`${endlessMilestone / 1000} KM · KEEP GOING`, 2000);
     endlessMilestone += 5000;
   }
-  driveMusic.update(Math.abs(s[S.speed]), endlessBiome);
+  tapeDeck.update(Math.abs(s[S.speed]), endlessBiome);
   updateJourney(s);
 }
 

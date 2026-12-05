@@ -39,6 +39,8 @@ for w in sim-worker sound-worker; do
   npx esbuild src/$w.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/$w.js" --external:./pkg/*
 done
 cp index.html style.css "$OUT/"
+# Endless mode's songs (CC0, see music/CREDITS.md): the tape deck streams each only when it plays.
+cp -r music "$OUT/"
 # Give the WebAssembly modules a folder named after their contents, so a browser that cached an older build can
 # never pair new page code with old modules (vercel.json lets these folders be cached for good).
 HASH=$(cat "$OUT"/pkg/* | sha256sum | cut -c1-10)
