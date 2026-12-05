@@ -30,7 +30,7 @@ fn main() {
     let mut world = EndlessScene::new(seed);
     let mut seen = Vec::new();
     let mut s = 60.0;
-    while seen.len() < 4 && s < 30_000.0 {
+    while seen.len() < apex_spec::Biome::ALL.len() && s < 120_000.0 {
         world.road.ensure(s + 2000.0);
         let p = world.road.at(s).unwrap();
         let biome = world.road.biome(p.pos[0]);

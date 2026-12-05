@@ -1118,6 +1118,19 @@ impl Game {
         self.world.set_endless(Some(seed as u64));
     }
 
+    /// The biome the car is driving through in Endless mode (index into `apex_spec::Biome::ALL`), or -1.
+    pub fn endless_biome(&self) -> i32 {
+        self.world.endless.as_ref().map_or(-1, |e| e.biome() as i32)
+    }
+
+    /// Name of a biome by index, for the HUD.
+    pub fn biome_name(index: u32) -> String {
+        apex_spec::Biome::ALL
+            .get(index as usize)
+            .map_or("", |b| b.name())
+            .to_string()
+    }
+
     /// Go back to drawing the track after Endless mode.
     pub fn clear_endless(&mut self) {
         self.world.set_endless(None);

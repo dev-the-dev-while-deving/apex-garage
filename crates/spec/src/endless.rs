@@ -3,8 +3,9 @@
 //! Everything is a pure function of the seed, so the physics (in its worker) and the renderer (on the page) each
 //! build their own copy and get exactly the same ground without sending any geometry between them.
 //!
-//! - **The land** is fractal noise whose character changes every couple of kilometres between four biomes
-//!   (meadow, forest hills, desert, alpine), blending over a few hundred metres.
+//! - **The land** is fractal noise whose character changes every couple of kilometres between seven biomes
+//!   (meadow, forest hills, desert, alpine, ghat, mountain pass, canyon), blending over a few hundred metres.
+//!   Ghats and passes lift the whole biome into a ridge the road has to climb and come down again.
 //! - **The road** is laid one 2 m step at a time. Its heading wanders with smooth noise but never turns more than
 //!   about 63° off the +x axis, so `x` always increases along the road: it can never cross or double back on
 //!   itself, and finding the road near a point is a binary search on `x`. Its height follows the land's broad
@@ -42,10 +43,46 @@ pub enum Biome {
     Forest = 1,
     Desert = 2,
     Alpine = 3,
+    /// A ghat road: a steep, jungle-covered escarpment climbed on tight back-to-back bends.
+    Ghat = 4,
+    /// A high mountain pass: bare rock and snow, the road cut into the slopes up to a col.
+    Pass = 5,
+    /// Red-rock canyon country: flat-topped mesas with steep walls, the road on the canyon floor.
+    Canyon = 6,
 }
 
 impl Biome {
-    pub const ALL: [Biome; 4] = [Biome::Meadow, Biome::Forest, Biome::Desert, Biome::Alpine];
+    pub const ALL: [Biome; 7] = [
+        Biome::Meadow,
+        Biome::Forest,
+        Biome::Desert,
+        Biome::Alpine,
+        Biome::Ghat,
+        Biome::Pass,
+        Biome::Canyon,
+    ];
+
+    /// Name shown when the road enters the biome.
+    pub fn name(self) -> &'static str {
+        match self {
+            Biome::Meadow => "Meadows",
+            Biome::Forest => "Forest hills",
+            Biome::Desert => "Desert",
+            Biome::Alpine => "Alpine valley",
+            Biome::Ghat => "Ghat road",
+            Biome::Pass => "Mountain pass",
+            Biome::Canyon => "Canyon",
+        }
+    }
+
+    /// Tightest corner the road takes here, m of radius.
+    pub fn min_radius(self) -> f64 {
+        match self {
+            Biome::Ghat => 28.0,
+            Biome::Pass => 35.0,
+            _ => 60.0,
+        }
+    }
 
     fn shape(self) -> Shape {
         match self {
@@ -56,6 +93,8 @@ impl Biome {
                 detail: 1.2,
                 twist: 0.8,
                 follow: 1.0,
+                lift: 0.0,
+                bends: 0.0,
             },
             Biome::Forest => Shape {
                 amp: 26.0,
@@ -63,6 +102,8 @@ impl Biome {
                 detail: 3.0,
                 twist: 1.0,
                 follow: 0.8,
+                lift: 0.0,
+                bends: 0.0,
             },
             Biome::Desert => Shape {
                 amp: 10.0,
@@ -70,6 +111,8 @@ impl Biome {
                 detail: 4.0,
                 twist: 0.45,
                 follow: 0.9,
+                lift: 0.0,
+                bends: 0.0,
             },
             Biome::Alpine => Shape {
                 amp: 70.0,
@@ -77,6 +120,35 @@ impl Biome {
                 detail: 8.0,
                 twist: 1.15,
                 follow: 0.45,
+                lift: 0.0,
+                bends: 0.0,
+            },
+            Biome::Ghat => Shape {
+                amp: 24.0,
+                wave: 300.0,
+                detail: 3.0,
+                twist: 1.0,
+                follow: 0.9,
+                lift: 85.0,
+                bends: 1.0,
+            },
+            Biome::Pass => Shape {
+                amp: 40.0,
+                wave: 600.0,
+                detail: 7.0,
+                twist: 0.9,
+                follow: 0.8,
+                lift: 100.0,
+                bends: 0.85,
+            },
+            Biome::Canyon => Shape {
+                amp: 6.0,
+                wave: 500.0,
+                detail: 1.5,
+                twist: 0.7,
+                follow: 0.6,
+                lift: 0.0,
+                bends: 0.0,
             },
         }
     }
@@ -90,6 +162,10 @@ struct Shape {
     twist: f64,
     /// How much of the land's broad shape the road follows: below 1 it keeps to the valleys and cuts through.
     follow: f64,
+    /// Height of the ridge the whole biome rises into and falls from again, m (0 for none).
+    lift: f64,
+    /// How much tight, short-wavelength bending the road does on top of its wander.
+    bends: f64,
 }
 
 /// A point on the generated road.
@@ -136,6 +212,18 @@ pub struct Endless {
     head: Head,
     /// Heading of the last two samples, for curvature.
     prev_heading: f64,
+}
+
+/// Size of the tight bends in twisty biomes (heading, radians) and their wavelength along the road, m.
+const BENDS: f64 = 0.42;
+const BENDS_WAVE: f64 = 70.0;
+/// Height of a canyon's mesas, m.
+const MESA: f64 = 34.0;
+
+/// The ridge a lifted biome rises into: 0 at the ends of its cell, 1 in the middle, smooth throughout.
+fn ridge(x: f64) -> f64 {
+    let f = (x / BIOME_LENGTH).rem_euclid(1.0);
+    (std::f64::consts::PI * f).sin().powi(2)
 }
 
 /// Background weight: how firmly the land keeps its own shape away from the road (as on circuits).
@@ -250,10 +338,16 @@ impl Endless {
             .iter()
             .map(|(b, w)| b.shape().twist * w)
             .sum();
+        let bends: f64 = self
+            .biomes(x)
+            .iter()
+            .map(|(b, w)| b.shape().bends * w)
+            .sum();
         let n = 0.6 * noise1(self.seed ^ 0xA1, s / 900.0)
             + twist
                 * (0.3 * noise1(self.seed ^ 0xA2, s / 320.0)
-                    + 0.14 * noise1(self.seed ^ 0xA3, s / 140.0));
+                    + 0.14 * noise1(self.seed ^ 0xA3, s / 140.0))
+            + bends * BENDS * noise1(self.seed ^ 0xA4, s / BENDS_WAVE);
         // A smooth limit (no kink in the curvature) just inside MAX_HEADING.
         MAX_HEADING * (n * 1.15 / MAX_HEADING).tanh()
     }
@@ -288,10 +382,11 @@ impl Endless {
         if cell <= 0 {
             return Biome::Meadow;
         }
-        let raw = |c: i64| (hash(self.seed ^ 0xB1, c, 0) >> 20) % 4;
+        const N: u64 = Biome::ALL.len() as u64;
+        let raw = |c: i64| (hash(self.seed ^ 0xB1, c, 0) >> 20) % N;
         let mut b = raw(cell);
         if b == raw(cell - 1) {
-            b = (b + 1 + (hash(self.seed ^ 0xB2, cell, 0) >> 20) % 3) % 4;
+            b = (b + 1 + (hash(self.seed ^ 0xB2, cell, 0) >> 20) % (N - 1)) % N;
         }
         Biome::ALL[b as usize]
     }
@@ -315,7 +410,7 @@ impl Endless {
                 let sd = self.seed ^ (b as u64 * 0x1000);
                 let n = noise2(sd, x / sh.wave, y / sh.wave)
                     + 0.5 * noise2(sd ^ 1, x / (sh.wave * 0.5), y / (sh.wave * 0.5));
-                w * sh.amp * n / 1.5
+                w * (sh.amp * n / 1.5 + ridge(x) * sh.lift)
             })
             .sum()
     }
@@ -331,13 +426,21 @@ impl Endless {
                 let mut h = sh.amp
                     * (noise2(sd, x / wave, y / wave)
                         + 0.5 * noise2(sd ^ 1, x / (wave * 0.5), y / (wave * 0.5)))
-                    / 1.5;
+                    / 1.5
+                    + ridge(x) * sh.lift;
                 let d = sh.detail;
                 h += match b {
                     // Dunes: sharp-crested ripples.
                     Biome::Desert => d * (1.0 - noise2(sd ^ 2, x / 70.0, y / 45.0).abs() * 2.0),
+                    // Mesas: flat tops with steep (but drivable-looking) walls, rising from the canyon floor.
+                    Biome::Canyon => {
+                        let m = noise2(sd ^ 2, x / 260.0, y / 260.0)
+                            + 0.3 * noise2(sd ^ 3, x / 90.0, y / 90.0);
+                        MESA * smooth((m + 0.1) / 0.7)
+                            + d * noise2(sd ^ 4, x / 30.0, y / 30.0)
+                    }
                     // Craggy peaks.
-                    Biome::Alpine => {
+                    Biome::Alpine | Biome::Pass => {
                         d * (noise2(sd ^ 2, x / 90.0, y / 90.0)
                             + 0.5 * noise2(sd ^ 3, x / 35.0, y / 35.0))
                     }
@@ -602,9 +705,14 @@ mod tests {
             let mut biomes = std::collections::HashSet::new();
             for w in pts.windows(3) {
                 assert!(w[1].pos[0] > w[0].pos[0], "x must increase along the road");
+                let tightest = e
+                    .biomes(w[1].pos[0])
+                    .iter()
+                    .map(|(b, _)| b.min_radius())
+                    .fold(f64::MAX, f64::min);
                 assert!(
-                    w[1].curvature.abs() < 1.0 / 60.0,
-                    "corner tighter than 60 m radius at {}",
+                    w[1].curvature.abs() < 1.0 / tightest,
+                    "corner tighter than {tightest} m radius at {}",
                     w[1].s
                 );
                 let grade = (w[2].z - w[0].z) / (2.0 * STEP);
@@ -641,8 +749,9 @@ mod tests {
                 let h = e.height(x, y);
                 assert!(
                     (h - last).abs() < 0.6,
-                    "step of {} m at s {s}, {o} m out",
-                    h - last
+                    "step of {} m at s {s}, {o} m out ({:?})",
+                    h - last,
+                    e.biomes(x)
                 );
                 last = h;
             }
@@ -659,5 +768,75 @@ mod tests {
             e.trim(s as f64 - 2000.0);
         }
         assert!(e.road().len() < 3000, "{} points kept", e.road().len());
+    }
+}
+
+#[cfg(test)]
+mod biome_tests {
+    use super::*;
+
+    /// Every biome turns up, and the ghats and passes are the twisty, climbing roads they should be.
+    #[test]
+    fn new_biomes_appear_and_have_their_character() {
+        let mut seen = [0usize; 7];
+        let mut tightest = [f64::MAX; 7];
+        let mut climb = [0.0f64; 7];
+        for seed in [1u64, 2, 3, 4, 5, 6] {
+            let mut e = Endless::new(seed);
+            e.ensure(60_000.0);
+            let pts: Vec<RoadPoint> = e.road().iter().copied().collect();
+            for w in pts.windows(2) {
+                let b = e.biome(w[0].pos[0]) as usize;
+                seen[b] += 1;
+                if w[0].curvature.abs() > 1e-9 {
+                    tightest[b] = tightest[b].min(1.0 / w[0].curvature.abs());
+                }
+                climb[b] += (w[1].z - w[0].z).abs();
+            }
+        }
+        for (i, b) in Biome::ALL.iter().enumerate() {
+            eprintln!(
+                "{:>14}: {:6} pts, tightest {:5.0} m, climb {:4.1} m/km",
+                b.name(),
+                seen[i],
+                tightest[i],
+                climb[i] / (seen[i].max(1) as f64 * STEP) * 1000.0
+            );
+            assert!(seen[i] > 0, "{} never appears", b.name());
+        }
+        let per_km = |b: Biome| climb[b as usize] / (seen[b as usize] as f64 * STEP) * 1000.0;
+        assert!(per_km(Biome::Ghat) > 1.5 * per_km(Biome::Meadow));
+        assert!(tightest[Biome::Ghat as usize] < 50.0, "ghats need hairpin-ish bends");
+    }
+
+    /// Off the road there are no sheer cliffs, for several seeds. Alpine banks already reach about 55 degrees
+    /// where the road cuts deep; a mountain pass's rock cuttings may go to about 63 degrees (rise/run 2).
+    #[test]
+    fn no_cliffs_beside_the_road_anywhere() {
+        let mut worst = [0.0f64; 7];
+        for seed in [1u64, 2, 3, 4] {
+            let mut e = Endless::new(seed);
+            e.ensure(30_000.0);
+            for s in (300..29_500).step_by(211) {
+                let p = e.at(s as f64).unwrap();
+                for side in [-1.0, 1.0] {
+                    let left = [-p.dir[1] * side, p.dir[0] * side];
+                    let mut last = p.z;
+                    for k in 1..120 {
+                        let o = k as f64 * 0.5;
+                        let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
+                        let h = e.height(x, y);
+                        let b = e.biome(x) as usize;
+                        worst[b] = worst[b].max((h - last).abs() / 0.5);
+                        last = h;
+                    }
+                }
+            }
+        }
+        eprintln!("steepest bank per biome (rise/run): {worst:.2?}");
+        for b in Biome::ALL {
+            let limit = if b == Biome::Pass { 2.0 } else { 1.45 };
+            assert!(worst[b as usize] <= limit, "{}: {:.2}", b.name(), worst[b as usize]);
+        }
     }
 }

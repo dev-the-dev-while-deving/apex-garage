@@ -74,6 +74,40 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
             };
             shade(c, 0.95 + 0.06 * n)
         }
+        Biome::Ghat => {
+            // Monsoon-green terraces, red laterite where the hillside is cut steep.
+            let c = if steep > 0.45 {
+                [0.62, 0.30, 0.18]
+            } else if (z / 2.5).floor() as i64 % 2 == 0 {
+                [0.27, 0.55, 0.21]
+            } else {
+                [0.22, 0.47, 0.17]
+            };
+            shade(c, 0.93 + 0.09 * n)
+        }
+        Biome::Pass => {
+            let c = if z + 8.0 * n > 70.0 && steep < 1.0 {
+                [0.94, 0.95, 0.98]
+            } else if steep > 0.5 {
+                [0.46, 0.44, 0.45]
+            } else {
+                [0.46, 0.45, 0.32]
+            };
+            shade(c, 0.95 + 0.06 * n)
+        }
+        Biome::Canyon => {
+            // Banded red rock on the walls, pale sand on the floor and the mesa tops.
+            let c = if steep > 0.3 {
+                if (z / 4.0).floor() as i64 % 2 == 0 {
+                    [0.70, 0.33, 0.19]
+                } else {
+                    [0.79, 0.46, 0.28]
+                }
+            } else {
+                [0.85, 0.63, 0.41]
+            };
+            shade(c, 0.95 + 0.07 * n)
+        }
     }
 }
 
@@ -167,6 +201,9 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         Biome::Forest => 26,
         Biome::Desert => 5,
         Biome::Alpine => 12,
+        Biome::Ghat => 30,
+        Biome::Pass => 6,
+        Biome::Canyon => 4,
     };
     let cone = MeshData::cone(6);
     let cube = MeshData::unit_box();
@@ -190,7 +227,33 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         let h = e.height(x, y);
         let p = Vec3::new(x as f32, y as f32, h as f32);
         match biome {
-            Biome::Desert => {
+            Biome::Ghat => {
+                // A broadleaf tree: trunk and a wide, flat-topped canopy.
+                let height = 6.0 + r1 * 7.0;
+                let spread = height * (0.45 + r2 * 0.2);
+                let shade = 0.75 + r2 * 0.35;
+                put(
+                    m,
+                    &cube,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(0.6, 0.6, height * 0.6),
+                        Quat::IDENTITY,
+                        p + Vec3::Z * height * 0.3,
+                    ),
+                    [0.36, 0.25, 0.17],
+                );
+                put(
+                    m,
+                    &cube,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(spread, spread * 0.85, height * 0.35),
+                        Quat::from_rotation_z(r1 * 3.0),
+                        p + Vec3::Z * height * 0.78,
+                    ),
+                    [0.13, 0.38, 0.14].map(|c| c * shade),
+                );
+            }
+            Biome::Desert | Biome::Canyon | Biome::Pass if biome != Biome::Pass || h > 60.0 || r1 < 0.5 => {
                 // A weathered rock.
                 let s = 1.5 + r1 * 3.0;
                 let t = Mat4::from_scale_rotation_translation(
@@ -198,15 +261,19 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
                     Quat::from_rotation_z(r2 * 3.0),
                     p + Vec3::Z * s * 0.25,
                 );
-                put(m, &cube, t, [0.66, 0.38, 0.24]);
+                let col = match biome {
+                    Biome::Pass => [0.48, 0.47, 0.48],
+                    _ => [0.66, 0.38, 0.24],
+                };
+                put(m, &cube, t, col);
             }
             Biome::Alpine if h > 40.0 => {}
             _ => {
-                let tall = if biome == Biome::Alpine { 1.6 } else { 1.0 };
+                let tall = if matches!(biome, Biome::Alpine | Biome::Pass) { 1.6 } else { 1.0 };
                 let height = (5.0 + r1 * 6.0) * tall;
                 let radius = height * (0.35 + r2 * 0.15) / tall;
                 let shade = 0.8 + r2 * 0.3;
-                let green = if biome == Biome::Alpine {
+                let green = if matches!(biome, Biome::Alpine | Biome::Pass) {
                     [0.10, 0.30, 0.18]
                 } else {
                     [0.16, 0.42, 0.2]
@@ -291,6 +358,43 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
         }
     }
     m
+}
+
+/// Parapet blocks on the drop-off side of mountain roads (ghats and passes), painted in alternating yellow and
+/// black as on Indian ghat roads. Only scenery: the physics does not know about them.
+pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
+    const OUT: f64 = EDGE + 0.9;
+    let cube = MeshData::unit_box();
+    for (i, p) in pts.iter().enumerate().step_by(2) {
+        if !matches!(e.biome(p.pos[0]), Biome::Ghat | Biome::Pass) {
+            continue;
+        }
+        let left = [-p.dir[1], p.dir[0]];
+        for side in [-1.0, 1.0] {
+            let at = |o: f64| e.land(p.pos[0] + left[0] * o * side, p.pos[1] + left[1] * o * side);
+            // Only where the land falls away beyond the road.
+            if at(14.0) > p.z - 3.0 {
+                continue;
+            }
+            let k = (p.s / STEP).round() as i64 + i as i64;
+            let col = if (k / 2) % 2 == 0 { [0.95, 0.78, 0.12] } else { [0.12, 0.12, 0.12] };
+            let pos = Vec3::new(
+                (p.pos[0] + left[0] * OUT * side) as f32,
+                (p.pos[1] + left[1] * OUT * side) as f32,
+                p.z as f32 + 0.3,
+            );
+            let t = Mat4::from_scale_rotation_translation(
+                Vec3::new(1.6, 0.35, 0.6),
+                Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32),
+                pos,
+            );
+            let start = m.vertices.len();
+            m.append(&cube, t);
+            for v in &mut m.vertices[start..] {
+                v.color = [v.color[0] * col[0], v.color[1] * col[1], v.color[2] * col[2]];
+            }
+        }
+    }
 }
 
 /// The road samples of chunk `k`, or `None` unless the whole chunk is generated.
@@ -384,7 +488,8 @@ impl EndlessScene {
             let Some(pts) = chunk_points(&self.road, k) else {
                 continue;
             };
-            let mesh = road_mesh(&pts);
+            let mut mesh = road_mesh(&pts);
+            roadside(&self.road, &pts, &mut mesh);
             let id = self.upload(renderer, device, &mesh);
             self.chunks.insert(k, id);
         }
@@ -454,6 +559,13 @@ impl EndlessScene {
     /// Distance along the road of the car, m.
     pub fn distance(&self) -> f64 {
         self.s
+    }
+
+    /// The biome the car is in.
+    pub fn biome(&self) -> Biome {
+        self.road
+            .at(self.s)
+            .map_or(Biome::Meadow, |p| self.road.biome(p.pos[0]))
     }
 }
 

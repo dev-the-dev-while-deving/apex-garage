@@ -73,6 +73,9 @@ export class MenuAudio {
     if (this.playing) this.startLoop();
   }
 
+  /// The audio context, once a gesture has unlocked sound (shared with the endless music).
+  get context(): AudioContext | null { return this.ctx; }
+
   setMusicVolume(v: number) {
     this.musicVolume = Math.max(0, Math.min(1, v));
     if (this.playing) this.fade(this.target(), 0.2);

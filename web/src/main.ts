@@ -27,6 +27,7 @@ import { listHub, getHubBuild, publishBuild, rateBuild, reportBuild, removeBuild
 import { TrackEditor } from './editor';
 import { Governor, pixelFloor, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
+import { DriveMusic } from './drive-music.ts';
 import {
   OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
@@ -111,15 +112,20 @@ const saveSettings = () => save('apex.settings', settings);
 // ---------- Menu sound ----------
 
 const menuAudio = new MenuAudio();
+/// Endless mode's adaptive music (shares the menu sound's audio context).
+const driveMusic = new DriveMusic();
 /// Screens where the menu music plays: everywhere but on track.
 const QUIET = new Set(['loading', 'hud', 'pause', 'replay', 'photo']);
 function updateMenuAudio() {
   menuAudio.setSfx(settings.sound);
   menuAudio.setMusicVolume(settings.music);
   menuAudio.setMusic(settings.sound && !QUIET.has(screen));
+  driveMusic.setVolume(settings.music);
+  driveMusic.duck(screen !== 'hud');
+  if (!settings.sound) driveMusic.stop();
 }
 for (const ev of ['pointerdown', 'keydown'] as const) {
-  window.addEventListener(ev, () => { menuAudio.unlock(); updateMenuAudio(); }, { capture: true, passive: true });
+  window.addEventListener(ev, () => { menuAudio.unlock(); driveMusic.attach(menuAudio.context); updateMenuAudio(); }, { capture: true, passive: true });
 }
 let hovered: Element | null = null;
 const uiButton = (t: EventTarget | null) => (t instanceof Element ? t.closest('button, .chip-btn, [role="radio"]') : null);
@@ -557,6 +563,11 @@ let endlessSeed: number | null = null;
 /// Furthest anyone has driven on an endless road in this browser, m.
 let endlessBest = store<number>('apex.endless.best', 0);
 let endlessRecordShown = false;
+/// The biome the car was last in (index into the generator's biome list), to announce a new one.
+let endlessBiome = 0;
+/// Biomes crossed this run, in order, and the next distance milestone to announce, m.
+let endlessTrail: number[] = [0];
+let endlessMilestone = 5000;
 let trackCard = { name: '', line: '' };
 
 function pickEndless(on: boolean) {
@@ -598,6 +609,11 @@ function startEndless() {
   endlessSeed = (Math.random() * 0xffffffff) >>> 0;
   game?.set_ghost(new Float32Array(0));
   game?.set_endless(endlessSeed);
+  endlessBiome = 0;
+  endlessTrail = [0];
+  endlessMilestone = 5000;
+  driveMusic.attach(menuAudio.context);
+  if (settings.sound) driveMusic.start(endlessSeed, 0);
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson() });
   const label = mode.toUpperCase();
   $('hud-mode').textContent = `${label} MODE`;
@@ -618,6 +634,7 @@ function startEndless() {
 function leaveEndless() {
   if (endlessSeed === null) return;
   endlessSeed = null;
+  driveMusic.stop();
   game?.clear_endless();
   $('hud-lap-label').textContent = 'LAP';
   $('hud-map-box').hidden = false;
@@ -636,6 +653,16 @@ function updateEndlessHud(s: Float32Array) {
     if (++hudTick % 60 === 0) save('apex.endless.best', endlessBest);
   }
   $('hud-best').textContent = `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`;
+  const biome = game?.endless_biome() ?? -1;
+  if (biome >= 0 && biome !== endlessBiome) {
+    endlessBiome = biome;
+    endlessTrail.push(biome);
+    flash(`ENTERING · ${Game.biome_name(biome).toUpperCase()}`, 2500);
+  } else if (s[S.road] >= endlessMilestone) {
+    flash(`${endlessMilestone / 1000} KM · KEEP GOING`, 2000);
+    endlessMilestone += 5000;
+  }
+  driveMusic.update(Math.abs(s[S.speed]), endlessBiome);
 }
 
 const start = () => (endlessPicked ? startEndless() : startRace());
@@ -1597,9 +1624,12 @@ function updateHud(s: Float32Array, now: number) {
 function fillPause() {
   if (!state) return;
   const s = state;
+  $('p-biomes-row').hidden = endlessSeed === null;
   if (endlessSeed !== null) {
     $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
     $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
+    const kinds = new Set(endlessTrail).size;
+    $('p-biomes').textContent = `${endlessTrail.length} crossed · ${kinds} of 7 kinds`;
   } else {
     $('p-lap').textContent = s[S.lap] > 0 ? (freeRoam ? String(s[S.lap]) : `${Math.min(s[S.lap], LAPS)} / ${LAPS}`) : '-';
     $('p-best').textContent = s[S.best] > 0 ? fmtTime(s[S.best]) : '-';
