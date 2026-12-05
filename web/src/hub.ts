@@ -18,9 +18,12 @@ export interface HubItem {
   downloads: number;
   star_sum: number;
   votes: number;
+  /// Fuel use on the NEDC drive cycle, measured by the server (null for builds shared before it was measured).
+  l_per_100km?: number | null;
+  mj_per_km?: number | null;
 }
 
-export interface HubQuery { sort?: 'top' | 'new' | 'downloads'; class?: string; car?: string; q?: string; offset?: number; author?: string }
+export interface HubQuery { sort?: 'top' | 'new' | 'downloads' | 'efficient'; class?: string; car?: string; q?: string; offset?: number; author?: string }
 
 export function listHub(q: HubQuery): Promise<{ items: HubItem[]; more: boolean }> {
   const p = new URLSearchParams();

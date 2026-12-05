@@ -70,8 +70,8 @@ Release milestones on top of the live game. They fill in Steps 2 to 4 above, in 
 - **v0.9 Look.** Weather, time of day, particles and skid marks, new locations (mountain pass, night city, coast), trackside life, keeping the pixel style.
 - **v0.10 Car culture.** Livery editor, dyno and telemetry graphs, a collection screen.
 - **v0.11 Community.** A share hub with ratings, fairness classes, accounts with save sync, anti-cheat.
-- **v0.12 Depth.** Career, a daily seeded challenge with a global board, free roam, replays, photo mode, spectating, clips.
-- **v0.13 Efficiency.** Energy-per-km leaderboards and physics validated against more real cars, so a design gain can be proven.
+- **v0.12 Depth.** Done. Career (five tiers by class, stars), a daily challenge with a global board of server-judged runs, free roam with a test bench and the Proving Ground track, replays with TV and orbit cameras, photo mode, live spectating and video clips.
+- **v0.13 Efficiency.** Done. A robot drives the NEDC cycle (`crates/sim/src/cycle.rs`) for fuel and energy per km; it is checked against published NEDC figures (`docs/validation.md`), shown in the garage, and repeated on the server to rank shared builds per class on the hub's MOST EFFICIENT board. Engine friction now scales with displacement, a new spec field.
 - **v1.0 Launch.** 60 fps on low-end devices and phones, under 3 s to load, touch controls, full settings, menu sound and music, onboarding, a custom domain.
 - **Beyond.** New vehicle types (bikes, trucks, boats, aircraft) on the same generic part model.
 

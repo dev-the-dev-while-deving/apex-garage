@@ -290,3 +290,35 @@ pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
         "max_dive_deg": r.braking.max_dive_deg,
     }))
 }
+
+/// The car's efficiency: the NEDC drive cycle in Realistic mode (see [`apex_sim::cycle`]), as
+/// `{l_per_100km, mj_per_km, engine_efficiency, rms_error_kmh, losses_mj: {...}}`. The share hub's efficiency
+/// boards use the same run, repeated on the server.
+pub fn efficiency(car: &apex_spec::Vehicle) -> Result<serde_json::Value, String> {
+    let r = apex_sim::cycle::drive(
+        car,
+        apex_sim::Mode::Realistic,
+        &apex_sim::cycle::Trace::nedc(),
+    )
+    .map_err(|e| e.to_string())?;
+    let e = &r.energy;
+    let mj = |j: f64| (j / 1e6 * 1000.0).round() / 1000.0;
+    Ok(serde_json::json!({
+        "cycle": r.cycle,
+        "l_per_100km": (r.litres_per_100km * 100.0).round() / 100.0,
+        "mj_per_km": (r.mj_per_km * 1000.0).round() / 1000.0,
+        "engine_efficiency": e.engine_efficiency().unwrap_or(0.0),
+        "distance_m": r.distance_m,
+        "rms_error_kmh": r.rms_error_kmh,
+        "fuel_mj": mj(e.fuel_j),
+        "losses_mj": {
+            "engine": mj(e.fuel_j - e.crank_work_j - e.engine_braking_j),
+            "aero_drag": mj(e.aero_drag_j),
+            "rolling": mj(e.rolling_j),
+            "brakes": mj(e.brakes_j),
+            "drivetrain": mj(e.drivetrain_j + e.clutch_j),
+            "tyre_slip": mj(e.tyre_slip_j),
+            "engine_braking": mj(e.engine_braking_j),
+        },
+    }))
+}

@@ -35,6 +35,8 @@ pub struct EngineParams {
     pub fuel_energy_j_per_kg: f64,
     /// Multiplier on the torque curve from the fitted exhaust (1 for stock).
     pub torque_scale: f64,
+    /// Swept volume as a four-stroke would count it, litres (a rotary's quoted volume doubled), when known.
+    pub displacement_l: Option<f64>,
 }
 
 impl EngineParams {
@@ -68,9 +70,15 @@ impl EngineParams {
     }
 
     /// Engine friction and pumping torque when closed-throttle (engine braking).
-    /// Model assumption, not yet a spec field: 10 Nm plus 3.5 Nm per 1000 rpm, scaled by engine size via peak torque.
+    /// Model assumption: 10 Nm plus 3.5 Nm per 1000 rpm for a 2-litre engine, scaled by swept volume, since
+    /// friction mean effective pressure varies little between engines (Heywood, Internal Combustion Engine
+    /// Fundamentals, ch. 13). Without a displacement, engine size is estimated from peak torque at 100 Nm per
+    /// litre, a naturally aspirated engine's (it overstates a turbocharged engine's friction).
     pub fn friction_torque(&self, rpm: f64) -> f64 {
-        let scale = self.peak_torque() / 200.0;
+        let scale = match self.displacement_l {
+            Some(d) => d / 2.0,
+            None => self.peak_torque() / 200.0,
+        };
         (10.0 + 3.5 * rpm.max(0.0) / 1000.0) * scale
     }
 
@@ -227,7 +235,11 @@ macro_rules! get {
 
 impl VehicleParams {
     pub fn from_spec(v: &Vehicle) -> Result<Self, ParamsError> {
-        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, .. } => EngineParams {
+        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, displacement_l, layout, .. } => EngineParams {
+            displacement_l: displacement_l.as_ref().map(|d| {
+                let rotary = matches!(layout.as_ref().map(|l| l.v), Some(apex_spec::EngineLayout::Rotary));
+                if rotary { 2.0 * d.v } else { d.v }
+            }),
             torque_curve: torque_curve.points.clone(),
             idle_rpm: idle_rpm.v,
             redline_rpm: redline_rpm.v,

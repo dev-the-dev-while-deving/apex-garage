@@ -1,6 +1,6 @@
 //! Checks for what players share: a build uploaded to the share hub is rebuilt here from its stock car, the
 //! built-in parts it names and the part files it carries, through the same validator and physics as the game,
-//! and its class is measured here. Nothing the browser says about the build (its class, its figures) is trusted.
+//! and its class and drive-cycle efficiency are measured here. Nothing the browser says about the build (its class, its figures) is trusted.
 
 use apex_web_sim::{garage, STOCK_CARS};
 use serde_json::{json, Value};
@@ -90,7 +90,12 @@ pub fn check_build(payload: &Value) -> Result<Value, String> {
     }
     let car = garage::build_vehicle(base, &format!("[{}]", texts.join(",")))?;
     let class = garage::class_of(&car).map_err(|e| e.to_string())?;
-    Ok(json!({ "car": car_id, "pi": class["pi"], "class": class["class"], "parts": texts.len() }))
+    // Its efficiency on the NEDC cycle, driven here: the hub's efficiency boards rank by this.
+    let eff = garage::efficiency(&car)?;
+    Ok(json!({
+        "car": car_id, "pi": class["pi"], "class": class["class"], "parts": texts.len(),
+        "l_per_100km": eff["l_per_100km"], "mj_per_km": eff["mj_per_km"],
+    }))
 }
 
 /// The class of a finished vehicle file (what a player brings to an online room).

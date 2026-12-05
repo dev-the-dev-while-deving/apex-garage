@@ -72,6 +72,10 @@
         "v": 195,
         "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
       },
+      "displacement_l": {
+        "v": 3.995,
+        "src": "wp-718"
+      },
       "cylinders": {
         "v": 6,
         "src": "wp-718"
@@ -498,6 +502,12 @@
   ],
   "reference_performance": [
     {
+      "metric": "nedc_l_per_100km",
+      "v": 10.9,
+      "src": "porsche-718-gt4-2019",
+      "conditions": "Official combined figure (NEDC correlated), 718 Cayman GT4 4.0 manual."
+    },
+    {
       "metric": "zero_to_100_kmh_s",
       "v": 4.4,
       "src": "wp-718",
@@ -511,6 +521,11 @@
     }
   ],
   "sources": [
+    {
+      "id": "porsche-718-gt4-2019",
+      "title": "Porsche Newsroom: 718 Spyder and 718 Cayman GT4 press kit (2019)",
+      "url": "https://newsroom.porsche.com/en/press-kits/718-spyder-cayman-gt4/motor-und-performance.html"
+    },
     {
       "id": "wp-718",
       "title": "Wikipedia: Porsche 718 Boxster and Cayman (GT4 specifications)",

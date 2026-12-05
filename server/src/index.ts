@@ -178,8 +178,10 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
     const payload = cleanPayload(b.payload);
     if (!payload) return reply({ error: 'That is not a build.' }, 400);
     if (!(await allowed(env, req, 'hub', 30, 86_400_000))) return reply({ error: 'Too many builds shared from here today.' }, 429);
-    // Rebuilt and measured here: the class shown in the hub is the server's, not the browser's.
-    const check = JSON.parse(hub_check(JSON.stringify(payload))) as { ok: boolean; error?: string; car: string; class: string; pi: number };
+    // Rebuilt and measured here: the class and the drive-cycle efficiency shown in the hub are the server's.
+    const check = JSON.parse(hub_check(JSON.stringify(payload))) as {
+      ok: boolean; error?: string; car: string; class: string; pi: number; l_per_100km: number; mj_per_km: number;
+    };
     if (!check.ok) return reply({ error: `That build does not pass: ${check.error}` }, 422);
     return withCors(await hub(env).fetch('https://hub/publish', post({ author: who.id, authorName: who.name, payload, check })));
   }

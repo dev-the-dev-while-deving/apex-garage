@@ -79,6 +79,7 @@ export class Limits extends DurableObject {
 interface ItemRow {
   id: string; author: string; author_name: string; name: string; car: string; class: string; pi: number;
   swatch: string; created: number; downloads: number; star_sum: number; votes: number; payload: string;
+  l_per_100km: number | null; mj_per_km: number | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -92,8 +93,9 @@ export class Hub extends DurableObject {
         class TEXT NOT NULL, pi INTEGER NOT NULL, swatch TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE,
         payload TEXT NOT NULL, created INTEGER NOT NULL, downloads INTEGER NOT NULL DEFAULT 0,
         star_sum INTEGER NOT NULL DEFAULT 0, votes INTEGER NOT NULL DEFAULT 0, reports INTEGER NOT NULL DEFAULT 0,
-        hidden INTEGER NOT NULL DEFAULT 0);
+        hidden INTEGER NOT NULL DEFAULT 0, l_per_100km REAL, mj_per_km REAL);
       CREATE INDEX IF NOT EXISTS items_author ON items (author, created);
+      CREATE INDEX IF NOT EXISTS items_efficient ON items (class, mj_per_km);
       CREATE TABLE IF NOT EXISTS votes (item TEXT NOT NULL, voter TEXT NOT NULL, stars INTEGER NOT NULL, PRIMARY KEY (item, voter));
       CREATE TABLE IF NOT EXISTS reports (item TEXT NOT NULL, reporter TEXT NOT NULL, PRIMARY KEY (item, reporter));
     `);
@@ -105,7 +107,7 @@ export class Hub extends DurableObject {
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    const cols = 'id, author, author_name, name, car, class, pi, swatch, created, downloads, star_sum, votes';
+    const cols = 'id, author, author_name, name, car, class, pi, swatch, created, downloads, star_sum, votes, l_per_100km, mj_per_km';
     switch (url.pathname) {
       case '/list': {
         const q = hubQuery(url.searchParams);
@@ -116,7 +118,9 @@ export class Hub extends DurableObject {
         if (q.q) { where.push('(name LIKE ? OR author_name LIKE ?)'); args.push(`%${q.q}%`, `%${q.q}%`); }
         const author = url.searchParams.get('author');
         if (author && /^[0-9a-f]{32}$/.test(author)) { where.push('author = ?'); args.push(author); }
+        if (q.sort === 'efficient') where.push('mj_per_km IS NOT NULL');
         const order = q.sort === 'new' ? 'created DESC'
+          : q.sort === 'efficient' ? 'mj_per_km ASC, created ASC'
           : q.sort === 'downloads' ? 'downloads DESC, created DESC'
           : `(star_sum + ${PRIOR_STARS * PRIOR_VOTES}.0) / (votes + ${PRIOR_VOTES}) DESC, created DESC`;
         const rows = this.sql<ItemRow>(`SELECT ${cols} FROM items WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ? OFFSET ?`,
@@ -131,7 +135,7 @@ export class Hub extends DurableObject {
         return json({ ...rest, payload: JSON.parse(String(payload)) });
       }
       case '/publish': {
-        const b = (await req.json()) as { author: string; authorName: string; payload: HubPayload; check: { car: string; class: string; pi: number } };
+        const b = (await req.json()) as { author: string; authorName: string; payload: HubPayload; check: { car: string; class: string; pi: number; l_per_100km?: number; mj_per_km?: number } };
         const now = Date.now();
         const today = this.sql<{ n: number }>('SELECT COUNT(*) AS n FROM items WHERE author = ? AND created > ?', b.author, now - 86_400_000)[0].n;
         if (today >= UPLOADS_PER_DAY) return json({ error: `You can share ${UPLOADS_PER_DAY} builds a day. Try again tomorrow.` }, 429);
@@ -140,10 +144,11 @@ export class Hub extends DurableObject {
         if (same) return json({ error: 'That build is already in the hub.', id: same.id }, 409);
         const id = itemId();
         const p = b.payload.paint;
-        this.sql(`INSERT INTO items (id, author, author_name, name, car, class, pi, swatch, fingerprint, payload, created)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        this.sql(`INSERT INTO items (id, author, author_name, name, car, class, pi, swatch, fingerprint, payload, created,
+          l_per_100km, mj_per_km) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id, b.author, b.authorName, b.payload.name, b.check.car, b.check.class, b.check.pi,
-          JSON.stringify({ paint: p.paint, pattern: p.pattern, stripe: p.stripe }), fp, JSON.stringify(b.payload), now);
+          JSON.stringify({ paint: p.paint, pattern: p.pattern, stripe: p.stripe }), fp, JSON.stringify(b.payload), now,
+          b.check.l_per_100km ?? null, b.check.mj_per_km ?? null);
         return json({ id });
       }
       case '/rate': {

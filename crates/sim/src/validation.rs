@@ -372,6 +372,8 @@ pub struct Report {
     pub acceleration: AccelerationRun,
     pub braking: BrakingRun,
     pub cornering: CorneringRun,
+    /// The NEDC drive cycle (see [`crate::cycle`]).
+    pub cycle: crate::cycle::CycleRun,
     pub comparisons: Vec<Comparison>,
 }
 
@@ -379,6 +381,7 @@ pub fn run(spec: &Spec) -> Result<Report, ParamsError> {
     let acceleration = acceleration(spec, Mode::Realistic, 120.0)?;
     let braking = braking(spec, Mode::Realistic)?;
     let cornering = cornering(spec, Mode::Realistic, 60.0, 2)?;
+    let cycle = crate::cycle::drive(spec, Mode::Realistic, &crate::cycle::Trace::nedc())?;
     let comparisons = spec
         .reference_performance
         .iter()
@@ -390,6 +393,7 @@ pub fn run(spec: &Spec) -> Result<Report, ParamsError> {
                 Metric::ZeroTo100KmhS => acceleration.zero_to_100_kmh_s,
                 Metric::QuarterMileS => acceleration.quarter_mile_s,
                 Metric::TopSpeedKmh => Some(acceleration.top_speed_kmh),
+                Metric::NedcLPer100Km => Some(cycle.litres_per_100km),
             },
             source: r.src.clone(),
             conditions: r.conditions.clone(),
@@ -400,6 +404,7 @@ pub fn run(spec: &Spec) -> Result<Report, ParamsError> {
         acceleration,
         braking,
         cornering,
+        cycle,
         comparisons,
     })
 }
@@ -410,6 +415,7 @@ fn metric_label(m: Metric) -> &'static str {
         Metric::ZeroTo100KmhS => "0-100 km/h (s)",
         Metric::QuarterMileS => "Quarter mile (s, 1-ft rollout)",
         Metric::TopSpeedKmh => "Top speed (km/h)",
+        Metric::NedcLPer100Km => "NEDC fuel, combined (L/100 km)",
     }
 }
 
@@ -455,6 +461,14 @@ impl Report {
         s += &format!(
             "| 100-0 km/h braking distance | {:.1} m (peak {:.2} g) |\n",
             b.distance_m, b.peak_decel_g
+        );
+        let c = &self.cycle;
+        s += &format!(
+            "| NEDC drive cycle | {:.2} L/100 km, {:.2} MJ/km, engine {:.1}% efficient, followed to {:.2} km/h RMS |\n",
+            c.litres_per_100km,
+            c.mj_per_km,
+            c.energy.engine_efficiency().unwrap_or(0.0) * 100.0,
+            c.rms_error_kmh
         );
         s += &format!(
             "| Max steady lateral acceleration at {:.0} km/h | {:.2} g |\n",

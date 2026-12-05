@@ -2739,7 +2739,12 @@ function showGarageTab(tab: string) {
   if (tab === 'dyno') void refreshDyno();
 }
 for (const b of all('[data-gtab]')) b.onclick = () => showGarageTab(b.dataset.gtab!);
-garage.onBench = () => { if (garageTab === 'dyno') void refreshDyno(); };
+garage.onBench = () => {
+  cycleSeq++;
+  $('d-eff').replaceChildren();
+  $<HTMLButtonElement>('d-cycle').disabled = false;
+  if (garageTab === 'dyno') void refreshDyno();
+};
 
 interface Dyno {
   rpm: number[]; torque_nm: number[]; power_kw: number[]; wheel_kw: number[];
@@ -2792,6 +2797,57 @@ async function refreshDyno() {
     if (seq === dynoSeq) $('d-status').textContent = `NO ENGINE DATA: ${e instanceof Error ? e.message : e}`;
   }
 }
+
+interface CycleSheet {
+  l_per_100km: number; mj_per_km: number; engine_efficiency: number; fuel_mj: number;
+  losses_mj: Record<'engine' | 'aero_drag' | 'rolling' | 'brakes' | 'drivetrain' | 'tyre_slip' | 'engine_braking', number>;
+}
+const cycleCache = new Map<string, Promise<CycleSheet>>();
+function cycleOf(v: string): Promise<CycleSheet> {
+  let c = cycleCache.get(v);
+  if (!c) {
+    c = garageCall('cycle', v).then((t) => JSON.parse(t) as CycleSheet);
+    cycleCache.set(v, c);
+    c.catch(() => cycleCache.delete(v));
+  }
+  return c;
+}
+let cycleSeq = 0;
+async function runCycle() {
+  const seq = ++cycleSeq;
+  const btn = $<HTMLButtonElement>('d-cycle');
+  btn.disabled = true;
+  $('d-eff').replaceChildren(el('span', 'label', 'DRIVING THE CYCLE…'));
+  try {
+    const v = await garage.benchVehicles();
+    const fit = await cycleOf(v.fitted);
+    const bench = v.pending ? await cycleOf(v.pending) : null;
+    if (seq !== cycleSeq) return;
+    const pct = (n: number, of: number) => `${Math.round((100 * n) / Math.max(of, 1e-9))}%`;
+    const rows: [string, (c: CycleSheet) => string][] = [
+      ['FUEL', (c) => `${c.l_per_100km.toFixed(2)} L/100 KM`],
+      ['ENERGY', (c) => `${c.mj_per_km.toFixed(2)} MJ/KM`],
+      ['ENGINE EFF.', (c) => `${(c.engine_efficiency * 100).toFixed(1)}%`],
+      ['ENGINE HEAT', (c) => pct(c.losses_mj.engine, c.fuel_mj)],
+      ['AERO DRAG', (c) => pct(c.losses_mj.aero_drag, c.fuel_mj)],
+      ['ROLLING', (c) => pct(c.losses_mj.rolling, c.fuel_mj)],
+      ['BRAKES + ENGINE BRAKING', (c) => pct(c.losses_mj.brakes + c.losses_mj.engine_braking, c.fuel_mj)],
+      ['GEARBOX + CLUTCH', (c) => pct(c.losses_mj.drivetrain, c.fuel_mj)],
+    ];
+    const head = el('div', 'kv tight g-head');
+    head.append(el('span'), el('span', '', 'FITTED'), el('span', '', bench ? 'BENCH' : ''));
+    $('d-eff').replaceChildren(head, ...rows.map(([label, f]) => {
+      const r = el('div', 'kv tight');
+      r.append(el('span', '', label), el('span', '', f(fit)), el('span', '', bench ? f(bench) : ''));
+      return r;
+    }));
+  } catch (e) {
+    if (seq === cycleSeq) $('d-eff').replaceChildren(el('span', 'warn', `COULD NOT RUN IT: ${e instanceof Error ? e.message : e}`));
+  } finally {
+    if (seq === cycleSeq) btn.disabled = false;
+  }
+}
+$('d-cycle').onclick = () => void runCycle();
 
 // ---------- Collection ----------
 
@@ -2992,7 +3048,8 @@ function hubCard(i: HubItem): HTMLElement {
   try { sw.style.background = swatchCss(cleanPaint(JSON.parse(i.swatch))); } catch { /* plain */ }
   const avg = stars(i);
   const meta = el('div', 'h-meta');
-  meta.append(badge(i.class, i.pi), el('span', 'label', avg === null ? 'NO RATINGS' : `★ ${avg.toFixed(1)} (${i.votes}) · ${i.downloads} USED`));
+  const eff = i.l_per_100km != null ? ` · ${i.l_per_100km.toFixed(1)} L/100 KM` : '';
+  meta.append(badge(i.class, i.pi), el('span', 'label', `${avg === null ? 'NO RATINGS' : `★ ${avg.toFixed(1)} (${i.votes})`} · ${i.downloads} USED${eff}`));
   const get = el('button', 'btn primary', 'GET') as HTMLButtonElement;
   get.onclick = async () => {
     get.disabled = true;

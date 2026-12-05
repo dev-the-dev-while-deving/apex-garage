@@ -10,7 +10,7 @@ Every run uses Realistic mode (no driver assists) on flat, dry asphalt at sea le
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
 | 0-100 km/h (s) | 2.6 | 2.48 | -4.7% | wp-f1-car |
-| Top speed (km/h) | 345 | 351.52 | +1.9% | wp-f1-car |
+| Top speed (km/h) | 345 | 351.51 | +1.9% | wp-f1-car |
 
 ⚠ marks a difference over 10%. How each real figure was obtained:
 
@@ -21,11 +21,12 @@ Every run uses Realistic mode (no driver assists) on flat, dry asphalt at sea le
 
 | Test | Result |
 |---|---|
-| Quarter-mile trap speed | 289.5 km/h |
+| Quarter-mile trap speed | 289.1 km/h |
 | 100-0 km/h braking distance | 24.0 m (peak 1.79 g) |
-| Max steady lateral acceleration at 60 km/h | 1.67 g |
+| NEDC drive cycle | 16.24 L/100 km, 5.25 MJ/km, engine 11.8% efficient, followed to 0.20 km/h RMS |
+| Max steady lateral acceleration at 60 km/h | 1.58 g |
 | Body roll in steady cornering | 0.1 °/g |
-| Understeer gradient (positive understeers) | 0.29 °/g |
+| Understeer gradient (positive understeers) | 0.23 °/g |
 | Squat under full-throttle launch | 0.23° |
 | Dive under threshold braking | 0.09° |
 
@@ -37,23 +38,23 @@ Error between the change in the car's mechanical energy and crank work minus eve
 |---|---|
 | Acceleration | 0.001% |
 | Braking | 0.054% |
-| Cornering | 0.296% |
+| Cornering | 0.345% |
 
 ### Where the energy went (acceleration run)
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 76042 | |
-| Crank work | 34949 | |
-| Aero drag | 26035 | 84.7% |
-| Rolling resistance | 2332 | 7.6% |
-| Gearbox and diff | 1393 | 4.5% |
-| Tyre slip | 715 | 2.3% |
-| Clutch | 391 | 1.3% |
+| Fuel burned | 67747 | |
+| Crank work | 32869 | |
+| Aero drag | 24227 | 84.5% |
+| Rolling resistance | 2174 | 7.6% |
+| Gearbox and diff | 1310 | 4.6% |
+| Tyre slip | 676 | 2.4% |
+| Clutch | 393 | 1.4% |
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 
-Engine efficiency over the run: 46.1%.
+Engine efficiency over the run: 48.6%.
 
 ## Mid-engine flat-six 4.0 (Cayman GT4 specs)
 
@@ -61,11 +62,13 @@ Engine efficiency over the run: 46.1%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| 0-100 km/h (s) | 4.4 | 4.55 | +3.3% | wp-718 |
+| NEDC fuel, combined (L/100 km) | 10.9 | 10.56 | -3.1% | porsche-718-gt4-2019 |
+| 0-100 km/h (s) | 4.4 | 4.53 | +3.0% | wp-718 |
 | Top speed (km/h) | 304 | 316.99 | +4.3% | wp-718 |
 
 ⚠ marks a difference over 10%. How each real figure was obtained:
 
+- NEDC fuel, combined (L/100 km): Official combined figure (NEDC correlated), 718 Cayman GT4 4.0 manual.
 - 0-100 km/h (s): Manufacturer figure, 718 Cayman GT4, 6-speed manual.
 - Top speed (km/h): Manufacturer figure, 718 Cayman GT4, 6-speed manual.
 
@@ -75,9 +78,10 @@ Engine efficiency over the run: 46.1%.
 |---|---|
 | Quarter-mile trap speed | 191.9 km/h |
 | 100-0 km/h braking distance | 34.6 m (peak 1.20 g) |
+| NEDC drive cycle | 10.56 L/100 km, 3.42 MJ/km, engine 14.2% efficient, followed to 0.32 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 1.08 g |
 | Body roll in steady cornering | 1.3 °/g |
-| Understeer gradient (positive understeers) | 0.66 °/g |
+| Understeer gradient (positive understeers) | 0.65 °/g |
 | Squat under full-throttle launch | 0.98° |
 | Dive under threshold braking | 1.27° |
 
@@ -89,23 +93,23 @@ Error between the change in the car's mechanical energy and crank work minus eve
 |---|---|
 | Acceleration | 0.001% |
 | Braking | 0.040% |
-| Cornering | 0.160% |
+| Cornering | 0.161% |
 
 ### Where the energy went (acceleration run)
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 97832 | |
-| Crank work | 35173 | |
-| Aero drag | 24940 | 85.6% |
-| Rolling resistance | 1688 | 5.8% |
-| Gearbox and diff | 2117 | 7.3% |
-| Tyre slip | 424 | 1.5% |
-| Clutch | 30 | 0.1% |
+| Fuel burned | 96116 | |
+| Crank work | 34641 | |
+| Aero drag | 24473 | 85.5% |
+| Rolling resistance | 1659 | 5.8% |
+| Gearbox and diff | 2085 | 7.3% |
+| Tyre slip | 418 | 1.5% |
+| Clutch | 31 | 0.1% |
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 
-Engine efficiency over the run: 36.0%.
+Engine efficiency over the run: 36.1%.
 
 ## Hot hatch 2.0 turbo (Golf GTI Mk8 specs)
 
@@ -113,8 +117,8 @@ Engine efficiency over the run: 36.0%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| 0-100 km/h (s) | 6.4 | 6.68 | +4.4% | wp-golf-mk8 |
-| Top speed (km/h) | 250 | 264.70 | +5.9% | wp-golf-mk8 |
+| 0-100 km/h (s) | 6.4 | 6.68 | +4.3% | wp-golf-mk8 |
+| Top speed (km/h) | 250 | 264.69 | +5.9% | wp-golf-mk8 |
 
 ⚠ marks a difference over 10%. How each real figure was obtained:
 
@@ -127,9 +131,10 @@ Engine efficiency over the run: 36.0%.
 |---|---|
 | Quarter-mile trap speed | 166.6 km/h |
 | 100-0 km/h braking distance | 40.3 m (peak 1.03 g) |
-| Max steady lateral acceleration at 60 km/h | 1.18 g |
+| NEDC drive cycle | 7.80 L/100 km, 2.52 MJ/km, engine 18.3% efficient, followed to 0.28 km/h RMS |
+| Max steady lateral acceleration at 60 km/h | 1.20 g |
 | Body roll in steady cornering | 2.0 °/g |
-| Understeer gradient (positive understeers) | 0.74 °/g |
+| Understeer gradient (positive understeers) | 0.64 °/g |
 | Squat under full-throttle launch | 1.21° |
 | Dive under threshold braking | 1.74° |
 
@@ -141,23 +146,23 @@ Error between the change in the car's mechanical energy and crank work minus eve
 |---|---|
 | Acceleration | 0.001% |
 | Braking | 0.034% |
-| Cornering | 0.141% |
+| Cornering | 0.143% |
 
 ### Where the energy went (acceleration run)
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 63299 | |
-| Crank work | 20938 | |
-| Aero drag | 14228 | 84.0% |
+| Fuel burned | 60331 | |
+| Crank work | 20932 | |
+| Aero drag | 14220 | 84.0% |
 | Rolling resistance | 1167 | 6.9% |
-| Gearbox and diff | 1263 | 7.5% |
+| Gearbox and diff | 1262 | 7.5% |
 | Tyre slip | 244 | 1.4% |
-| Clutch | 19 | 0.1% |
+| Clutch | 23 | 0.1% |
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 
-Engine efficiency over the run: 33.2%.
+Engine efficiency over the run: 34.8%.
 
 ## Mazda MX-5 (ND2) 2.0 Sport, 6-speed manual
 
@@ -165,13 +170,15 @@ Engine efficiency over the run: 33.2%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| 0-100 km/h (s) | 6.5 | 6.80 | +4.6% | ultimatespecs-nd2-184 |
-| Top speed (km/h) | 219 | 223.99 | +2.3% | ultimatespecs-nd2-184 |
-| 0-60 mph (s, 1-ft rollout) | 5.5 | 6.04 | +9.9% | cd-rf-club-test |
-| Quarter mile (s, 1-ft rollout) | 14.3 | 14.38 | +0.6% | motormatchup-2023-sport |
+| NEDC fuel, combined (L/100 km) | 6.9 | 6.43 | -6.8% | fleetnews-mx5-2019 |
+| 0-100 km/h (s) | 6.5 | 6.81 | +4.7% | ultimatespecs-nd2-184 |
+| Top speed (km/h) | 219 | 223.97 | +2.3% | ultimatespecs-nd2-184 |
+| 0-60 mph (s, 1-ft rollout) | 5.5 | 6.05 | +10.0% | cd-rf-club-test |
+| Quarter mile (s, 1-ft rollout) | 14.3 | 14.39 | +0.6% | motormatchup-2023-sport |
 
 ⚠ marks a difference over 10%. How each real figure was obtained:
 
+- NEDC fuel, combined (L/100 km): Official 40.9 mpg (UK) = 6.9 L/100 km, 2.0 184 PS manual. The car has i-stop (engine off at standstill), which the simulation does not model.
 - 0-100 km/h (s): Manufacturer figure, 2.0 184 PS manual (European spec).
 - Top speed (km/h): Manufacturer figure, 2.0 184 PS manual (European spec).
 - 0-60 mph (s, 1-ft rollout): Car and Driver test of a 2024 MX-5 RF Club, 6-speed manual (heavier hardtop, limited-slip diff), as quoted by a Mazda dealer.
@@ -183,7 +190,8 @@ Engine efficiency over the run: 33.2%.
 |---|---|
 | Quarter-mile trap speed | 157.7 km/h |
 | 100-0 km/h braking distance | 40.3 m (peak 1.06 g) |
-| Max steady lateral acceleration at 60 km/h | 0.99 g |
+| NEDC drive cycle | 6.43 L/100 km, 2.08 MJ/km, engine 18.9% efficient, followed to 0.36 km/h RMS |
+| Max steady lateral acceleration at 60 km/h | 0.96 g |
 | Body roll in steady cornering | 2.2 °/g |
 | Understeer gradient (positive understeers) | 0.45 °/g |
 | Squat under full-throttle launch | 1.48° |
@@ -197,19 +205,19 @@ Error between the change in the car's mechanical energy and crank work minus eve
 |---|---|
 | Acceleration | 0.002% |
 | Braking | 0.033% |
-| Cornering | 0.053% |
+| Cornering | 0.096% |
 
 ### Where the energy went (acceleration run)
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 17479 | |
+| Fuel burned | 17455 | |
 | Crank work | 6084 | |
-| Aero drag | 3110 | 78.6% |
+| Aero drag | 3108 | 78.5% |
 | Rolling resistance | 281 | 7.1% |
 | Gearbox and diff | 431 | 10.9% |
 | Tyre slip | 111 | 2.8% |
-| Clutch | 22 | 0.5% |
+| Clutch | 23 | 0.6% |
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 
@@ -221,8 +229,8 @@ Engine efficiency over the run: 35.1%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| 0-100 km/h (s) | 6.4 | 6.58 | +2.9% | wp-rx8 |
-| Top speed (km/h) | 235 | 261.96 | +11.5% ⚠ | wp-rx8 |
+| 0-100 km/h (s) | 6.4 | 6.61 | +3.3% | wp-rx8 |
+| Top speed (km/h) | 235 | 261.94 | +11.5% ⚠ | wp-rx8 |
 
 ⚠ marks a difference over 10%. How each real figure was obtained:
 
@@ -235,9 +243,10 @@ Engine efficiency over the run: 35.1%.
 |---|---|
 | Quarter-mile trap speed | 159.7 km/h |
 | 100-0 km/h braking distance | 42.3 m (peak 1.00 g) |
-| Max steady lateral acceleration at 60 km/h | 0.94 g |
+| NEDC drive cycle | 8.88 L/100 km, 2.87 MJ/km, engine 15.4% efficient, followed to 0.44 km/h RMS |
+| Max steady lateral acceleration at 60 km/h | 0.98 g |
 | Body roll in steady cornering | 2.1 °/g |
-| Understeer gradient (positive understeers) | 0.69 °/g |
+| Understeer gradient (positive understeers) | 0.67 °/g |
 | Squat under full-throttle launch | 0.92° |
 | Dive under threshold braking | 1.40° |
 
@@ -249,23 +258,23 @@ Error between the change in the car's mechanical energy and crank work minus eve
 |---|---|
 | Acceleration | 0.001% |
 | Braking | 0.032% |
-| Cornering | 0.131% |
+| Cornering | 0.132% |
 
 ### Where the energy went (acceleration run)
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 66343 | |
-| Crank work | 18936 | |
-| Aero drag | 12608 | 83.3% |
+| Fuel burned | 66976 | |
+| Crank work | 18931 | |
+| Aero drag | 12605 | 83.3% |
 | Rolling resistance | 1106 | 7.3% |
 | Gearbox and diff | 1141 | 7.5% |
 | Tyre slip | 261 | 1.7% |
-| Clutch | 14 | 0.1% |
+| Clutch | 12 | 0.1% |
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 
-Engine efficiency over the run: 28.6%.
+Engine efficiency over the run: 28.4%.
 
 ## Front-mid V10 supercar (Lexus LFA specs)
 
@@ -273,7 +282,7 @@ Engine efficiency over the run: 28.6%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| 0-100 km/h (s) | 3.7 | 4.11 | +11.0% ⚠ | wp-lfa |
+| 0-100 km/h (s) | 3.7 | 4.11 | +11.1% ⚠ | wp-lfa |
 | Top speed (km/h) | 325 | 338.38 | +4.1% | wp-lfa |
 
 ⚠ marks a difference over 10%. How each real figure was obtained:
@@ -287,6 +296,7 @@ Engine efficiency over the run: 28.6%.
 |---|---|
 | Quarter-mile trap speed | 210.5 km/h |
 | 100-0 km/h braking distance | 35.2 m (peak 1.17 g) |
+| NEDC drive cycle | 11.22 L/100 km, 3.63 MJ/km, engine 13.6% efficient, followed to 0.29 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 0.99 g |
 | Body roll in steady cornering | 1.3 °/g |
 | Understeer gradient (positive understeers) | 0.72 °/g |
@@ -307,13 +317,13 @@ Error between the change in the car's mechanical energy and crank work minus eve
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 53730 | |
-| Crank work | 18970 | |
-| Aero drag | 9469 | 79.9% |
-| Rolling resistance | 679 | 5.7% |
-| Gearbox and diff | 1148 | 9.7% |
-| Tyre slip | 352 | 3.0% |
-| Clutch | 218 | 1.8% |
+| Fuel burned | 53233 | |
+| Crank work | 18802 | |
+| Aero drag | 9319 | 79.8% |
+| Rolling resistance | 671 | 5.7% |
+| Gearbox and diff | 1137 | 9.7% |
+| Tyre slip | 351 | 3.0% |
+| Clutch | 220 | 1.9% |
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 
@@ -325,11 +335,13 @@ Engine efficiency over the run: 35.7%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
+| NEDC fuel, combined (L/100 km) | 9.4 | 11.05 | +17.6% ⚠ | km77-amg-gt-s |
 | 0-100 km/h (s) | 4 | 4.31 | +7.7% | wp-amg-gt |
 | Top speed (km/h) | 304 | 312.46 | +2.8% | wp-amg-gt |
 
 ⚠ marks a difference over 10%. How each real figure was obtained:
 
+- NEDC fuel, combined (L/100 km): Official NEDC combined, AMG GT S 510 PS with 7-speed DCT and engine stop/start (not simulated).
 - 0-100 km/h (s): Manufacturer figure, AMG GT (base), 2015.
 - Top speed (km/h): Manufacturer figure, AMG GT (base), 2015.
 
@@ -337,11 +349,12 @@ Engine efficiency over the run: 35.7%.
 
 | Test | Result |
 |---|---|
-| Quarter-mile trap speed | 197.4 km/h |
+| Quarter-mile trap speed | 197.3 km/h |
 | 100-0 km/h braking distance | 36.1 m (peak 1.15 g) |
-| Max steady lateral acceleration at 60 km/h | 0.95 g |
+| NEDC drive cycle | 11.05 L/100 km, 3.57 MJ/km, engine 14.5% efficient, followed to 0.28 km/h RMS |
+| Max steady lateral acceleration at 60 km/h | 0.97 g |
 | Body roll in steady cornering | 1.4 °/g |
-| Understeer gradient (positive understeers) | 0.84 °/g |
+| Understeer gradient (positive understeers) | 0.78 °/g |
 | Squat under full-throttle launch | 1.13° |
 | Dive under threshold braking | 1.46° |
 
@@ -353,21 +366,21 @@ Error between the change in the car's mechanical energy and crank work minus eve
 |---|---|
 | Acceleration | 0.001% |
 | Braking | 0.038% |
-| Cornering | 0.145% |
+| Cornering | 0.151% |
 
 ### Where the energy went (acceleration run)
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 113272 | |
+| Fuel burned | 110506 | |
 | Crank work | 38671 | |
-| Aero drag | 28157 | 87.0% |
+| Aero drag | 28154 | 87.0% |
 | Rolling resistance | 1641 | 5.1% |
 | Gearbox and diff | 1941 | 6.0% |
 | Tyre slip | 593 | 1.8% |
-| Clutch | 35 | 0.1% |
+| Clutch | 39 | 0.1% |
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 
-Engine efficiency over the run: 34.2%.
+Engine efficiency over the run: 35.0%.
 

@@ -126,6 +126,11 @@ pub enum Component {
         fuel_energy_mj_per_kg: Q,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mass_kg: Option<Q>,
+        /// Swept volume, litres (for a rotary, the chambers' volume as quoted, e.g. 1.3 for a 13B). Sets the
+        /// engine's internal friction, so it matters for fuel use and engine braking. Without it, friction is
+        /// estimated from peak torque, which overstates it for turbocharged engines.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        displacement_l: Option<Q>,
         /// Number of cylinders (rotors for a rotary). Shapes the engine sound.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cylinders: Option<Q<u32>>,
@@ -433,6 +438,9 @@ pub enum Metric {
     ZeroTo100KmhS,
     QuarterMileS,
     TopSpeedKmh,
+    /// Fuel use over the NEDC drive cycle, litres per 100 km (the combined figure).
+    #[serde(rename = "nedc_l_per_100km")]
+    NedcLPer100Km,
 }
 
 /// A complete vehicle file.

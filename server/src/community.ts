@@ -80,7 +80,8 @@ export function voteRefusal(voter: Voter, author: string, stars: unknown, now = 
 }
 
 export const CLASS_IDS = ['D', 'C', 'B', 'A', 'S1', 'S2', 'X'];
-export const SORTS = ['top', 'new', 'downloads'] as const;
+/// `efficient`: least fuel energy per km on the NEDC drive cycle (the efficiency board, best read per class).
+export const SORTS = ['top', 'new', 'downloads', 'efficient'] as const;
 export type Sort = (typeof SORTS)[number];
 
 /// What a hub listing asks for, made safe.

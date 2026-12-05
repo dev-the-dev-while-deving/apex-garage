@@ -58,6 +58,7 @@ test('hub queries are made safe', () => {
   const q = hubQuery(new URLSearchParams('sort=drop&class=Z&car=../x&q=<v8>&offset=-4'));
   assert.deepEqual(q, { sort: 'top', cls: '', car: '', q: 'V8', offset: 0 });
   assert.equal(hubQuery(new URLSearchParams('sort=new&class=S1')).cls, 'S1');
+  assert.equal(hubQuery(new URLSearchParams('sort=efficient&class=C')).sort, 'efficient');
 });
 
 test('uploads keep only what a build is', async () => {

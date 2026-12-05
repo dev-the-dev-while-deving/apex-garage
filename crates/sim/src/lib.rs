@@ -17,6 +17,7 @@ pub mod ai;
 pub mod condition;
 pub mod contact;
 pub mod controls;
+pub mod cycle;
 pub mod energy;
 pub mod ground;
 pub mod mode;

@@ -68,6 +68,10 @@
         "v": 140,
         "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
       },
+      "displacement_l": {
+        "v": 1.984,
+        "src": "wp-golf-mk8"
+      },
       "cylinders": {
         "v": 4,
         "src": "wp-golf-mk8"

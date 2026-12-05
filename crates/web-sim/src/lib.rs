@@ -419,6 +419,21 @@ pub fn dyno_json(vehicle: &str) -> Result<String, JsError> {
         .map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// The NEDC drive cycle for a vehicle file (empty means the standard car): fuel per distance and where the
+/// energy went. See [`apex_sim::cycle`]. Takes about a second.
+#[wasm_bindgen]
+pub fn cycle_json(vehicle: &str) -> Result<String, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    garage::efficiency(&car)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e))
+}
+
 /// A vehicle file's performance class (empty means the standard car): see [`garage::class_of`].
 #[wasm_bindgen]
 pub fn class_json(vehicle: &str) -> Result<String, JsError> {

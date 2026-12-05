@@ -392,6 +392,9 @@
         <h2 class="label">FIGURES</h2>
         <div id="d-figures" class="stack-0"></div>
         <p class="body muted-text">Full throttle from idle to the redline, at the crank. Wheel power is after the gearbox's losses. Change parts on the PARTS tab to see the new curve on the bench.</p>
+        <div class="bar"><h2 class="label">EFFICIENCY · NEDC CYCLE</h2><button class="btn small" id="d-cycle">RUN THE CYCLE</button></div>
+        <div id="d-eff" class="stack-0" aria-live="polite"></div>
+        <p class="body muted-text">A robot drives the European NEDC test cycle (20 minutes, 11 km of town and open road) on flat ground, shifting for economy. The same run, repeated on the server, ranks builds on the share hub's MOST EFFICIENT board.</p>
       </section>
     </div>
     <div class="grid-2 grow garage" data-gpanel="parts" role="tabpanel">
@@ -575,6 +578,7 @@
             <button class="chip-btn" data-hsort="top" aria-pressed="true">TOP RATED</button>
             <button class="chip-btn" data-hsort="new" aria-pressed="false">NEW</button>
             <button class="chip-btn" data-hsort="downloads" aria-pressed="false">MOST USED</button>
+            <button class="chip-btn" data-hsort="efficient" aria-pressed="false" title="Least fuel per km on the NEDC drive cycle, measured by the server. Pick a class to compare like with like.">MOST EFFICIENT</button>
           </div>
           <select id="h-car" class="text-input select" aria-label="Car"></select>
           <input id="h-q" class="text-input h-search" maxlength="32" placeholder="SEARCH" aria-label="Search builds">

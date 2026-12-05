@@ -12,6 +12,11 @@ fn a_build_of_built_in_parts_is_measured_here() {
             .unwrap();
     assert!(v8["pi"].as_u64() > stock["pi"].as_u64(), "{v8} {stock}");
     assert_eq!(v8["parts"], 1);
+    // Its drive-cycle efficiency is measured here too: the big V8 burns more on the same cycle.
+    let l = |v: &serde_json::Value| v["l_per_100km"].as_f64().unwrap();
+    assert!(l(&stock) > 4.0 && l(&stock) < 9.0, "{stock}");
+    assert!(l(&v8) > l(&stock), "{v8} {stock}");
+    assert!(v8["mj_per_km"].as_f64().unwrap() > stock["mj_per_km"].as_f64().unwrap());
 }
 
 #[test]

@@ -80,6 +80,10 @@
         "v": 200,
         "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
       },
+      "displacement_l": {
+        "v": 4.805,
+        "src": "wp-lfa"
+      },
       "cylinders": {
         "v": 10,
         "src": "wp-lfa"
