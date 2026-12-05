@@ -727,3 +727,155 @@ fn the_nedc_trace_is_the_regulation_one_and_the_robot_follows_it() {
         r.litres_per_100km
     );
 }
+
+fn track(name: &str) -> apex_spec::Track {
+    apex_spec::parse_track(
+        &std::fs::read_to_string(format!(
+            "{}/../../tracks/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+/// Distance from `(x, y)` to the nearest centreline point.
+fn off_line(line: &[apex_spec::CentrePoint], x: f64, y: f64) -> f64 {
+    line.iter()
+        .map(|p| (p.pos[0] - x).hypot(p.pos[1] - y))
+        .fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn a_barrier_stops_a_car_leaving_the_circuit_and_the_books_still_close() {
+    let t = track("silverstone");
+    let line = t.centreline(2.0);
+    let mut world = World::new(Box::new(TrackGround::new(&t)), Environment::default());
+    let p = line[0];
+    let heading = p.dir[1].atan2(p.dir[0]) + 0.9; // well off to the left
+    let id = world
+        .add_spec(&mx5(), Mode::Realistic, p.pos[0], p.pos[1], heading)
+        .unwrap();
+    for _ in 0..300 {
+        world.substep_once();
+    }
+    let env = world.env;
+    let v = world.vehicle_mut(id);
+    let fwd = v.forward();
+    v.body.vel = fwd * 30.0;
+    v.reset_energy(&env);
+    let wall = t.width_m / 2.0 + t.runoff_m.unwrap() * 1.6;
+    let mut furthest: f64 = 0.0;
+    for _ in 0..4000 {
+        world.set_controls(id, Controls::default());
+        world.substep_once();
+        let b = world.vehicle(id).body.pos;
+        furthest = furthest.max(off_line(&line, b.x, b.y));
+    }
+    let v = world.vehicle(id);
+    assert!(
+        furthest < wall + 1.5,
+        "got {furthest:.1} m from the centreline, wall at most {wall:.1}"
+    );
+    assert!(
+        v.energy.contact_j < -1000.0,
+        "the wall should take energy: {}",
+        v.energy.contact_j
+    );
+    let scale = 0.5 * v.params.mass * 30.0 * 30.0;
+    assert!(
+        v.energy_balance_error(&env).abs() / scale < 0.01,
+        "error {} J of {scale} J",
+        v.energy_balance_error(&env)
+    );
+}
+
+#[test]
+fn a_car_on_the_suzuka_bridge_drives_over_the_road_beneath() {
+    let t = track("suzuka");
+    let line = t.centreline(2.0);
+    // The highest point of the bridge, and a start 60 m before it.
+    let top = (0..line.len())
+        .max_by(|&a, &b| line[a].z.total_cmp(&line[b].z))
+        .unwrap();
+    let start = line[top - 30];
+    let mut world = World::new(Box::new(TrackGround::new(&t)), Environment::default());
+    // Place on the bridge approach (the land there is the bridge's embankment).
+    let id = world
+        .add_spec(
+            &mx5(),
+            Mode::Realistic,
+            start.pos[0],
+            start.pos[1],
+            start.dir[1].atan2(start.dir[0]),
+        )
+        .unwrap();
+    for _ in 0..300 {
+        world.substep_once();
+    }
+    let fwd = world.vehicle(id).forward();
+    world.vehicle_mut(id).body.vel = fwd * 15.0;
+    let mut lowest = f64::MAX;
+    for _ in 0..6000 {
+        world.set_controls(
+            id,
+            Controls {
+                throttle: 0.2,
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+        let b = world.vehicle(id).body.pos;
+        let near_top = (b.x - line[top].pos[0]).hypot(b.y - line[top].pos[1]) < 8.0;
+        if near_top {
+            lowest = lowest.min(b.z);
+        }
+    }
+    assert!(lowest < f64::MAX, "the car never reached the bridge");
+    assert!(
+        lowest > line[top].z - 1.0,
+        "fell through the bridge: {lowest:.1} vs deck {:.1}",
+        line[top].z
+    );
+
+    // And a car on the road beneath stays beneath.
+    let bottom = (0..line.len())
+        .min_by(|&a, &b| line[a].z.total_cmp(&line[b].z))
+        .unwrap();
+    let start = line[bottom - 30];
+    let mut world = World::new(Box::new(TrackGround::new(&t)), Environment::default());
+    let id = world
+        .add_spec(
+            &mx5(),
+            Mode::Realistic,
+            start.pos[0],
+            start.pos[1],
+            start.dir[1].atan2(start.dir[0]),
+        )
+        .unwrap();
+    for _ in 0..300 {
+        world.substep_once();
+    }
+    let fwd = world.vehicle(id).forward();
+    world.vehicle_mut(id).body.vel = fwd * 15.0;
+    let mut highest = f64::MIN;
+    for _ in 0..6000 {
+        world.set_controls(
+            id,
+            Controls {
+                throttle: 0.2,
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+        let b = world.vehicle(id).body.pos;
+        if (b.x - line[bottom].pos[0]).hypot(b.y - line[bottom].pos[1]) < 8.0 {
+            highest = highest.max(b.z);
+        }
+    }
+    assert!(highest > f64::MIN, "the car never reached the underpass");
+    assert!(
+        highest < line[bottom].z + 1.5,
+        "climbed onto the bridge: {highest:.1}"
+    );
+}

@@ -13,7 +13,7 @@ mod validate;
 
 pub use endless::{Biome, Endless};
 pub use model::*;
-pub use terrain::{Patch, Terrain, KERB_RADIUS, SPREAD};
+pub use terrain::{Patch, Terrain, Verge, KERB_RADIUS, SPREAD};
 pub use track::*;
 pub use validate::{
     ranges_markdown, validate_part, validate_vehicle, Issue, Range, Report, Severity,

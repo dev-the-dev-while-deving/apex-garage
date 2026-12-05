@@ -30,6 +30,17 @@ pub const STOCK_CARS: &[&str] = &[
 pub const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
 pub const HILL_LOOP: &str = include_str!("../../../tracks/hill-loop.json");
 pub const PROVING_GROUND: &str = include_str!("../../../tracks/proving-ground.json");
+/// Real circuits, laid out from public map data (see each file's `source`).
+pub const REAL_TRACKS: &[&str] = &[
+    include_str!("../../../tracks/silverstone.json"),
+    include_str!("../../../tracks/suzuka.json"),
+    include_str!("../../../tracks/spa.json"),
+    include_str!("../../../tracks/monza.json"),
+    include_str!("../../../tracks/interlagos.json"),
+    include_str!("../../../tracks/spielberg.json"),
+    include_str!("../../../tracks/nurburgring-gp.json"),
+    include_str!("../../../tracks/catalunya.json"),
+];
 
 /// One driving session, for JavaScript.
 #[wasm_bindgen]
@@ -347,7 +358,9 @@ pub fn daily_judge_json(day: u32, inputs: &[u32]) -> String {
 /// The built-in tracks, as a JSON array of track files.
 #[wasm_bindgen]
 pub fn stock_tracks_json() -> String {
-    format!("[{TEST_LOOP},{HILL_LOOP},{PROVING_GROUND}]")
+    let mut all = vec![TEST_LOOP, HILL_LOOP, PROVING_GROUND];
+    all.extend_from_slice(REAL_TRACKS);
+    format!("[{}]", all.join(","))
 }
 
 /// The stock cars, as a JSON array of vehicle files.

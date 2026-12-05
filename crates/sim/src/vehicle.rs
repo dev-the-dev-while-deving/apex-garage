@@ -117,6 +117,24 @@ impl Vehicle {
     /// Put the vehicle at rest on the ground at `(x, y)`, facing `heading` radians from the x axis.
     pub fn place(&mut self, ground: &dyn Ground, env: &Environment, x: f64, y: f64, heading: f64) {
         let h = ground.sample(x, y).height;
+        self.place_on(env, x, y, h, heading);
+    }
+
+    /// [`Vehicle::place`] on the ground at height `h`: where one road crosses another, the one it is placed on.
+    pub fn place_at(
+        &mut self,
+        ground: &dyn Ground,
+        env: &Environment,
+        x: f64,
+        y: f64,
+        z: f64,
+        heading: f64,
+    ) {
+        let h = ground.sample_at(x, y, z + 0.5).height;
+        self.place_on(env, x, y, h, heading);
+    }
+
+    fn place_on(&mut self, env: &Environment, x: f64, y: f64, h: f64, heading: f64) {
         self.body.pos = DVec3::new(x, y, h + self.params.cg_height);
         self.body.rot = DQuat::from_rotation_z(heading);
         self.body.vel = DVec3::ZERO;
@@ -355,7 +373,7 @@ impl Vehicle {
         for (i, cp) in p.corners.iter().enumerate() {
             let w = &mut self.wheels[i];
             let mount = self.body.to_world(cp.mount);
-            let hit = ground.sample(mount.x, mount.y);
+            let hit = ground.sample_at(mount.x, mount.y, mount.z);
             let n = hit.normal;
             let n_up = n.dot(up);
             let r = cp.tyre.radius;

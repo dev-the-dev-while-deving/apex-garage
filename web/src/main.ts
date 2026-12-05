@@ -2188,7 +2188,9 @@ async function useTrack(t: TrackFile) {
   $('setup-track').textContent = t.name.toUpperCase();
   $('setup-track-line').textContent = stock
     ? 'About 1.1 km, 11 m wide, kerbs on every tight corner. Asphalt, kerbs and grass each grip differently.'
-    : `${(r.length_m / 1000).toFixed(2)} km, ${t.width_m} m wide, ${t.control_points.length} corners. Your track: kerbs go on the tight corners.`;
+    : isStock(t) && t.description
+      ? `${(r.length_m / 1000).toFixed(2)} km, ${t.width_m} m wide. ${t.description}`
+      : `${(r.length_m / 1000).toFixed(2)} km, ${t.width_m} m wide, ${t.control_points.length} corners. Your track: kerbs go on the tight corners.`;
   if (!racing) worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
   return true;
 }

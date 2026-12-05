@@ -40,6 +40,18 @@ pub struct GroundHit {
 /// A drivable surface, sampled by horizontal position.
 pub trait Ground: Send + Sync {
     fn sample(&self, x: f64, y: f64) -> GroundHit;
+
+    /// The ground under `(x, y)` for something at height `z`. Differs from [`Ground::sample`] only where one
+    /// road passes over another: a wheel on the bridge finds the bridge, a wheel below finds the road beneath.
+    fn sample_at(&self, x: f64, y: f64, _z: f64) -> GroundHit {
+        self.sample(x, y)
+    }
+
+    /// Barriers: how far a point at height `z` is through one, m, and the horizontal unit direction back out.
+    /// `None` where there is no barrier.
+    fn wall(&self, _x: f64, _y: f64, _z: f64) -> Option<(f64, DVec3)> {
+        None
+    }
 }
 
 /// An infinite flat plane.
@@ -120,19 +132,38 @@ impl TrackGround {
     }
 }
 
+fn track_surface(p: apex_spec::Patch) -> Surface {
+    match p {
+        apex_spec::Patch::Asphalt => Surface::ASPHALT,
+        apex_spec::Patch::Kerb => Surface::KERB,
+        apex_spec::Patch::Grass => Surface::GRASS,
+        apex_spec::Patch::Gravel => Surface::GRAVEL,
+    }
+}
+
 impl Ground for TrackGround {
     fn sample(&self, x: f64, y: f64) -> GroundHit {
-        let surface = match self.terrain.patch(x, y) {
-            apex_spec::Patch::Asphalt => Surface::ASPHALT,
-            apex_spec::Patch::Kerb => Surface::KERB,
-            apex_spec::Patch::Grass => Surface::GRASS,
-        };
         let (height, n) = self.terrain.height_normal(x, y);
         GroundHit {
             height,
             normal: DVec3::new(n[0], n[1], n[2]),
-            surface,
+            surface: track_surface(self.terrain.patch(x, y)),
         }
+    }
+
+    fn sample_at(&self, x: f64, y: f64, z: f64) -> GroundHit {
+        let (height, n) = self.terrain.height_normal_at(x, y, z);
+        GroundHit {
+            height,
+            normal: DVec3::new(n[0], n[1], n[2]),
+            surface: track_surface(self.terrain.patch_at(x, y, z)),
+        }
+    }
+
+    fn wall(&self, x: f64, y: f64, z: f64) -> Option<(f64, DVec3)> {
+        self.terrain
+            .wall(x, y, z)
+            .map(|(d, n)| (d, DVec3::new(n[0], n[1], 0.0)))
     }
 }
 
@@ -174,7 +205,7 @@ impl Ground for EndlessGround {
             {
                 Surface::SAND
             }
-            apex_spec::Patch::Grass => Surface::GRASS,
+            apex_spec::Patch::Grass | apex_spec::Patch::Gravel => Surface::GRASS,
         };
         let (height, n) = e.height_normal(x, y);
         GroundHit {

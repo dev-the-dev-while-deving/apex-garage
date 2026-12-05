@@ -11,6 +11,7 @@
 
 use glam::DVec3;
 
+use crate::ground::Ground;
 use crate::vehicle::Vehicle;
 
 /// Bounce: share of the closing speed given back. Car bodies crumple and scrape, so it is small.
@@ -21,6 +22,10 @@ pub const BODY_FRICTION: f64 = 0.35;
 const HEIGHT_GAP: f64 = 1.2;
 /// Overlap left in place, so resting contact doesn't jitter, m.
 const SLOP: f64 = 0.01;
+/// Bounce off a barrier. Estimated: tyre walls and energy-absorbing barriers give back little.
+pub const WALL_RESTITUTION: f64 = 0.15;
+/// Friction of a car scraping along a barrier. Estimated (painted steel and concrete against bodywork).
+pub const WALL_FRICTION: f64 = 0.5;
 
 /// A sudden change to a car's motion from a contact.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -155,4 +160,55 @@ pub fn collide(a: &Vehicle, fa: Footprint, b: &Vehicle, fb: Footprint) -> Option
         dang: ib * rb.cross(impulse),
     };
     Some((kick_a, kick_b))
+}
+
+/// The kick from a barrier (see [`Ground::wall`]) on a car with footprint `f`, if it is touching one: the car's
+/// corners and the middles of its ends are checked, and the deepest one through the wall takes an impulse that
+/// stops it going further in (with a small bounce), friction along the wall, and a push back out.
+pub fn wall(v: &Vehicle, f: Footprint, ground: &dyn Ground) -> Option<Kick> {
+    let p = v.body.pos;
+    let flat = |d: DVec3| DVec3::new(d.x, d.y, 0.0).normalize_or(DVec3::X);
+    let u = flat(v.forward());
+    let side = DVec3::Z.cross(u);
+    let mut deepest: Option<(f64, DVec3, DVec3)> = None;
+    for (s, t) in [
+        (1.0, 1.0),
+        (1.0, -1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, 0.0),
+        (-1.0, 0.0),
+    ] {
+        let q = p + u * (s * f.half_length) + side * (t * f.half_width);
+        if let Some((depth, n)) = ground.wall(q.x, q.y, p.z) {
+            if deepest.is_none_or(|(d, _, _)| depth > d) {
+                deepest = Some((depth, n, q));
+            }
+        }
+    }
+    let (depth, n, point) = deepest?;
+    let r = point - p;
+    let inv_i = v.body.inertia_world().inverse();
+    let m = 1.0 / v.body.mass;
+    let k = |dir: DVec3| m + dir.dot((inv_i * r.cross(dir)).cross(r));
+    let vel = v.body.point_velocity(point);
+    let closing = vel.dot(n);
+    let mut impulse = DVec3::ZERO;
+    if closing < 0.0 {
+        let j = -(1.0 + WALL_RESTITUTION) * closing / k(n);
+        let slide = vel - n * closing;
+        let slide = DVec3::new(slide.x, slide.y, 0.0);
+        let t = slide.normalize_or_zero();
+        let jt = if t == DVec3::ZERO {
+            0.0
+        } else {
+            (-slide.length() / k(t)).max(-WALL_FRICTION * j)
+        };
+        impulse = n * j + t * jt;
+    }
+    Some(Kick {
+        dpos: n * (depth - SLOP).max(0.0),
+        dvel: impulse * m,
+        dang: inv_i * r.cross(impulse),
+    })
 }

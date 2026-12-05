@@ -590,7 +590,7 @@ impl Race {
                 {
                     let c = &self.course.centre[i];
                     let r = &mut self.rivals[k];
-                    world.place_vehicle(r.id, p[0], p[1], c.dir[1].atan2(c.dir[0]));
+                    world.place_vehicle_at(r.id, p[0], p[1], c.z, c.dir[1].atan2(c.dir[0]));
                     r.driver.placed(i);
                     r.clock.valid = false;
                     r.needs_reset = false;

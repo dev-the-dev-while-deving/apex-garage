@@ -139,7 +139,9 @@ fn broken_tracks_are_refused_with_reasons() {
 #[test]
 fn robot_laps_the_hill_loop_on_the_road_and_the_books_close() {
     let spec = apex_spec::parse_vehicle(MX5).unwrap();
-    let track = apex_spec::parse_track(apex_web_sim::HILL_LOOP).unwrap();
+    // Open (no barriers): this robot runs wide over the hills, and the test is about riding on the terrain.
+    let mut track = apex_spec::parse_track(apex_web_sim::HILL_LOOP).unwrap();
+    track.runoff_m = None;
     let ter = apex_spec::Terrain::new(&track);
     let mut s = Session::new(spec, &track, Mode::Fun).unwrap();
     let mut index = 0;
