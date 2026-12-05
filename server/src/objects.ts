@@ -3,7 +3,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
-  sha256Hex, sameText, cleanName, Limiter, voteRefusal, hubQuery, buildFingerprint, itemId,
+  sha256Hex, sameText, cleanName, Limiter, voteRefusal, reportRefusal, hubQuery, buildFingerprint, itemId,
   HIDE_AFTER_REPORTS, PRIOR_STARS, PRIOR_VOTES, type HubPayload,
 } from './community';
 import { KEEP_DAYS, TOP, type DailyBoard } from './daily';
@@ -164,10 +164,11 @@ export class Hub extends DurableObject {
         return json({ star_sum: t.s, votes: t.n });
       }
       case '/report': {
-        const b = (await req.json()) as { reporter: string; item: string };
+        const b = (await req.json()) as { reporter: string; created: number; item: string };
         const item = this.sql<{ author: string }>('SELECT author FROM items WHERE id = ?', b.item)[0];
         if (!item) return json({ error: 'That build is no longer shared.' }, 404);
-        if (item.author === b.reporter) return json({ error: 'That is your own build.' }, 403);
+        const why = reportRefusal({ id: b.reporter, created: Number(b.created) }, item.author);
+        if (why) return json({ error: why }, 403);
         this.sql('INSERT OR IGNORE INTO reports (item, reporter) VALUES (?, ?)', b.item, b.reporter);
         const n = this.sql<{ n: number }>('SELECT COUNT(*) AS n FROM reports WHERE item = ?', b.item)[0].n;
         this.sql('UPDATE items SET reports = ?, hidden = ? WHERE id = ?', n, n >= HIDE_AFTER_REPORTS ? 1 : 0, b.item);

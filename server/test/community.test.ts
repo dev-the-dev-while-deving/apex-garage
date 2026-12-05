@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseToken, sameText, cleanName, Limiter, hubScore, voteRefusal, hubQuery, cleanPayload, buildFingerprint,
-  sha256Hex, VOTE_AFTER_MS,
+  sha256Hex, VOTE_AFTER_MS, cleanText, isRude, reportRefusal, MessageBudget, MAX_PART,
 } from '../src/community.ts';
 
 const id = 'a'.repeat(32);
@@ -78,4 +78,45 @@ test('uploads keep only what a build is', async () => {
   assert.equal(await buildFingerprint(p), await buildFingerprint(q));
   const r = cleanPayload({ ...p, build: {} })!;
   assert.notEqual(await buildFingerprint(p), await buildFingerprint(r));
+});
+
+test('rude names are refused, ordinary ones kept', () => {
+  for (const bad of ['FUCK', 'f u c k', 'Sh1tBox', 'B1TCH', 'ass', 'big dick', 'Hitler88', 'assHOLE', 'r4pe', 'cunty']) {
+    assert.ok(isRude(bad), bad);
+  }
+  for (const ok of ['Scunthorpe', 'Class A', 'Mitsubishi Turbo', 'Grape Racer', 'Torpedo', 'Canal St', 'Sussex',
+    'Dickens', 'Peacock', 'Cucumber', 'Assen', 'Essex GT', 'Therapeutic', 'Sky Speed', 'Spa-Francorchamps']) {
+    assert.ok(!isRude(ok), ok);
+  }
+  assert.equal(cleanName('fuck you'), 'DRIVER');
+  assert.equal(cleanName('fuck you', 'OLD NAME'), 'OLD NAME');
+});
+
+test('text other players see can carry no markup', () => {
+  assert.equal(cleanText('<img src=x onerror=alert(1)>', 40, 'T'), 'img srcx onerroralert1');
+  assert.equal(cleanText('"><script>', 40, 'T'), 'script');
+  assert.equal(cleanText('', 40, 'Track'), 'Track');
+  assert.equal(cleanText("Driver's (MX-5)", 40, 'T', "'+()"), "Driver's (MX-5)");
+  assert.equal(cleanText('x'.repeat(500), 40, 'T').length, 40);
+});
+
+test('reports: not your own, not from a brand new account', () => {
+  const now = 10 * VOTE_AFTER_MS;
+  assert.ok(reportRefusal({ id, created: 0 }, id, now));
+  assert.ok(reportRefusal({ id: 'c'.repeat(32), created: now - 1000 }, id, now));
+  assert.equal(reportRefusal({ id: 'c'.repeat(32), created: 0 }, id, now), null);
+});
+
+test('shared builds with huge part files are refused', () => {
+  const build = { car: 'mx5', build: { 'engine.turbo': 'my-turbo' }, parts: { 'my-turbo': 'x'.repeat(MAX_PART + 1) } };
+  assert.equal(cleanPayload(build), null);
+  build.parts['my-turbo'] = '{}';
+  assert.ok(cleanPayload(build));
+});
+
+test('a connection that floods a room runs out of messages', () => {
+  const b = new MessageBudget(60, 1000);
+  for (let i = 0; i < 60; i++) assert.ok(b.take(1000 + i));
+  assert.equal(b.take(1100), false);
+  assert.ok(b.take(2100));
 });
