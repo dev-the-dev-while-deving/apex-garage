@@ -40,6 +40,15 @@ impl View {
     }
 }
 
+/// Another player's car as they built it: its shape (with the upgrades that show) and their livery.
+#[derive(Clone, Copy, Debug)]
+pub struct OtherCar {
+    pub dims: CarDims,
+    pub meshes: CarMeshes,
+    /// Their livery (`None`: plain paint).
+    pub livery: Option<Livery>,
+}
+
 /// The renderer plus what it draws, independent of the browser so it can be tested natively.
 pub struct World {
     pub track: MeshId,
@@ -55,6 +64,10 @@ pub struct World {
     pub ghost_look: CarLook,
     /// Other players' cars in an online race: position, rotation and paint. Drawn with this car's shape.
     pub others: Vec<(Vec3, Quat, [f32; 3])>,
+    /// The other cars' own shapes and liveries, by their place in `others` (`None`: drawn with this car's).
+    pub other_cars: Vec<Option<OtherCar>>,
+    /// Bodies built for other cars, kept so a car that comes back doesn't build its meshes again.
+    other_meshes: Vec<(CarDims, CarMeshes)>,
     /// The racing line painted on the track, and whether to draw it.
     pub racing_line: Option<MeshId>,
     pub show_racing_line: bool,
@@ -279,6 +292,8 @@ impl World {
             },
             look: CarLook::default(),
             others: Vec::new(),
+            other_cars: Vec::new(),
+            other_meshes: Vec::new(),
             racing_line: None,
             show_racing_line: false,
             pose,
@@ -322,6 +337,50 @@ impl World {
             self.pose.wheels = rest_wheels(&dims);
         }
         Ok(())
+    }
+
+    /// Draw the car in place `slot` of `others` as `spec` with `livery` (`None` spec: like the player's car).
+    pub fn set_other_car(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        slot: usize,
+        spec: Option<&apex_spec::Vehicle>,
+        livery: Option<Livery>,
+    ) -> Result<(), String> {
+        let car = match spec {
+            None => None,
+            Some(spec) => {
+                let dims = CarDims::from_spec(spec).ok_or("vehicle has no body or tyres")?;
+                let meshes = if dims == self.dims {
+                    self.meshes
+                } else if let Some(&(_, m)) = self.other_meshes.iter().find(|(d, _)| *d == dims) {
+                    m
+                } else {
+                    let m = CarMeshes::new(renderer, device, &dims);
+                    self.other_meshes.push((dims, m));
+                    m
+                };
+                Some(OtherCar {
+                    dims,
+                    meshes,
+                    livery,
+                })
+            }
+        };
+        if self.other_cars.len() <= slot {
+            self.other_cars.resize(slot + 1, None);
+        }
+        self.other_cars[slot] = car;
+        Ok(())
+    }
+
+    /// The shape car `j` of `others` is drawn with.
+    fn other_dims(&self, j: usize) -> (&CarDims, &CarMeshes) {
+        match self.other_cars.get(j) {
+            Some(Some(c)) => (&c.dims, &c.meshes),
+            _ => (&self.dims, &self.meshes),
+        }
     }
 
     /// Lay out a different track (from the editor or a shared link): rebuilds the ground and scenery.
@@ -408,9 +467,13 @@ impl World {
         // Other cars throw spray in the wet: their speed comes from how far they moved.
         self.others_motion
             .resize(self.others.len(), (Vec3::ZERO, Vec3::ZERO, 0.0));
-        let rear_x = d.cg_to_front - d.wheelbase;
-        let half = (d.width - d.tyre_width) / 2.0;
         for (j, &(p, q, _)) in self.others.iter().enumerate() {
+            let d = match self.other_cars.get(j) {
+                Some(Some(c)) => c.dims,
+                _ => *d,
+            };
+            let rear_x = d.cg_to_front - d.wheelbase;
+            let half = (d.width - d.tyre_width) / 2.0;
             let m = &mut self.others_motion[j];
             m.2 += dt;
             if p != m.0 {
@@ -451,7 +514,14 @@ impl World {
         let d = &self.dims;
         let mut out = vec![self.livery.unwrap_or_default().gpu(d)];
         for (j, &(_, _, paint)) in self.others.iter().take(MAX_LIVERIES - 1).enumerate() {
-            out.push(Livery::for_rival(j, paint).gpu(d));
+            let (dims, _) = self.other_dims(j);
+            // A player's own car wears their livery (plain paint if they chose none); a car we know nothing about
+            // gets a rival's stripes and number, so cars in the same paint can still be told apart.
+            let livery = match self.other_cars.get(j) {
+                Some(Some(c)) => c.livery.unwrap_or_default(),
+                _ => Livery::for_rival(j, paint),
+            };
+            out.push(livery.gpu(dims));
         }
         out
     }
@@ -708,10 +778,11 @@ impl World {
             items.extend(car_items(&self.dims, &pose, &self.ghost_look, &self.meshes));
         }
         for (j, &(position, rotation, paint)) in self.others.iter().enumerate() {
+            let (dims, meshes) = self.other_dims(j);
             let pose = CarPose {
                 position,
                 rotation,
-                wheels: rest_wheels(&self.dims),
+                wheels: rest_wheels(dims),
                 ground_z: self.ground_z(position),
             };
             let look = CarLook {
@@ -719,16 +790,20 @@ impl World {
                 livery: Some((1 + j % (MAX_LIVERIES - 1)) as u8),
                 ..Default::default()
             };
-            items.extend(car_items(&self.dims, &pose, &look, &self.meshes));
+            items.extend(car_items(dims, &pose, &look, meshes));
         }
-        if self.atmosphere.headlights && self.dims.detailed.is_none() {
+        if self.atmosphere.headlights {
             // Simple bodies have no lamp mesh: small glowing boxes front and back, so cars show up in the dark.
-            let mut cars: Vec<(Vec3, Quat)> = self.others.iter().map(|&(p, q, _)| (p, q)).collect();
+            let mut cars: Vec<(CarDims, Vec3, Quat)> = (0..self.others.len())
+                .map(|j| (*self.other_dims(j).0, self.others[j].0, self.others[j].1))
+                .collect();
             if (self.view != View::Cockpit || self.rig != Rig::Driver) && !self.player_hidden {
-                cars.push((self.pose.position, self.pose.rotation));
+                cars.push((self.dims, self.pose.position, self.pose.rotation));
             }
-            for (p, q) in cars {
-                lamp_items(&self.dims, p, q, renderer.box_mesh(), &mut items);
+            for (d, p, q) in cars {
+                if d.detailed.is_none() {
+                    lamp_items(&d, p, q, renderer.box_mesh(), &mut items);
+                }
             }
         }
         self.particles.items(
@@ -1090,6 +1165,35 @@ impl Game {
                 )
             })
             .collect();
+    }
+
+    /// Draw car `slot` of `set_others` as another player built it: their vehicle file (JSON) and livery (JSON,
+    /// empty for plain paint). An empty vehicle draws it like the player's car.
+    pub fn set_other_car(&mut self, slot: u32, vehicle: &str, livery: &str) -> Result<(), JsError> {
+        let spec = if vehicle.trim().is_empty() {
+            None
+        } else {
+            Some(apex_spec::parse_vehicle(vehicle).map_err(|e| JsError::new(&e.to_string()))?)
+        };
+        let livery = if livery.trim().is_empty() {
+            None
+        } else {
+            Some(Livery::from_json(livery).map_err(|e| JsError::new(&e.to_string()))?)
+        };
+        self.world
+            .set_other_car(
+                &mut self.renderer,
+                &self.device,
+                slot as usize,
+                spec.as_ref(),
+                livery,
+            )
+            .map_err(|e| JsError::new(&e))
+    }
+
+    /// Draw every other car like the player's again.
+    pub fn clear_other_cars(&mut self) {
+        self.world.other_cars.clear();
     }
 
     /// Paint the racing line: `[x, y, speed, phase, ...]` from the physics worker.
