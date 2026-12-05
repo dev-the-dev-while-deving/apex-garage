@@ -12,7 +12,11 @@ import {
 import { Garage, type Fitted } from './garage';
 import { PATTERNS, SWATCHES, DEFAULT_PAINT, cleanPaint, hexToRgb, liveryJson, swatchCss, type Paint } from './livery';
 import { LapTraces, chartSvg, deltaTrace, type Trace } from './telemetry';
-import { Collection } from './collection';
+import { Collection, type SavedBuild } from './collection';
+import { CLASSES, classColor } from './classes.ts';
+import { encodeShare, decodeShare as decodeBuildCode, type SharedBuild } from './share.ts';
+import * as account from './account.ts';
+import { listHub, getHubBuild, publishBuild, rateBuild, reportBuild, removeBuild, stars, type HubItem, type HubQuery } from './hub.ts';
 import { TrackEditor } from './editor';
 import {
   OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost,
@@ -102,12 +106,14 @@ let LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'collection'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'collection', 'hub'];
 let screen = 'loading';
 let controlsReturn = 'title';
 
 function show(name: string) {
   if (screen === 'tracks' && name !== 'tracks') leaveTracks();
+  // Back at the title after changing things: keep a signed-in player's other devices in step.
+  if (name === 'title' && screen !== 'title' && screen !== 'loading') scheduleSync();
   const opening = name === 'tracks' && screen !== 'tracks';
   if (name === 'garage') showPreview();
   else if (screen === 'garage') game?.clear_showroom();
@@ -1567,6 +1573,7 @@ for (const b of all('[data-go]')) {
     if (to === 'setup' && screen === 'title') pickEndless(false);
     if (to === 'garage') { garage.mode = mode; garage.open(); showGarageTab('parts'); }
     if (to === 'collection') fillCollection();
+    if (to === 'hub') openHub();
     show(to);
   });
 }
@@ -1841,7 +1848,21 @@ function openOnline() {
   }
 }
 
-function joinRoom(code: string, makePublic = false) {
+async function createRoom(makePublic: boolean) {
+  const cap = $<HTMLSelectElement>('o-class-new').value;
+  if (cap) {
+    // Opening a room your own car isn't allowed in would leave you watching: say so first.
+    const mine = await garage.fittedClass();
+    const order = CLASSES.map((c) => c.id);
+    if (mine && order.indexOf(mine.cls) > order.indexOf(cap)) {
+      setOnlineStatus(`Your car is class ${mine.cls} (${mine.pi}), faster than the class ${cap} limit. Pick a higher limit or change the car.`, true);
+      return;
+    }
+  }
+  joinRoom(newRoomCode(), makePublic, cap);
+}
+
+function joinRoom(code: string, makePublic = false, classCap = '') {
   if (!serverUrl()) return;
   const name = $<HTMLInputElement>('o-name').value.trim();
   if (!name) { setOnlineStatus('Pick a nickname first.', true); $('o-name').focus(); return; }
@@ -1887,7 +1908,8 @@ function joinRoom(code: string, makePublic = false) {
     setOnlineStatus('Disconnected from the room.', true);
     fillLobby();
   };
-  r.connect({ name, vehicle, build: buildId, track: trackJson, trackName: current, mode, laps: 3, public: makePublic });
+  r.connect({ name, vehicle, build: buildId, track: trackJson, trackName: current, mode, laps: 3, public: makePublic,
+    classCap, token: account.token() });
   history.replaceState(null, '', `${location.pathname}${location.search}#room=${r.code}`);
   setOnlineStatus(`Joining room ${r.code}…`);
 }
@@ -1979,6 +2001,9 @@ function fillLobby() {
   $('o-mode').textContent = s.mode.toUpperCase();
   $('o-board-mode').textContent = s.mode.toUpperCase();
   $('o-laps').textContent = String(s.laps);
+  const capSel = $<HTMLSelectElement>('o-class');
+  capSel.value = s.classCap ?? '';
+  capSel.disabled = !r.isHost || s.phase !== 'lobby';
   const toggle = $<HTMLButtonElement>('o-public-toggle');
   toggle.textContent = s.public ? 'PUBLIC' : 'PRIVATE';
   toggle.disabled = !r.isHost || s.phase !== 'lobby';
@@ -1986,7 +2011,7 @@ function fillLobby() {
   const players = $('o-players');
   players.replaceChildren(...s.players.map((p, i) => li([
     `${i + 1}`,
-    `${p.name.toUpperCase()}${p.id === r.me ? ' (YOU)' : ''}${p.id === s.host ? ' · HOST' : ''}${p.rating !== null ? ` · ${p.rating}` : ''} · ${p.car}`,
+    `${p.name.toUpperCase()}${p.id === r.me ? ' (YOU)' : ''}${p.id === s.host ? ' · HOST' : ''}${p.rating !== null ? ` · ${p.rating}` : ''}${p.cls ? ` · ${p.cls} ${p.pi}` : ''} · ${p.car}`,
     p.racing ? (p.build === 'stock' ? 'STOCK' : 'MODIFIED') : 'WATCHING',
   ], p.id === r.me ? 'me' : '')));
   $('o-results').hidden = !lastResults.length;
@@ -2044,7 +2069,8 @@ async function fillPublicRooms() {
       join.disabled = r.players >= 8;
       join.onclick = () => joinRoom(r.code);
       const state = r.phase === 'lobby' ? 'WAITING' : 'RACING';
-      item.append(el('span', 'sub', `${r.trackName.toUpperCase()} · ${r.mode.toUpperCase()} · ${r.laps} LAPS · ~${r.rating}`), el('span', '', `${r.players}/8 ${state}`), join);
+      const cap = r.classCap ? ` · CLASS ${r.classCap} AND SLOWER` : '';
+      item.append(el('span', 'sub', `${r.trackName.toUpperCase()} · ${r.mode.toUpperCase()} · ${r.laps} LAPS · ~${r.rating}${cap}`), el('span', '', `${r.players}/8 ${state}`), join);
       return item;
     }) : [el('li', 'sub', 'No public rooms right now. Open one!')]));
   } catch {
@@ -2056,7 +2082,8 @@ async function quickMatch() {
   if (!serverUrl()) return;
   setOnlineStatus('Finding a race…');
   try {
-    const code = await findMatch(mode, rating?.rating ?? 1500);
+    const mine = await garage.fittedClass();
+    const code = await findMatch(mode, rating?.rating ?? 1500, mine?.cls ?? '');
     if (code) joinRoom(code);
     else joinRoom(newRoomCode(), true);
   } catch {
@@ -2100,9 +2127,18 @@ async function raceGhost(f: GhostFile) {
 }
 
 $('o-back').onclick = () => { leaveRoom(); show('title'); };
-$('o-create').onclick = () => joinRoom(newRoomCode(), $<HTMLInputElement>('o-public-new').checked);
+$('o-create').onclick = () => void createRoom($<HTMLInputElement>('o-public-new').checked);
 $('o-match').onclick = () => void quickMatch();
 $('o-refresh').onclick = () => void fillPublicRooms();
+for (const id of ['o-class', 'o-class-new']) {
+  const sel = $<HTMLSelectElement>(id);
+  sel.replaceChildren(new Option('ANY CAR', ''), ...CLASSES.map((c) => new Option(`${c.id} AND SLOWER`, c.id)));
+}
+$<HTMLSelectElement>('o-class').onchange = () => {
+  const s = room?.room;
+  if (!s || !room?.isHost) return;
+  room.send({ t: 'setup', public: s.public, track: s.track, trackName: s.trackName, mode: s.mode, laps: s.laps, classCap: $<HTMLSelectElement>('o-class').value });
+};
 $('o-public-toggle').onclick = () => {
   const s = room?.room;
   if (!s || !room?.isHost) return;
@@ -2401,12 +2437,310 @@ function fillCollection() {
       del.dataset.sure = '1';
       del.textContent = 'SURE?';
     };
-    const actions = el('div', 'grid-2');
-    actions.append(wear, del);
-    card.append(sw, name, el('span', 'label', garage.nameOfCar(b.car).toUpperCase()), el('p', 'body', garage.partsLine(b.build)), actions);
+    const share = el('button', 'btn', 'SHARE') as HTMLButtonElement;
+    const box = el('div', 'c-share');
+    box.hidden = true;
+    share.onclick = () => void openShare(b, box, share);
+    const actions = el('div', 'actions-3');
+    actions.append(wear, share, del);
+    card.append(sw, name, el('span', 'label', garage.nameOfCar(b.car).toUpperCase()), el('p', 'body', garage.partsLine(b.build)), actions, box);
     return card;
   }));
 }
+
+/// A saved build as it is shared: with the files of any imported parts it uses.
+const sharedOf = (b: SavedBuild): SharedBuild => ({ name: b.name, car: b.car, build: b.build, paint: cleanPaint(b.paint), parts: garage.importedTexts(b.build) });
+
+/// The share panel under a collection card: the build code to copy, and publishing to the hub.
+async function openShare(b: SavedBuild, box: HTMLElement, btn: HTMLButtonElement) {
+  if (!box.hidden) { box.hidden = true; btn.textContent = 'SHARE'; return; }
+  box.hidden = false;
+  btn.textContent = 'CLOSE';
+  const code = el('textarea', 'text-input code-input') as HTMLTextAreaElement;
+  code.readOnly = true;
+  code.setAttribute('aria-label', 'Build code');
+  const copy = el('button', 'btn small', 'COPY CODE') as HTMLButtonElement;
+  const publish = el('button', 'btn small primary', 'PUBLISH TO THE HUB') as HTMLButtonElement;
+  const msg = el('p', 'body');
+  box.replaceChildren(code, el('div', 'grid-2'), msg);
+  box.children[1].append(copy, publish);
+  try {
+    code.value = await encodeShare(sharedOf(b));
+  } catch (e) {
+    msg.textContent = e instanceof Error ? e.message : String(e);
+    copy.disabled = publish.disabled = true;
+    return;
+  }
+  code.onfocus = () => code.select();
+  copy.onclick = async () => {
+    code.select();
+    try { await navigator.clipboard.writeText(code.value); msg.textContent = 'Copied. Anyone can paste it in their collection.'; } catch { msg.textContent = 'Select the code and copy it.'; }
+  };
+  publish.disabled = !account.signedIn();
+  if (!account.signedIn()) msg.textContent = serverUrl() ? 'Make an account under COMMUNITY to publish to the share hub.' : 'The share hub needs the game server, which is not switched on yet. The code works without it.';
+  publish.onclick = async () => {
+    publish.disabled = true;
+    msg.textContent = 'Checking the build on the server…';
+    try {
+      await publishBuild(sharedOf(b));
+      msg.textContent = 'Published. Find it in COMMUNITY.';
+    } catch (e) {
+      msg.textContent = e instanceof Error ? e.message : String(e);
+      publish.disabled = false;
+    }
+  };
+}
+
+/// Put a shared build (from a code or the hub) into the collection, after checking any part files it carries.
+async function addShared(b: SharedBuild): Promise<string> {
+  if (!garage.hasCar(b.car)) throw new Error('That build is for a car this copy of the game does not have.');
+  const refused = await garage.adopt(b.parts);
+  if (refused.length) throw new Error(`A part in it does not pass the checks: ${refused[0]}`);
+  collection.save({ name: b.name, car: b.car, build: b.build, paint: b.paint, buildId: '' });
+  return `${b.name} IS IN YOUR COLLECTION`;
+}
+
+$('c-add').onclick = async () => {
+  const msg = $('c-code-msg');
+  const box = $<HTMLTextAreaElement>('c-code');
+  if (!box.value.trim()) { msg.textContent = 'Paste a build code first.'; return; }
+  try {
+    msg.textContent = await addShared(await decodeBuildCode(box.value));
+    box.value = '';
+    fillCollection();
+  } catch (e) {
+    msg.textContent = e instanceof Error ? e.message : String(e);
+  }
+};
+
+// ---------- Community: account and share hub ----------
+
+const hubQuery: HubQuery = { sort: 'top', class: '', car: '', q: '', offset: 0 };
+let hubMine = false;
+let hubSeq = 0;
+let me: account.Me | null = null;
+
+function hubStatus(text: string, bad = false) {
+  const s = $('h-status');
+  s.textContent = text;
+  s.classList.toggle('issue', bad);
+}
+
+async function openHub() {
+  hubStatus(serverUrl() ? '' : 'The share hub and accounts need the game server, which is not switched on for this copy of the game yet. Build codes in your collection work without it.', !serverUrl());
+  for (const id of ['a-create', 'a-signin', 'a-sync', 'h-mine']) $<HTMLButtonElement>(id).disabled = !serverUrl();
+  const cars = $<HTMLSelectElement>('h-car');
+  if (cars.options.length <= 1) {
+    cars.replaceChildren(new Option('ALL CARS', ''), ...garage.carIds().map((id) => new Option(garage.nameOfCar(id).toUpperCase(), id)));
+  }
+  $('h-classes').replaceChildren(...[{ id: '', from: 0 }, ...CLASSES].map((c) => {
+    const chip = el('button', 'chip-btn', c.id || 'ALL CLASSES');
+    chip.setAttribute('aria-pressed', String((hubQuery.class ?? '') === c.id));
+    chip.onclick = () => { hubQuery.class = c.id; void openHub(); };
+    return chip;
+  }));
+  fillAccount();
+  if (account.signedIn() && !me) {
+    try { me = await account.me(); } catch { /* shown signed out */ }
+    fillAccount();
+  }
+  await fillHub(false);
+}
+
+function fillAccount() {
+  const inside = account.signedIn();
+  $('a-out').hidden = inside;
+  $('a-in').hidden = !inside;
+  $('h-who').textContent = inside && me ? me.name.toUpperCase() : '';
+  if (inside && me) $<HTMLInputElement>('a-name').value = me.name;
+  if (!inside) $<HTMLInputElement>('a-name-new').value ||= store<string>('apex.nick', '');
+  $('a-code-box').hidden = true;
+  $('h-mine').hidden = !inside;
+}
+
+async function fillHub(more: boolean) {
+  if (!serverUrl()) { $('h-list').replaceChildren(); $('h-empty').hidden = true; $('h-more').hidden = true; return; }
+  const seq = ++hubSeq;
+  if (!more) hubQuery.offset = 0;
+  try {
+    const q: HubQuery = { ...hubQuery, author: hubMine && me ? me.id : undefined };
+    const r = await listHub(q);
+    if (seq !== hubSeq) return;
+    const cards = r.items.map(hubCard);
+    if (more) $('h-list').append(...cards);
+    else $('h-list').replaceChildren(...cards);
+    hubQuery.offset = (hubQuery.offset ?? 0) + r.items.length;
+    $('h-more').hidden = !r.more;
+    $('h-empty').hidden = $('h-list').children.length > 0;
+  } catch (e) {
+    if (seq === hubSeq) hubStatus(e instanceof Error ? e.message : String(e), true);
+  }
+}
+
+function badge(cls: string, pi: number): HTMLElement {
+  const b = el('span', 'cls-badge', `${cls} ${pi}`);
+  b.style.background = classColor(cls);
+  b.title = `Class ${cls}, performance index ${pi}, measured by the server`;
+  return b;
+}
+
+function hubCard(i: HubItem): HTMLElement {
+  const card = el('section', 'card c-card');
+  const sw = el('div', 'c-swatch');
+  try { sw.style.background = swatchCss(cleanPaint(JSON.parse(i.swatch))); } catch { /* plain */ }
+  const avg = stars(i);
+  const meta = el('div', 'h-meta');
+  meta.append(badge(i.class, i.pi), el('span', 'label', avg === null ? 'NO RATINGS' : `★ ${avg.toFixed(1)} (${i.votes}) · ${i.downloads} USED`));
+  const get = el('button', 'btn primary', 'GET') as HTMLButtonElement;
+  get.onclick = async () => {
+    get.disabled = true;
+    try {
+      const full = await getHubBuild(i.id);
+      flash(await addShared(full.payload), 2000);
+      get.textContent = 'IN YOUR COLLECTION';
+    } catch (e) {
+      hubStatus(e instanceof Error ? e.message : String(e), true);
+      get.disabled = false;
+    }
+  };
+  const own = me?.id === i.author;
+  const rate = el('div', 'h-stars');
+  rate.setAttribute('role', 'group');
+  rate.setAttribute('aria-label', 'Rate this build');
+  for (let n = 1; n <= 5; n++) {
+    const star = el('button', avg !== null && n <= Math.round(avg) ? 'on' : '', '★') as HTMLButtonElement;
+    star.setAttribute('aria-label', `${n} star${n > 1 ? 's' : ''}`);
+    star.disabled = !account.signedIn() || own;
+    star.onclick = async () => {
+      try {
+        const r = await rateBuild(i.id, n);
+        Object.assign(i, r);
+        card.replaceWith(hubCard(i));
+        flash('THANKS FOR RATING', 1200);
+      } catch (e) {
+        hubStatus(e instanceof Error ? e.message : String(e), true);
+      }
+    };
+    rate.append(star);
+  }
+  const second = own ? el('button', 'btn muted', 'TAKE DOWN') as HTMLButtonElement : el('button', 'btn muted', 'REPORT') as HTMLButtonElement;
+  second.disabled = !account.signedIn();
+  second.onclick = async () => {
+    if (!second.dataset.sure) { second.dataset.sure = '1'; second.textContent = 'SURE?'; return; }
+    try {
+      if (own) { await removeBuild(i.id); card.remove(); }
+      else { await reportBuild(i.id); second.textContent = 'REPORTED'; second.disabled = true; }
+    } catch (e) {
+      hubStatus(e instanceof Error ? e.message : String(e), true);
+    }
+  };
+  const actions = el('div', 'grid-2');
+  actions.append(get, second);
+  card.append(sw, el('h2', 'h2 c-title', i.name), el('span', 'label', `${garage.nameOfCar(i.car).toUpperCase()} · BY ${i.author_name.toUpperCase()}`), meta, rate, actions);
+  return card;
+}
+
+for (const b of all('[data-hsort]')) {
+  b.addEventListener('click', () => {
+    hubQuery.sort = b.dataset.hsort as HubQuery['sort'];
+    for (const o of all('[data-hsort]')) o.setAttribute('aria-pressed', String(o === b));
+    void fillHub(false);
+  });
+}
+$<HTMLSelectElement>('h-car').onchange = () => { hubQuery.car = $<HTMLSelectElement>('h-car').value; void fillHub(false); };
+let hubTyping: ReturnType<typeof setTimeout> | undefined;
+$<HTMLInputElement>('h-q').oninput = () => {
+  clearTimeout(hubTyping);
+  hubTyping = setTimeout(() => { hubQuery.q = $<HTMLInputElement>('h-q').value; void fillHub(false); }, 300);
+};
+$('h-mine').onclick = () => {
+  hubMine = !hubMine;
+  $('h-mine').setAttribute('aria-pressed', String(hubMine));
+  void fillHub(false);
+};
+$('h-more').onclick = () => void fillHub(true);
+
+async function accountAction(f: () => Promise<unknown>) {
+  try {
+    hubStatus('');
+    await f();
+  } catch (e) {
+    hubStatus(e instanceof Error ? e.message : String(e), true);
+  }
+  fillAccount();
+}
+
+$('a-create').onclick = () => void accountAction(async () => {
+  me = await account.createAccount($<HTMLInputElement>('a-name-new').value);
+  await account.syncNow();
+  $('a-sync-state').textContent = 'SAVED TO YOUR ACCOUNT';
+  hubStatus(`Signed in as ${me.name}. Your saves are kept with your account.`);
+});
+$('a-signin').onclick = () => void accountAction(async () => {
+  me = await account.signInWithCode($<HTMLInputElement>('a-code').value);
+  hubStatus('Signed in. Bringing your saves over…');
+  if (await account.syncNow()) location.reload();
+  else hubStatus(`Signed in as ${me.name}.`);
+});
+$('a-sync').onclick = () => void accountAction(async () => {
+  $('a-sync-state').textContent = 'SYNCING…';
+  const pulled = await account.syncNow();
+  $('a-sync-state').textContent = `UP TO DATE ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  if (pulled) location.reload();
+});
+$('a-show-code').onclick = () => {
+  const box = $('a-code-box');
+  box.hidden = !box.hidden;
+  $<HTMLInputElement>('a-code-out').value = box.hidden ? '' : account.token() ?? '';
+};
+$('a-copy').onclick = async () => {
+  const input = $<HTMLInputElement>('a-code-out');
+  input.select();
+  try { await navigator.clipboard.writeText(input.value); flash('SYNC CODE COPIED', 1200); } catch { /* selected for copying */ }
+};
+$<HTMLInputElement>('a-name').onchange = () => void accountAction(async () => {
+  me = await account.rename($<HTMLInputElement>('a-name').value);
+});
+$('a-signout').onclick = () => {
+  account.signOut();
+  me = null;
+  fillAccount();
+  hubStatus('Signed out. Your saves stay on this device.');
+  void fillHub(false);
+};
+$('a-delete').onclick = () => {
+  const b = $<HTMLButtonElement>('a-delete');
+  if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'SURE?'; return; }
+  delete b.dataset.sure;
+  b.textContent = 'DELETE';
+  void accountAction(async () => {
+    await account.deleteAccount();
+    me = null;
+    hubStatus('Your account, its shared builds, votes and rating were deleted. Your saves stay on this device.');
+  });
+};
+
+/// Keep a signed-in player's saves in step: once when the game opens (reloading if another device changed them),
+/// and when they leave the page.
+async function backgroundSync() {
+  if (!account.signedIn()) return;
+  try {
+    const pulled = await account.syncNow();
+    if (pulled && screen === 'title' && !sessionStorage.getItem('apex.synced')) {
+      sessionStorage.setItem('apex.synced', '1');
+      location.reload();
+    }
+  } catch { /* offline: next time */ }
+}
+let syncTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleSync() {
+  if (!account.signedIn()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => void account.syncNow().catch(() => {}), 1500);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && account.signedIn()) void account.syncNow().catch(() => {});
+});
 
 // ---------- Lap traces ----------
 
@@ -2453,4 +2787,4 @@ if (new URLSearchParams(location.search).has('test')) {
 setMode(mode);
 showKeymap('keyboard');
 syncSettings();
-boot();
+void boot().then(() => backgroundSync());

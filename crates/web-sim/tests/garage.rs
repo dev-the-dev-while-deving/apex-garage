@@ -276,3 +276,51 @@ fn the_dyno_sheet_matches_the_performance_figures() {
         .zip(power)
         .all(|(w, p)| w.as_f64().unwrap() <= p.as_f64().unwrap()));
 }
+
+#[test]
+fn classes_follow_the_index_boundaries() {
+    assert_eq!(garage::class_name(100), "D");
+    assert_eq!(garage::class_name(399), "D");
+    assert_eq!(garage::class_name(400), "C");
+    assert_eq!(garage::class_name(599), "B");
+    assert_eq!(garage::class_name(600), "A");
+    assert_eq!(garage::class_name(899), "S2");
+    assert_eq!(garage::class_name(999), "X");
+    assert_eq!(garage::performance_index(1e9, 4000.0), 100);
+    assert_eq!(garage::performance_index(1.0, 4000.0), 999);
+}
+
+#[test]
+fn stock_cars_land_in_sensible_classes() {
+    let class = |text: &str| garage::class_of(&apex_spec::parse_vehicle(text).unwrap()).unwrap();
+    let pi = |text: &str| class(text)["pi"].as_u64().unwrap();
+    let find = |id: &str| {
+        *apex_web_sim::STOCK_CARS
+            .iter()
+            .find(|t| t.contains(&format!("\"id\": \"{id}\"")))
+            .unwrap_or_else(|| panic!("no car {id}"))
+    };
+    let mx5 = class(MX5);
+    assert_eq!(mx5["class"], "C", "{mx5}");
+    // The lap is a flying lap of a 4.6 km circuit: a road car takes about two minutes.
+    let lap = mx5["lap_s"].as_f64().unwrap();
+    assert!((110.0..150.0).contains(&lap), "{lap}");
+    assert_eq!(class(find("f1-2025"))["class"], "X");
+    assert!(pi(find("flat6-cayman-gt4")) > pi(MX5) + 100);
+    assert!(pi(find("v10-supercar-lfa")) > pi(MX5));
+    // The index is part of the garage's figures.
+    let perf = garage::performance(&apex_spec::parse_vehicle(MX5).unwrap()).unwrap();
+    assert_eq!(perf["pi"], mx5["pi"]);
+}
+
+#[test]
+fn upgrades_raise_the_index() {
+    let stock = garage::class_of(&apex_spec::parse_vehicle(MX5).unwrap()).unwrap()["pi"]
+        .as_u64()
+        .unwrap();
+    for id in ["body-lightweight", "engine-v8-5000-crossplane"] {
+        let car = garage::build_vehicle(MX5, &format!("[{}]", part(id))).unwrap();
+        let pi = garage::class_of(&car).unwrap()["pi"].as_u64().unwrap();
+        assert!(pi >= stock + 5, "{id}: {pi} against {stock}");
+    }
+}

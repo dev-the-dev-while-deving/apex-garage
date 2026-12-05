@@ -101,6 +101,17 @@ impl CarLimits {
     }
 }
 
+/// The time to drive a closed `line` at its target speeds, s (a flying lap: the car is already at speed).
+pub fn lap_time(line: &[LinePoint]) -> f64 {
+    let n = line.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (&line[i], &line[(i + 1) % n]);
+            dist(a.pos, b.pos) / ((a.speed + b.speed) / 2.0).max(0.5)
+        })
+        .sum()
+}
+
 /// The racing line around `track` for a car with `limits`, about every 2 m from the start line.
 pub fn racing_line(track: &Track, limits: &CarLimits) -> Vec<LinePoint> {
     let centre = track.centreline(SPACING);

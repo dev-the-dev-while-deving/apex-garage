@@ -1,0 +1,147 @@
+// The community side of the server as plain functions (no Cloudflare APIs), so they can be tested in Node:
+// account tokens, the share hub's ranking and listing rules, rate limits, and the checks that keep votes and
+// uploads honest.
+
+/// An account token: the account id (32 hex digits, the same id the player's ratings are filed under) and a
+/// secret (64 hex digits) only the player's devices know. The server keeps a hash of the secret, never the secret.
+export function parseToken(token: unknown): { id: string; secret: string } | null {
+  const m = /^([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(String(token ?? '').trim());
+  return m ? { id: m[1], secret: m[2] } : null;
+}
+
+export function bearer(req: { headers: { get(name: string): string | null } }) {
+  const h = req.headers.get('authorization') ?? '';
+  return parseToken(h.startsWith('Bearer ') ? h.slice(7) : '');
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/// Compare two equal-length strings in time that doesn't depend on where they differ.
+export function sameText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+/// A display name: letters, digits, spaces and a little punctuation, up to 16 characters.
+export function cleanName(name: unknown, fallback = 'DRIVER'): string {
+  const s = String(name ?? '').replace(/[^\p{L}\p{N} _.-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 16);
+  return s || fallback;
+}
+
+/// Fixed-window counters: at most `limit` hits per key in each window. Used to slow down account creation,
+/// uploads and votes from one player or one address.
+export class Limiter {
+  private hits = new Map<string, { start: number; n: number }>();
+
+  /// Count a hit; false when the key is over its limit for this window.
+  hit(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
+    const h = this.hits.get(key);
+    if (!h || now - h.start >= windowMs) {
+      this.hits.set(key, { start: now, n: 1 });
+      if (this.hits.size > 10_000) this.sweep(now, windowMs);
+      return true;
+    }
+    if (h.n >= limit) return false;
+    h.n++;
+    return true;
+  }
+
+  private sweep(now: number, windowMs: number) {
+    for (const [k, h] of this.hits) if (now - h.start >= windowMs) this.hits.delete(k);
+  }
+}
+
+/// Stars a build needs to be trusted: a few votes are pulled towards an average 3 stars, so one 5-star vote
+/// doesn't top the list (a Bayesian average with the weight of 5 votes).
+export const PRIOR_VOTES = 5;
+export const PRIOR_STARS = 3;
+export function hubScore(starSum: number, votes: number): number {
+  return (starSum + PRIOR_STARS * PRIOR_VOTES) / (votes + PRIOR_VOTES);
+}
+
+/// Hidden from the hub once this many different players report it.
+export const HIDE_AFTER_REPORTS = 3;
+/// A new account waits this long before its votes count (so making accounts to vote doesn't pay).
+export const VOTE_AFTER_MS = 60 * 60_000;
+
+export interface Voter { id: string; created: number }
+
+/// Why a vote can't be cast, or null when it can.
+export function voteRefusal(voter: Voter, author: string, stars: unknown, now = Date.now()): string | null {
+  if (voter.id === author) return 'You can\'t rate your own build.';
+  if (now - voter.created < VOTE_AFTER_MS) return 'New accounts can rate builds an hour after they are made.';
+  if (!Number.isInteger(stars) || (stars as number) < 1 || (stars as number) > 5) return 'Rate from 1 to 5 stars.';
+  return null;
+}
+
+export const CLASS_IDS = ['D', 'C', 'B', 'A', 'S1', 'S2', 'X'];
+export const SORTS = ['top', 'new', 'downloads'] as const;
+export type Sort = (typeof SORTS)[number];
+
+/// What a hub listing asks for, made safe.
+export function hubQuery(params: URLSearchParams): { sort: Sort; cls: string; car: string; q: string; offset: number } {
+  const sort = (SORTS as readonly string[]).includes(params.get('sort') ?? '') ? (params.get('sort') as Sort) : 'top';
+  const cls = CLASS_IDS.includes(params.get('class') ?? '') ? params.get('class')! : '';
+  const car = /^[a-z0-9._-]{1,64}$/i.test(params.get('car') ?? '') ? params.get('car')! : '';
+  const q = (params.get('q') ?? '').replace(/[^\p{L}\p{N} _.-]/gu, '').trim().slice(0, 32).toUpperCase();
+  const offset = Math.max(0, Math.min(10_000, Math.floor(Number(params.get('offset')) || 0)));
+  return { sort, cls, car, q, offset };
+}
+
+/// A short id for a hub item (10 characters, no look-alike letters).
+export function itemId(): string {
+  const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
+  return Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => abc[b % abc.length]).join('');
+}
+
+/// The parts of a shared build the hub keeps and serves (the rest of an upload is dropped).
+export interface HubPayload {
+  name: string;
+  car: string;
+  build: Record<string, string>;
+  paint: Record<string, unknown>;
+  parts: Record<string, string>;
+}
+
+const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const SLOT = /^[a-z]+(\.[a-z]+)?$/;
+const HEX = /^#[0-9a-f]{6}$/i;
+const PATTERNS = ['plain', 'twin_stripes', 'centre_stripe', 'side_stripe', 'two_tone', 'hoop'];
+
+/// Keep only the expected fields of an uploaded build. Null when it isn't a build at all.
+export function cleanPayload(v: unknown): HubPayload | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.car !== 'string' || !ID.test(o.car)) return null;
+  const build: Record<string, string> = {};
+  for (const [slot, id] of Object.entries((o.build ?? {}) as Record<string, unknown>)) {
+    if (SLOT.test(slot) && typeof id === 'string' && ID.test(id)) build[slot] = id;
+  }
+  const parts: Record<string, string> = {};
+  for (const [id, text] of Object.entries((o.parts ?? {}) as Record<string, unknown>)) {
+    if (typeof text === 'string' && Object.values(build).includes(id)) parts[id] = text;
+  }
+  const p = (o.paint ?? {}) as Record<string, unknown>;
+  const paint: Record<string, unknown> = {
+    paint: HEX.test(String(p.paint)) ? String(p.paint).toLowerCase() : '#d92924',
+    pattern: PATTERNS.includes(String(p.pattern)) ? p.pattern : 'plain',
+    stripe: HEX.test(String(p.stripe)) ? String(p.stripe).toLowerCase() : '#f2f2f2',
+    width: typeof p.width === 'number' && Number.isFinite(p.width) ? Math.min(0.4, Math.max(0.06, p.width)) : 0.16,
+    number: Number.isInteger(p.number) && (p.number as number) >= 0 && (p.number as number) <= 99 ? p.number : null,
+    roundel: HEX.test(String(p.roundel)) ? String(p.roundel).toLowerCase() : '#f2f2f2',
+  };
+  const name = String(o.name ?? '').replace(/[^\p{L}\p{N} _.'-]/gu, '').trim().slice(0, 32).toUpperCase() || 'SHARED BUILD';
+  return { name, car: o.car, build, paint, parts };
+}
+
+/// A fingerprint of what a build is (its car, parts and part files), so the same build isn't listed twice.
+export async function buildFingerprint(p: HubPayload): Promise<string> {
+  const slots = Object.keys(p.build).sort();
+  const text = JSON.stringify([p.car, slots.map((s) => [s, p.build[s], p.parts[p.build[s]] ?? ''])]);
+  return (await sha256Hex(text)).slice(0, 32);
+}

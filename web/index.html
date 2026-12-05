@@ -37,6 +37,7 @@
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
       <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">PARTS · PAINT · DYNO</span></button>
       <button class="btn" data-go="collection"><span>COLLECTION</span><span class="hint">YOUR BUILDS</span></button>
+      <button class="btn" data-go="hub"><span>COMMUNITY</span><span class="hint">SHARE HUB · ACCOUNT</span></button>
       <button class="btn" data-go="tracks"><span>TRACKS</span><span class="hint">BUILD AND SHARE</span></button>
       <button class="btn" id="title-import"><span>IMPORT PART</span><span class="hint">.JSON FILE</span></button>
     </nav>
@@ -374,6 +375,7 @@
           </div>
           <button class="btn" id="o-create">CREATE A ROOM</button>
           <label class="kv check"><span>LIST IT PUBLICLY</span><input type="checkbox" id="o-public-new"></label>
+          <label class="kv"><span>CLASS LIMIT</span><select id="o-class-new" class="text-input select" aria-label="Fastest class allowed"></select></label>
           <p class="body">You race your current car on your current track. Share the invite link with friends; anyone with it can join.</p>
           <label class="stack-4"><span class="label">OR JOIN A ROOM CODE</span><input id="o-code" class="text-input" maxlength="12"></label>
           <button class="btn" id="o-join-btn">JOIN</button>
@@ -383,6 +385,7 @@
           <div class="kv"><span>MODE</span><span id="o-mode">-</span></div>
           <div class="kv"><span>LAPS</span><span id="o-laps">-</span></div>
           <div class="kv"><span>ROOM</span><button class="btn tiny-btn" id="o-public-toggle">PRIVATE</button></div>
+          <label class="kv"><span>CLASS LIMIT</span><select id="o-class" class="text-input select" aria-label="Fastest class allowed"></select></label>
           <h2 class="label">DRIVERS</h2>
           <ol id="o-players" class="stack-4 o-list"></ol>
           <div id="o-results" class="stack-4" hidden><h2 class="label">LAST RACE</h2><ol id="o-results-list" class="stack-4 o-list"></ol></div>
@@ -408,7 +411,12 @@
       <h1 class="h1">COLLECTION</h1>
       <span class="label" id="c-count"></span>
     </header>
-    <p class="body muted-text">Builds you saved from the garage. Put one on to drive it: its paint, ghosts and best laps come with it.</p>
+    <p class="body muted-text">Builds you saved from the garage. Put one on to drive it: its paint, ghosts and best laps come with it. SHARE gives a build code anyone can paste here.</p>
+    <section class="card c-add" aria-label="Add a build code">
+      <textarea id="c-code" class="text-input code-input" rows="2" spellcheck="false" autocomplete="off" placeholder="PASTE A BUILD CODE (APX1...)" aria-label="Build code"></textarea>
+      <button class="btn" id="c-add">ADD</button>
+      <p class="body" id="c-code-msg" aria-live="polite"></p>
+    </section>
     <div id="c-list" class="c-grid"></div>
     <p class="body muted-text" id="c-empty" hidden>Nothing saved yet. In the garage, fit some parts, paint the car and press SAVE TO COLLECTION.</p>
   </div>
@@ -452,6 +460,60 @@
 </section>
 
 <!-- 9. Controls and settings -->
+<section id="hub" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">COMMUNITY</h1>
+      <span class="label" id="h-who"></span>
+    </header>
+    <p id="h-status" class="body" aria-live="polite"></p>
+    <div class="h-layout grow">
+      <aside class="stack-14">
+        <section class="card stack-12" aria-label="Account">
+          <h2 class="label">ACCOUNT</h2>
+          <div id="a-out" class="stack-8">
+            <p class="body">An account lets you share builds, rate other players' builds, and keep your saves and rating on all your devices. No email needed.</p>
+            <label class="stack-4"><span class="label">NAME</span><input id="a-name-new" class="text-input" maxlength="16" autocomplete="nickname"></label>
+            <button class="btn primary" id="a-create">MAKE AN ACCOUNT</button>
+            <label class="stack-4"><span class="label">OR SIGN IN WITH A SYNC CODE</span><input id="a-code" class="text-input mono" autocomplete="off" spellcheck="false"></label>
+            <button class="btn" id="a-signin">SIGN IN</button>
+          </div>
+          <div id="a-in" class="stack-8" hidden>
+            <label class="stack-4"><span class="label">NAME</span><input id="a-name" class="text-input" maxlength="16" autocomplete="nickname"></label>
+            <div class="kv"><span>SAVES</span><span id="a-sync-state">-</span></div>
+            <button class="btn" id="a-sync">SYNC NOW</button>
+            <button class="btn" id="a-show-code">SHOW SYNC CODE</button>
+            <div id="a-code-box" class="stack-4" hidden>
+              <input id="a-code-out" class="text-input mono" readonly aria-label="Sync code">
+              <p class="body muted-text">Enter it on another device to sign in there. Keep it private: anyone with it can use your account.</p>
+              <button class="btn small" id="a-copy">COPY</button>
+            </div>
+            <div class="grid-2"><button class="btn small muted" id="a-signout">SIGN OUT</button><button class="btn small muted" id="a-delete">DELETE</button></div>
+          </div>
+        </section>
+        <p class="body muted-text">Every shared build is rebuilt and measured by the server, so its class is real. A build is hidden once three players report it.</p>
+      </aside>
+      <section class="stack-12" aria-label="Share hub">
+        <div class="row gap-8 wrap">
+          <div class="row gap-8" role="group" aria-label="Sort">
+            <button class="chip-btn" data-hsort="top" aria-pressed="true">TOP RATED</button>
+            <button class="chip-btn" data-hsort="new" aria-pressed="false">NEW</button>
+            <button class="chip-btn" data-hsort="downloads" aria-pressed="false">MOST USED</button>
+          </div>
+          <select id="h-car" class="text-input select" aria-label="Car"></select>
+          <input id="h-q" class="text-input h-search" maxlength="32" placeholder="SEARCH" aria-label="Search builds">
+          <button class="chip-btn" id="h-mine" aria-pressed="false">MINE</button>
+        </div>
+        <div class="row gap-8 wrap" role="group" aria-label="Class" id="h-classes"></div>
+        <div id="h-list" class="c-grid"></div>
+        <button class="btn" id="h-more" hidden>MORE</button>
+        <p class="body muted-text" id="h-empty" hidden>No builds here yet.</p>
+      </section>
+    </div>
+  </div>
+</section>
+
 <section id="controls" class="screen solid" hidden>
   <div class="page">
     <header class="bar">

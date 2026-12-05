@@ -58,6 +58,18 @@ export interface PublicRoom {
   phase: 'lobby' | 'countdown' | 'race' | 'results';
   /// When the room last reported, ms since 1970.
   at: number;
+  /// The fastest class it allows ('' or missing for any car).
+  classCap?: string;
+}
+
+/// Performance classes, slowest first (matches the game's).
+export const CLASS_ORDER = ['D', 'C', 'B', 'A', 'S1', 'S2', 'X'];
+
+/// Whether a car of class `cls` may race in a room ('' class: not known, so only rooms open to any car).
+export function classFits(room: PublicRoom, cls: string): boolean {
+  if (!room.classCap) return true;
+  const c = CLASS_ORDER.indexOf(cls);
+  return c >= 0 && c <= CLASS_ORDER.indexOf(room.classCap);
 }
 
 export const ROOM_SIZE = 8;
@@ -70,13 +82,13 @@ export function isOpen(r: PublicRoom, now: number): boolean {
 
 /**
  * The best public room for a driver: same mode, open, closest in rating, preferring rooms waiting in the lobby and
- * rooms with more drivers already in. `null` when none fits (the driver then opens a public room of their own).
+ * rooms with more drivers already in, among rooms the driver's car is allowed in. `null` when none fits (the driver then opens a public room of their own).
  */
-export function pickRoom(rooms: PublicRoom[], want: { mode: string; rating: number }, now: number): PublicRoom | null {
+export function pickRoom(rooms: PublicRoom[], want: { mode: string; rating: number; cls?: string }, now: number): PublicRoom | null {
   let best: PublicRoom | null = null;
   let bestScore = Infinity;
   for (const r of rooms) {
-    if (r.mode !== want.mode || !isOpen(r, now)) continue;
+    if (r.mode !== want.mode || !isOpen(r, now) || !classFits(r, want.cls ?? '')) continue;
     // Rating distance in points, less for a room about to race with a crowd, more for one mid-race.
     const gap = Math.abs(r.rating - want.rating);
     if (gap > 400) continue;

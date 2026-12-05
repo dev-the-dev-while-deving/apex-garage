@@ -78,3 +78,15 @@ test('player ids are 32 hex digits', () => {
   assert.ok(!validPid('nope'));
   assert.ok(!validPid(42));
 });
+
+test('matchmaking only offers rooms the car is allowed in', async () => {
+  const { pickRoom, classFits } = await import('../src/rank.ts');
+  const now = 1_000_000;
+  const room = (code: string, classCap: string) => ({ code, trackName: 't', mode: 'fun', laps: 3, players: 2, rating: 1500, phase: 'lobby' as const, at: now, classCap });
+  assert.ok(classFits(room('A', ''), 'X'));
+  assert.ok(classFits(room('A', 'B'), 'C'));
+  assert.ok(!classFits(room('A', 'B'), 'A'));
+  assert.ok(!classFits(room('A', 'B'), ''));
+  assert.equal(pickRoom([room('ONLYB', 'B')], { mode: 'fun', rating: 1500, cls: 'S1' }, now), null);
+  assert.equal(pickRoom([room('ONLYB', 'B'), room('ANY', '')], { mode: 'fun', rating: 1500, cls: 'S1' }, now)?.code, 'ANY');
+});

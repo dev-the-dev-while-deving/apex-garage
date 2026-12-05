@@ -4,14 +4,18 @@
 // the server steps everyone together and, when cars touch, sends each a push for a past tick, which our physics
 // worker replays (winding back to that tick), so our car stays exactly where the server's copy is.
 // Rooms can also be public: they are listed for anyone, and "find a race" picks the one closest to your skill
-// rating. Ratings are Elo, kept by the server against an id this browser makes up (there are no accounts yet).
+// rating. Ratings are Elo, kept by the server against an id this browser makes up, or against the player's account
+// when they are signed in (account.ts); a signed-in player's join carries their account token, so nobody else can
+// race under their rating. Rooms can be limited to a performance class (classes.ts), measured by the server.
 // Ghosts of laps the server counted can be shared: the fastest few on each track are kept for anyone to race.
 
-export interface RoomPlayer { id: number; name: string; car: string; build: string; racing: boolean; rating: number | null }
+export interface RoomPlayer { id: number; name: string; car: string; build: string; racing: boolean; rating: number | null; cls?: string; pi?: number | null }
 export interface RoomState {
   host: number;
   code: string;
   public: boolean;
+  /// The fastest class allowed ('' for any car).
+  classCap?: string;
   /// The server's fingerprint of the track layout (its leaderboard and ghosts are filed under it).
   trackKey: string;
   phase: 'lobby' | 'countdown' | 'race' | 'results';
@@ -26,7 +30,7 @@ export interface BoardEntry { name: string; car: string; build: string; time: nu
 export type Board = Partial<Record<string, BoardEntry[]>>;
 export interface SharedGhost { name: string; build: string; car: string; time: number }
 export type Ghosts = Partial<Record<string, SharedGhost[]>>;
-export interface PublicRoom { code: string; trackName: string; mode: string; laps: number; players: number; rating: number; phase: string }
+export interface PublicRoom { code: string; trackName: string; mode: string; laps: number; players: number; rating: number; phase: string; classCap?: string }
 export interface MyRating { rating: number; races: number; before?: number }
 
 /// This browser's player id (32 hex digits), made once and kept: the server files your rating under it.
@@ -51,8 +55,8 @@ async function getJson<T>(path: string): Promise<T> {
 /// The public rooms in a mode (all modes when empty).
 export const publicRooms = (mode = '') => getJson<PublicRoom[]>(`/rooms${mode ? `?mode=${mode}` : ''}`);
 /// The public room closest to `rating` in `mode`, or `null` when you should open one.
-export const findMatch = (mode: string, rating: number) =>
-  getJson<{ code: string | null }>(`/match?mode=${encodeURIComponent(mode)}&rating=${Math.round(rating)}`).then((r) => r.code);
+export const findMatch = (mode: string, rating: number, cls = '') =>
+  getJson<{ code: string | null }>(`/match?mode=${encodeURIComponent(mode)}&rating=${Math.round(rating)}&class=${encodeURIComponent(cls)}`).then((r) => r.code);
 export const myRating = () => getJson<MyRating>(`/rating?pid=${playerId()}`);
 /// A shared ghost's samples (`i` 0 is the fastest in that mode).
 export const sharedGhost = (trackKey: string, mode: string, i: number) =>
@@ -112,7 +116,7 @@ export class OnlineRoom {
   get connected() { return this.ws?.readyState === WebSocket.OPEN; }
   get isHost() { return this.room?.host === this.me; }
 
-  connect(join: { name: string; vehicle: string; build: string; track: string; trackName: string; mode: string; laps: number; public: boolean }) {
+  connect(join: { name: string; vehicle: string; build: string; track: string; trackName: string; mode: string; laps: number; public: boolean; classCap: string; token: string | null }) {
     const base = serverUrl().replace(/^http/, 'ws');
     const ws = new WebSocket(`${base}/room/${this.code}`);
     this.ws = ws;

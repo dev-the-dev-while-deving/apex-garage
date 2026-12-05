@@ -213,13 +213,64 @@ pub fn dyno(car: &Vehicle) -> Result<Value, ParamsError> {
     }))
 }
 
+/// The circuit performance classes are measured on (not raced).
+pub const CLASS_TRACK: &str = include_str!("../../../tracks/class-reference.json");
+
+/// Performance classes, slowest first, with the lowest index each starts at.
+pub const CLASSES: &[(&str, u32)] = &[
+    ("D", 100),
+    ("C", 400),
+    ("B", 500),
+    ("A", 600),
+    ("S1", 700),
+    ("S2", 800),
+    ("X", 900),
+];
+
+/// The class a performance index falls in.
+pub fn class_name(pi: u32) -> &'static str {
+    CLASSES
+        .iter()
+        .rev()
+        .find(|(_, from)| pi >= *from)
+        .map_or("D", |(c, _)| c)
+}
+
+/// The performance index (100 to 999) for an estimated lap of the class circuit, s. It rises 52 points for every
+/// 1 m/s of average speed, from 420 for the stock MX-5 (a lap at 34.75 m/s), so the stock road cars spread from C to
+/// A and anything near a racing car reaches X.
+pub fn performance_index(lap_s: f64, length_m: f64) -> u32 {
+    let v = length_m / lap_s.max(1.0);
+    (420.0 + 52.0 * (v - 34.75)).round().clamp(100.0, 999.0) as u32
+}
+
+/// A car's class: its estimated flying lap of the class circuit from the racing line its limits allow, and the
+/// index and class that lap gives. The same for every player, so online rooms can limit cars by it.
+pub fn class_of(car: &Vehicle) -> Result<Value, ParamsError> {
+    let track = apex_spec::parse_track(CLASS_TRACK).expect("the class circuit loads");
+    let limits = apex_sim::racing_line::CarLimits::from_spec(car)?;
+    let line = apex_sim::racing_line::racing_line(&track, &limits);
+    let lap = apex_sim::racing_line::lap_time(&line);
+    let length: f64 = (0..line.len())
+        .map(|i| {
+            let (a, b) = (line[i].pos, line[(i + 1) % line.len()].pos);
+            (a[0] - b[0]).hypot(a[1] - b[1])
+        })
+        .sum();
+    let pi = performance_index(lap, length);
+    Ok(json!({ "lap_s": lap, "pi": pi, "class": class_name(pi) }))
+}
+
 /// The figures the garage compares: the car's make-up and the robot driver's test runs, all in realistic mode
 /// (the same runs `docs/validation.md` reports).
 pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
     let p = VehicleParams::from_spec(car)?;
     let (kw, kw_rpm) = peak_power(&p);
     let r = validation::run(car)?;
+    let class = class_of(car)?;
     Ok(json!({
+        "pi": class["pi"],
+        "class": class["class"],
         "mass_kg": p.mass,
         "front_weight_pct": 100.0 * p.cg_to_rear / p.wheelbase,
         "peak_power_kw": kw,

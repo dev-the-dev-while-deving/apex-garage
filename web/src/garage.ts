@@ -2,6 +2,8 @@
 // next to the new build, and fit the parts. All checking and fitting is done by the same Rust validator and
 // physics as everything else, through the physics worker.
 
+import { classOf } from './classes.ts';
+
 /// A part file (see docs/spec-format.md). Only the fields the garage reads.
 export interface PartFile {
   id: string;
@@ -62,6 +64,8 @@ interface Entry {
 
 /// The garage's figures for one build (crates/web-sim/src/garage.rs `performance`).
 interface Perf {
+  pi: number;
+  class: string;
   mass_kg: number;
   front_weight_pct: number;
   peak_power_kw: number;
@@ -103,6 +107,7 @@ const SLOT_ORDER = Object.keys(SLOT_LABELS);
 
 /// Which way is better for a figure: -1 lower is better, 1 higher is better, 0 neither.
 const METRICS: { key: keyof Perf | 'best'; label: string; digits: number; better: number; unit?: string }[] = [
+  { key: 'pi', label: 'CLASS', digits: 0, better: 1 },
   { key: 'mass_kg', label: 'MASS (KG)', digits: 0, better: -1 },
   { key: 'front_weight_pct', label: 'ON FRONT AXLE (%)', digits: 1, better: 0 },
   { key: 'peak_power_kw', label: 'PEAK POWER (KW)', digits: 0, better: 1 },
@@ -391,7 +396,7 @@ export class Garage {
       const va = m.key === 'best' ? this.bestLap(ida) : (a[m.key] as number | null);
       const vb = m.key === 'best' ? this.bestLap(idb) : (b[m.key] as number | null);
       const row = el('div', 'g-row');
-      const f = (v: number | null) => (v == null ? '-' : v.toFixed(m.digits));
+      const f = (v: number | null) => (v == null ? '-' : m.key === 'pi' ? `${classOf(v)} ${v}` : v.toFixed(m.digits));
       row.append(el('span', '', m.key === 'best' ? `${m.label} (${this.mode.toUpperCase()})` : m.label), el('span', '', f(va)), el('span', '', f(vb)));
       const d = va != null && vb != null ? vb - va : null;
       const cell = el('span', '', d == null || Math.abs(d) < Math.pow(10, -m.digits) / 2 ? '' : `${d > 0 ? '+' : ''}${d.toFixed(m.digits)}`);
@@ -439,6 +444,57 @@ export class Garage {
     const fitted = await this.vehicleFor(this.fitted);
     const same = this.key(this.pending) === this.key(this.fitted);
     return { fitted, pending: same ? null : await this.vehicleFor(this.pending) };
+  }
+
+  /// The files of the imported parts a build uses, by id (built-in parts travel by id alone).
+  importedTexts(build: Build): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const id of Object.values(build)) {
+      const e = this.entries.get(id);
+      if (e?.imported) out[id] = e.text;
+    }
+    return out;
+  }
+
+  /// The fitted build's class and performance index (measured by the physics worker).
+  async fittedClass(): Promise<{ pi: number; cls: string } | null> {
+    try {
+      const p = await this.perfFor(this.fitted);
+      return { pi: p.pi, cls: p.class };
+    } catch {
+      return null;
+    }
+  }
+
+  /// The stock cars' ids, in the garage's order.
+  carIds(): string[] {
+    return this.cars.map((c) => c.car.id);
+  }
+
+  /// Whether a stock car is in the garage.
+  hasCar(id: string): boolean {
+    return this.cars.some((c) => c.car.id === id);
+  }
+
+  /// Take in part files that came with a shared build: each is checked by the validator, and those that pass are
+  /// kept like imported parts. A part whose id is already known is not replaced. Answers the reasons any were
+  /// refused.
+  async adopt(parts: Record<string, string>): Promise<string[]> {
+    const refused: string[] = [];
+    for (const [id, text] of Object.entries(parts)) {
+      if (this.entries.has(id)) continue;
+      const r = JSON.parse(await this.call('check', text)) as CheckReport;
+      if (!r.ok || r.id !== id || !r.slot) {
+        refused.push(`${r.name ?? id}: ${r.errors[0]?.message ?? 'its id does not match the build'}`);
+        continue;
+      }
+      this.entries.set(id, { part: JSON.parse(text) as PartFile, text, imported: true });
+      const saved = load<Record<string, string>>('apex.parts', {});
+      saved[id] = text;
+      keep('apex.parts', saved);
+    }
+    if (Object.keys(parts).length) this.render();
+    return refused;
   }
 
   /// A stock car's name, for lists.

@@ -10,6 +10,8 @@
 //! [`LAG_TICKS`] behind the race clock (a dropped connection) stops holding the others up: from then on their car
 //! is replayed on its own and passes through the others like a ghost.
 
+pub mod hub;
+
 use std::collections::VecDeque;
 
 use apex_sim::Footprint;
@@ -445,4 +447,28 @@ pub fn track_key(track: &str) -> Result<String, JsError> {
         h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
     }
     Ok(format!("{h:016x}"))
+}
+
+/// Check a build shared to the hub (JSON) and measure its class: `{ok: true, car, pi, class, parts}` or
+/// `{ok: false, error}`. See [`hub::check_build`].
+#[wasm_bindgen]
+pub fn hub_check(payload: &str) -> String {
+    let out = serde_json::from_str(payload)
+        .map_err(|e| format!("not JSON: {e}"))
+        .and_then(|v| hub::check_build(&v));
+    match out {
+        Ok(mut v) => {
+            v["ok"] = true.into();
+            v.to_string()
+        }
+        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+    }
+}
+
+/// The class of a vehicle file: `{pi, class, lap_s}`, or an error.
+#[wasm_bindgen]
+pub fn vehicle_class(vehicle: &str) -> Result<String, JsError> {
+    hub::vehicle_class(vehicle)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e))
 }
