@@ -538,6 +538,7 @@ impl World {
         Some(Lamp {
             position: self.pose.position + rot * Vec3::new(front, 0.0, height),
             direction: (rot * Vec3::new(1.0, 0.0, -0.07)).normalize(),
+            strength: self.atmosphere.lamps,
         })
     }
 
@@ -1051,9 +1052,19 @@ impl Game {
     /// Time of day (hours, 0 to 24; negative keeps the look as authored) and weather ("clear", "cloudy", "rain",
     /// "fog").
     pub fn set_conditions(&mut self, hour: f32, weather: &str) {
+        self.world.conditions = Conditions::new(
+            (hour >= 0.0).then_some(hour.rem_euclid(24.0)),
+            Weather::from_name(weather),
+        );
+    }
+
+    /// Conditions with the weather changing: `fading` (1 to 0) of the old weather `was` still shows over the new.
+    pub fn set_sky(&mut self, hour: f32, weather: &str, was: &str, fading: f32) {
         self.world.conditions = Conditions {
             hour: (hour >= 0.0).then_some(hour.rem_euclid(24.0)),
             weather: Weather::from_name(weather),
+            was: Weather::from_name(was),
+            fading: fading.clamp(0.0, 1.0),
         };
     }
 

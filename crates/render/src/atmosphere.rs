@@ -38,11 +38,26 @@ impl Weather {
     }
 }
 
-/// What the player picked: an hour of the day (`None`: the look as authored) and the weather.
+/// What the player picked: an hour of the day (`None`: the look as authored) and the weather. While the weather
+/// is changing, `fading` of the old weather `was` still shows (1 all of it, 0 none), so a new sky rolls in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Conditions {
     pub hour: Option<f32>,
     pub weather: Weather,
+    pub was: Weather,
+    pub fading: f32,
+}
+
+impl Conditions {
+    /// Settled conditions, with no weather change under way.
+    pub fn new(hour: Option<f32>, weather: Weather) -> Self {
+        Self {
+            hour,
+            weather,
+            was: weather,
+            fading: 0.0,
+        }
+    }
 }
 
 /// What the renderer draws beyond the dials.
@@ -61,6 +76,11 @@ pub struct Atmosphere {
     pub disc_color: [f32; 3],
     /// Cars use their headlights.
     pub headlights: bool,
+    /// How bright the headlights are, 0 off to 1 full: they come on through dusk rather than all at once.
+    pub lamps: f32,
+    /// How much of the edge between two light steps is dithered (0 crisp, 1 the whole step), so light that
+    /// changes with the clock moves pixel by pixel.
+    pub step_dither: f32,
 }
 
 impl Default for Atmosphere {
@@ -73,6 +93,8 @@ impl Default for Atmosphere {
             disc: 1.0,
             disc_color: [1.0, 0.96, 0.86],
             headlights: false,
+            lamps: 0.0,
+            step_dither: 0.0,
         }
     }
 }
@@ -149,6 +171,102 @@ const EXTRA_PALETTE: [&str; 12] = [
     "#7c828c", "#a2a8b1", "#ffe6a8", "#fff6dc",
 ];
 
+/// What a kind of weather does to the sky, the light and the road.
+#[derive(Clone, Copy)]
+struct Sky {
+    top: [f32; 3],
+    horizon: [f32; 3],
+    light: [f32; 3],
+    ambient: f32,
+    saturation: f32,
+    fog: f32,
+    disc: f32,
+    wet: f32,
+    rain: f32,
+    /// Cloud cover, 0 clear to 1: hides the stars and brings in the grey colours.
+    cloud: f32,
+    /// Headlights wanted for the weather alone.
+    lamps: f32,
+}
+
+/// Weather on top of the clock's sky: clouds grey the sky and soften the light, rain darkens it more and wets
+/// the road, fog closes in.
+fn weathered(w: Weather, day: &Sky) -> Sky {
+    let overcast = |c: [f32; 3], amount: f32, dim: f32| {
+        let g = grey(c) * dim;
+        mix(c, [g * 0.97, g, g * 1.04], amount)
+    };
+    let mut s = Sky { ..*day };
+    match w {
+        Weather::Clear => {}
+        Weather::Cloudy => {
+            s.top = overcast(day.top, 0.7, 0.9);
+            s.horizon = overcast(day.horizon, 0.6, 0.92);
+            s.light = scale(day.light, 0.5);
+            s.ambient += (1.0 - s.ambient) * 0.25;
+            s.disc = 0.0;
+            s.saturation *= 0.9;
+            s.cloud = 1.0;
+        }
+        Weather::Rain => {
+            s.top = overcast(day.top, 0.85, 0.62);
+            s.horizon = overcast(day.horizon, 0.8, 0.7);
+            s.light = scale(day.light, 0.35);
+            s.ambient += (1.0 - s.ambient) * 0.2;
+            s.disc = 0.0;
+            s.wet = 1.0;
+            s.rain = 1.0;
+            s.fog = s.fog.max(0.007);
+            s.saturation *= 0.82;
+            s.cloud = 1.0;
+            s.lamps = 1.0;
+        }
+        Weather::Fog => {
+            let g = grey(day.horizon).max(0.25);
+            s.horizon = mix(day.horizon, [g, g * 1.01, g * 1.03], 0.85);
+            s.top = mix(day.top, s.horizon, 0.92);
+            s.light = scale(day.light, 0.55);
+            s.ambient += (1.0 - s.ambient) * 0.3;
+            s.disc = day.disc.min(0.15);
+            s.fog = s.fog.max(0.016);
+            s.saturation *= 0.85;
+            s.cloud = 1.0;
+            s.lamps = 1.0;
+        }
+    }
+    s
+}
+
+fn blend(a: &Sky, b: &Sky, t: f32) -> Sky {
+    let f = |x: f32, y: f32| x + (y - x) * t;
+    Sky {
+        top: mix(a.top, b.top, t),
+        horizon: mix(a.horizon, b.horizon, t),
+        light: mix(a.light, b.light, t),
+        ambient: f(a.ambient, b.ambient),
+        saturation: f(a.saturation, b.saturation),
+        fog: f(a.fog, b.fog),
+        disc: f(a.disc, b.disc),
+        wet: f(a.wet, b.wet),
+        rain: f(a.rain, b.rain),
+        cloud: f(a.cloud, b.cloud),
+        lamps: f(a.lamps, b.lamps),
+    }
+}
+
+/// The palette colour nearest `c`, weighted as the shader weighs them.
+fn nearest(palette: &[[f32; 3]], c: [f32; 3]) -> [f32; 3] {
+    let d = |p: &[f32; 3]| {
+        let e = [c[0] - p[0], c[1] - p[1], c[2] - p[2]];
+        0.3 * e[0] * e[0] + 0.59 * e[1] * e[1] + 0.11 * e[2] * e[2]
+    };
+    palette
+        .iter()
+        .copied()
+        .min_by(|a, b| d(a).total_cmp(&d(b)))
+        .unwrap_or(c)
+}
+
 /// The look's dials under these conditions, and what else to draw.
 pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
     let mut s = base.clone();
@@ -157,22 +275,37 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
         ..Default::default()
     };
     let hex = |h: &str, f: [f32; 3]| parse_hex(h).unwrap_or(f);
-    let mut top = hex(&base.sky_top, [0.23, 0.44, 0.69]);
-    let mut horizon = hex(&base.sky_horizon, [0.84, 0.93, 0.99]);
-    let mut light = hex(&base.sun_color, [1.0, 0.96, 0.86]);
-    let mut ambient = base.ambient;
+    let mut day = Sky {
+        top: hex(&base.sky_top, [0.23, 0.44, 0.69]),
+        horizon: hex(&base.sky_horizon, [0.84, 0.93, 0.99]),
+        light: hex(&base.sun_color, [1.0, 0.96, 0.86]),
+        ambient: base.ambient,
+        saturation: base.saturation,
+        fog: base.fog_density,
+        disc: 1.0,
+        wet: 0.0,
+        rain: 0.0,
+        cloud: 0.0,
+        lamps: 0.0,
+    };
+    // How far from the look's own day the clock has taken the sky (0 midday colours, 1 night), and how dark it is.
+    let (mut dusk, mut dark) = (0.0, 0.0);
 
     if let Some(hour) = c.hour {
         let e = sun_elevation(hour);
-        let (t, h, l, amb) = sky_at(e, (top, horizon, light, base.ambient));
-        (top, horizon, ambient) = (t, h, amb);
+        let (t, h, l, amb) = sky_at(e, (day.top, day.horizon, day.light, base.ambient));
+        (day.top, day.horizon, day.ambient) = (t, h, amb);
         // The sun crosses the sky from the east (90°) at dawn, through the look's own azimuth at midday.
         let az = base.sun_azimuth_deg + (hour.rem_euclid(24.0) - 13.0) * 15.0;
-        if e > 0.0 {
-            // Sunlight fades as the sun sets, so swapping to the moon below the horizon doesn't pop.
+        // Sunlight fades out as the sun sets and moonlight fades in as the sky darkens; both are nothing just
+        // after sunset, where the light swaps from one to the other, so nothing jumps.
+        let sun = smoothstep(-2.0, 8.0, e);
+        let moon = smoothstep(-2.0, -10.0, e);
+        if sun >= moon {
             s.sun_elevation_deg = e.max(2.0);
             s.sun_azimuth_deg = az;
-            light = scale(l, smoothstep(-1.0, 8.0, e).max(0.08));
+            day.light = scale(l, sun);
+            day.disc = smoothstep(-2.0, 2.0, e);
             a.disc_color = mix(
                 [1.0, 0.55, 0.3],
                 hex(&base.sun_color, [1.0; 3]),
@@ -182,68 +315,72 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
             // Moonlight from high in the opposite sky.
             s.sun_elevation_deg = 40.0;
             s.sun_azimuth_deg = az + 180.0;
-            light = scale(l, smoothstep(1.0, -8.0, e).max(0.08) * 0.55);
+            day.light = scale(l, moon * 0.55);
+            day.disc = moon;
             a.disc_color = [0.85, 0.88, 0.95];
         }
         a.night = smoothstep(-1.0, -9.0, e);
+        a.step_dither = 0.6;
+        // Headlights come on as the sun goes down, full by the end of dusk.
+        day.lamps = smoothstep(3.0, -4.0, e);
+        dusk = 1.0 - smoothstep(14.0, 24.0, e);
+        dark = 1.0 - smoothstep(2.0, 14.0, e);
     }
 
-    // Weather: clouds grey the sky and soften the light, rain darkens it more and wets the road, fog closes in.
-    let overcast = |c: [f32; 3], amount: f32, dim: f32| {
-        let g = grey(c) * dim;
-        mix(c, [g * 0.97, g, g * 1.04], amount)
-    };
-    match c.weather {
-        Weather::Clear => {}
-        Weather::Cloudy => {
-            top = overcast(top, 0.7, 0.9);
-            horizon = overcast(horizon, 0.6, 0.92);
-            light = scale(light, 0.5);
-            ambient += (1.0 - ambient) * 0.25;
-            a.disc = 0.0;
-            s.saturation *= 0.9;
-        }
-        Weather::Rain => {
-            top = overcast(top, 0.85, 0.62);
-            horizon = overcast(horizon, 0.8, 0.7);
-            light = scale(light, 0.35);
-            ambient += (1.0 - ambient) * 0.2;
-            a.disc = 0.0;
-            a.wet = 1.0;
-            a.rain = 1.0;
-            s.fog_density = s.fog_density.max(0.007);
-            s.saturation *= 0.82;
-        }
-        Weather::Fog => {
-            let g = grey(horizon).max(0.25);
-            horizon = mix(horizon, [g, g * 1.01, g * 1.03], 0.85);
-            top = mix(top, horizon, 0.92);
-            light = scale(light, 0.55);
-            ambient += (1.0 - ambient) * 0.3;
-            a.disc = 0.15;
-            s.fog_density = s.fog_density.max(0.016);
-            s.saturation *= 0.85;
-        }
-    }
-    a.headlights = a.night > 0.3 || matches!(c.weather, Weather::Rain | Weather::Fog);
-    // Stars, only through a clear sky.
-    a.stars = if c.weather == Weather::Clear {
-        a.night
+    // The weather, rolling from the old to the new while it changes.
+    let now = weathered(c.weather, &day);
+    let sky = if c.fading > 0.0 && c.was != c.weather {
+        blend(&now, &weathered(c.was, &day), c.fading.clamp(0.0, 1.0))
     } else {
-        0.0
+        now
     };
-    s.sky_top = to_hex(top);
-    s.sky_horizon = to_hex(horizon);
-    s.sun_color = to_hex(light);
-    s.ambient = ambient.clamp(0.0, 1.0);
-    let dark = c.hour.is_some_and(|h| sun_elevation(h) < 8.0);
-    if !s.palette.is_empty() && (dark || c.weather != Weather::Clear) {
-        for h in EXTRA_PALETTE {
+    a.wet = sky.wet;
+    a.rain = sky.rain;
+    a.disc = sky.disc;
+    a.lamps = sky.lamps.max(day.lamps);
+    a.headlights = a.lamps > 0.02;
+    // Stars, only through a clear sky.
+    a.stars = a.night * (1.0 - sky.cloud);
+    s.sky_top = to_hex(sky.top);
+    s.sky_horizon = to_hex(sky.horizon);
+    s.sun_color = to_hex(sky.light);
+    s.ambient = sky.ambient.clamp(0.0, 1.0);
+    s.saturation = sky.saturation;
+    s.fog_density = sky.fog;
+
+    // A palette needs the colours of the evening, the night and grey skies. Each extra colour slides in from a
+    // copy of the palette's nearest colour (which changes nothing) as the sky turns, so pixels move to it bit
+    // by bit instead of the whole picture snapping when a colour appears. The sky's own colours come too, so
+    // a sunset glows in its real colours rather than the nearest of the day's.
+    let grey_in = dark.max(sky.cloud);
+    let sky_in = dusk.max(sky.cloud);
+    if !s.palette.is_empty() && (grey_in > 0.0 || sky_in > 0.0) {
+        let own = base.palette_rgb();
+        let (top0, horizon0) = (
+            hex(&base.sky_top, sky.top),
+            hex(&base.sky_horizon, sky.horizon),
+        );
+        let mid = |t: [f32; 3], h: [f32; 3]| mix(t, h, 0.5);
+        // Each extra colour starts on the palette colour nearest where it starts (a grey or night colour where it
+        // is, a sky colour where the look's own sky is), so it stays put while the sky it follows moves.
+        let extra = EXTRA_PALETTE
+            .iter()
+            .map(|h| {
+                let c = parse_hex(h).unwrap_or([0.0; 3]);
+                (c, c, grey_in)
+            })
+            .chain([
+                (sky.horizon, horizon0, sky_in),
+                (mid(sky.top, sky.horizon), mid(top0, horizon0), sky_in),
+                (sky.top, top0, sky_in),
+            ]);
+        for (colour, from, amount) in extra {
             if s.palette.len() >= MAX_PALETTE {
                 break;
             }
-            if !s.palette.iter().any(|p| p.eq_ignore_ascii_case(h)) {
-                s.palette.push(h.into());
+            if amount > 0.0 {
+                s.palette
+                    .push(to_hex(mix(nearest(&own, from), colour, amount)));
             }
         }
     }
@@ -280,13 +417,7 @@ mod tests {
     #[test]
     fn night_is_dark_with_stars_and_headlights() {
         let base = arcade();
-        let (s, a) = apply(
-            &base,
-            &Conditions {
-                hour: Some(1.0),
-                weather: Weather::Clear,
-            },
-        );
+        let (s, a) = apply(&base, &Conditions::new(Some(1.0), Weather::Clear));
         let sky = parse_hex(&s.sky_top).unwrap();
         assert!(grey(sky) < 0.06, "night sky {}", s.sky_top);
         let light = parse_hex(&s.sun_color).unwrap();
@@ -294,26 +425,14 @@ mod tests {
         assert!(a.night > 0.95 && a.stars > 0.95 && a.headlights);
         assert!(s.palette.len() > base.palette.len(), "night colours added");
         // Midday with a time set is the look's own day.
-        let (noon, a) = apply(
-            &base,
-            &Conditions {
-                hour: Some(13.0),
-                weather: Weather::Clear,
-            },
-        );
+        let (noon, a) = apply(&base, &Conditions::new(Some(13.0), Weather::Clear));
         assert_eq!(noon.sky_top, base.sky_top);
         assert_eq!(a.night, 0.0);
     }
 
     #[test]
     fn dusk_glows_warm_on_the_horizon() {
-        let (s, _) = apply(
-            &arcade(),
-            &Conditions {
-                hour: Some(19.6),
-                weather: Weather::Clear,
-            },
-        );
+        let (s, _) = apply(&arcade(), &Conditions::new(Some(19.6), Weather::Clear));
         let h = parse_hex(&s.sky_horizon).unwrap();
         assert!(h[0] > h[2] + 0.2, "warm horizon {}", s.sky_horizon);
     }
@@ -321,13 +440,7 @@ mod tests {
     #[test]
     fn rain_wets_the_road_greys_the_sky_and_hides_the_sun() {
         let base = arcade();
-        let (s, a) = apply(
-            &base,
-            &Conditions {
-                hour: None,
-                weather: Weather::Rain,
-            },
-        );
+        let (s, a) = apply(&base, &Conditions::new(None, Weather::Rain));
         assert_eq!(a.wet, 1.0);
         assert!(a.rain > 0.0 && a.headlights && a.disc == 0.0);
         let top = parse_hex(&s.sky_top).unwrap();
@@ -339,14 +452,110 @@ mod tests {
 
     #[test]
     fn fog_closes_in() {
-        let (s, a) = apply(
-            &arcade(),
-            &Conditions {
-                hour: Some(10.0),
-                weather: Weather::Fog,
-            },
-        );
+        let (s, a) = apply(&arcade(), &Conditions::new(Some(10.0), Weather::Fog));
         assert!(s.fog_density >= 0.016);
         assert!(a.headlights && a.wet == 0.0);
+    }
+
+    /// The biggest change of any sky, light or palette colour channel between two conditions.
+    fn jump(a: &(StyleDials, Atmosphere), b: &(StyleDials, Atmosphere)) -> f32 {
+        let c = |h: &str| parse_hex(h).unwrap();
+        let mut d = 0.0f32;
+        for (x, y) in [
+            (&a.0.sky_top, &b.0.sky_top),
+            (&a.0.sky_horizon, &b.0.sky_horizon),
+            (&a.0.sun_color, &b.0.sun_color),
+        ] {
+            let (x, y) = (c(x), c(y));
+            d = d.max((0..3).map(|i| (x[i] - y[i]).abs()).fold(0.0, f32::max));
+        }
+        // The palette is a set of colours pixels snap to: a colour appearing far from any that were there is a
+        // jump, one that moves a little or appears on top of an old one is not.
+        let pa: Vec<[f32; 3]> = a.0.palette.iter().map(|h| c(h)).collect();
+        let pb: Vec<[f32; 3]> = b.0.palette.iter().map(|h| c(h)).collect();
+        for (from, to) in [(&pa, &pb), (&pb, &pa)] {
+            for &x in to.iter() {
+                let y = nearest(from, x);
+                d = d.max((0..3).map(|k| (x[k] - y[k]).abs()).fold(0.0, f32::max));
+            }
+        }
+        d.max((a.0.ambient - b.0.ambient).abs())
+            .max((a.1.lamps - b.1.lamps).abs())
+            // The sun's disc sinks out of sight over a quarter of an hour or so: half the weight.
+            .max((a.1.disc - b.1.disc).abs() * 0.5)
+    }
+
+    #[test]
+    fn the_evening_and_the_morning_never_jump() {
+        for look in ["arcade", "sunset", "handheld", "clean"] {
+            let base = StyleDials::preset(look).unwrap();
+            let mut last = apply(&base, &Conditions::new(Some(12.0), Weather::Clear));
+            // A minute of the clock at a time, through the evening, the night and the next morning.
+            for m in 1..=(20 * 60) {
+                let hour = 12.0 + m as f32 / 60.0;
+                let now = apply(&base, &Conditions::new(Some(hour), Weather::Clear));
+                let d = jump(&last, &now);
+                assert!(d < 0.05, "{look} jumps by {d} at {hour:.2} h");
+                last = now;
+            }
+        }
+    }
+
+    #[test]
+    fn midday_with_the_clock_running_draws_the_look_as_authored() {
+        let base = arcade();
+        let (s, a) = apply(&base, &Conditions::new(Some(13.0), Weather::Clear));
+        let mut own = base.palette.clone();
+        own.sort();
+        let mut now = s.palette.clone();
+        now.sort();
+        now.dedup();
+        own.dedup();
+        assert_eq!(now, own, "no new colours at midday");
+        assert_eq!(a.lamps, 0.0);
+    }
+
+    #[test]
+    fn headlights_come_on_through_dusk() {
+        let at = |h: f32| apply(&arcade(), &Conditions::new(Some(h), Weather::Clear)).1;
+        assert!(!at(18.0).headlights);
+        let dusk = at(20.0);
+        assert!(
+            dusk.headlights && dusk.lamps > 0.2 && dusk.lamps < 0.9,
+            "lamps {}",
+            dusk.lamps
+        );
+        assert!(at(21.0).lamps > 0.99);
+    }
+
+    #[test]
+    fn a_change_of_weather_rolls_in() {
+        let base = arcade();
+        let clear = apply(&base, &Conditions::new(Some(11.0), Weather::Clear));
+        let rain = apply(&base, &Conditions::new(Some(11.0), Weather::Rain));
+        let mut last = clear.clone();
+        for k in 0..=100 {
+            let c = Conditions {
+                hour: Some(11.0),
+                weather: Weather::Rain,
+                was: Weather::Clear,
+                fading: 1.0 - k as f32 / 100.0,
+            };
+            let now = apply(&base, &c);
+            assert!(jump(&last, &now) < 0.04, "step {k}");
+            last = now;
+        }
+        assert_eq!(last.0.sky_top, rain.0.sky_top);
+        assert_eq!(last.1.rain, 1.0);
+        let start = apply(
+            &base,
+            &Conditions {
+                hour: Some(11.0),
+                weather: Weather::Rain,
+                was: Weather::Clear,
+                fading: 1.0,
+            },
+        );
+        assert_eq!(start.0.sky_top, clear.0.sky_top);
     }
 }
