@@ -297,6 +297,7 @@ garage.onPreviewCar = (car, name) => {
   ($('g-prev') as HTMLButtonElement).disabled = ($('g-next') as HTMLButtonElement).disabled = at.count < 2;
   if (screen === 'garage') showPreview();
 };
+garage.onFocus = (part) => game?.focus_showroom(part);
 function showPreview() {
   if (!game || !previewCar) return;
   try { game.set_showroom(previewCar); } catch (e) { console.warn('could not show this car:', e); }
@@ -2996,6 +2997,8 @@ function showGarageTab(tab: string) {
   for (const b of all('[data-gtab]')) b.setAttribute('aria-selected', String(b.dataset.gtab === tab));
   for (const p of all('[data-gpanel]')) p.hidden = p.dataset.gpanel !== tab;
   $('g-saved').textContent = '';
+  // Leaving the upgrades closes any part that was open, so the camera backs out to the whole car.
+  if (tab !== 'parts') garage.openItem('');
   if (tab === 'paint') fillPaint();
   if (tab === 'dyno') void refreshDyno();
   if (tab === 'builds') fillCollection();

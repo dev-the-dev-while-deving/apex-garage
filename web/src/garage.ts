@@ -129,6 +129,21 @@ const SLOT_LABELS: Record<string, string> = {
   steering: 'STEERING', aero: 'AERO', body: 'BODY',
 };
 const SLOT_ORDER = Object.keys(SLOT_LABELS);
+/// The part of the car the showroom camera moves in on for each part swap (see `focus_showroom`).
+const SLOT_FOCUS: Record<string, string> = {
+  engine: 'engine', exhaust: 'exhaust', 'tyre.front': 'tyres', 'tyre.rear': 'tyres', 'suspension.front': 'suspension',
+  'suspension.rear': 'suspension', 'brakes.front': 'brakes', 'brakes.rear': 'brakes', aero: 'wing',
+};
+/// One entry of the upgrade menu.
+interface MenuItem {
+  /// The build key it sets (`up.<group>` for the car's own upgrades, else the part slot).
+  key: string;
+  label: string;
+  verb: 'UPGRADE' | 'SWAP';
+  /// The part the showroom camera moves in on when it is open.
+  focus: string;
+  choices: [string, string][];
+}
 
 /// Which way is better for a figure: -1 lower is better, 1 higher is better, 0 neither.
 const METRICS: { key: keyof Perf | 'best'; label: string; digits: number; better: number; unit?: string }[] = [
@@ -209,6 +224,8 @@ export class Garage {
 
   /// Shows a car file on the garage turntable.
   onPreviewCar: (car: string, name: string) => void = () => {};
+  /// The part the upgrade menu has open ('' for none), for the showroom camera to move in on.
+  onFocus: (part: string) => void = () => {};
   /// The build on the bench changed (for the dyno).
   onBench: () => void = () => {};
   /// The figures of the build on show (the car and parts being looked at), once the physics has measured them.
@@ -341,48 +358,98 @@ export class Garage {
   }
   private previewed = 0;
 
-  /// The car's own upgrades, by category, one choice per group. Choosing one puts it on the turntable straight away.
-  private renderUpgrades(host: HTMLElement) {
+  /// Everything that can be changed on the car on the bench, as menu entries: its own upgrades (one per group,
+  /// in category order), then the general part swaps.
+  private menuItems(): MenuItem[] {
+    const items: MenuItem[] = [];
     const mine = [...this.entries.values()].filter((e) => e.upgrade && (!e.upgrade.fits.length || e.upgrade.fits.includes(this.pendingCar)));
-    if (!mine.length) return;
-    host.append(el('h2', 'label g-upgrades-head', 'UPGRADES'));
-    for (const [cat, label] of CATEGORY_LABELS) {
+    for (const [cat] of CATEGORY_LABELS) {
       const inCat = mine.filter((e) => e.upgrade!.category === cat);
-      const groups = [...new Set(inCat.map((e) => e.upgrade!.group))];
-      for (const g of groups) {
-        const slot = UP + g;
-        const card = el('div', 'card stack-8 g-upgrade');
-        card.dataset.category = cat;
-        const title = GROUP_LABELS[g] ?? g.toUpperCase();
-        card.append(el('h2', 'label', groups.length > 1 || title !== label ? `${label} · ${title}` : label));
-        const opts = el('div', 'slot-opts');
-        opts.setAttribute('role', 'radiogroup');
-        opts.setAttribute('aria-label', title);
-        const chosen = this.pending[slot] ?? '';
-        const choices: [string, string][] = [['', 'STOCK'], ...inCat.filter((e) => e.upgrade!.group === g).map((e): [string, string] => [e.part.id, e.part.name.toUpperCase()])];
-        for (const [id, text] of choices) {
-          const b = el('button', 'chip-btn', text);
-          b.setAttribute('aria-pressed', String(chosen === id));
-          b.onclick = () => {
-            if (id) this.pending[slot] = id;
-            else delete this.pending[slot];
-            this.render();
-          };
-          opts.append(b);
-        }
-        card.append(opts);
-        const e = chosen ? this.entries.get(chosen) : null;
-        if (e) {
-          card.append(el('p', 'body', e.part.description ?? ''));
-          const list = el('div', 'stack-4');
-          card.append(list);
-          void this.changes(e.text, list);
-        }
-        host.append(card);
+      for (const g of new Set(inCat.map((e) => e.upgrade!.group))) {
+        const choices = inCat.filter((e) => e.upgrade!.group === g).map((e): [string, string] => [e.part.id, e.part.name.toUpperCase()]);
+        items.push({ key: UP + g, label: GROUP_LABELS[g] ?? g.toUpperCase(), verb: 'UPGRADE', focus: g, choices: [['', 'STOCK'], ...choices] });
       }
     }
-    host.append(el('h2', 'label g-upgrades-head', 'PART SWAPS'));
+    for (const slot of this.slots()) {
+      const choices: [string, string][] = [['', 'STOCK']];
+      for (const e of this.entries.values()) {
+        if (!e.upgrade && slotOf(e.part) === slot) choices.push([e.part.id, (e.imported ? '★ ' : '') + e.part.name.toUpperCase()]);
+      }
+      items.push({ key: slot, label: SLOT_LABELS[slot] ?? slot.toUpperCase(), verb: 'SWAP', focus: SLOT_FOCUS[slot] ?? '', choices });
+    }
+    return items;
   }
+
+  /// The menu: one row per thing to change, showing what is on the car now. Picking one opens it.
+  private renderMenu(host: HTMLElement, items: MenuItem[]) {
+    let verb = '';
+    for (const it of items) {
+      if (it.verb !== verb) {
+        verb = it.verb;
+        host.append(el('h2', 'label g-upgrades-head', verb === 'UPGRADE' ? 'MADE FOR THIS CAR' : 'SWAP PARTS'));
+      }
+      const chosen = this.pending[it.key] ?? '';
+      const now = it.choices.find(([id]) => id === chosen)?.[1] ?? 'STOCK';
+      const row = el('button', 'btn g-menu-row');
+      row.dataset.key = it.key;
+      const left = el('span', 'stack-4');
+      left.append(el('span', '', `${it.verb} ${it.label}`), el('span', 'label' + (chosen ? ' accent' : ''), now));
+      row.append(left, el('span', 'g-menu-go', '›'));
+      row.onclick = () => this.openItem(it.key);
+      host.append(row);
+    }
+  }
+
+  /// One entry opened: its choices, what the chosen one changes, and a way back to the menu.
+  private renderDetail(host: HTMLElement, it: MenuItem) {
+    const back = el('button', 'btn small g-back', '‹ ALL UPGRADES');
+    back.onclick = () => this.openItem('');
+    host.append(back);
+    const card = el('div', 'card stack-8 g-upgrade');
+    card.append(el('h2', 'h1 g-detail-title', `${it.verb} ${it.label}`));
+    const opts = el('div', 'stack-8 g-choices');
+    opts.setAttribute('role', 'radiogroup');
+    opts.setAttribute('aria-label', it.label);
+    const chosen = this.pending[it.key] ?? '';
+    for (const [id, text] of it.choices) {
+      const b = el('button', 'btn g-choice');
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(chosen === id));
+      const fittedNow = this.pendingCar === this.car && (this.fitted[it.key] ?? '') === id;
+      b.append(el('span', '', text), el('span', 'label', chosen === id ? 'ON THE CAR' : fittedNow ? 'FITTED' : ''));
+      b.onclick = () => {
+        if (id) this.pending[it.key] = id;
+        else delete this.pending[it.key];
+        this.render();
+        document.querySelector<HTMLElement>('#g-slots .g-choice[aria-checked="true"]')?.focus();
+      };
+      opts.append(b);
+    }
+    card.append(opts);
+    const e = chosen ? this.entries.get(chosen) : null;
+    card.append(el('p', 'body', e ? (e.part.description ?? '') : 'As the car left the factory.'));
+    if (e) {
+      const list = el('div', 'stack-4');
+      card.append(list);
+      void this.changes(e.text, list);
+    }
+    if (e?.imported) {
+      const rm = el('button', 'btn small', 'REMOVE THIS IMPORTED PART');
+      rm.onclick = () => this.remove(e.part.id);
+      card.append(rm);
+    }
+    host.append(card);
+  }
+
+  /// Open one menu entry ('' goes back to the menu); the showroom camera moves in on its part.
+  openItem(key: string) {
+    if (!key && !this.opened) return this.onFocus('');
+    const from = this.opened;
+    this.opened = key;
+    this.render();
+    document.querySelector<HTMLElement>(key ? '#g-slots .g-back' : `#g-slots [data-key="${from}"]`)?.focus();
+  }
+  private opened = '';
 
   private render() {
     this.keepFitting(this.pending, this.pendingCar);
@@ -409,43 +476,12 @@ export class Garage {
       card.append(opts, el('p', 'body', this.cars.find((c) => c.car.id === this.pendingCar)?.car.description ?? ''));
       host.append(card);
     }
-    this.renderUpgrades(host);
-    for (const slot of this.slots()) {
-      const card = el('div', 'card stack-8');
-      card.append(el('h2', 'label', SLOT_LABELS[slot] ?? slot.toUpperCase()));
-      const opts = el('div', 'slot-opts');
-      opts.setAttribute('role', 'radiogroup');
-      opts.setAttribute('aria-label', SLOT_LABELS[slot] ?? slot);
-      const chosen = this.pending[slot];
-      const choices: [string, string][] = [['', 'STOCK']];
-      for (const e of this.entries.values()) {
-        if (slotOf(e.part) === slot) choices.push([e.part.id, (e.imported ? '★ ' : '') + e.part.name.toUpperCase()]);
-      }
-      for (const [id, label] of choices) {
-        const b = el('button', 'chip-btn', label);
-        b.setAttribute('aria-pressed', String((chosen ?? '') === id));
-        b.onclick = () => {
-          if (id) this.pending[slot] = id;
-          else delete this.pending[slot];
-          this.render();
-        };
-        opts.append(b);
-      }
-      card.append(opts);
-      const e = chosen ? this.entries.get(chosen) : null;
-      card.append(el('p', 'body', e ? (e.part.description ?? '') : 'As the car left the factory.'));
-      if (e) {
-        const list = el('div', 'stack-4');
-        card.append(list);
-        void this.changes(e.text, list);
-      }
-      if (e?.imported) {
-        const rm = el('button', 'btn small', 'REMOVE THIS IMPORTED PART');
-        rm.onclick = () => this.remove(e.part.id);
-        card.append(rm);
-      }
-      host.append(card);
-    }
+    const items = this.menuItems();
+    const open = items.find((it) => it.key === this.opened);
+    if (!open) this.opened = '';
+    if (open) this.renderDetail(host, open);
+    else this.renderMenu(host, items);
+    this.onFocus(open?.focus ?? '');
     void this.compare();
   }
 
