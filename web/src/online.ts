@@ -3,10 +3,17 @@
 // by replaying our inputs (see server/src/index.ts), so all we send is the packed input of every tick. Cars collide:
 // the server steps everyone together and, when cars touch, sends each a push for a past tick, which our physics
 // worker replays (winding back to that tick), so our car stays exactly where the server's copy is.
+// Rooms can also be public: they are listed for anyone, and "find a race" picks the one closest to your skill
+// rating. Ratings are Elo, kept by the server against an id this browser makes up (there are no accounts yet).
+// Ghosts of laps the server counted can be shared: the fastest few on each track are kept for anyone to race.
 
-export interface RoomPlayer { id: number; name: string; car: string; build: string; racing: boolean }
+export interface RoomPlayer { id: number; name: string; car: string; build: string; racing: boolean; rating: number | null }
 export interface RoomState {
   host: number;
+  code: string;
+  public: boolean;
+  /// The server's fingerprint of the track layout (its leaderboard and ghosts are filed under it).
+  trackKey: string;
   phase: 'lobby' | 'countdown' | 'race' | 'results';
   track: string;
   trackName: string;
@@ -17,6 +24,39 @@ export interface RoomState {
 export interface Standing { id: number; name: string; car: string; finish: number | null; laps: number; best: number | null }
 export interface BoardEntry { name: string; car: string; build: string; time: number }
 export type Board = Partial<Record<string, BoardEntry[]>>;
+export interface SharedGhost { name: string; build: string; car: string; time: number }
+export type Ghosts = Partial<Record<string, SharedGhost[]>>;
+export interface PublicRoom { code: string; trackName: string; mode: string; laps: number; players: number; rating: number; phase: string }
+export interface MyRating { rating: number; races: number; before?: number }
+
+/// This browser's player id (32 hex digits), made once and kept: the server files your rating under it.
+export function playerId(): string {
+  try {
+    const known = localStorage.getItem('apex.pid');
+    if (known && /^[0-9a-f]{32}$/.test(known)) return known;
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem('apex.pid', id);
+    return id;
+  } catch {
+    return '';
+  }
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  const r = await fetch(`${serverUrl()}${path}`);
+  if (!r.ok) throw new Error(`the server answered ${r.status}`);
+  return (await r.json()) as T;
+}
+
+/// The public rooms in a mode (all modes when empty).
+export const publicRooms = (mode = '') => getJson<PublicRoom[]>(`/rooms${mode ? `?mode=${mode}` : ''}`);
+/// The public room closest to `rating` in `mode`, or `null` when you should open one.
+export const findMatch = (mode: string, rating: number) =>
+  getJson<{ code: string | null }>(`/match?mode=${encodeURIComponent(mode)}&rating=${Math.round(rating)}`).then((r) => r.code);
+export const myRating = () => getJson<MyRating>(`/rating?pid=${playerId()}`);
+/// A shared ghost's samples (`i` 0 is the fastest in that mode).
+export const sharedGhost = (trackKey: string, mode: string, i: number) =>
+  getJson<SharedGhost & { samples: number[][] }>(`/ghost/${trackKey}?mode=${encodeURIComponent(mode)}&i=${i}`);
 
 /// The game server's address, set at build time (APEX_SERVER), or `?server=` for testing against a local server.
 declare const __APEX_SERVER__: string;
@@ -46,6 +86,7 @@ export class OnlineRoom {
   me = 0;
   room: RoomState | null = null;
   board: Board = {};
+  ghosts: Ghosts = {};
   order: Standing[] = [];
   private ws: WebSocket | null = null;
   private snaps = new Map<number, Snap[]>();
@@ -58,6 +99,9 @@ export class OnlineRoom {
   onLap: (m: { id: number; name: string; lap: number; time: number; valid: boolean; finished: boolean }) => void = () => {};
   onResults: (order: Standing[]) => void = () => {};
   onBoard: (b: Board) => void = () => {};
+  onRating: (r: MyRating) => void = () => {};
+  /// The server kept the ghost of our lap of `time` among the track's fastest.
+  onGhostKept: (time: number) => void = () => {};
   onError: (msg: string) => void = () => {};
   onClose: () => void = () => {};
   /// The server's copy of our own car at a tick, to check it matches ours.
@@ -68,11 +112,11 @@ export class OnlineRoom {
   get connected() { return this.ws?.readyState === WebSocket.OPEN; }
   get isHost() { return this.room?.host === this.me; }
 
-  connect(join: { name: string; vehicle: string; build: string; track: string; trackName: string; mode: string; laps: number }) {
+  connect(join: { name: string; vehicle: string; build: string; track: string; trackName: string; mode: string; laps: number; public: boolean }) {
     const base = serverUrl().replace(/^http/, 'ws');
     const ws = new WebSocket(`${base}/room/${this.code}`);
     this.ws = ws;
-    ws.onopen = () => this.send({ t: 'join', ...join });
+    ws.onopen = () => this.send({ t: 'join', pid: playerId(), ...join });
     ws.onclose = () => { if (this.ws === ws) { this.ws = null; this.onClose(); } };
     ws.onerror = () => this.onError("Couldn't reach the game server.");
     ws.onmessage = (e) => this.message(JSON.parse(e.data));
@@ -115,7 +159,9 @@ export class OnlineRoom {
       }
       case 'lap': this.onLap(m); break;
       case 'results': this.order = m.order; this.onResults(m.order); break;
-      case 'board': this.board = m.top ?? {}; this.onBoard(this.board); break;
+      case 'board': this.board = m.top ?? {}; this.ghosts = m.ghosts ?? {}; this.onBoard(this.board); break;
+      case 'rating': this.onRating({ rating: m.rating, races: m.races, before: m.before }); break;
+      case 'ghost-kept': this.onGhostKept(m.time); break;
       case 'err': this.onError(m.msg); break;
     }
   }

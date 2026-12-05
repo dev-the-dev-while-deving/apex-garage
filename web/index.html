@@ -293,7 +293,15 @@
       <section class="card stack-12" aria-label="Room">
         <div id="o-join" class="stack-12">
           <label class="stack-4"><span class="label">YOUR NICKNAME</span><input id="o-name" class="text-input" maxlength="16" autocomplete="nickname"></label>
-          <button class="btn primary" id="o-create">CREATE A ROOM</button>
+          <div class="kv"><span>YOUR RATING</span><span class="strong" id="o-rating">-</span></div>
+          <button class="btn primary" id="o-match">FIND A RACE</button>
+          <p class="body">Joins the public room nearest your skill in your mode, or opens one with your car and track.</p>
+          <div class="stack-4">
+            <div class="bar"><h2 class="label">PUBLIC ROOMS</h2><button class="btn tiny-btn" id="o-refresh">REFRESH</button></div>
+            <ol id="o-public" class="stack-4 o-list o-rooms"></ol>
+          </div>
+          <button class="btn" id="o-create">CREATE A ROOM</button>
+          <label class="kv check"><span>LIST IT PUBLICLY</span><input type="checkbox" id="o-public-new"></label>
           <p class="body">You race your current car on your current track. Share the invite link with friends; anyone with it can join.</p>
           <label class="stack-4"><span class="label">OR JOIN A ROOM CODE</span><input id="o-code" class="text-input" maxlength="12"></label>
           <button class="btn" id="o-join-btn">JOIN</button>
@@ -302,6 +310,7 @@
           <div class="kv"><span>TRACK</span><span id="o-track">-</span></div>
           <div class="kv"><span>MODE</span><span id="o-mode">-</span></div>
           <div class="kv"><span>LAPS</span><span id="o-laps">-</span></div>
+          <div class="kv"><span>ROOM</span><button class="btn tiny-btn" id="o-public-toggle">PRIVATE</button></div>
           <h2 class="label">DRIVERS</h2>
           <ol id="o-players" class="stack-4 o-list"></ol>
           <div id="o-results" class="stack-4" hidden><h2 class="label">LAST RACE</h2><ol id="o-results-list" class="stack-4 o-list"></ol></div>
@@ -312,6 +321,7 @@
       <section class="card stack-8" aria-label="Leaderboard">
         <h2 class="label">TRACK RECORDS · <span id="o-board-mode">FUN</span></h2>
         <ol id="o-board" class="stack-4 o-list"></ol>
+        <div id="o-ghosts-box" class="stack-4" hidden><h2 class="label">RACE THE FASTEST GHOSTS</h2><ol id="o-ghosts" class="stack-4 o-list"></ol></div>
         <p class="body muted-text">Every time here was checked by the server, which replays your inputs through the same physics. Best valid lap per driver and build.</p>
       </section>
     </div>
@@ -390,7 +400,13 @@
         <div class="row gap-12 dial"><label for="set-volume" class="w160">VOLUME</label><input id="set-volume" type="range" min="0" max="1.5" step="0.05"></div>
         <label class="kv check"><span>GHOST OF YOUR BEST LAP</span><input type="checkbox" id="set-ghost"></label>
         <label class="kv check"><span>RACING LINE (GREEN GO · AMBER HOLD · RED BRAKE)</span><input type="checkbox" id="set-line"></label>
-        <button class="btn small" id="clear-ghost">CLEAR THIS MODE'S GHOST</button>
+        <label class="kv check"><span>SHARE MY FASTEST ONLINE GHOSTS</span><input type="checkbox" id="set-share"></label>
+        <div class="row gap-8 wrap">
+          <button class="btn small" id="clear-ghost">CLEAR THIS MODE'S GHOST</button>
+          <button class="btn small" id="export-ghost">SAVE GHOST FILE</button>
+          <button class="btn small" id="import-ghost">RACE A GHOST FILE</button>
+        </div>
+        <input type="file" id="ghost-file" accept=".json,application/json" hidden>
         <p class="body muted-text push">Realistic and Sandbox use an automatic clutch unless you hold the clutch key. Fun mode always shifts for you.</p>
       </section>
     </div>

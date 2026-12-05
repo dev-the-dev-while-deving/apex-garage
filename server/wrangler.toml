@@ -1,5 +1,6 @@
-# The online racing server: one Durable Object per room (runs the Rust referee) and one per track layout
-# (keeps its leaderboard). Deploy with `npm run deploy` after `npm run build`; see server/README.md.
+# The online racing server: one Durable Object per room (runs the Rust referee), one per track layout (keeps its
+# leaderboard and shared ghosts), one list of public rooms (Lobby) and one store of skill ratings (Ratings).
+# Deploy with `npm run deploy` after `npm run build`; see server/README.md.
 name = "apex-garage-online"
 main = "src/index.ts"
 compatibility_date = "2025-09-01"
@@ -12,6 +13,18 @@ class_name = "Room"
 name = "BOARD"
 class_name = "Board"
 
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[durable_objects.bindings]]
+name = "RATINGS"
+class_name = "Ratings"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room", "Board"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Lobby", "Ratings"]

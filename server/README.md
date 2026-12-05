@@ -22,6 +22,14 @@ Real-time races by link, refereed by the game's own physics. Runs on Cloudflare 
 - **Leaderboards.** One Durable Object per track layout keeps the 20 best referee-checked laps per mode, one per
   driver and build. Names are not verified (no accounts), times are.
 
+## Public rooms, ratings and shared ghosts
+
+- **Public rooms.** A room created with "list it publicly" (or switched to public by its host) reports itself to the `Lobby` object every 15 s and whenever its players or phase change. `GET /rooms?mode=` lists the open ones; `GET /match?mode=&rating=` picks the one nearest the player's rating (within 400 points, preferring rooms waiting in the lobby), or answers `{code: null}` so the browser opens a new public room.
+- **Skill ratings.** Elo, extended to multi-car races (every pair of drivers counts as a head-to-head result, scaled by the field size; see `src/rank.ts`). Players are known by an id their browser makes up (`apex.pid`), since there are no accounts yet, so a rating belongs to a browser. `GET /rating?pid=` reads one. Finished races update everyone in them; drivers who didn't finish share last place.
+- **Shared ghosts.** After the referee counts a player's lap, their browser may send that lap's ghost. The room checks the lap time against the laps the referee counted and the ghost's shape (`checkGhost`), and the track's `Board` keeps the three fastest per mode (one per driver and build). `GET /ghost/<track key>?mode=&i=` downloads one; `GET /board/<track key>` reads the leaderboard.
+
+`npm test` runs the rating, matchmaking and ghost checks.
+
 ## Running it
 
 ```sh

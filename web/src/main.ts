@@ -3,11 +3,14 @@
 import { inject } from '@vercel/analytics';
 import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
-import { Ghost } from './ghost';
+import { Ghost, LapRecorder, readGhost, type GhostFile } from './ghost';
 import { LiveLine } from './racing-line';
 import { Garage, type Fitted } from './garage';
 import { TrackEditor } from './editor';
-import { OnlineRoom, newRoomCode, paintFor, serverUrl, type Standing, type Board } from './online';
+import {
+  OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost,
+  type Standing, type Board, type MyRating,
+} from './online';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
 import {
   type RaceSetup, type Assists, type Standings, type Format, type Grid, DEFAULT_SETUP, FORMATS, R, PHASE, LearnedCache,
@@ -62,10 +65,12 @@ interface Settings {
   volume: number;
   ghost: boolean;
   line: boolean;
+  /// Offer the ghosts of counted online laps to the track's board.
+  shareGhosts: boolean;
 }
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
-const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true });
+const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true });
 const saveSettings = () => save('apex.settings', settings);
 
 // ---------- State layout from the worker (see crates/web-sim/src/session.rs) ----------
@@ -1280,6 +1285,7 @@ function syncSettings() {
   $<HTMLInputElement>('set-sound').checked = settings.sound;
   $<HTMLInputElement>('set-ghost').checked = settings.ghost;
   $<HTMLInputElement>('set-line').checked = settings.line;
+  $<HTMLInputElement>('set-share').checked = settings.shareGhosts;
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
   audio.setVolume(settings.volume);
 }
@@ -1310,7 +1316,7 @@ $('clear-ghost').onclick = () => {
   ghost.clear();
   $('clear-ghost').textContent = 'GHOST CLEARED';
 };
-for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch'], ['set-sound', 'sound'], ['set-ghost', 'ghost'], ['set-line', 'line']] as const) {
+for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', 'touch'], ['set-sound', 'sound'], ['set-ghost', 'ghost'], ['set-line', 'line'], ['set-share', 'shareGhosts']] as const) {
   $<HTMLInputElement>(id).onchange = (e) => {
     settings[key] = (e.target as HTMLInputElement).checked;
     saveSettings();
@@ -1318,6 +1324,30 @@ for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', '
   };
 }
 $('controls-back').onclick = () => show(controlsReturn);
+$('export-ghost').onclick = () => {
+  ghost.use(buildId, mode, trackKey);
+  const f = ghost.exportFile({ name: store<string>('apex.nick', '') || 'DRIVER', build: buildId, mode, track: trackJson });
+  if (!f) { $('export-ghost').textContent = 'NO GHOST YET ON THIS TRACK'; return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(f)], { type: 'application/json' }));
+  a.download = `apex-ghost-${mode}-${fmtTime(f.time).replace(/[:.]/g, '-')}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('import-ghost').onclick = () => $('ghost-file').click();
+$<HTMLInputElement>('ghost-file').onchange = async (e) => {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const f = JSON.parse(await file.text()) as GhostFile;
+    if (f.apexGhost !== 1) throw new Error('not a ghost file');
+    await raceGhost({ ...f, name: String(f.name ?? 'GHOST').slice(0, 16) });
+  } catch {
+    $('import-ghost').textContent = "THAT FILE ISN'T A GHOST";
+  }
+};
 
 // ---------- Buttons ----------
 
@@ -1598,10 +1628,15 @@ function openOnline() {
   if (code) $<HTMLInputElement>('o-code').value = code.toUpperCase();
   $<HTMLInputElement>('o-name').value = store<string>('apex.nick', '');
   if (!serverUrl()) setOnlineStatus('Online racing is not switched on for this copy of the game yet (no server is set up).', true);
+  for (const id of ['o-match', 'o-create', 'o-join-btn', 'o-refresh']) $<HTMLButtonElement>(id).disabled = !serverUrl();
   fillLobby();
+  if (serverUrl()) {
+    void fillPublicRooms();
+    myRating().then(showRating).catch(() => { /* shown as - */ });
+  }
 }
 
-function joinRoom(code: string) {
+function joinRoom(code: string, makePublic = false) {
   if (!serverUrl()) return;
   const name = $<HTMLInputElement>('o-name').value.trim();
   if (!name) { setOnlineStatus('Pick a nickname first.', true); $('o-name').focus(); return; }
@@ -1618,6 +1653,13 @@ function joinRoom(code: string) {
   r.onKick = (tick, k) => worker?.postMessage({ type: 'kick', tick, k });
   r.onLap = (l) => {
     if (!onlineRace) return;
+    if (l.id === r.me && l.valid && settings.shareGhosts) {
+      // The server counted our lap: offer its ghost to the track's board (kept if it is among the fastest).
+      const top = r.ghosts[r.room?.mode ?? mode] ?? [];
+      const worth = top.length < 3 || l.time < top[top.length - 1].time;
+      const samples = lapRec.lapSamples(l.lap);
+      if (worth && samples) r.send({ t: 'ghost', time: l.time, ghost: { samples } });
+    }
     if (l.id !== r.me) flash(`${l.name.toUpperCase()} ${l.finished ? 'FINISHED' : `LAP ${l.lap}`} ${fmtTime(l.time)}`, 1800);
   };
   r.onResults = (order) => {
@@ -1629,6 +1671,8 @@ function joinRoom(code: string) {
     show('online');
   };
   r.onBoard = (b) => fillBoard(b);
+  r.onRating = (m) => showRating(m);
+  r.onGhostKept = (t) => flash(`YOUR ${fmtTime(t)} GHOST IS NOW ON THIS TRACK'S BOARD`, 2500);
   r.onSelf = (tick, x, y) => worker?.postMessage({ type: 'check', tick, x, y });
   r.onError = (msg) => setOnlineStatus(msg, true);
   r.onClose = () => {
@@ -1638,7 +1682,7 @@ function joinRoom(code: string) {
     setOnlineStatus('Disconnected from the room.', true);
     fillLobby();
   };
-  r.connect({ name, vehicle, build: buildId, track: trackJson, trackName: current, mode, laps: 3 });
+  r.connect({ name, vehicle, build: buildId, track: trackJson, trackName: current, mode, laps: 3, public: makePublic });
   history.replaceState(null, '', `${location.pathname}${location.search}#room=${r.code}`);
   setOnlineStatus(`Joining room ${r.code}…`);
 }
@@ -1661,6 +1705,7 @@ async function goOnline(inMs: number, grid: number[]) {
   if (!me?.racing) { setOnlineStatus('A race started; you will join the next one.'); return; }
   onlineRace = true;
   desyncShown = false;
+  lapRec.reset();
   finished = false;
   paused = false;
   racing = false;
@@ -1726,10 +1771,14 @@ function fillLobby() {
   $('o-mode').textContent = s.mode.toUpperCase();
   $('o-board-mode').textContent = s.mode.toUpperCase();
   $('o-laps').textContent = String(s.laps);
+  const toggle = $<HTMLButtonElement>('o-public-toggle');
+  toggle.textContent = s.public ? 'PUBLIC' : 'PRIVATE';
+  toggle.disabled = !r.isHost || s.phase !== 'lobby';
+  toggle.title = r.isHost ? 'Public rooms are listed for anyone to join.' : 'Only the host can change this.';
   const players = $('o-players');
   players.replaceChildren(...s.players.map((p, i) => li([
     `${i + 1}`,
-    `${p.name.toUpperCase()}${p.id === r.me ? ' (YOU)' : ''}${p.id === s.host ? ' · HOST' : ''} · ${p.car}`,
+    `${p.name.toUpperCase()}${p.id === r.me ? ' (YOU)' : ''}${p.id === s.host ? ' · HOST' : ''}${p.rating !== null ? ` · ${p.rating}` : ''} · ${p.car}`,
     p.racing ? (p.build === 'stock' ? 'STOCK' : 'MODIFIED') : 'WATCHING',
   ], p.id === r.me ? 'me' : '')));
   $('o-results').hidden = !lastResults.length;
@@ -1744,14 +1793,113 @@ function fillLobby() {
 }
 
 function fillBoard(b: Board) {
-  const list = b[room?.room?.mode ?? mode] ?? [];
+  const m = room?.room?.mode ?? mode;
+  const list = b[m] ?? [];
   $('o-board').replaceChildren(...(list.length
     ? list.slice(0, 10).map((e, i) => li([`${i + 1}`, `${e.name.toUpperCase()} · ${e.car}${e.build === 'stock' ? '' : ' (MODIFIED)'}`, fmtTime(e.time)]))
     : [el('li', 'sub', 'No laps yet. Set the first one.')]));
+  const ghosts = room?.ghosts[m] ?? [];
+  $('o-ghosts-box').hidden = !ghosts.length;
+  $('o-ghosts').replaceChildren(...ghosts.map((g, i) => {
+    const item = el('li');
+    const race = el('button', 'btn', 'RACE');
+    race.onclick = () => void raceSharedGhost(i);
+    item.append(el('span', '', `${i + 1}`), el('span', 'sub', `${g.name.toUpperCase()} · ${g.car}`), el('span', '', fmtTime(g.time)), race);
+    return item;
+  }));
+}
+
+// ---------- Ratings, public rooms and shared ghosts ----------
+
+const lapRec = new LapRecorder();
+let rating: MyRating | null = null;
+
+function showRating(m: MyRating) {
+  rating = m;
+  $('o-rating').textContent = m.races ? `${m.rating} · ${m.races} RACE${m.races === 1 ? '' : 'S'}` : `${m.rating} · NEW`;
+  if (m.before !== undefined && m.before !== m.rating) {
+    const d = m.rating - m.before;
+    setOnlineStatus(`Rating ${m.rating} (${d > 0 ? '+' : ''}${d}).`);
+  }
+}
+
+let roomsAt = 0;
+async function fillPublicRooms() {
+  if (!serverUrl() || room) return;
+  roomsAt = performance.now();
+  const list = $('o-public');
+  try {
+    const rooms = await publicRooms();
+    list.replaceChildren(...(rooms.length ? rooms.map((r) => {
+      const item = el('li');
+      const join = el('button', 'btn', 'JOIN') as HTMLButtonElement;
+      join.disabled = r.players >= 8;
+      join.onclick = () => joinRoom(r.code);
+      const state = r.phase === 'lobby' ? 'WAITING' : 'RACING';
+      item.append(el('span', 'sub', `${r.trackName.toUpperCase()} · ${r.mode.toUpperCase()} · ${r.laps} LAPS · ~${r.rating}`), el('span', '', `${r.players}/8 ${state}`), join);
+      return item;
+    }) : [el('li', 'sub', 'No public rooms right now. Open one!')]));
+  } catch {
+    list.replaceChildren(el('li', 'sub', "Couldn't load the public rooms."));
+  }
+}
+
+async function quickMatch() {
+  if (!serverUrl()) return;
+  setOnlineStatus('Finding a race…');
+  try {
+    const code = await findMatch(mode, rating?.rating ?? 1500);
+    if (code) joinRoom(code);
+    else joinRoom(newRoomCode(), true);
+  } catch {
+    setOnlineStatus("Couldn't reach the game server.", true);
+  }
+}
+
+/// Download one of the track's shared ghosts and race it in a time trial on that track.
+async function raceSharedGhost(i: number) {
+  const r = room;
+  const s = r?.room;
+  if (!r || !s) return;
+  try {
+    const g = await sharedGhost(s.trackKey, s.mode, i);
+    const lap = readGhost(g);
+    if (!lap) throw new Error('unreadable ghost');
+    await raceGhost({ apexGhost: 1, name: g.name, build: g.build, mode: s.mode, track: s.track, time: g.time, samples: lap.samples });
+  } catch (e) {
+    setOnlineStatus(`Couldn't load that ghost: ${e instanceof Error ? e.message : e}`, true);
+  }
+}
+
+/// A time trial against someone else's ghost, on the track it was driven on.
+async function raceGhost(f: GhostFile) {
+  const lap = readGhost(f);
+  if (!lap) { flash('THAT GHOST FILE COULD NOT BE READ', 2500); return; }
+  if (room) leaveRoom();
+  let t: TrackFile | undefined;
+  if (f.track) {
+    try { t = JSON.parse(f.track) as TrackFile; } catch { /* checked below */ }
+  } else {
+    t = stockTracks[0];
+  }
+  if (!t || !(await useTrack(t))) { setOnlineStatus("That ghost's track could not be loaded.", true); return; }
+  if (f.mode && f.mode !== mode && ['fun', 'realistic', 'sandbox'].includes(f.mode)) setMode(f.mode);
+  raceSetup.format = 'time_trial';
+  fillSetup();
+  startRace();
+  ghost.setChallenge(lap, f.name);
+  flash(`RACING ${f.name.toUpperCase()}'S ${fmtTime(f.time)}`, 3000);
 }
 
 $('o-back').onclick = () => { leaveRoom(); show('title'); };
-$('o-create').onclick = () => joinRoom(newRoomCode());
+$('o-create').onclick = () => joinRoom(newRoomCode(), $<HTMLInputElement>('o-public-new').checked);
+$('o-match').onclick = () => void quickMatch();
+$('o-refresh').onclick = () => void fillPublicRooms();
+$('o-public-toggle').onclick = () => {
+  const s = room?.room;
+  if (!s || !room?.isHost) return;
+  room.send({ t: 'setup', public: !s.public, track: s.track, trackName: s.trackName, mode: s.mode, laps: s.laps });
+};
 $('o-join-btn').onclick = () => {
   const code = $<HTMLInputElement>('o-code').value.trim();
   if (/^[A-Za-z0-9]{4,12}$/.test(code)) joinRoom(code);
@@ -1835,6 +1983,7 @@ function loop(now: number) {
       game.set_ghost(new Float32Array(0));
       updateRaceDots(raceState);
     } else if (onlineRace && room) {
+      if (racing && !paused) lapRec.record(state[S.lap], state[S.lapTime], state);
       game.set_others(room.others(now));
       game.set_ghost(new Float32Array(0));
       if (now - orderAt > 250) { orderAt = now; fillOrder(); }
@@ -1846,6 +1995,7 @@ function loop(now: number) {
       game.set_ghost(new Float32Array(0));
     }
   }
+  if (screen === 'online' && !room && now - roomsAt > 8000) void fillPublicRooms();
   const [w, h] = sizeCanvas();
   if (screen === 'garage') framePreview();
   const res = game.frame(w, h, paused ? 0 : dt);
