@@ -41,6 +41,8 @@ pub struct Fitted {
     pub ride_mm: i16,
     /// Each wheel moved out by this much, mm.
     pub track_mm: i16,
+    /// What the engine upgrade adds to the engine under the bonnet.
+    pub engine: crate::engines::EngineDress,
 }
 
 impl Fitted {
@@ -71,6 +73,7 @@ impl Fitted {
             f.ride_mm += l.ride_mm.round() as i16;
             f.track_mm += l.track_mm.round() as i16;
         }
+        f.engine = crate::engines::dress_of(spec);
         f
     }
 }
@@ -178,12 +181,35 @@ pub struct CarMeshes {
     pub trim: MeshId,
     /// Lamps that glow, on detailed bodies.
     pub lamps: Option<MeshId>,
+    /// The engine under its lid, for cars with a modelled engine (see [`crate::engines`]).
+    pub engine: Option<EngineMeshes>,
+}
+
+/// A car's engine and the lid over it, split off the body so it can open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EngineMeshes {
+    pub bay: crate::engines::Bay,
+    /// The lid's painted panels and its trim (vents, badges).
+    pub lid_body: MeshId,
+    pub lid_trim: Option<MeshId>,
+    /// The stock engine, and the fitted upgrade's parts on it.
+    pub engine: MeshId,
+    pub extra: Option<MeshId>,
 }
 
 impl CarMeshes {
     pub fn new(renderer: &mut crate::Renderer, device: &wgpu::Device, d: &CarDims) -> Self {
-        let (body, trim, lamps) = car_mesh_data(d);
+        let (mut body, mut trim, lamps) = car_mesh_data(d);
+        let engine =
+            engine_meshes(d, &mut body, &mut trim).map(|(bay, lb, lt, e, x)| EngineMeshes {
+                bay,
+                lid_body: renderer.add_mesh(device, &lb),
+                lid_trim: (!lt.indices.is_empty()).then(|| renderer.add_mesh(device, &lt)),
+                engine: renderer.add_mesh(device, &e),
+                extra: (!x.indices.is_empty()).then(|| renderer.add_mesh(device, &x)),
+            });
         Self {
+            engine,
             boxes: renderer.box_mesh(),
             wheels: match d.detailed {
                 Some(which) => {
@@ -210,6 +236,31 @@ impl CarMeshes {
             lamps: lamps.map(|l| renderer.add_mesh(device, &l)),
         }
     }
+}
+
+/// Split the engine lid off a car's body and trim, and build its engine: (bay, lid body, lid trim, engine,
+/// upgrade parts). `None` for a car without a modelled engine.
+pub fn engine_meshes(
+    d: &CarDims,
+    body: &mut MeshData,
+    trim: &mut MeshData,
+) -> Option<(crate::engines::Bay, MeshData, MeshData, MeshData, MeshData)> {
+    const GLASS: [f32; 3] = [0.2, 0.26, 0.34];
+    // Where the glass meets the body: the front-most and back-most points of the windscreen and rear window.
+    let glass = trim
+        .vertices
+        .iter()
+        .filter(|v| v.color == GLASS && v.pos[1].abs() < d.width * 0.3)
+        .fold(None, |g: Option<[f32; 2]>, v| {
+            let x = v.pos[0];
+            Some(g.map_or([x, x], |g| [g[0].max(x), g[1].min(x)]))
+        });
+    let bay = crate::engines::bay(d, glass)?;
+    let lid_body = crate::engines::split_lid(body, &bay.lid, |_| true);
+    let hatch = bay.kind == crate::engines::EngineKind::Flat6;
+    let lid_trim = crate::engines::split_lid(trim, &bay.lid, |c| hatch || c != GLASS);
+    let (engine, extra) = crate::engines::engine_mesh(bay.kind, d.fitted.engine);
+    Some((bay, lid_body, lid_trim, engine, extra))
 }
 
 /// A body cross-section at one station along the car. Heights are above the ground, scaled to a 1.225 m tall
@@ -982,6 +1033,19 @@ fn fix_winding(m: &mut MeshData, centre: Vec3) {
 
 /// The draw items for a car, built from its [`CarMeshes`].
 pub fn car_items(d: &CarDims, pose: &CarPose, look: &CarLook, meshes: &CarMeshes) -> Vec<DrawItem> {
+    car_items_open(d, pose, look, meshes, 0.0, 1.0)
+}
+
+/// [`car_items`] with the engine lid `open` (0 shut to 1 fully open), the engine showing under it, and the
+/// engine upgrade's parts `fit` of the way down into place (0 hovering above, 1 fitted).
+pub fn car_items_open(
+    d: &CarDims,
+    pose: &CarPose,
+    look: &CarLook,
+    meshes: &CarMeshes,
+    open: f32,
+    fit: f32,
+) -> Vec<DrawItem> {
     let body = Mat4::from_rotation_translation(pose.rotation, pose.position);
     let ground = -d.cg_height;
     let front = d.cg_to_front + overhang_front(d);
@@ -1021,6 +1085,64 @@ pub fn car_items(d: &CarDims, pose: &CarPose, look: &CarLook, meshes: &CarMeshes
             model: body,
             color: [1.0, 1.0, 1.0, lit(0.0)],
         });
+    }
+    if let Some(e) = &meshes.engine {
+        let lid = body * e.bay.lid.transform(open);
+        let mut paint_item = items[0];
+        paint_item.mesh = e.lid_body;
+        paint_item.model = lid;
+        items.push(paint_item);
+        if let Some(t) = e.lid_trim {
+            items.push(DrawItem {
+                mesh: t,
+                model: lid,
+                color: [1.0, 1.0, 1.0, lit(1.0)],
+            });
+        }
+        if open > 0.01 {
+            let dark = [paint[0] * 0.45, paint[1] * 0.45, paint[2] * 0.45];
+            // The bay: a floor under the engine and inner walls in a darker shade of the paint.
+            let (c, s) = e.bay.floor;
+            let lid = &e.bay.lid;
+            let wall_h = (lid.min_z - c.z).max(0.1) + 0.06;
+            let walls = [
+                (c, s, [0.2, 0.21, 0.24]),
+                (
+                    Vec3::new(c.x, lid.half_y + 0.03, c.z + wall_h / 2.0),
+                    Vec3::new(s.x, 0.04, wall_h),
+                    dark,
+                ),
+                (
+                    Vec3::new(c.x, -lid.half_y - 0.03, c.z + wall_h / 2.0),
+                    Vec3::new(s.x, 0.04, wall_h),
+                    dark,
+                ),
+            ];
+            for (c, s, col) in walls {
+                items.push(DrawItem {
+                    mesh: meshes.boxes,
+                    model: body * Mat4::from_scale_rotation_translation(s, Quat::IDENTITY, c),
+                    color: [col[0], col[1], col[2], lit(1.0)],
+                });
+            }
+            let at = body * e.bay.place;
+            items.push(DrawItem {
+                mesh: e.engine,
+                model: at,
+                color: [1.0, 1.0, 1.0, lit(1.0)],
+            });
+            if let Some(x) = e.extra {
+                // The parts drop in from above and settle with a small bounce.
+                let t = fit.clamp(0.0, 1.0);
+                let drop = (1.0 - t) * (1.0 - t) * 0.7
+                    - (t * std::f32::consts::PI).sin() * 0.03 * (1.0 - t);
+                items.push(DrawItem {
+                    mesh: x,
+                    model: Mat4::from_translation(Vec3::Z * drop) * at,
+                    color: [1.0, 1.0, 1.0, lit(1.0)],
+                });
+            }
+        }
     }
     let none = Quat::IDENTITY;
     let z = |h: f32| ground + h * d.height / 1.225;
