@@ -1094,8 +1094,10 @@ function updateBench(s: Float32Array) {
     const best = bench.best.get(bench.last.id) === bench.last;
     flash(`${bench.last.label} ${fmtBench(bench.last)}${best ? ' · BEST' : ''}`, 2500);
     fillBench();
-  } else if (bench.best.has('lateral') && $('hb-lateral').textContent !== fmtBench(bench.best.get('lateral')!)) {
-    fillBench();
+  } else {
+    // The cornering figure improves without a flash, so the list may not show it yet.
+    const lateral = bench.best.get('lateral');
+    if (lateral && document.getElementById('hb-lateral')?.textContent !== fmtBench(lateral)) fillBench();
   }
 }
 
@@ -2794,6 +2796,9 @@ function ghostTime(lap: number, t: number): number {
   return race - c.start;
 }
 
+/// Whether the HUD update has thrown (logged once, so a fault can't flood the console every frame).
+let hudFault = false;
+
 function loop(now: number) {
   requestAnimationFrame(loop);
   const gap = (now - lastFrame) / 1000;
@@ -2817,7 +2822,10 @@ function loop(now: number) {
   } else if (state) {
     framesOthers = EMPTY;
     game.set_state(state);
-    if (screen === 'hud') updateHud(state, now);
+    if (screen === 'hud') {
+      // A fault in the HUD must never stop the picture: the frame still draws, and the fault is logged once.
+      try { updateHud(state, now); } catch (e) { if (!hudFault) { hudFault = true; console.error('HUD update failed', e); } }
+    }
     const driving = racing && !finished;
     audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound);
     game.show_racing_line(settings.line && racing);
