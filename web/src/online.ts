@@ -86,6 +86,11 @@ const DELAY_MS = 150;
 
 interface Snap { at: number; pose: number[] }
 
+/// How a car looks: paint (RGB, 0 to 1) and the renderer's livery JSON ('' for plain paint).
+export interface CarLookMsg { paint: [number, number, number]; livery: string }
+/// Another player's car as they built it, so everyone draws it the same.
+export interface RemoteCar { vehicle: string; look: CarLookMsg }
+
 export class OnlineRoom {
   me = 0;
   room: RoomState | null = null;
@@ -94,6 +99,8 @@ export class OnlineRoom {
   order: Standing[] = [];
   private ws: WebSocket | null = null;
   private snaps = new Map<number, Snap[]>();
+  /// Each player's car as they built it, by player id.
+  cars = new Map<number, RemoteCar>();
 
   onRoom: (r: RoomState) => void = () => {};
   /// The race starts in `inMs`; `grid` is the player ids in starting-grid order.
@@ -116,7 +123,7 @@ export class OnlineRoom {
   get connected() { return this.ws?.readyState === WebSocket.OPEN; }
   get isHost() { return this.room?.host === this.me; }
 
-  connect(join: { name: string; vehicle: string; build: string; track: string; trackName: string; mode: string; laps: number; public: boolean; classCap: string; token: string | null }) {
+  connect(join: { name: string; vehicle: string; look: CarLookMsg; build: string; track: string; trackName: string; mode: string; laps: number; public: boolean; classCap: string; token: string | null }) {
     const base = serverUrl().replace(/^http/, 'ws');
     const ws = new WebSocket(`${base}/room/${this.code}`);
     this.ws = ws;
@@ -131,6 +138,7 @@ export class OnlineRoom {
     this.ws = null;
     ws?.close();
     this.snaps.clear();
+    this.cars.clear();
   }
 
   send(m: unknown) {
@@ -143,7 +151,13 @@ export class OnlineRoom {
       case 'room':
         this.room = m as RoomState;
         if (m.phase === 'lobby') this.snaps.clear();
+        for (const id of [...this.cars.keys()]) if (!this.room.players.some((p) => p.id === id)) this.cars.delete(id);
         this.onRoom(this.room);
+        break;
+      case 'car':
+        if (typeof m.id === 'number' && typeof m.vehicle === 'string' && m.look) {
+          this.cars.set(m.id, { vehicle: m.vehicle, look: { paint: m.look.paint, livery: String(m.look.livery ?? '') } });
+        }
         break;
       case 'go': this.onGo(m.in, Array.isArray(m.grid) ? m.grid : []); break;
       case 'kick': this.onKick(Number(m.tick), m.k); break;
@@ -170,6 +184,12 @@ export class OnlineRoom {
     }
   }
 
+  /// The paint player `id` chose (a colour picked from their id until we know it).
+  paintOf(id: number): [number, number, number] {
+    const paint = this.cars.get(id)?.look.paint;
+    return Array.isArray(paint) && paint.length === 3 ? paint : paintFor(id);
+  }
+
   /// The players whose cars `others` gives, in the same order.
   othersIds(): number[] {
     return [...this.snaps].filter(([, list]) => list.length).map(([id]) => id);
@@ -191,7 +211,7 @@ export class OnlineRoom {
       if (a.pose[3] * b.pose[3] + a.pose[4] * b.pose[4] + a.pose[5] * b.pose[5] + a.pose[6] * b.pose[6] < 0) {
         for (let j = 3; j < 7; j++) p[j] = b.pose[j];
       }
-      out.push(...p, ...paintFor(id));
+      out.push(...p, ...this.paintOf(id));
     }
     return new Float32Array(out);
   }
