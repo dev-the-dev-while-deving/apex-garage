@@ -28,6 +28,12 @@ PREVIEW = {
 }
 
 
+# Faceted look: subdivision levels for the body and glasshouse cages, and the angle under which neighbouring
+# faces merge into one flat panel. Dev prefers flat panels (like the F1 body) to a smooth loft.
+FACET_LEVELS = 0
+FACET_ANGLE = 10.0
+
+
 def mi(name):
     return CLASSES.index(name)
 
@@ -62,7 +68,20 @@ def apply_all(ob):
         bpy.ops.object.modifier_apply(modifier=m.name)
 
 
+def facet(ob, angle):
+    """Merge nearly coplanar faces into flat panels and shade each panel flat (the F1 body's look)."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(angle), verts=bm.verts, edges=bm.edges,
+                             delimit={"MATERIAL"})
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob["flat"] = True
+
+
 def subdivide(ob, levels):
+    if levels <= 0:
+        return
     m = ob.modifiers.new("sub", "SUBSURF")
     m.levels = m.render_levels = levels
     apply_all(ob)
@@ -132,7 +151,7 @@ class Car:
 
     def body(self):
         ob = loft([self.ring(s) for s in self.d["body"]], "body", {5: 0.85})
-        subdivide(ob, 2)
+        subdivide(ob, self.d.get("body_levels", FACET_LEVELS))
         r = self.TR + self.d.get("arch_gap", 0.045)
         # Each arch is cut from the outside in only as far as the wheel reaches, so a low bonnet or boot
         # between the wings is never holed.
@@ -151,6 +170,7 @@ class Car:
         for p in ob.data.polygons:
             if p.normal.z < -0.6:
                 p.material_index = mi("Under")
+        facet(ob, self.d.get("facet", FACET_ANGLE))
         return ob
 
     def liners(self):
@@ -193,7 +213,7 @@ class Car:
                 (x, 0.0, roof + 0.008),
             ]))
         ob = loft(rows, "cabin", {1: 1.0, 2: 1.0, 3: 0.8})
-        subdivide(ob, 2)
+        subdivide(ob, self.d.get("body_levels", FACET_LEVELS))
         cab = self.d["cabin"]
         g = self.d["glass"]
         roof_cls, pillar = g.get("roof", "Paint"), g.get("pillar", "Dark")
@@ -216,6 +236,7 @@ class Car:
             elif abs(n.y) > 0.45 and roof_cls != "Paint":
                 cls = pillar if pillar != "Dark" else roof_cls
             p.material_index = mi(cls)
+        facet(ob, self.d.get("facet", FACET_ANGLE))
         return ob
 
     # --- details ------------------------------------------------------------------------------------------
@@ -434,12 +455,13 @@ class Car:
             me = ob.data
             me.set_sharp_from_angle(angle=math.radians(40))
             me.calc_loop_triangles()
+            flat = bool(ob.get("flat"))
             cache = {}
             for lt in me.loop_triangles:
                 cls = me.polygons[lt.polygon_index].material_index
                 for j, li in enumerate(lt.loops):
                     v = me.loops[li].vertex_index
-                    n = lt.split_normals[j]
+                    n = me.polygons[lt.polygon_index].normal if flat else lt.split_normals[j]
                     key = (v, cls, round(n[0], 2), round(n[1], 2), round(n[2], 2))
                     if key not in cache:
                         p = me.vertices[v].co
