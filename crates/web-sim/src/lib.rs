@@ -387,6 +387,20 @@ pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
         .map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// The dyno sheet for a vehicle file (empty means the standard car): see [`garage::dyno`].
+#[wasm_bindgen]
+pub fn dyno_json(vehicle: &str) -> Result<String, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    garage::dyno(&car)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
 /// Bake the engine sound for a vehicle file (empty means the standard car): see [`bake::Bank::to_flat`].
 /// Empty if the car has no engine.
 #[wasm_bindgen]

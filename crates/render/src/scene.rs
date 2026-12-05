@@ -76,4 +76,6 @@ pub struct Scene {
     pub atmosphere: crate::atmosphere::Atmosphere,
     /// The player's headlights, when they are on.
     pub lamp: Option<Lamp>,
+    /// Liveries the cars' looks point into (at most [`crate::MAX_LIVERIES`]).
+    pub liveries: Vec<crate::livery::LiveryGpu>,
 }

@@ -10,6 +10,9 @@ import {
   looksLikeWheel, rumble, playRumble, wheelForce, hidAvailable,
 } from './input';
 import { Garage, type Fitted } from './garage';
+import { PATTERNS, SWATCHES, DEFAULT_PAINT, cleanPaint, hexToRgb, liveryJson, swatchCss, type Paint } from './livery';
+import { LapTraces, chartSvg, deltaTrace, type Trace } from './telemetry';
+import { Collection } from './collection';
 import { TrackEditor } from './editor';
 import {
   OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost,
@@ -99,7 +102,7 @@ let LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'collection'];
 let screen = 'loading';
 let controlsReturn = 'title';
 
@@ -156,6 +159,7 @@ function garageCall(op: string, a = '', b = ''): Promise<string> {
 }
 const garage = new Garage(garageCall, (f: Fitted) => {
   const changed = f.vehicle !== vehicle;
+  if (changed) traces.clear();
   vehicle = f.vehicle;
   buildId = f.buildId;
   $('car-name').textContent = f.name;
@@ -213,6 +217,7 @@ async function boot() {
     game.set_camera_fx(settings.shake, settings.fovKick);
     game.set_effects(settings.effects);
     applyConditions();
+    applyPaint();
     const saved = localStorage.getItem('apex.style');
     if (saved) {
       try { game.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
@@ -477,6 +482,7 @@ function startEndless() {
   paused = false;
   racing = true;
   lastLap = 0;
+  traces.restart();
   laps = [];
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
@@ -553,6 +559,7 @@ function startRace() {
   paused = false;
   racing = true;
   lastLap = 0;
+  traces.restart();
   laps = [];
   steer = 0;
   if (settings.sound) void audio.start();
@@ -696,6 +703,7 @@ function startFieldRace() {
   racePhase = 0;
   raceMsg = '';
   lastLap = 0;
+  traces.restart();
   laps = [];
   steer = 0;
   LAPS = plannedLaps(raceSetup);
@@ -1046,7 +1054,10 @@ function updateHud(s: Float32Array, now: number) {
   $('hud-lap').textContent = lap > 0 ? String(Math.min(lap, LAPS)) : '-';
   $('hud-time').textContent = lap > 0 ? fmtTime(s[S.lapTime]) : '0:00.00';
   $('hud-best').textContent = `BEST ${s[S.best] > 0 ? fmtTime(s[S.best]) : '-'}`;
+  if (lap > 0) traces.push(s[S.simTime], s[S.speed], s[S.throttle], s[S.brake], s[S.gear]);
   if (lap !== lastLap) {
+    if (lastLap > 0) traces.endLap(lastLap, Math.abs(s[S.last]), s[S.last] > 0);
+    if (!$('telemetry').hidden) drawTraces('tele');
     if (lastLap > 0 && s[S.last] > 0) {
       const best = s[S.best];
       const last = s[S.last];
@@ -1197,6 +1208,7 @@ function fillResults(t: Telemetry) {
   const total = laps.slice(0, LAPS).reduce((a, b) => a + Math.abs(b), 0);
   $('r-total').textContent = fmtTime(total);
   $('r-laps').hidden = false;
+  drawTraces('r-tele');
   if (raceOn) fillRaceResults();
 
   const e = t.energy;
@@ -1239,6 +1251,7 @@ function toggleDrawer(name: 'look' | 'telemetry') {
   d.hidden = false;
   if (name === 'look') fillLook();
   if (name === 'telemetry') {
+    drawTraces('tele');
     worker?.postMessage({ type: 'telemetry' });
     teleTimer = window.setInterval(() => worker?.postMessage({ type: 'telemetry' }), 250);
   }
@@ -1552,7 +1565,8 @@ for (const b of all('[data-go]')) {
     if (to === 'controls') controlsReturn = screen === 'pause' ? 'pause' : 'title';
     if (to === 'setup' && finished) quit();
     if (to === 'setup' && screen === 'title') pickEndless(false);
-    if (to === 'garage') { garage.mode = mode; garage.open(); }
+    if (to === 'garage') { garage.mode = mode; garage.open(); showGarageTab('parts'); }
+    if (to === 'collection') fillCollection();
     show(to);
   });
 }
@@ -1903,6 +1917,7 @@ async function goOnline(inMs: number, grid: number[]) {
   racing = false;
   LAPS = s.laps;
   lastLap = 0;
+  traces.restart();
   laps = [];
   steer = 0;
   try { game?.set_track(s.track || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
@@ -2206,9 +2221,233 @@ function loop(now: number) {
 
 // ---------- Go ----------
 
+// ---------- Paint and livery ----------
+
+let paint: Paint = cleanPaint(store<Partial<Paint>>('apex.paint', DEFAULT_PAINT));
+
+function applyPaint() {
+  if (!game) return;
+  const [r, g, b] = hexToRgb(paint.paint);
+  game.set_paint(r, g, b);
+  try { game.set_livery(liveryJson(paint)); } catch (e) { console.warn('livery:', e); }
+}
+
+function swatchRow(host: string, value: string, label: string, pick: (hex: string) => void) {
+  const buttons = SWATCHES.map((hex) => {
+    const b = el('button', 'swatch');
+    b.style.background = hex;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-label', `${label} ${hex}`);
+    b.setAttribute('aria-checked', String(hex === value));
+    b.onclick = () => pick(hex);
+    return b;
+  });
+  // Any colour: the browser's own picker, under a rainbow swatch.
+  const any = el('label', 'swatch pick');
+  any.title = 'Any colour';
+  any.setAttribute('aria-checked', String(!SWATCHES.includes(value)));
+  const input = document.createElement('input');
+  input.type = 'color';
+  input.value = value;
+  input.setAttribute('aria-label', `${label}: any colour`);
+  input.onchange = () => pick(input.value);
+  any.append(input);
+  $(host).replaceChildren(...buttons, any);
+}
+
+function fillPaint() {
+  const set = (p: Partial<Paint>) => {
+    paint = cleanPaint({ ...paint, ...p });
+    save('apex.paint', paint);
+    applyPaint();
+    fillPaint();
+  };
+  swatchRow('p-paint', paint.paint, 'Paint', (hex) => set({ paint: hex }));
+  swatchRow('p-stripe', paint.stripe, 'Stripe', (hex) => set({ stripe: hex }));
+  swatchRow('p-roundel', paint.roundel, 'Disc', (hex) => set({ roundel: hex }));
+  $('p-patterns').replaceChildren(...PATTERNS.map((pt) => {
+    const b = el('button', 'chip-btn', pt.name);
+    b.dataset.pattern = pt.id;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(pt.id === paint.pattern));
+    b.onclick = () => set({ pattern: pt.id });
+    return b;
+  }));
+  const width = $<HTMLInputElement>('p-width');
+  width.value = String(paint.width);
+  width.oninput = () => set({ width: Number(width.value) });
+  $('p-width-v').textContent = `${Math.round(paint.width * 100)} CM`;
+  $('p-width-row').hidden = paint.pattern === 'plain';
+  const on = $<HTMLInputElement>('p-num-on');
+  on.checked = paint.number !== null;
+  on.onchange = () => set({ number: on.checked ? 7 : null });
+  const num = $<HTMLInputElement>('p-num');
+  num.value = String(paint.number ?? 7);
+  num.oninput = () => set({ number: Number(num.value) });
+  $('p-num-v').textContent = paint.number === null ? '-' : String(paint.number);
+  $('p-num-row').hidden = paint.number === null;
+  $('p-reset').onclick = () => set({ ...DEFAULT_PAINT });
+}
+
+// ---------- Garage tabs and the dyno ----------
+
+let garageTab = 'parts';
+function showGarageTab(tab: string) {
+  garageTab = tab;
+  for (const b of all('[data-gtab]')) b.setAttribute('aria-selected', String(b.dataset.gtab === tab));
+  for (const p of all('[data-gpanel]')) p.hidden = p.dataset.gpanel !== tab;
+  $('g-saved').textContent = '';
+  if (tab === 'paint') fillPaint();
+  if (tab === 'dyno') void refreshDyno();
+}
+for (const b of all('[data-gtab]')) b.onclick = () => showGarageTab(b.dataset.gtab!);
+garage.onBench = () => { if (garageTab === 'dyno') void refreshDyno(); };
+
+interface Dyno {
+  rpm: number[]; torque_nm: number[]; power_kw: number[]; wheel_kw: number[];
+  idle_rpm: number; redline_rpm: number; peak_power_kw: number; peak_power_rpm: number; peak_torque_nm: number; peak_torque_rpm: number;
+}
+const dynoCache = new Map<string, Promise<Dyno>>();
+function dynoOf(v: string): Promise<Dyno> {
+  let d = dynoCache.get(v);
+  if (!d) {
+    d = garageCall('dyno', v).then((t) => JSON.parse(t) as Dyno);
+    dynoCache.set(v, d);
+    d.catch(() => dynoCache.delete(v));
+  }
+  return d;
+}
+let dynoSeq = 0;
+async function refreshDyno() {
+  const seq = ++dynoSeq;
+  $('d-status').textContent = 'RUNNING…';
+  try {
+    const v = await garage.benchVehicles();
+    const fit = await dynoOf(v.fitted);
+    const bench = v.pending ? await dynoOf(v.pending) : null;
+    if (seq !== dynoSeq) return;
+    const sheets = bench ? [fit, bench] : [fit];
+    const xMax = Math.max(...sheets.map((d) => d.redline_rpm)) * 1.02;
+    const yMax = Math.ceil(Math.max(...sheets.flatMap((d) => [...d.power_kw, ...d.torque_nm])) / 50) * 50 + 25;
+    const line = (d: Dyno, key: 'power_kw' | 'torque_nm', color: string, label: string, dash = false) => ({
+      points: d.rpm.map((r, i) => ({ x: r, y: d[key][i] })), color, label, dash,
+    });
+    const lines = [line(fit, 'power_kw', '#8fd3ff', 'Fitted power, kW'), line(fit, 'torque_nm', '#8fd3ff', 'Fitted torque, Nm', true)];
+    if (bench) lines.push(line(bench, 'power_kw', '#ff8a4c', 'Bench power, kW'), line(bench, 'torque_nm', '#ff8a4c', 'Bench torque, Nm', true));
+    $('d-chart').innerHTML = chartSvg(lines, { w: 560, h: 260, xMax, yMin: 0, yMax, unit: 'Power and torque against engine speed' });
+    $('d-key-new').hidden = !bench;
+    const rows: [string, (d: Dyno) => string][] = [
+      ['PEAK POWER', (d) => `${Math.round(d.peak_power_kw)} KW @ ${Math.round(d.peak_power_rpm / 50) * 50}`],
+      ['AT THE WHEELS', (d) => `${Math.round(Math.max(...d.wheel_kw))} KW`],
+      ['PEAK TORQUE', (d) => `${Math.round(d.peak_torque_nm)} NM @ ${Math.round(d.peak_torque_rpm / 50) * 50}`],
+      ['REDLINE', (d) => `${Math.round(d.redline_rpm)} RPM`],
+    ];
+    const head = el('div', 'kv tight g-head');
+    head.append(el('span'), el('span', '', 'FITTED'), el('span', '', bench ? 'BENCH' : ''));
+    $('d-figures').replaceChildren(head, ...rows.map(([label, f]) => {
+      const r = el('div', 'kv tight');
+      r.append(el('span', '', label), el('span', '', f(fit)), el('span', '', bench ? f(bench) : ''));
+      return r;
+    }));
+    $('d-status').textContent = `${Math.round(fit.idle_rpm)}-${Math.round(xMax / 1.02)} RPM`;
+  } catch (e) {
+    if (seq === dynoSeq) $('d-status').textContent = `NO ENGINE DATA: ${e instanceof Error ? e.message : e}`;
+  }
+}
+
+// ---------- Collection ----------
+
+const collection = new Collection({ get: (k) => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) });
+
+$('g-save').onclick = () => {
+  const cur = garage.current();
+  const name = `${garage.nameOfCar(cur.car)}${paint.number !== null ? ` #${paint.number}` : ''}`;
+  collection.save({ name, car: cur.car, build: cur.build, paint, buildId });
+  $('g-saved').textContent = 'SAVED';
+};
+
+function fillCollection() {
+  const list = collection.list();
+  $('c-count').textContent = `${list.length} BUILD${list.length === 1 ? '' : 'S'}`;
+  $('c-empty').hidden = list.length > 0;
+  $('c-list').replaceChildren(...list.map((b) => {
+    const card = el('section', 'card c-card');
+    const sw = el('div', 'c-swatch');
+    sw.style.background = swatchCss(cleanPaint(b.paint));
+    const name = document.createElement('input');
+    name.className = 'c-name h2';
+    name.value = b.name;
+    name.maxLength = 32;
+    name.setAttribute('aria-label', 'Build name');
+    name.onchange = () => { collection.save({ ...b, name: name.value }); fillCollection(); };
+    const on = buildId === b.buildId && liveryJson(paint) === liveryJson(cleanPaint(b.paint)) && paint.paint === b.paint.paint;
+    const wear = el('button', on ? 'btn' : 'btn primary', on ? 'FITTED' : 'USE') as HTMLButtonElement;
+    wear.disabled = on;
+    wear.onclick = async () => {
+      paint = cleanPaint(b.paint);
+      save('apex.paint', paint);
+      applyPaint();
+      try {
+        await garage.load(b.car, b.build);
+        flash(`${b.name} IS ON`, 1500);
+      } catch (e) {
+        flash(e instanceof Error ? e.message.toUpperCase() : 'COULD NOT PUT IT ON', 3000);
+      }
+      fillCollection();
+    };
+    const del = el('button', 'btn muted', 'DELETE');
+    del.onclick = () => {
+      if (del.dataset.sure) { collection.remove(b.id); fillCollection(); return; }
+      del.dataset.sure = '1';
+      del.textContent = 'SURE?';
+    };
+    const actions = el('div', 'grid-2');
+    actions.append(wear, del);
+    card.append(sw, name, el('span', 'label', garage.nameOfCar(b.car).toUpperCase()), el('p', 'body', garage.partsLine(b.build)), actions);
+    return card;
+  }));
+}
+
+// ---------- Lap traces ----------
+
+const traces = new LapTraces();
+
+/// Draw the last lap against the best into the telemetry drawer (`tele`) or the results (`r-tele`).
+function drawTraces(prefix: 'tele' | 'r-tele') {
+  const last = traces.last;
+  const best = traces.best;
+  if (prefix === 'r-tele') $('r-tele').hidden = !last;
+  else $('tele-laps-empty').hidden = !!last;
+  for (const id of ['speed', 'delta', 'pedals']) $(`${prefix}-${id}`).replaceChildren();
+  $(`${prefix === 'tele' ? 'tele-laps' : 'r-tele'}-key`).textContent = '';
+  if (!last) return;
+  const other: Trace | null = best && best !== last ? best : null;
+  const xMax = Math.max(last.samples.at(-1)!.d, other?.samples.at(-1)!.d ?? 0);
+  const pts = (t: Trace, f: (s: Trace['samples'][number]) => number) => t.samples.map((s) => ({ x: s.d, y: f(s) }));
+  const top = Math.max(...last.samples.map((s) => s.v), ...(other?.samples.map((s) => s.v) ?? [0]));
+  const speed = [{ points: pts(last, (s) => s.v), color: '#ff8a4c', label: `Lap ${last.lap}, km/h` }];
+  if (other) speed.unshift({ points: pts(other, (s) => s.v), color: '#8fd3ff', label: `Best lap ${other.lap}, km/h` });
+  const w = 520;
+  $(`${prefix}-speed`).innerHTML = chartSvg(speed, { w, h: 110, xMax, yMin: 0, yMax: Math.ceil(top / 20) * 20 + 10, unit: 'Speed against distance' });
+  if (other) {
+    const d = deltaTrace(last, other);
+    const span = Math.max(0.5, ...d.map((p) => Math.abs(p.dt)));
+    $(`${prefix}-delta`).innerHTML = chartSvg([{ points: d.map((p) => ({ x: p.d, y: p.dt })), color: '#f2c230', label: 'Time against best, s (up is slower)' }],
+      { w, h: 60, xMax, yMin: -span, yMax: span, unit: 'Time gained or lost against the best lap' });
+  }
+  $(`${prefix}-pedals`).innerHTML = chartSvg([
+    { points: pts(last, (s) => s.thr), color: '#2f9e44', label: 'Throttle' },
+    { points: pts(last, (s) => -s.brk), color: '#d92924', label: 'Brake' },
+  ], { w, h: 60, xMax, yMin: -1.05, yMax: 1.05, unit: 'Throttle up, brake down' });
+  $(`${prefix === 'tele' ? 'tele-laps' : 'r-tele'}-key`).innerHTML = other
+    ? `<span class="key k-last">LAP ${last.lap} ${fmtTime(last.time)}</span> <span class="key k-best">BEST ${fmtTime(other.time)}</span>`
+    : `<span class="key k-last">LAP ${last.lap} ${fmtTime(last.time)}</span>`;
+}
+
+
 // For automated browser tests only: ?test exposes a way to end the race early.
 if (new URLSearchParams(location.search).has('test')) {
-  (window as unknown as { apexTest: object }).apexTest = { finishRace };
+  (window as unknown as { apexTest: object }).apexTest = { finishRace, traces, drawTraces };
 }
 
 setMode(mode);

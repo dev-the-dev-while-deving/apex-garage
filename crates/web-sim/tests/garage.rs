@@ -246,3 +246,33 @@ fn part_changes_lists_before_and_after_on_this_car() {
         "{row}"
     );
 }
+
+#[test]
+fn the_dyno_sheet_matches_the_performance_figures() {
+    let car = apex_spec::parse_vehicle(MX5).unwrap();
+    let d = garage::dyno(&car).unwrap();
+    let perf = garage::performance(&car).unwrap();
+    let rpm = d["rpm"].as_array().unwrap();
+    let power = d["power_kw"].as_array().unwrap();
+    let wheel = d["wheel_kw"].as_array().unwrap();
+    assert_eq!(rpm.len(), power.len());
+    assert!(rpm.len() > 40, "idle to redline every 100 rpm");
+    assert!(rpm[0].as_f64().unwrap() >= d["idle_rpm"].as_f64().unwrap());
+    assert!(rpm.last().unwrap().as_f64().unwrap() <= d["redline_rpm"].as_f64().unwrap());
+    // The sheet's peak is the garage's peak (to within the sheet's 100 rpm steps).
+    let sheet_peak = power
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .fold(0.0, f64::max);
+    let peak = perf["peak_power_kw"].as_f64().unwrap();
+    assert!(
+        (sheet_peak - peak).abs() / peak < 0.02,
+        "{sheet_peak} vs {peak}"
+    );
+    // The MX-5 2.0 makes 135 kW (published); the wheels see less through the gearbox.
+    assert!((125.0..145.0).contains(&peak), "{peak} kW");
+    assert!(wheel
+        .iter()
+        .zip(power)
+        .all(|(w, p)| w.as_f64().unwrap() <= p.as_f64().unwrap()));
+}

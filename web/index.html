@@ -35,7 +35,8 @@
       <button class="btn" data-go="online"><span>ONLINE</span><span class="hint">RACE FRIENDS</span></button>
       <button class="btn" data-go="look-menu"><span>LOOK</span><span class="hint">STYLE DIALS</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS</span></button>
-      <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">SWAP PARTS</span></button>
+      <button class="btn" data-go="garage"><span>GARAGE</span><span class="hint">PARTS · PAINT · DYNO</span></button>
+      <button class="btn" data-go="collection"><span>COLLECTION</span><span class="hint">YOUR BUILDS</span></button>
       <button class="btn" data-go="tracks"><span>TRACKS</span><span class="hint">BUILD AND SHARE</span></button>
       <button class="btn" id="title-import"><span>IMPORT PART</span><span class="hint">.JSON FILE</span></button>
     </nav>
@@ -227,6 +228,13 @@
   <h2 class="label">ENERGY SINCE START (KJ)</h2>
   <div id="tele-energy" class="stack-4"></div>
   <div class="kv line"><span>BOOKS BALANCE</span><span class="good" id="tele-balance">-</span></div>
+  <section class="stack-4 tele" id="tele-laps" aria-label="Lap traces">
+    <div class="bar"><h2 class="label">LAST LAP AGAINST BEST</h2><span class="label" id="tele-laps-key"></span></div>
+    <div id="tele-speed"></div>
+    <div id="tele-delta"></div>
+    <div id="tele-pedals"></div>
+    <p class="body muted-text" id="tele-laps-empty">Finish a lap to see its speed, pedals and where it gained or lost time.</p>
+  </section>
 </aside>
 
 <!-- 7. Results -->
@@ -238,6 +246,12 @@
       <ol id="r-standings" class="stack-4 o-list" hidden aria-label="Final standings"></ol>
       <div id="r-laps" class="stack-0"></div>
       <div class="kv total"><span>TOTAL</span><span class="num-l" id="r-total">-</span></div>
+      <section class="stack-4 tele" id="r-tele" aria-label="Lap telemetry" hidden>
+        <div class="bar"><span class="label">TELEMETRY</span><span class="label" id="r-tele-key"></span></div>
+        <div id="r-tele-speed"></div>
+        <div id="r-tele-delta"></div>
+        <div id="r-tele-pedals"></div>
+      </section>
     </section>
     <section class="panel pad stack-14" aria-label="Energy">
       <h2 class="label">WHERE THE FUEL WENT</h2>
@@ -279,7 +293,47 @@
         <button class="chip-btn" data-yaw="-1.5708" data-pitch="1.2">TOP</button>
       </div>
     </section>
-    <div class="grid-2 grow garage">
+    <div class="row gap-6 g-tabs" role="tablist" aria-label="Garage">
+      <button class="chip-btn" role="tab" data-gtab="parts" aria-selected="true">PARTS</button>
+      <button class="chip-btn" role="tab" data-gtab="paint" aria-selected="false">PAINT</button>
+      <button class="chip-btn" role="tab" data-gtab="dyno" aria-selected="false">DYNO</button>
+      <span class="grow"></span>
+      <span class="label" id="g-saved" aria-live="polite"></span>
+      <button class="btn small" id="g-save">SAVE TO COLLECTION</button>
+    </div>
+    <div class="grid-2 grow" data-gpanel="paint" role="tabpanel" hidden>
+      <section class="card stack-12" aria-label="Paint and pattern">
+        <h2 class="label">PAINT</h2>
+        <div class="row gap-6 wrap swatches" id="p-paint" role="radiogroup" aria-label="Paint colour"></div>
+        <h2 class="label">PATTERN</h2>
+        <div class="row gap-6 wrap" id="p-patterns" role="radiogroup" aria-label="Pattern"></div>
+        <div class="row gap-12 dial" id="p-width-row"><label for="p-width" class="w112">WIDTH</label><input id="p-width" type="range" min="0.06" max="0.4" step="0.01"><span class="w90 right" id="p-width-v"></span></div>
+        <h2 class="label">STRIPE COLOUR</h2>
+        <div class="row gap-6 wrap swatches" id="p-stripe" role="radiogroup" aria-label="Stripe colour"></div>
+      </section>
+      <section class="card stack-12" aria-label="Racing number">
+        <h2 class="label">RACING NUMBER</h2>
+        <label class="kv check"><span>SHOW A NUMBER</span><input type="checkbox" id="p-num-on"></label>
+        <div class="row gap-12 dial" id="p-num-row"><label for="p-num" class="w112">NUMBER</label><input id="p-num" type="range" min="0" max="99" step="1"><span class="w90 right num-m" id="p-num-v"></span></div>
+        <h2 class="label">DISC COLOUR</h2>
+        <div class="row gap-6 wrap swatches" id="p-roundel" role="radiogroup" aria-label="Number disc colour"></div>
+        <p class="body muted-text">Your paint shows in every race. Rivals wear numbers and stripes of their own.</p>
+        <button class="btn" id="p-reset">PLAIN RED</button>
+      </section>
+    </div>
+    <div class="grid-2 grow" data-gpanel="dyno" role="tabpanel" hidden>
+      <section class="card stack-8" aria-label="Dyno chart">
+        <div class="bar"><h2 class="label">DYNO</h2><span class="label" id="d-status"></span></div>
+        <div id="d-chart" class="d-chart"></div>
+        <div class="row gap-12 wrap label"><span class="key k-fit">FITTED</span><span class="key k-new" id="d-key-new">ON THE BENCH</span><span>SOLID: POWER (KW) · DASHED: TORQUE (NM)</span></div>
+      </section>
+      <section class="card stack-8" aria-label="Dyno figures">
+        <h2 class="label">FIGURES</h2>
+        <div id="d-figures" class="stack-0"></div>
+        <p class="body muted-text">Full throttle from idle to the redline, at the crank. Wheel power is after the gearbox's losses. Change parts on the PARTS tab to see the new curve on the bench.</p>
+      </section>
+    </div>
+    <div class="grid-2 grow garage" data-gpanel="parts" role="tabpanel">
       <section class="stack-14" aria-label="Parts">
         <div id="g-slots" class="stack-14"></div>
         <div id="g-report" class="card stack-8" hidden aria-live="polite"></div>
@@ -347,6 +401,19 @@
 </section>
 
 <!-- Track editor: pick, draw, save and share tracks -->
+<section id="collection" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="title">BACK</button>
+      <h1 class="h1">COLLECTION</h1>
+      <span class="label" id="c-count"></span>
+    </header>
+    <p class="body muted-text">Builds you saved from the garage. Put one on to drive it: its paint, ghosts and best laps come with it.</p>
+    <div id="c-list" class="c-grid"></div>
+    <p class="body muted-text" id="c-empty" hidden>Nothing saved yet. In the garage, fit some parts, paint the car and press SAVE TO COLLECTION.</p>
+  </div>
+</section>
+
 <section id="tracks" class="screen solid" hidden>
   <div class="page">
     <header class="bar">

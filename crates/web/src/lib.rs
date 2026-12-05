@@ -10,7 +10,8 @@ pub use particles::{Effects, Particles, TyreSource};
 use apex_render::{
     atmosphere, car_items, cockpit_items, driver_eye, racing_line_mesh, scenery_items, track_mesh,
     Atmosphere, Camera, CarDims, CarLook, CarMeshes, CarPose, Conditions, DrawItem, EndlessScene,
-    Lamp, MeshId, Renderer, Scene, StyleDials, Weather, WheelPose, PRESETS,
+    Lamp, Livery, LiveryGpu, MeshId, Renderer, Scene, StyleDials, Weather, WheelPose, MAX_LIVERIES,
+    PRESETS,
 };
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
@@ -72,6 +73,8 @@ pub struct World {
     /// Camera effects the player chose, and what the car is doing that drives them.
     pub fx: CameraFx,
     motion: Motion,
+    /// The player's livery, if any (the paint is in `look`).
+    pub livery: Option<Livery>,
     /// Time of day and weather, and what they make the renderer draw this frame.
     pub conditions: Conditions,
     pub atmosphere: Atmosphere,
@@ -253,6 +256,7 @@ impl World {
             fov_deg: 55.0,
             fx: CameraFx::default(),
             motion: Motion::default(),
+            livery: None,
             conditions: Conditions::default(),
             atmosphere: Atmosphere::default(),
             particles: Particles::default(),
@@ -400,6 +404,16 @@ impl World {
         self.camera_velocity = if v.length() < 150.0 { v } else { Vec3::ZERO };
         self.last_eye = eye;
         self.particles.update(dt, eye, self.atmosphere.rain);
+    }
+
+    /// Slot 0 is the player's livery; the rest are the other cars', one each from their paint.
+    fn liveries(&self) -> Vec<LiveryGpu> {
+        let d = &self.dims;
+        let mut out = vec![self.livery.unwrap_or_default().gpu(d)];
+        for (j, &(_, _, paint)) in self.others.iter().take(MAX_LIVERIES - 1).enumerate() {
+            out.push(Livery::for_rival(j, paint).gpu(d));
+        }
+        out
     }
 
     /// The player's headlights, when the conditions call for them.
@@ -568,7 +582,7 @@ impl World {
             };
             items.extend(car_items(&self.dims, &pose, &self.ghost_look, &self.meshes));
         }
-        for &(position, rotation, paint) in &self.others {
+        for (j, &(position, rotation, paint)) in self.others.iter().enumerate() {
             let pose = CarPose {
                 position,
                 rotation,
@@ -577,6 +591,7 @@ impl World {
             };
             let look = CarLook {
                 paint,
+                livery: Some((1 + j % (MAX_LIVERIES - 1)) as u8),
                 ..Default::default()
             };
             items.extend(car_items(&self.dims, &pose, &look, &self.meshes));
@@ -602,6 +617,7 @@ impl World {
             items,
             atmosphere: self.atmosphere,
             lamp: self.lamp(),
+            liveries: self.liveries(),
         }
     }
 }
@@ -691,6 +707,7 @@ impl World {
         Scene {
             camera: s.camera(self.aspect, fov),
             items,
+            liveries: vec![self.livery.unwrap_or_default().gpu(d)],
             ..Default::default()
         }
     }
@@ -858,6 +875,17 @@ impl Game {
 
     pub fn set_paint(&mut self, r: f32, g: f32, b: f32) {
         self.world.look.paint = [r, g, b];
+    }
+
+    /// The player's livery as JSON (see `apex_render::Livery`); empty for plain paint.
+    pub fn set_livery(&mut self, json: &str) -> Result<(), JsError> {
+        self.world.livery = if json.trim().is_empty() {
+            None
+        } else {
+            Some(Livery::from_json(json).map_err(|e| JsError::new(&e.to_string()))?)
+        };
+        self.world.look.livery = self.world.livery.map(|_| 0);
+        Ok(())
     }
 
     /// Place the best-lap ghost: `[x, y, z, qx, qy, qz, qw]`. An empty array hides it.

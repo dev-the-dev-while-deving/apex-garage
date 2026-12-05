@@ -175,6 +175,44 @@ fn peak_power(p: &VehicleParams) -> (f64, f64) {
     best
 }
 
+/// A dyno sheet: the engine's full-throttle torque and power from idle to the redline, at the crank and (through
+/// the gearbox's efficiency) at the wheels, every 100 rpm.
+pub fn dyno(car: &Vehicle) -> Result<Value, ParamsError> {
+    let p = VehicleParams::from_spec(car)?;
+    let e = &p.engine;
+    let eff = p.transmission.efficiency;
+    let (mut rpm, mut torque, mut power, mut wheel) = (vec![], vec![], vec![], vec![]);
+    let mut r = (e.idle_rpm / 100.0).ceil() * 100.0;
+    while r <= e.redline_rpm + 1e-6 {
+        let t = e.full_torque(r);
+        let kw = t * r * std::f64::consts::TAU / 60.0 / 1000.0;
+        rpm.push(r);
+        torque.push((t * 10.0).round() / 10.0);
+        power.push((kw * 10.0).round() / 10.0);
+        wheel.push((kw * eff * 10.0).round() / 10.0);
+        r += 100.0;
+    }
+    let (kw, kw_rpm) = peak_power(&p);
+    let (nm, nm_rpm) =
+        rpm.iter().zip(&torque).fold(
+            (0.0f64, 0.0f64),
+            |b, (&r, &t)| if t > b.0 { (t, r) } else { b },
+        );
+    Ok(json!({
+        "rpm": rpm,
+        "torque_nm": torque,
+        "power_kw": power,
+        "wheel_kw": wheel,
+        "idle_rpm": e.idle_rpm,
+        "redline_rpm": e.redline_rpm,
+        "peak_power_kw": kw,
+        "peak_power_rpm": kw_rpm,
+        "peak_torque_nm": nm,
+        "peak_torque_rpm": nm_rpm,
+        "efficiency": eff,
+    }))
+}
+
 /// The figures the garage compares: the car's make-up and the robot driver's test runs, all in realistic mode
 /// (the same runs `docs/validation.md` reports).
 pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {

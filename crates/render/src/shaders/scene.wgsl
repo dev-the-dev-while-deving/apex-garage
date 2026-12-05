@@ -10,6 +10,17 @@ struct Globals {
     lamp_pos: vec4f,   // headlights: xyz, w = strength (0 = off)
     lamp_dir: vec4f,   // xyz unit direction, w = range, m
     extra: vec4f,      // x = wetness, y = night
+    liveries: array<Livery, 16>,
+};
+
+// A car's livery (see livery.rs): pattern, number and stripe width; stripe colour; roundel colour; and where
+// the car's nose, tail, half width and waist are, then the door, roundel height and radius, in the body frame.
+struct Livery {
+    p: vec4f,
+    stripe: vec4f,
+    roundel: vec4f,
+    dims: vec4f,
+    door: vec4f,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -33,6 +44,8 @@ struct VOut {
     @location(1) normal: vec3f,
     @location(2) color: vec3f,
     @location(3) lit: f32,
+    @location(4) local: vec3f,
+    @location(5) vcol: vec3f,
 };
 
 @vertex
@@ -46,6 +59,8 @@ fn vs(v: VIn) -> VOut {
     o.normal = nm * v.normal;
     o.color = v.color * v.tint.rgb;
     o.lit = v.tint.a;
+    o.local = v.pos;
+    o.vcol = v.color;
     return o;
 }
 
@@ -54,12 +69,83 @@ struct FOut {
     @location(1) gbuf: vec4f,
 };
 
+// Digits 0-9 in a 3x5 pixel font, 15 bits each, top row first, left column highest.
+const DIGITS = array<u32, 10>(31599u, 11415u, 29671u, 29647u, 23497u, 31183u, 31215u, 29257u, 31727u, 31695u);
+
+fn digit_on(d: u32, col: i32, row: i32) -> bool {
+    if (col < 0 || col > 2 || row < 0 || row > 4) {
+        return false;
+    }
+    let bit = 14u - u32(row * 3 + col);
+    return ((DIGITS[d] >> bit) & 1u) == 1u;
+}
+
+// The livery's colour at body-frame point `q`, or the paint (`base`) where it leaves the body plain.
+fn livery_color(l: Livery, q: vec3f, base: vec3f) -> vec3f {
+    var c = base;
+    if (l.p.w < 0.5) {
+        return c;
+    }
+    let pattern = i32(l.p.x + 0.5);
+    let w = l.p.z;
+    let half = l.dims.z;
+    let ay = abs(q.y);
+    if (pattern == 1) {
+        let gap = w * 0.5;
+        if (ay > gap * 0.5 && ay < gap * 0.5 + w) { c = l.stripe.rgb; }
+    } else if (pattern == 2) {
+        if (ay < w * 1.4) { c = l.stripe.rgb; }
+    } else if (pattern == 3) {
+        if (ay > half * 0.8 && abs(q.z - l.dims.w) < w * 0.5) { c = l.stripe.rgb; }
+    } else if (pattern == 4) {
+        if (q.z < l.dims.w - w * 0.5) { c = l.stripe.rgb; }
+    } else if (pattern == 5) {
+        let mid = (l.dims.x + l.dims.y) * 0.5;
+        if (abs(q.x - mid) < w * 1.5) { c = l.stripe.rgb; }
+    }
+    // Racing number on a disc on each door, reading the right way round from either side.
+    let number = i32(l.p.y + 0.5);
+    if (number >= 0 && ay > half * 0.8) {
+        let side = sign(q.y);
+        let u = (q.x - l.door.x) * -side;
+        let v = q.z - l.door.y;
+        let r = l.door.z;
+        if (u * u + v * v < r * r) {
+            c = l.roundel.rgb;
+            let cell = r * 0.23;
+            let two = number >= 10;
+            let cols = select(3.0, 7.0, two);
+            let cx = i32(floor((u + cols * 0.5 * cell) / cell));
+            let cy = i32(floor((2.5 * cell - v) / cell));
+            var on = false;
+            if (two) {
+                on = digit_on(u32(number / 10), cx, cy) || digit_on(u32(number % 10), cx - 4, cy);
+            } else {
+                on = digit_on(u32(number), cx, cy);
+            }
+            if (on) {
+                c = vec3f(0.06, 0.06, 0.07);
+            }
+        }
+    }
+    return c;
+}
+
 @fragment
 fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     // A negative light amount marks a ghost car: drawn as a checkerboard dither, so it reads as see-through
     // in the pixel style without needing blending. Light amount for a ghost is -1 - lit.
     var lit_amount = i.lit;
-    if (lit_amount < -0.5) {
+    var base_color = i.color;
+    if (lit_amount > 9.5) {
+        // A livered body: paint panels (near-white vertex colour) take the livery; trim keeps the paint tint.
+        let l = g.liveries[min(u32(lit_amount - 10.0 + 0.5), 15u)];
+        if (min(i.vcol.r, min(i.vcol.g, i.vcol.b)) > 0.8) {
+            let paint = i.color / max(i.vcol, vec3f(1e-3));
+            base_color = i.vcol * livery_color(l, i.local, paint);
+        }
+        lit_amount = 1.0;
+    } else if (lit_amount < -0.5) {
         let p = vec2u(i.clip.xy);
         if (((p.x + p.y) & 1u) == 0u) {
             discard;
@@ -103,7 +189,7 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         }
         lit += spot * vec3f(1.0, 0.92, 0.74);
     }
-    var c = i.color * mix(vec3f(1.0), lit, lit_amount);
+    var c = base_color * mix(vec3f(1.0), lit, lit_amount);
     // A wet surface facing up darkens and mirrors the sky towards the horizon, with a glint of the sun.
     let wet = g.extra.x;
     if (wet > 0.0 && n.z > 0.8 && lit_amount > 0.7) {

@@ -8,6 +8,7 @@ pub mod atmosphere;
 pub mod bodies;
 pub mod car;
 pub mod endless;
+pub mod livery;
 pub mod mesh;
 pub mod renderer;
 pub mod scene;
@@ -24,6 +25,7 @@ pub use car::{
     CarPose, WheelPose,
 };
 pub use endless::EndlessScene;
+pub use livery::{Livery, LiveryGpu, Pattern, MAX_LIVERIES};
 pub use mesh::{MeshData, Vertex};
 pub use renderer::{FrameInfo, Renderer};
 pub use scene::{Camera, DrawItem, Lamp, MeshId, Scene};

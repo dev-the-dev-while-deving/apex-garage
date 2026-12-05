@@ -178,6 +178,8 @@ export class Garage {
 
   /// Shows a car file on the garage turntable.
   onPreviewCar: (car: string, name: string) => void = () => {};
+  /// The build on the bench changed (for the dyno).
+  onBench: () => void = () => {};
 
   constructor(private call: Call, private onFit: (f: Fitted) => void) {}
 
@@ -280,6 +282,7 @@ export class Garage {
 
   private render() {
     if (this.pendingCar) this.onPreviewCar(this.carText(this.pendingCar), this.carName(this.pendingCar));
+    this.onBench();
     const host = document.getElementById('g-slots')!;
     host.replaceChildren();
     if (this.cars.length > 1) {
@@ -411,6 +414,41 @@ export class Garage {
   stock() {
     this.pending = {};
     this.render();
+  }
+
+  /// The fitted build: its car and parts (for saving to the collection).
+  current(): { car: string; build: Build } {
+    return { car: this.car, build: { ...this.fitted } };
+  }
+
+  /// Put a saved build on: its car, and those of its parts that are still available.
+  async load(car: string, build: Build) {
+    if (!this.cars.some((c) => c.car.id === car)) throw new Error('That car is no longer in the garage.');
+    const missing = Object.values(build).filter((id) => !this.entries.has(id));
+    this.car = this.pendingCar = car;
+    this.fitted = Object.fromEntries(Object.entries(build).filter(([, id]) => this.entries.has(id)));
+    this.pending = { ...this.fitted };
+    keep('apex.build', this.fitted);
+    keep('apex.car', this.car);
+    await this.report();
+    if (missing.length) throw new Error(`${missing.length} part${missing.length > 1 ? 's are' : ' is'} no longer available and was left off.`);
+  }
+
+  /// Vehicle files for the dyno: the fitted build, and the build on the bench (if different).
+  async benchVehicles(): Promise<{ fitted: string; pending: string | null }> {
+    const fitted = await this.vehicleFor(this.fitted);
+    const same = this.key(this.pending) === this.key(this.fitted);
+    return { fitted, pending: same ? null : await this.vehicleFor(this.pending) };
+  }
+
+  /// A stock car's name, for lists.
+  nameOfCar(id: string): string {
+    return this.carName(id);
+  }
+
+  /// A build's one-line summary of its parts.
+  partsLine(build: Build): string {
+    return this.nameOf(Object.fromEntries(Object.entries(build).filter(([, id]) => this.entries.has(id))));
   }
 
   private remove(id: string) {

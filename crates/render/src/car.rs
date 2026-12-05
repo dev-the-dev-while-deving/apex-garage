@@ -100,6 +100,8 @@ pub struct CarLook {
     pub roof: [f32; 3],
     /// Draw as a see-through ghost (best-lap replay).
     pub ghost: bool,
+    /// Which of the scene's liveries to paint the body with ([`crate::Scene::liveries`]).
+    pub livery: Option<u8>,
 }
 
 impl Default for CarLook {
@@ -108,6 +110,7 @@ impl Default for CarLook {
             paint: [0.85, 0.16, 0.14],
             roof: [0.1, 0.1, 0.11],
             ghost: false,
+            livery: None,
         }
     }
 }
@@ -922,7 +925,18 @@ pub fn car_items(d: &CarDims, pose: &CarPose, look: &CarLook, meshes: &CarMeshes
     items.push(DrawItem {
         mesh: meshes.body,
         model: body,
-        color: [paint[0], paint[1], paint[2], lit(1.0)],
+        // A livery is marked by a light amount of 10 + its index (the shader paints it, lit normally).
+        color: [
+            paint[0],
+            paint[1],
+            paint[2],
+            match look.livery {
+                Some(i) if !look.ghost && (i as usize) < crate::livery::MAX_LIVERIES => {
+                    10.0 + f32::from(i)
+                }
+                _ => lit(1.0),
+            },
+        ],
     });
     items.push(DrawItem {
         mesh: meshes.trim,

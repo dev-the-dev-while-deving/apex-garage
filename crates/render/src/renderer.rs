@@ -33,6 +33,7 @@ struct Globals {
     lamp_pos: [f32; 4],
     lamp_dir: [f32; 4],
     extra: [f32; 4],
+    liveries: [crate::livery::LiveryGpu; crate::livery::MAX_LIVERIES],
 }
 
 #[repr(C)]
@@ -494,6 +495,13 @@ impl Renderer {
                 None => [0.0, 0.0, -1.0, 1.0],
             },
             extra: [atmo.wet, atmo.night, 0.0, 0.0],
+            liveries: {
+                let mut l = [[[0.0; 4]; 5]; crate::livery::MAX_LIVERIES];
+                for (dst, src) in l.iter_mut().zip(&scene.liveries) {
+                    *dst = *src;
+                }
+                l
+            },
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let palette = style.palette_rgb();
