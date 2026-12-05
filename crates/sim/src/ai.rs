@@ -469,7 +469,13 @@ impl AiDriver {
                 let overlap_planned = (r.lateral - planned).abs() < ABREAST - 0.2;
                 // Start a pass early enough to get across at the closing speed (about 2 m/s sideways).
                 let horizon = 10.0 + closing.max(0.0) * (2.5 + 1.5 * self.skill.aggression);
-                if !passing && (overlap_planned || overlap_now) && closing > 0.3 && r.gap < horizon
+                // A stopped or crawling car (spun, broken down, parked on the grid) is always gone round, even
+                // once we have slowed to its speed behind it: waiting for it to move could take for ever.
+                let blocking = r.speed < 2.0;
+                if !passing
+                    && (overlap_planned || overlap_now)
+                    && (closing > 0.3 || blocking)
+                    && r.gap < horizon
                 {
                     let left_room = room - r.lateral;
                     let right_room = room + r.lateral;
@@ -489,7 +495,9 @@ impl AiDriver {
                         } else {
                             r.lateral - squeeze
                         };
-                        want_bias = lat - line_lat;
+                        // The bias is added to the line wherever we are on it, and the line can sweep across
+                        // the road before we get there: measure it against the line at the car we are passing.
+                        want_bias = lat - course.offset[(i + k) % n];
                         passing = true;
                     }
                 }

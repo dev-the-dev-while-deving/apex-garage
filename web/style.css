@@ -322,3 +322,37 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .k-stars { color: var(--accent); letter-spacing: 2px; font-size: 18px; }
 .k-daily { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: center; margin-bottom: 14px; }
 .k-daily ol { grid-column: 1 / -1; margin: 0; padding-left: 20px; }
+
+/* Short screens (laptops at 720-860 px, phones on their side): the main menu goes to two columns so it fits
+   without scrolling. DRIVE keeps the full width. */
+@media (max-height: 860px) and (min-width: 600px) {
+  .side { padding: 28px 40px; gap: 18px; }
+  .logo { font-size: 40px; }
+  .menu { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .menu .btn.big { grid-column: 1 / -1; }
+  .menu .btn .hint { display: none; }
+  .car-card { padding-top: 12px; }
+}
+
+/* First-run welcome */
+.welcome { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(8, 10, 14, 0.72); overflow: auto; }
+.welcome-box { max-width: 860px; width: 100%; padding: 32px; display: flex; flex-direction: column; gap: 16px; }
+.welcome-steps .card { padding: 14px; }
+@media (max-width: 760px) { .welcome-box { padding: 20px; } }
+
+/* Phones. Narrow (portrait): smaller top panels so the pause button has room, a smaller race order. */
+@media (max-width: 480px) {
+  .hud-tl { zoom: 0.8; }
+  .hud-order, .hud-bench { zoom: 0.75; }
+}
+/* Short (landscape phones): everything smaller, the detail panel off, the pedals and steering in the corners
+   and the speed and gear between them. */
+@media (max-height: 520px) {
+  .hud-tl, .hud-tr, .hud-order, .hud-bench, .hud-br, .hud-lights, .hud-tm { zoom: 0.6; }
+  .hud-tl { left: 16px; top: 14px; } .hud-tr { right: 16px; top: 14px; }
+  .hud-order, .hud-bench { left: 16px; top: 130px; }
+  .hud-bl { display: none; }
+  .hud-br { right: auto; left: 50%; bottom: 14px; top: auto; transform: translateX(-50%); }
+  .touch { bottom: 12px; padding: 0 12px; }
+  .tbtn { width: 64px; height: 64px; }
+}

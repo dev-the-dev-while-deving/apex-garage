@@ -25,6 +25,8 @@ import { encodeShare, decodeShare as decodeBuildCode, type SharedBuild } from '.
 import * as account from './account.ts';
 import { listHub, getHubBuild, publishBuild, rateBuild, reportBuild, removeBuild, stars, type HubItem, type HubQuery } from './hub.ts';
 import { TrackEditor } from './editor';
+import { Governor, pixelFloor, effectsFor, type Quality } from './quality.ts';
+import { MenuAudio } from './menu-audio.ts';
 import {
   OnlineRoom, newRoomCode, paintFor, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
@@ -92,13 +94,94 @@ interface Settings {
   fovKick: number;
   /// Particles: 0 off, 1 low, 2 high.
   effects: number;
+  /// Frame-rate governor: AUTO adapts to the device, HIGH and LOW are fixed.
+  quality: Quality;
+  /// Menu music volume, 0 to 1 (menu sounds follow `sound`).
+  music: number;
 }
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2 });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4 });
+if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
 settings.curves = { ...DEFAULT_CURVES, ...settings.curves };
+if (typeof settings.music !== 'number') settings.music = 0.4;
 const saveSettings = () => save('apex.settings', settings);
+
+// ---------- Menu sound ----------
+
+const menuAudio = new MenuAudio();
+/// Screens where the menu music plays: everywhere but on track.
+const QUIET = new Set(['loading', 'hud', 'pause', 'replay', 'photo']);
+function updateMenuAudio() {
+  menuAudio.setSfx(settings.sound);
+  menuAudio.setMusicVolume(settings.music);
+  menuAudio.setMusic(settings.sound && !QUIET.has(screen));
+}
+for (const ev of ['pointerdown', 'keydown'] as const) {
+  window.addEventListener(ev, () => { menuAudio.unlock(); updateMenuAudio(); }, { capture: true, passive: true });
+}
+let hovered: Element | null = null;
+const uiButton = (t: EventTarget | null) => (t instanceof Element ? t.closest('button, .chip-btn, [role="radio"]') : null);
+document.addEventListener('pointerover', (e) => {
+  const b = uiButton(e.target);
+  if (b && b !== hovered && !QUIET.has(screen) && !(b as HTMLButtonElement).disabled) menuAudio.hover();
+  hovered = b;
+});
+document.addEventListener('focusin', (e) => {
+  const b = uiButton(e.target);
+  if (b && b !== hovered && !QUIET.has(screen) && e.target instanceof HTMLElement && e.target.matches(':focus-visible')) menuAudio.hover();
+  hovered = b;
+});
+document.addEventListener('click', (e) => {
+  const b = uiButton(e.target);
+  if (!b || QUIET.has(screen) || b.classList.contains('tbtn')) return;
+  const text = b.textContent?.trim() ?? '';
+  if (/^(BACK|CLOSE|CANCEL|LOOK AROUND)\b/.test(text) || (b as HTMLElement).dataset.go === 'title') menuAudio.back();
+  else menuAudio.click();
+});
+
+// ---------- First run ----------
+
+/// Show the welcome once, on the first visit. Touch players get the touch controls in the drive line.
+function maybeWelcome() {
+  if (localStorage.getItem('apex.onboarded') || new URLSearchParams(location.search).has('test')) return;
+  if (settings.touch) $('w-drive').textContent = 'The pedals and steering are on screen: right thumb for throttle and brake, left for steering. A gamepad works too.';
+  const box = $('welcome');
+  box.hidden = false;
+  const done = () => {
+    box.hidden = true;
+    localStorage.setItem('apex.onboarded', '1');
+    window.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.code === 'Escape') { e.stopPropagation(); done(); $('title').querySelector<HTMLButtonElement>('.btn.primary')?.focus(); }
+    // Keep Tab inside the dialog.
+    if (e.code === 'Tab') {
+      const items = Array.from(box.querySelectorAll<HTMLButtonElement>('button'));
+      const i = items.indexOf(document.activeElement as HTMLButtonElement);
+      e.preventDefault();
+      items[(i + (e.shiftKey ? items.length - 1 : 1)) % items.length].focus();
+    }
+  };
+  window.addEventListener('keydown', onKey, true);
+  $('w-later').onclick = done;
+  $('w-go').onclick = () => { done(); pickEndless(false); show('setup'); };
+  $('w-go').focus();
+}
+
+// ---------- Quality ----------
+
+const governor = new Governor(settings.quality, store<number>('apex.qlevel', 0));
+let floorFor = { level: -1, h: 0 };
+/// Push the governor's level to the renderer: the pixel floor for this canvas height, and the particle cap.
+function applyQuality(h: number) {
+  if (!game || (floorFor.level === governor.level && floorFor.h === h)) return;
+  floorFor = { level: governor.level, h };
+  game.set_pixel_floor(pixelFloor(governor.level, h));
+  game.set_effects(effectsFor(governor.level, settings.effects));
+  if (settings.quality === 'auto') save('apex.qlevel', governor.level);
+}
 
 // ---------- State layout from the worker (see crates/web-sim/src/session.rs) ----------
 
@@ -125,6 +208,7 @@ function show(name: string) {
   if (name === 'garage') showPreview();
   else if (screen === 'garage') game?.clear_showroom();
   screen = name;
+  updateMenuAudio();
   for (const id of screens) $(id).hidden = id !== name && !(name === 'pause' && id === 'hud');
   // After unhiding, so the editor can measure its canvas to frame the track.
   if (opening) openTracks();
@@ -235,7 +319,7 @@ async function boot() {
     if (saved) {
       try { game.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
     }
-    $('backend-tag').textContent = `PROTOTYPE · ${game.backend()}`;
+    $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
     worker.onerror = (e) => fail(`The physics worker stopped: ${e.message}`);
@@ -250,6 +334,7 @@ async function boot() {
     garage.init().catch((e) => console.warn('garage unavailable:', e));
     show('title');
     if (/^#room=/.test(location.hash)) show('online');
+    else maybeWelcome();
     requestAnimationFrame(loop);
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
@@ -501,6 +586,7 @@ function startEndless() {
   finished = false;
   paused = false;
   racing = true;
+  governor.reset();
   lastLap = 0;
   traces.restart();
   replays.clear();
@@ -586,6 +672,7 @@ function startRace(free = false) {
   finished = false;
   paused = false;
   racing = true;
+  governor.reset();
   lastLap = 0;
   traces.restart();
   replays.clear();
@@ -826,6 +913,7 @@ async function startDaily(c: DailyChallenge) {
   setTimeout(() => {
     if (dailyRun !== run) return;
     racing = true;
+    governor.reset();
     worker!.postMessage({ type: 'start', mode: c.mode, vehicle: c.vehicle, track: c.track, online: true, slot: 0 });
     flash('GO!', 1200);
   }, 3000);
@@ -1070,6 +1158,7 @@ function startFieldRace() {
   finished = false;
   paused = false;
   racing = true;
+  governor.reset();
   raceOn = true;
   raceState = null;
   standings = null;
@@ -1804,13 +1893,22 @@ function syncSettings() {
   $('wheel-ffb').textContent = ffb.connected ? `FORCE FEEDBACK: ${ffb.name.toUpperCase()}` : 'CONNECT FORCE FEEDBACK';
   $<HTMLButtonElement>('wheel-ffb').disabled = !hidAvailable();
   game?.set_camera_fx(settings.shake, settings.fovKick);
-  game?.set_effects(settings.effects);
+  floorFor.level = -1;
   for (const b of all('[data-effects]')) b.setAttribute('aria-checked', String(Number(b.dataset.effects) === settings.effects));
+  for (const b of all('[data-quality]')) b.setAttribute('aria-checked', String(b.dataset.quality === settings.quality));
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
+  $<HTMLInputElement>('set-music').value = String(settings.music);
   audio.setVolume(settings.volume);
+  updateMenuAudio();
 }
 
 for (const b of all('[data-device]')) b.onclick = () => showKeymap(b.dataset.device!);
+for (const b of all('[data-quality]')) b.onclick = () => {
+  settings.quality = b.dataset.quality as Quality;
+  governor.setMode(settings.quality);
+  saveSettings();
+  syncSettings();
+};
 for (const b of all('[data-effects]')) b.onclick = () => {
   settings.effects = Number(b.dataset.effects);
   saveSettings();
@@ -1826,6 +1924,11 @@ $<HTMLInputElement>('set-steer').oninput = (e) => {
   settings.steer = Number((e.target as HTMLInputElement).value);
   saveSettings();
   syncSettings();
+};
+$<HTMLInputElement>('set-music').oninput = (e) => {
+  settings.music = Number((e.target as HTMLInputElement).value);
+  saveSettings();
+  updateMenuAudio();
 };
 $<HTMLInputElement>('set-volume').oninput = (e) => {
   settings.volume = Number((e.target as HTMLInputElement).value);
@@ -2353,6 +2456,7 @@ async function goOnline(inMs: number, grid: number[]) {
   setTimeout(() => {
     if (room !== r || !onlineRace) return;
     racing = true;
+    governor.reset();
     const slot = Math.max(0, grid.indexOf(r.me));
     worker!.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track, online: true, slot });
     flash('GO!', 1200);
@@ -2593,7 +2697,8 @@ function ghostTime(lap: number, t: number): number {
 
 function loop(now: number) {
   requestAnimationFrame(loop);
-  const dt = Math.min((now - lastFrame) / 1000, 0.1);
+  const gap = (now - lastFrame) / 1000;
+  const dt = Math.min(gap, 0.1);
   lastFrame = now;
 
   if (worker) {
@@ -2645,6 +2750,8 @@ function loop(now: number) {
   const [w, h] = sizeCanvas();
   if (screen === 'garage') framePreview();
   const frozen = paused || !!photo || (viewer !== null && !viewer.playing);
+  if (screen === 'hud' && racing && !paused && !viewer && !photo) governor.frame(gap);
+  applyQuality(h);
   const res = game.frame(w, h, frozen ? 0 : dt * (viewer?.speed ?? 1));
   if (photoShot) { photoShot = false; savePhoto(); }
 

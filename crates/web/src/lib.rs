@@ -864,6 +864,9 @@ pub struct Game {
     world: World,
     style: StyleDials,
     backend: String,
+    /// The coarsest the quality setting lets the world be drawn: the frame uses the larger of this and the
+    /// look's own pixel size, so a slow device keeps its frame rate without the player's look changing.
+    pixel_floor: u32,
 }
 
 #[wasm_bindgen]
@@ -934,6 +937,7 @@ impl Game {
             world,
             style: StyleDials::preset("arcade").unwrap_or_default(),
             backend,
+            pixel_floor: 1,
         })
     }
 
@@ -974,6 +978,11 @@ impl Game {
             hour: (hour >= 0.0).then_some(hour.rem_euclid(24.0)),
             weather: Weather::from_name(weather),
         };
+    }
+
+    /// The smallest pixel size frames are drawn at (1 = the look's own). See `pixel_floor`.
+    pub fn set_pixel_floor(&mut self, floor: u32) {
+        self.pixel_floor = floor.clamp(1, 16);
     }
 
     /// Particle effects: 0 off, 1 low, 2 high.
@@ -1196,6 +1205,16 @@ impl Game {
             &indoor
         } else {
             &outdoor
+        };
+        let coarser;
+        let style = if self.pixel_floor > style.pixel_size {
+            coarser = StyleDials {
+                pixel_size: self.pixel_floor,
+                ..style.clone()
+            };
+            &coarser
+        } else {
+            style
         };
         let info = self.renderer.render(
             &self.device,

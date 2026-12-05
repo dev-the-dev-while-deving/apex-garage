@@ -10,6 +10,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <link rel="modulepreload" href="pkg/apex_web.js">
+<!-- The renderer module is the biggest download: start it with the page, not after the script asks for it. -->
+<link rel="preload" href="pkg/apex_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
 </head>
 <body>
 <canvas id="view" aria-label="The race track"></canvas>
@@ -48,8 +50,30 @@
       <span class="body" id="car-line">184 PS · 205 Nm · 1,062 kg · 6-speed manual</span>
     </div>
   </div>
-  <p class="tag" id="backend-tag">PROTOTYPE</p>
+  <p class="tag" id="backend-tag">V1.0</p>
 </section>
+
+<!-- First run: what the game is and how to drive, once -->
+<div id="welcome" class="welcome" role="dialog" aria-modal="true" aria-labelledby="w-title" hidden>
+  <div class="panel welcome-box">
+    <p class="eyebrow accent">WELCOME TO</p>
+    <h2 class="h1" id="w-title">APEX GARAGE</h2>
+    <p class="body">Every car here is built from parts with real, sourced specs, and the physics is checked against published figures. Change a part and the car really changes.</p>
+    <div class="grid-3 welcome-steps">
+      <div class="card stack-8"><span class="label accent">1 · DRIVE</span>
+        <span class="body" id="w-drive">W A S D or the arrows. SPACE handbrake, E and Q shift, V camera, R back on track, ESC pause. A gamepad or wheel works too.</span></div>
+      <div class="card stack-8"><span class="label accent">2 · BUILD</span>
+        <span class="body">In the GARAGE swap engines, tyres and more, paint it, and put it on the dyno or the fuel cycle.</span></div>
+      <div class="card stack-8"><span class="label accent">3 · PROVE IT</span>
+        <span class="body">Race the CAREER tiers and the DAILY challenge, set laps for the boards, share builds.</span></div>
+    </div>
+    <p class="small muted-text">FUN mode helps with grip, ABS and automatic gears. REALISTIC is the car as built. Pick in DRIVE.</p>
+    <div class="row gap-10 end">
+      <button class="btn" id="w-later">LOOK AROUND</button>
+      <button class="btn primary" id="w-go">DRIVE NOW</button>
+    </div>
+  </div>
+</div>
 
 <!-- 2. Mode, track and car -->
 <section id="setup" class="screen solid" hidden>
@@ -643,6 +667,13 @@
             <button class="chip-btn" data-view="3">COCKPIT</button>
           </div>
         </div>
+        <div class="row gap-12"><span class="label w160">QUALITY</span>
+          <div class="row gap-6" role="radiogroup" aria-label="Picture quality">
+            <button class="chip-btn" role="radio" data-quality="auto" title="Draws coarser when the frame rate drops, finer when there is room">AUTO</button>
+            <button class="chip-btn" role="radio" data-quality="high">HIGH</button>
+            <button class="chip-btn" role="radio" data-quality="low">LOW</button>
+          </div>
+        </div>
         <div class="row gap-12"><span class="label w160">EFFECTS</span>
           <div class="row gap-6" role="radiogroup" aria-label="Smoke, dust, spray and rain">
             <button class="chip-btn" role="radio" data-effects="0">OFF</button>
@@ -656,8 +687,9 @@
         <label class="kv check"><span>SPEED IN MPH</span><input type="checkbox" id="set-mph"></label>
         <label class="kv check"><span>SHOW FRAME RATE</span><input type="checkbox" id="set-fps"></label>
         <label class="kv check"><span>TOUCH CONTROLS</span><input type="checkbox" id="set-touch"></label>
-        <label class="kv check"><span>ENGINE SOUND</span><input type="checkbox" id="set-sound"></label>
-        <div class="row gap-12 dial"><label for="set-volume" class="w160">VOLUME</label><input id="set-volume" type="range" min="0" max="1.5" step="0.05"></div>
+        <label class="kv check"><span>SOUND</span><input type="checkbox" id="set-sound"></label>
+        <div class="row gap-12 dial"><label for="set-volume" class="w160">ENGINE VOLUME</label><input id="set-volume" type="range" min="0" max="1.5" step="0.05"></div>
+        <div class="row gap-12 dial"><label for="set-music" class="w160">MENU MUSIC</label><input id="set-music" type="range" min="0" max="1" step="0.05"></div>
         <label class="kv check"><span>GHOST OF YOUR BEST LAP</span><input type="checkbox" id="set-ghost"></label>
         <label class="kv check"><span>RACING LINE (GREEN GO · AMBER HOLD · RED BRAKE)</span><input type="checkbox" id="set-line"></label>
         <label class="kv check"><span>SHARE MY FASTEST ONLINE GHOSTS</span><input type="checkbox" id="set-share"></label>

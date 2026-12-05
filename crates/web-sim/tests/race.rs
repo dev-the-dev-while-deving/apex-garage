@@ -66,7 +66,8 @@ fn a_sprint_runs_from_the_grid_to_the_flag() {
     let r = s.race().unwrap();
     assert!(
         r.rivals.iter().all(|e| e.finish.is_some()),
-        "every computer driver finished"
+        "every computer driver finished: {}",
+        s.race_json()
     );
     let json: serde_json::Value = serde_json::from_str(&s.race_json()).unwrap();
     let cars = json["cars"].as_array().unwrap();
@@ -78,6 +79,9 @@ fn a_sprint_runs_from_the_grid_to_the_flag() {
     assert_eq!(cars[5]["player"], true);
     // Two laps of about a minute each, from a standing start.
     assert!(times[0] > 90.0 && times[0] < 180.0, "winner {}", times[0]);
+    // The parked player sits on the racing line at the back of the grid, where the field comes past twice: they
+    // go round it rather than queueing behind it, so the field stays close.
+    assert!(times[4] < times[0] * 1.2, "{times:?}");
 }
 
 #[test]
@@ -217,8 +221,11 @@ fn the_field_races_a_wet_track_slower_and_stays_on_it() {
         times.iter().cloned().fold(f64::INFINITY, f64::min)
     };
     let (dry, wet) = (winner(0.0), winner(1.0));
+    // Fully wet costs the computer driver about a third: lap 2 runs about 30% slower than dry, and lap 1 can hold
+    // one trip off the road and back. (The bound was 1.35 while drivers in the dry still queued behind the
+    // parked player car, which made the dry time slower than it should have been.)
     assert!(
-        wet > dry * 1.05 && wet < dry * 1.35,
+        wet > dry * 1.05 && wet < dry * 1.45,
         "wet {wet:.1} s, dry {dry:.1} s"
     );
 }
