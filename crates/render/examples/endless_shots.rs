@@ -30,12 +30,14 @@ fn main() {
     let mut world = EndlessScene::new(seed);
     let mut seen = Vec::new();
     let mut s = 60.0;
-    while seen.len() < 4 && s < 30_000.0 {
+    while seen.len() < apex_spec::Biome::ALL.len() && s < 120_000.0 {
         world.road.ensure(s + 2000.0);
         let p = world.road.at(s).unwrap();
         let biome = world.road.biome(p.pos[0]);
-        // A shot in the middle of each new biome.
+        // A shot in the middle of each new biome, where lifted biomes are at their highest.
+        let mid = (p.pos[0] / apex_spec::endless::BIOME_LENGTH).fract();
         if seen.last() != Some(&biome)
+            && (0.42..0.58).contains(&mid)
             && world.road.biomes(p.pos[0]).len() == 1
             && !seen.contains(&biome)
         {
@@ -87,6 +89,7 @@ fn main() {
                 let scene = Scene {
                     camera,
                     items: items.clone(),
+                    ..Default::default()
                 };
                 let (w, h) = (960, 540);
                 let (px, _) = gpu.render(w, h, &scene, &style);
@@ -104,6 +107,6 @@ fn main() {
             );
             seen.push(biome);
         }
-        s += 100.0;
+        s += 40.0;
     }
 }

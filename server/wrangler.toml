@@ -1,5 +1,7 @@
-# The online racing server: one Durable Object per room (runs the Rust referee) and one per track layout
-# (keeps its leaderboard). Deploy with `npm run deploy` after `npm run build`; see server/README.md.
+# The online racing server: one Durable Object per room (runs the Rust referee), one per track layout (keeps its
+# leaderboard and shared ghosts), one list of public rooms (Lobby), one store of skill ratings (Ratings), one per
+# player account with its saved game (Account), the share hub (Hub) and rate limits (Limits).
+# Deploy with `npm run deploy` after `npm run build`; see server/README.md.
 name = "apex-garage-online"
 main = "src/index.ts"
 compatibility_date = "2025-09-01"
@@ -12,6 +14,42 @@ class_name = "Room"
 name = "BOARD"
 class_name = "Board"
 
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[durable_objects.bindings]]
+name = "RATINGS"
+class_name = "Ratings"
+
+[[durable_objects.bindings]]
+name = "ACCOUNT"
+class_name = "Account"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[durable_objects.bindings]]
+name = "LIMITS"
+class_name = "Limits"
+
+[[durable_objects.bindings]]
+name = "DAILY"
+class_name = "Daily"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room", "Board"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Lobby", "Ratings"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Account", "Hub", "Limits"]
+
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["Daily"]

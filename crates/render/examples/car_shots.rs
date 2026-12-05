@@ -73,6 +73,7 @@ fn main() {
                 ..Default::default()
             },
             items,
+            ..Default::default()
         };
         save(
             &mut gpu,
@@ -98,6 +99,7 @@ fn main() {
             ..Default::default()
         },
         items,
+        ..Default::default()
     };
     save(&mut gpu, &scene, &style, out.join("car-ghost.png"));
     println!("wrote {}", out.display());

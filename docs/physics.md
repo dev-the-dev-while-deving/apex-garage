@@ -149,12 +149,13 @@ A robot driver runs each test in Realistic mode:
 - **Acceleration.** Holds the engine above peak-torque rpm and feeds the clutch in as fast as the tyres allow, aiming for 90% of peak slip. It then holds throttle at 90% of peak slip, shifts 100 rpm below the redline and matches revs as the clutch closes. 0-60 mph and quarter-mile times use a 1-foot rollout, as US magazines do. 0-100 km/h is timed from first movement, as manufacturers quote it. Top speed is the highest speed reached.
 - **Braking.** From 100 km/h, threshold braking that holds the front tyres at 90% of peak slip.
 - **Cornering.** Holds 60 km/h in second gear while winding on steering slowly. It reports the highest one-second average lateral acceleration before the rear slides.
+- **Drive cycle** (`crates/sim/src/cycle.rs`). Follows the NEDC speed trace (UNECE R83: four urban cycles and one extra-urban, 1,180 s, 11 km) on flat ground. It looks half a second ahead, shifts up as soon as the next gear keeps the engine 1,300 rpm above idle, coasts with the fuel cut when ahead of the trace, and brakes only when coasting is not enough. It follows the trace to about 0.3 km/h RMS. Fuel per 100 km is compared with the manufacturer's NEDC combined figure where the vehicle file has one. Engine stop/start is not modelled, so cars that have it use a little more fuel at idle than their published figure. The garage and the share hub's efficiency board use the same run.
 
 ## Model assumptions not yet in the spec
 
 These live in code and should become spec fields when a car needs different values:
 
-- Engine friction: 10 Nm plus 3.5 Nm per 1000 rpm, scaled by peak torque.
+- Engine friction: 10 Nm plus 3.5 Nm per 1000 rpm for a 2-litre engine, scaled by the engine's `displacement_l` (a rotary's doubled, as it sweeps its volume every shaft turn). Without a displacement it scales by peak torque at 100 Nm per litre.
 - Clutch capacity: 1.6 times peak engine torque.
 - Bump stops: 20 times the spring rate.
 - Steering speed: 3 rad/s at the road wheels.

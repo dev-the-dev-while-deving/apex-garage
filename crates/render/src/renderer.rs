@@ -18,6 +18,10 @@ use crate::style::{parse_hex, StyleDials, MAX_PALETTE};
 const LOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// Headlight brightness on a surface they face, at the lamp (fading to nothing at [`LAMP_RANGE`] m).
+const LAMP_STRENGTH: f32 = 1.4;
+const LAMP_RANGE: f32 = 70.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
@@ -26,6 +30,10 @@ struct Globals {
     sun_dir: [f32; 4],
     sun_color: [f32; 4],
     fog: [f32; 4],
+    lamp_pos: [f32; 4],
+    lamp_dir: [f32; 4],
+    extra: [f32; 4],
+    liveries: [crate::livery::LiveryGpu; crate::livery::MAX_LIVERIES],
 }
 
 #[repr(C)]
@@ -460,6 +468,7 @@ impl Renderer {
         style: &StyleDials,
     ) -> FrameInfo {
         let style = style.sanitized();
+        let atmo = scene.atmosphere;
         self.ensure_targets(device, width.max(1), height.max(1), style.pixel_size);
 
         // Uniforms.
@@ -477,6 +486,22 @@ impl Renderer {
             sun_dir: [sun[0], sun[1], sun[2], style.light_steps as f32],
             sun_color: [sun_color[0], sun_color[1], sun_color[2], style.ambient],
             fog: [horizon[0], horizon[1], horizon[2], style.fog_density],
+            lamp_pos: match scene.lamp {
+                Some(l) => [l.position.x, l.position.y, l.position.z, LAMP_STRENGTH],
+                None => [0.0; 4],
+            },
+            lamp_dir: match scene.lamp {
+                Some(l) => [l.direction.x, l.direction.y, l.direction.z, LAMP_RANGE],
+                None => [0.0, 0.0, -1.0, 1.0],
+            },
+            extra: [atmo.wet, atmo.night, 0.0, 0.0],
+            liveries: {
+                let mut l = [[[0.0; 4]; 5]; crate::livery::MAX_LIVERIES];
+                for (dst, src) in l.iter_mut().zip(&scene.liveries) {
+                    *dst = *src;
+                }
+                l
+            },
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let palette = style.palette_rgb();
@@ -491,8 +516,13 @@ impl Renderer {
             camera_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
             sky_top: [top[0], top[1], top[2], 1.0],
             sky_horizon: [horizon[0], horizon[1], horizon[2], 1.0],
-            sun_dir: [sun[0], sun[1], sun[2], 0.0],
-            sun_color: [sun_color[0], sun_color[1], sun_color[2], 1.0],
+            sun_dir: [sun[0], sun[1], sun[2], atmo.disc],
+            sun_color: [
+                atmo.disc_color[0],
+                atmo.disc_color[1],
+                atmo.disc_color[2],
+                1.0,
+            ],
             outline: [
                 style.outline as f32,
                 style.outline_strength,
@@ -505,7 +535,7 @@ impl Renderer {
                 style.dither,
                 style.dither_size as f32,
             ],
-            info: [palette.len() as f32, low.0 as f32, low.1 as f32, 0.0],
+            info: [palette.len() as f32, low.0 as f32, low.1 as f32, atmo.stars],
             palette: pal,
         };
         queue.write_buffer(&self.post_uniform, 0, bytemuck::bytes_of(&post));

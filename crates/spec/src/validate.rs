@@ -137,6 +137,7 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             peak_efficiency,
             fuel_energy_mj_per_kg,
             mass_kg,
+            displacement_l,
             cylinders,
             layout,
             bank_angle_deg,
@@ -179,6 +180,9 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             );
             if let Some(m) = mass_kg {
                 c.num(p("mass_kg"), m, (1.0, 5000.0), (50.0, 400.0));
+            }
+            if let Some(d) = displacement_l {
+                c.num(p("displacement_l"), d, (0.02, 30.0), (0.6, 8.5));
             }
             let path = p("torque_curve");
             c.prov(&path, &torque_curve.prov);

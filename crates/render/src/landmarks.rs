@@ -1,0 +1,365 @@
+//! Landmarks along the endless road, so a long drive has things to spot: farms and barns in the meadows, cabins in
+//! the forest, water towers in the desert, chalets in the alpine valleys, temples and chai stalls on the ghats (with
+//! the yellow-topped kilometre stones of Indian roads), prayer flags strung across the mountain passes, and old
+//! filling stations in the canyons.
+//!
+//! Everything is placed from the seed and the road chunk, so the same road always has the same landmarks, and baked
+//! into the chunk's mesh (no extra draw calls). They are scenery: the physics does not know about them, so they are
+//! kept well clear of the road (prayer-flag poles stand beyond the verges, the flags hang high over the road).
+
+use apex_spec::endless::{Biome, Endless, RoadPoint, EDGE, STEP};
+use glam::{Mat4, Quat, Vec3};
+
+use crate::mesh::MeshData;
+
+/// Shorthand for building a landmark in its own frame: x along the road, y away from it, z up, origin on the ground.
+struct Kit<'a> {
+    m: &'a mut MeshData,
+    origin: Vec3,
+    yaw: Quat,
+    cube: MeshData,
+}
+
+impl Kit<'_> {
+    fn add(&mut self, mesh: &MeshData, scale: Vec3, at: Vec3, spin: f32, col: [f32; 3]) {
+        let t = Mat4::from_scale_rotation_translation(
+            scale,
+            self.yaw * Quat::from_rotation_z(spin),
+            self.origin + self.yaw * at,
+        );
+        let start = self.m.vertices.len();
+        self.m.append(mesh, t);
+        for v in &mut self.m.vertices[start..] {
+            v.color = [
+                v.color[0] * col[0],
+                v.color[1] * col[1],
+                v.color[2] * col[2],
+            ];
+        }
+    }
+
+    /// A box of `size` whose base centre is at `at`.
+    fn block(&mut self, size: [f32; 3], at: [f32; 3], col: [f32; 3]) {
+        let cube = std::mem::take(&mut self.cube);
+        let s = Vec3::from(size);
+        self.add(&cube, s, Vec3::from(at) + Vec3::Z * s.z * 0.5, 0.0, col);
+        self.cube = cube;
+    }
+
+    /// A cone or pyramid (`sides` 4) of base `width` and `height`, base centre at `at`.
+    fn spire(&mut self, sides: u32, width: [f32; 2], height: f32, at: [f32; 3], col: [f32; 3]) {
+        let cone = MeshData::cone(sides);
+        let spin = if sides == 4 {
+            std::f32::consts::FRAC_PI_4
+        } else {
+            0.0
+        };
+        let k = std::f32::consts::SQRT_2;
+        let (wx, wy) = if sides == 4 {
+            (width[0] * k, width[1] * k)
+        } else {
+            (width[0], width[1])
+        };
+        self.add(&cone, Vec3::new(wx, wy, height), Vec3::from(at), spin, col);
+    }
+}
+
+fn hash(seed: u64, a: u64) -> u64 {
+    let mut h = seed ^ a.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    h ^ (h >> 33)
+}
+
+/// A number in 0..1 from `h`, a different one for each `n`.
+fn unit(h: u64, n: u64) -> f32 {
+    (hash(h, n) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+const WHITE: [f32; 3] = [0.92, 0.90, 0.85];
+const TIMBER: [f32; 3] = [0.45, 0.30, 0.18];
+const DARK: [f32; 3] = [0.22, 0.20, 0.20];
+const STONE: [f32; 3] = [0.55, 0.53, 0.50];
+
+/// Landmarks for road chunk `k` (its samples `pts`), baked into `m`.
+pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
+    if pts.len() < 3 || k == 0 {
+        return;
+    }
+    milestones(e, pts, m);
+    let h = hash(e.seed() ^ 0x1A4D, k);
+    let mid = pts[pts.len() / 2];
+    let biome = e.biome(mid.pos[0]);
+    // About one chunk in three has a landmark; the passes' flags a little more often.
+    let chance = if biome == Biome::Pass { 0.45 } else { 0.33 };
+    if unit(h, 0) > chance {
+        return;
+    }
+    if biome == Biome::Pass && unit(h, 1) < 0.6 {
+        prayer_flags(e, &mid, m);
+        return;
+    }
+    let side = if h & 1 == 0 { 1.0 } else { -1.0 };
+    let away = 18.0 + 8.0 * unit(h, 2) as f64;
+    let left = [-mid.dir[1] * side, mid.dir[0] * side];
+    let (x, y) = (mid.pos[0] + left[0] * away, mid.pos[1] + left[1] * away);
+    // Keep the whole footprint clear of the road (it may curve back towards the spot).
+    let clear = (-1..=1)
+        .flat_map(|i| (-1..=1).map(move |j| (i as f64 * 6.0, j as f64 * 6.0)))
+        .all(|(dx, dy)| e.distance_to_road(x + dx, y + dy, EDGE + 4.0).is_none());
+    if !clear {
+        return;
+    }
+    // Sit on the lowest corner, so no corner floats.
+    let ground = (-1..=1)
+        .flat_map(|i| (-1..=1).map(move |j| (i as f64 * 5.0, j as f64 * 5.0)))
+        .map(|(dx, dy)| e.height(x + dx, y + dy))
+        .fold(f64::MAX, f64::min);
+    // Only on ground near the road's level: nothing perched up a slope or sunk in a hollow.
+    if (ground - mid.z).abs() > 4.0 {
+        return;
+    }
+    // Face the road: the frame's +y points away from it.
+    let yaw = Quat::from_rotation_z((left[1]).atan2(left[0]) as f32 - std::f32::consts::FRAC_PI_2);
+    let mut kit = Kit {
+        m,
+        origin: Vec3::new(x as f32, y as f32, ground as f32 - 0.3),
+        yaw,
+        cube: MeshData::unit_box(),
+    };
+    let pick = unit(h, 3);
+    match biome {
+        Biome::Meadow => barn(&mut kit, pick),
+        Biome::Forest => cabin(&mut kit),
+        Biome::Desert => water_tower(&mut kit),
+        Biome::Alpine => chalet(&mut kit),
+        Biome::Ghat if pick < 0.5 => temple(&mut kit),
+        Biome::Ghat => chai_stall(&mut kit),
+        Biome::Pass => stone_hut(&mut kit),
+        Biome::Canyon => filling_station(&mut kit),
+    }
+}
+
+/// Kilometre stones on the ghats: white, with a rounded yellow top, every kilometre on the left verge.
+fn milestones(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
+    for p in &pts[..pts.len() - 1] {
+        let at_km = (p.s / 1000.0).fract() * 1000.0 < STEP * 0.5;
+        if !at_km || p.s < 1.0 || e.biome(p.pos[0]) != Biome::Ghat {
+            continue;
+        }
+        let left = [-p.dir[1], p.dir[0]];
+        let o = EDGE + 1.6;
+        let mut kit = Kit {
+            m: &mut *m,
+            origin: Vec3::new(
+                (p.pos[0] + left[0] * o) as f32,
+                (p.pos[1] + left[1] * o) as f32,
+                e.height(p.pos[0] + left[0] * o, p.pos[1] + left[1] * o) as f32 - 0.1,
+            ),
+            yaw: Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32),
+            cube: MeshData::unit_box(),
+        };
+        kit.block([0.25, 0.55, 0.6], [0.0, 0.0, 0.0], WHITE);
+        kit.block([0.25, 0.55, 0.25], [0.0, 0.0, 0.6], [0.95, 0.78, 0.12]);
+    }
+}
+
+fn barn(k: &mut Kit, pick: f32) {
+    let red = [0.66, 0.18, 0.14];
+    k.block([9.0, 6.0, 4.5], [0.0, 0.0, 0.0], red);
+    k.spire(4, [9.4, 6.4], 2.6, [0.0, 0.0, 4.5], DARK);
+    k.block([2.4, 0.2, 3.0], [0.0, -3.0, 0.0], WHITE);
+    // Hay bales or a silo.
+    if pick < 0.5 {
+        for i in 0..3 {
+            k.block(
+                [1.4, 1.4, 1.2],
+                [-6.5 + i as f32 * 1.6, -2.0, 0.0],
+                [0.86, 0.74, 0.38],
+            );
+        }
+    } else {
+        k.block([2.6, 2.6, 9.0], [6.5, 1.0, 0.0], [0.70, 0.72, 0.74]);
+        k.spire(8, [2.8, 2.8], 1.4, [6.5, 1.0, 9.0], [0.60, 0.62, 0.64]);
+    }
+}
+
+fn cabin(k: &mut Kit) {
+    k.block([7.0, 5.0, 3.2], [0.0, 0.0, 0.0], TIMBER);
+    k.spire(4, [7.6, 5.8], 2.4, [0.0, 0.0, 3.2], [0.25, 0.28, 0.22]);
+    k.block([0.8, 0.8, 6.0], [2.5, 1.5, 0.0], STONE);
+    k.block([1.4, 0.2, 2.2], [-1.5, -2.5, 0.0], DARK);
+    k.block([3.0, 1.2, 0.8], [-4.8, -1.8, 0.0], [0.38, 0.26, 0.16]);
+}
+
+fn water_tower(k: &mut Kit) {
+    for (x, y) in [(-1.6, -1.6), (1.6, -1.6), (-1.6, 1.6), (1.6, 1.6)] {
+        k.block([0.35, 0.35, 9.0], [x, y, 0.0], [0.40, 0.36, 0.32]);
+    }
+    k.block([4.6, 4.6, 3.6], [0.0, 0.0, 9.0], [0.62, 0.46, 0.30]);
+    k.spire(8, [4.8, 4.8], 1.4, [0.0, 0.0, 12.6], [0.50, 0.38, 0.26]);
+    k.block([5.0, 4.0, 2.6], [-6.0, -1.0, 0.0], [0.80, 0.66, 0.48]);
+}
+
+fn chalet(k: &mut Kit) {
+    k.block([8.0, 6.0, 2.6], [0.0, 0.0, 0.0], WHITE);
+    k.block([8.0, 6.0, 2.4], [0.0, 0.0, 2.6], TIMBER);
+    k.block([8.8, 0.8, 0.25], [0.0, -3.3, 2.6], [0.35, 0.22, 0.14]);
+    k.spire(4, [9.2, 7.4], 3.6, [0.0, 0.0, 5.0], [0.30, 0.18, 0.12]);
+    for x in [-2.5, 0.0, 2.5] {
+        k.block([1.0, 0.15, 1.0], [x, -3.0, 1.0], [0.25, 0.35, 0.50]);
+    }
+}
+
+/// A small hill temple: a white stepped plinth, a saffron spire with a flag, a bell arch at the steps.
+fn temple(k: &mut Kit) {
+    let saffron = [0.93, 0.52, 0.14];
+    k.block([8.0, 8.0, 1.0], [0.0, 0.0, 0.0], WHITE);
+    k.block([6.0, 6.0, 1.0], [0.0, 0.0, 1.0], WHITE);
+    k.block([4.2, 4.2, 3.4], [0.0, 0.5, 2.0], [0.90, 0.84, 0.72]);
+    k.block([1.4, 0.2, 2.2], [0.0, -1.62, 2.0], DARK);
+    k.spire(8, [4.0, 4.0], 6.5, [0.0, 0.5, 5.4], saffron);
+    k.block([0.08, 0.08, 2.4], [0.0, 0.5, 11.6], DARK);
+    k.block([1.2, 0.05, 0.7], [0.6, 0.5, 13.3], [0.96, 0.45, 0.10]);
+    // Bell arch at the foot of the steps.
+    for x in [-1.4, 1.4] {
+        k.block([0.3, 0.3, 3.0], [x, -5.0, 0.0], [0.80, 0.22, 0.16]);
+    }
+    k.block([3.2, 0.4, 0.4], [0.0, -5.0, 3.0], [0.80, 0.22, 0.16]);
+    k.block([0.4, 0.4, 0.5], [0.0, -5.0, 2.4], [0.80, 0.66, 0.20]);
+}
+
+/// A roadside chai stall: a hut with a blue tarpaulin awning, a bench, a kettle on the counter and a sign.
+fn chai_stall(k: &mut Kit) {
+    let blue = [0.18, 0.38, 0.72];
+    k.block([4.0, 3.0, 2.4], [0.0, 1.0, 0.0], [0.70, 0.52, 0.30]);
+    for x in [-1.9, 1.9] {
+        k.block([0.12, 0.12, 2.6], [x, -2.4, 0.0], TIMBER);
+    }
+    k.block([4.4, 3.0, 0.12], [0.0, -1.0, 2.6], blue);
+    k.block([3.2, 0.8, 1.0], [0.0, -0.8, 0.0], [0.55, 0.40, 0.25]);
+    k.block([0.35, 0.35, 0.4], [0.8, -0.8, 1.0], [0.70, 0.70, 0.72]);
+    k.block([2.6, 0.5, 0.45], [0.0, -3.4, 0.0], TIMBER);
+    k.block([2.6, 0.12, 0.9], [0.0, -0.45, 2.75], [0.95, 0.80, 0.16]);
+}
+
+fn stone_hut(k: &mut Kit) {
+    k.block([5.5, 4.5, 2.4], [0.0, 0.0, 0.0], STONE);
+    k.block([6.0, 5.0, 0.4], [0.0, 0.0, 2.4], [0.35, 0.33, 0.32]);
+    k.block([1.0, 0.2, 1.8], [1.2, -2.25, 0.0], DARK);
+    // A cairn.
+    for (i, s) in [1.6f32, 1.2, 0.8, 0.5].iter().enumerate() {
+        k.block(
+            [*s, *s, 0.5],
+            [-5.0, -1.0, i as f32 * 0.5],
+            [0.60, 0.58, 0.56],
+        );
+    }
+}
+
+fn filling_station(k: &mut Kit) {
+    let red = [0.78, 0.20, 0.16];
+    for (x, y) in [(-3.0, -2.5), (3.0, -2.5), (-3.0, 1.5), (3.0, 1.5)] {
+        k.block([0.3, 0.3, 4.2], [x, y, 0.0], WHITE);
+    }
+    k.block([8.0, 5.6, 0.6], [0.0, -0.5, 4.2], red);
+    k.block([7.6, 0.1, 0.4], [0.0, -3.35, 4.3], WHITE);
+    for x in [-1.4, 1.4] {
+        k.block([0.7, 0.5, 1.6], [x, -0.5, 0.0], [0.90, 0.86, 0.30]);
+    }
+    k.block([6.0, 4.0, 3.0], [0.0, 5.0, 0.0], [0.86, 0.78, 0.62]);
+    k.block([0.3, 0.3, 7.0], [-6.0, -3.0, 0.0], DARK);
+    k.block([2.0, 0.2, 1.4], [-6.0, -3.0, 7.0], red);
+}
+
+/// Prayer flags strung high across the road between two poles beyond the verges.
+fn prayer_flags(e: &Endless, p: &RoadPoint, m: &mut MeshData) {
+    const COLS: [[f32; 3]; 5] = [
+        [0.20, 0.40, 0.85],
+        [0.95, 0.95, 0.95],
+        [0.85, 0.20, 0.18],
+        [0.20, 0.65, 0.30],
+        [0.95, 0.80, 0.15],
+    ];
+    let left = Vec3::new(-p.dir[1] as f32, p.dir[0] as f32, 0.0);
+    let o = (EDGE + 2.5) as f32;
+    let base = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0);
+    let ground = |v: Vec3| e.height(v.x as f64, v.y as f64) as f32;
+    let (a, b) = (base + left * o, base - left * o);
+    let top = (p.z as f32).max(ground(a)).max(ground(b)) + 7.0;
+    let cube = MeshData::unit_box();
+    let mut put = |t: Mat4, col: [f32; 3]| {
+        let start = m.vertices.len();
+        m.append(&cube, t);
+        for v in &mut m.vertices[start..] {
+            v.color = [
+                v.color[0] * col[0],
+                v.color[1] * col[1],
+                v.color[2] * col[2],
+            ];
+        }
+    };
+    for end in [a, b] {
+        let g = ground(end);
+        let h = top + 0.5 - g;
+        put(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(0.18, 0.18, h),
+                Quat::IDENTITY,
+                end.with_z(g + h * 0.5),
+            ),
+            TIMBER,
+        );
+    }
+    let yaw = Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32);
+    let n = ((2.0 * o) / 0.75) as usize;
+    for i in 1..n {
+        let t = i as f32 / n as f32;
+        let sag = 1.2 * 4.0 * t * (1.0 - t);
+        let at = a.lerp(b, t).with_z(top - sag - 0.35);
+        put(
+            Mat4::from_scale_rotation_translation(Vec3::new(0.04, 0.5, 0.6), yaw, at),
+            COLS[i % COLS.len()],
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::endless::chunk_points;
+
+    #[test]
+    fn landmarks_turn_up_in_every_biome_and_stay_off_the_road() {
+        let mut e = Endless::new(2024);
+        e.ensure(60_000.0);
+        let mut seen = std::collections::HashSet::new();
+        for k in 1..(58_000.0 / (STEP * 64.0)) as u64 {
+            let Some(pts) = chunk_points(&e, k) else {
+                continue;
+            };
+            let mut m = MeshData::default();
+            landmarks(&e, k, &pts, &mut m);
+            if m.vertices.is_empty() {
+                continue;
+            }
+            seen.insert(e.biome(pts[32].pos[0]) as u8);
+            // Nothing low over the asphalt: any vertex above the road surface must be high (flags) or off it.
+            for v in &m.vertices {
+                let [x, y, z] = v.pos;
+                if let Some((_, road)) =
+                    e.road_near(x as f64, y as f64, apex_spec::endless::ROAD_WIDTH / 2.0)
+                {
+                    assert!(
+                        (z as f64) < road + 0.05 || (z as f64) > road + 4.5,
+                        "landmark at {:.2} m over the road in chunk {k}",
+                        z as f64 - road
+                    );
+                }
+            }
+        }
+        assert_eq!(seen.len(), Biome::ALL.len(), "landmarks in {seen:?}");
+    }
+}

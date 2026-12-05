@@ -172,3 +172,33 @@ fn robot_laps_the_hill_loop_on_the_road_and_the_books_close() {
         "balance error {err} J of {flow} J"
     );
 }
+
+#[test]
+fn every_stock_track_passes_its_checks_and_has_a_racing_line() {
+    for text in [
+        apex_web_sim::TEST_LOOP,
+        apex_web_sim::HILL_LOOP,
+        apex_web_sim::PROVING_GROUND,
+    ] {
+        let r = apex_web_sim::check_track(text);
+        assert_eq!(r["ok"], true, "{r}");
+        let track = apex_spec::parse_track(text).unwrap();
+        let car = apex_spec::parse_vehicle(apex_web_sim::MX5).unwrap();
+        let limits = apex_sim::racing_line::CarLimits::from_spec(&car).unwrap();
+        let line = apex_sim::racing_line::racing_line(&track, &limits);
+        let lap = apex_sim::racing_line::lap_time(&line);
+        assert!(lap > 20.0 && lap < 300.0, "{}: {lap}", track.id);
+    }
+}
+
+#[test]
+fn the_proving_ground_straight_is_long_enough_for_a_quarter_mile_and_braking() {
+    let t = apex_spec::parse_track(apex_web_sim::PROVING_GROUND).unwrap();
+    assert!(t.length() > 3000.0, "{}", t.length());
+    // From just after the start line, 850 m run straight east (to well under a metre): a quarter mile from a
+    // standstill, then room to brake from top speed.
+    let c = t.centreline(2.0);
+    for p in c.iter().filter(|p| p.s > 60.0).take_while(|p| p.s < 850.0) {
+        assert!(p.pos[1].abs() < 0.8 && p.dir[0] > 0.999, "{:?}", p.pos);
+    }
+}

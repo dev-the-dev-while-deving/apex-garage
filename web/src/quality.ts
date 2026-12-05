@@ -1,0 +1,130 @@
+// Frame-rate governor. The world is drawn low-res and scaled up, so the cheapest way to hold 60 fps on a slow
+// device is to draw fewer lines (a coarser pixel floor) and fewer particles. AUTO watches the frame rate while
+// driving and steps down when it falls, then back up when there is room. It only keeps a lower level when that
+// level measurably helped: on a 30 Hz screen, or when the physics rather than the drawing is the limit, a coarser
+// picture buys nothing, so it goes back to full quality and stops adjusting.
+
+export type Quality = 'auto' | 'high' | 'low';
+
+export interface Level {
+  /// Most lines of the world drawn, top to bottom (0 = no limit).
+  lines: number;
+  /// Highest particle level allowed: 0 off, 1 low, 2 high.
+  effects: number;
+}
+
+export const LEVELS: readonly Level[] = [
+  { lines: 0, effects: 2 },
+  { lines: 360, effects: 1 },
+  { lines: 270, effects: 1 },
+  { lines: 200, effects: 0 },
+];
+export const LOW_LEVEL = 2;
+
+/// The pixel floor for a level at a canvas height: the coarsest pixel that keeps the world to `lines` lines.
+export function pixelFloor(level: number, canvasHeight: number): number {
+  const lines = LEVELS[level]?.lines ?? 0;
+  if (!lines) return 1;
+  return Math.max(1, Math.min(16, Math.ceil(canvasHeight / lines)));
+}
+
+export function effectsFor(level: number, chosen: number): number {
+  return Math.min(chosen, LEVELS[level]?.effects ?? 2);
+}
+
+const WINDOW_S = 2;
+/// Below this a window counts as slow; above `GOOD` as having room to spare.
+const SLOW = 48;
+const GOOD = 57;
+/// Good windows in a row before trying the next level up.
+const GOOD_STREAK = 4;
+/// A step down has to buy at least this much frame rate to be worth keeping.
+const MUST_HELP = 1.1;
+
+export class Governor {
+  mode: Quality;
+  level: number;
+  /// No more adjusting this session: lowering didn't help, or raising was tried and failed.
+  frozen = false;
+  private frames = 0;
+  private time = 0;
+  private good = 0;
+  private probing = false;
+  private fpsAt: number[] = [];
+
+  constructor(mode: Quality, saved = 0) {
+    this.mode = mode;
+    this.level = mode === 'high' ? 0 : mode === 'low' ? LOW_LEVEL : clampLevel(saved);
+  }
+
+  setMode(mode: Quality) {
+    this.mode = mode;
+    this.level = mode === 'high' ? 0 : mode === 'low' ? LOW_LEVEL : this.level;
+    this.reset();
+  }
+
+  /// Start watching afresh, for a new drive.
+  reset() {
+    this.frozen = false;
+    this.frames = 0;
+    this.time = 0;
+    this.good = 0;
+    this.probing = false;
+    this.fpsAt = [];
+  }
+
+  /// One drawn frame `dt` seconds after the last, while driving. Answers whether the level changed.
+  frame(dt: number): boolean {
+    if (this.mode !== 'auto' || this.frozen) return false;
+    // A long gap is the tab in the background or a load hitch, not the frame rate: start the window again.
+    if (!(dt > 0) || dt > 0.25) {
+      this.frames = 0;
+      this.time = 0;
+      return false;
+    }
+    this.frames++;
+    this.time += dt;
+    if (this.time < WINDOW_S) return false;
+    const fps = this.frames / this.time;
+    this.frames = 0;
+    this.time = 0;
+    return this.judge(fps);
+  }
+
+  private judge(fps: number): boolean {
+    const was = this.level;
+    this.fpsAt[this.level] = fps;
+    if (fps < SLOW) {
+      this.good = 0;
+      if (this.probing) {
+        // Raising was too much: back down, and stay.
+        this.level++;
+        this.frozen = true;
+      } else if (this.level > 0 && this.fpsAt[this.level - 1] !== undefined && fps < this.fpsAt[this.level - 1] * MUST_HELP) {
+        // The last step down bought nothing: the limit is elsewhere. Keep the best-looking level that is about as
+        // fast as the fastest seen, and stop.
+        const best = Math.max(...this.fpsAt.filter((f) => f !== undefined));
+        this.level = this.fpsAt.findIndex((f) => f !== undefined && f >= best / MUST_HELP);
+        this.frozen = true;
+      } else if (this.level < LEVELS.length - 1) {
+        this.level++;
+      }
+    } else if (fps > GOOD && this.level > 0) {
+      if (++this.good >= GOOD_STREAK) {
+        this.good = 0;
+        this.level--;
+        this.fpsAt = [];
+        this.probing = true;
+        return true;
+      }
+    } else {
+      this.good = 0;
+    }
+    if (fps >= SLOW) this.probing = false;
+    return this.level !== was;
+  }
+}
+
+function clampLevel(n: unknown): number {
+  return typeof n === 'number' && Number.isInteger(n) ? Math.max(0, Math.min(LEVELS.length - 1, n)) : 0;
+}

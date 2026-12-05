@@ -165,7 +165,11 @@ fn main() {
         }];
         items.extend(scenery.iter().copied());
         items.extend(car_items(&dims, &pose(world, car, spin), &look, &meshes));
-        Scene { camera, items }
+        Scene {
+            camera,
+            items,
+            ..Default::default()
+        }
     };
     let chase = |world: &World| {
         let v = world.vehicle(car);

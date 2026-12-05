@@ -16,6 +16,27 @@ pub struct Environment {
     pub gravity: f64,
     /// kg/m³. 1.225 is sea level at 15 °C.
     pub air_density: f64,
+    /// Water on the ground: 0 dry, 1 standing water after heavy rain. Off (0) in the validation runs.
+    pub wetness: f64,
+}
+
+/// Grip a paved surface keeps when fully wet, share of dry (estimated: wet asphalt on road tyres is about 0.7
+/// of dry, as [`crate::Surface::WET_ASPHALT`]; standing water takes a little more).
+const WET_PAVED: f64 = 0.68;
+/// Grip grass and other loose ground keeps when fully wet (estimated: wet grass is notoriously slick).
+const WET_LOOSE: f64 = 0.7;
+
+impl Environment {
+    /// Grip on a surface of dry grip `dry` at this wetness, as a factor of its dry grip.
+    pub fn wet_grip(&self, dry: f64) -> f64 {
+        let w = self.wetness.clamp(0.0, 1.0);
+        if w <= 0.0 {
+            return 1.0;
+        }
+        // Paved surfaces (asphalt, kerbs) grip well dry and lose more; loose ground is already low.
+        let full = if dry >= 0.9 { WET_PAVED } else { WET_LOOSE };
+        1.0 - (1.0 - full) * w
+    }
 }
 
 impl Default for Environment {
@@ -23,6 +44,7 @@ impl Default for Environment {
         Self {
             gravity: 9.81,
             air_density: 1.225,
+            wetness: 0.0,
         }
     }
 }

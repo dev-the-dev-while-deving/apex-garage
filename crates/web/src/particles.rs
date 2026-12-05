@@ -1,0 +1,404 @@
+//! Particles: tyre smoke, dust and grass thrown up off the road, spray in the wet, and falling rain.
+//!
+//! Each particle is a small box drawn with the renderer's dithered fade (light amount 2 + opacity), so a puff
+//! thins out in the pixel style without blending. Counts are capped by the player's effects level.
+
+use apex_render::{DrawItem, MeshId};
+use glam::{Mat4, Quat, Vec3};
+
+/// How many particles the player wants: off, a few, or the full show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effects {
+    Off,
+    Low,
+    High,
+}
+
+impl Effects {
+    pub fn from_index(i: u32) -> Self {
+        match i {
+            0 => Effects::Off,
+            1 => Effects::Low,
+            _ => Effects::High,
+        }
+    }
+
+    fn cap(self) -> usize {
+        match self {
+            Effects::Off => 0,
+            Effects::Low => 180,
+            Effects::High => 700,
+        }
+    }
+
+    fn rain_drops(self) -> usize {
+        match self {
+            Effects::Off => 0,
+            Effects::Low => 90,
+            Effects::High => 260,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Puff {
+    pos: Vec3,
+    vel: Vec3,
+    age: f32,
+    life: f32,
+    size: (f32, f32),
+    color: [f32; 3],
+    opacity: f32,
+    /// Share of speed lost per second to the air.
+    drag: f32,
+    /// Upward acceleration (warm smoke rises; dust and spray fall), m/s².
+    lift: f32,
+    /// A random turn, so a cloud of boxes doesn't line up into a grid.
+    turn: Quat,
+}
+
+/// What a tyre is doing this frame, for emitting from it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TyreSource {
+    /// Where it meets the ground (world).
+    pub contact: Vec3,
+    /// How fast it slides over the ground, m/s.
+    pub slide: f32,
+    /// 0 road, 1 kerb, 2 grass, 3 sand or gravel.
+    pub surface: u8,
+    pub rear: bool,
+}
+
+pub struct Particles {
+    puffs: Vec<Puff>,
+    /// Emission owed per source, carried between frames so low rates still emit.
+    owed: Vec<f32>,
+    rain: Vec<Vec3>,
+    rng: u32,
+    pub effects: Effects,
+}
+
+impl Default for Particles {
+    fn default() -> Self {
+        Self {
+            puffs: Vec::new(),
+            owed: Vec::new(),
+            rain: Vec::new(),
+            rng: 0x9E37_79B9,
+            effects: Effects::High,
+        }
+    }
+}
+
+/// Rain falls inside a box this big around the camera, m (half-widths), wrapping as the camera moves.
+const RAIN_BOX: Vec3 = Vec3::new(14.0, 14.0, 7.0);
+const RAIN_FALL: f32 = 11.0;
+
+impl Particles {
+    fn rand(&mut self) -> f32 {
+        // xorshift32
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    fn spread(&mut self, r: f32) -> Vec3 {
+        Vec3::new(self.rand() - 0.5, self.rand() - 0.5, self.rand() - 0.5) * 2.0 * r
+    }
+
+    pub fn len(&self) -> usize {
+        self.puffs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.puffs.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.puffs.clear();
+        self.owed.clear();
+    }
+
+    /// Emit from a car's tyres for a frame of `dt` s. `slot` numbers the car (0 the player), `velocity` is the
+    /// car's, and `wet` is the water on the road.
+    pub fn emit(
+        &mut self,
+        slot: usize,
+        tyres: &[TyreSource; 4],
+        velocity: Vec3,
+        wet: f32,
+        dt: f32,
+    ) {
+        if self.effects == Effects::Off {
+            return;
+        }
+        let speed = velocity.length();
+        let scale = if self.effects == Effects::Low {
+            0.4
+        } else {
+            1.0
+        };
+        for (k, t) in tyres.iter().enumerate() {
+            let key = slot * 4 + k;
+            if self.owed.len() <= key {
+                self.owed.resize(key + 1, 0.0);
+            }
+            // (rate per second, kind)
+            let (rate, kind) = match t.surface {
+                0 | 1 if wet > 0.3 && t.rear && speed > 8.0 => {
+                    ((speed - 8.0) * 1.0 * wet, Kind::Spray)
+                }
+                0 | 1 if t.slide > 6.0 && wet < 0.3 => {
+                    (((t.slide - 6.0) * 6.0).min(40.0), Kind::Smoke)
+                }
+                2 | 3 if speed > 2.0 || t.slide > 2.0 => (
+                    (speed * 1.2 + t.slide * 3.0).min(40.0),
+                    if t.surface == 2 {
+                        Kind::Grass
+                    } else {
+                        Kind::Dust
+                    },
+                ),
+                _ => (0.0, Kind::Smoke),
+            };
+            self.owed[key] += rate * scale * dt;
+            while self.owed[key] >= 1.0 {
+                self.owed[key] -= 1.0;
+                if self.puffs.len() >= self.effects.cap() {
+                    self.owed[key] = 0.0;
+                    break;
+                }
+                let p = self.make(kind, t.contact, velocity);
+                self.puffs.push(p);
+            }
+        }
+    }
+
+    fn make(&mut self, kind: Kind, at: Vec3, car_v: Vec3) -> Puff {
+        let turn = Quat::from_euler(
+            glam::EulerRot::ZXY,
+            self.rand() * std::f32::consts::TAU,
+            self.rand() - 0.5,
+            self.rand() - 0.5,
+        );
+        Puff {
+            turn,
+            ..self.puff(kind, at, car_v)
+        }
+    }
+
+    fn puff(&mut self, kind: Kind, at: Vec3, car_v: Vec3) -> Puff {
+        let jitter = self.spread(0.15);
+        let r = self.rand();
+        match kind {
+            Kind::Smoke => Puff {
+                pos: at + Vec3::Z * 0.15 + jitter,
+                vel: car_v * 0.25 + Vec3::Z * 0.5 + self.spread(0.6),
+                age: 0.0,
+                life: 1.4 + r * 0.8,
+                size: (0.25, 1.1),
+                color: [0.86, 0.86, 0.88],
+                opacity: 0.6,
+                drag: 1.8,
+                lift: 0.35,
+                turn: Quat::IDENTITY,
+            },
+            Kind::Dust => Puff {
+                pos: at + Vec3::Z * 0.1 + jitter,
+                vel: car_v * 0.15 + Vec3::Z * (1.0 + r) + self.spread(0.8),
+                age: 0.0,
+                life: 1.0 + r * 0.6,
+                size: (0.2, 0.8),
+                color: [0.74, 0.62, 0.42],
+                opacity: 0.75,
+                drag: 1.4,
+                lift: -0.6,
+                turn: Quat::IDENTITY,
+            },
+            Kind::Grass => Puff {
+                pos: at + Vec3::Z * 0.1 + jitter,
+                vel: car_v * 0.2 + Vec3::Z * (1.6 + r * 1.2) + self.spread(1.0),
+                age: 0.0,
+                life: 0.7 + r * 0.4,
+                size: (0.12, 0.35),
+                color: [0.36, 0.44, 0.2],
+                opacity: 0.95,
+                drag: 0.8,
+                lift: -7.0,
+                turn: Quat::IDENTITY,
+            },
+            Kind::Spray => Puff {
+                pos: at + Vec3::Z * 0.2 + jitter,
+                vel: car_v * 0.55 + Vec3::Z * (1.2 + r) + self.spread(1.2),
+                age: 0.0,
+                life: 0.5 + r * 0.3,
+                size: (0.2, 0.75),
+                color: [0.78, 0.81, 0.86],
+                opacity: 0.45,
+                drag: 2.2,
+                lift: -1.5,
+                turn: Quat::IDENTITY,
+            },
+        }
+    }
+
+    /// Move everything on by `dt` s, and keep the rain falling around `eye` (`rain` 0 to 1).
+    pub fn update(&mut self, dt: f32, eye: Vec3, rain: f32) {
+        for p in &mut self.puffs {
+            p.age += dt;
+            p.vel *= (1.0 - p.drag * dt).max(0.0);
+            p.vel.z += p.lift * dt;
+            p.pos += p.vel * dt;
+        }
+        self.puffs.retain(|p| p.age < p.life);
+        let want = (self.effects.rain_drops() as f32 * rain.clamp(0.0, 1.0)) as usize;
+        while self.rain.len() < want {
+            let d = self.spread(1.0) * RAIN_BOX;
+            self.rain.push(eye + d);
+        }
+        self.rain.truncate(want);
+        for d in &mut self.rain {
+            d.z -= RAIN_FALL * dt;
+            // Wrap into the box around the camera, so drops never run out as it moves.
+            let rel = *d - eye;
+            let wrap = |v: f32, h: f32| (v + h).rem_euclid(2.0 * h) - h;
+            *d = eye
+                + Vec3::new(
+                    wrap(rel.x, RAIN_BOX.x),
+                    wrap(rel.y, RAIN_BOX.y),
+                    wrap(rel.z, RAIN_BOX.z),
+                );
+        }
+    }
+
+    /// Draw items for every particle and raindrop. `cam_v` is the camera's velocity, which slants the streaks.
+    pub fn items(&self, boxes: MeshId, eye: Vec3, cam_v: Vec3, out: &mut Vec<DrawItem>) {
+        for p in &self.puffs {
+            let t = (p.age / p.life).clamp(0.0, 1.0);
+            let size = p.size.0 + (p.size.1 - p.size.0) * t.sqrt();
+            // Thin out right in front of the lens, where one puff would fill the screen.
+            let near = ((p.pos.distance(eye) - 1.5) / 4.0).clamp(0.0, 1.0);
+            let fade = p.opacity * (1.0 - t) * (1.0 - t * 0.3) * near;
+            if fade < 0.04 {
+                continue;
+            }
+            out.push(DrawItem {
+                mesh: boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::splat(size), p.turn, p.pos),
+                color: [p.color[0], p.color[1], p.color[2], 2.0 + fade],
+            });
+        }
+        if self.rain.is_empty() {
+            return;
+        }
+        // Streaks along the rain's motion seen from the moving camera.
+        let fall = Vec3::new(0.0, 0.0, -RAIN_FALL) - cam_v * 0.6;
+        let rot = Quat::from_rotation_arc(Vec3::Z, -fall.normalize_or(Vec3::NEG_Z));
+        for d in &self.rain {
+            out.push(DrawItem {
+                mesh: boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::new(0.035, 0.035, 0.7), rot, *d),
+                color: [0.72, 0.77, 0.86, 2.55],
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Smoke,
+    Dust,
+    Grass,
+    Spray,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tyres(slide: f32, surface: u8) -> [TyreSource; 4] {
+        let t = |rear| TyreSource {
+            contact: Vec3::ZERO,
+            slide,
+            surface,
+            rear,
+        };
+        [t(false), t(false), t(true), t(true)]
+    }
+
+    fn run(p: &mut Particles, slide: f32, surface: u8, v: f32, wet: f32) {
+        for _ in 0..60 {
+            p.emit(
+                0,
+                &tyres(slide, surface),
+                Vec3::new(v, 0.0, 0.0),
+                wet,
+                1.0 / 60.0,
+            );
+            p.update(1.0 / 60.0, Vec3::ZERO, 0.0);
+        }
+    }
+
+    #[test]
+    fn grip_makes_nothing_sliding_makes_smoke() {
+        let mut p = Particles::default();
+        run(&mut p, 0.5, 0, 20.0, 0.0);
+        assert!(p.is_empty());
+        run(&mut p, 12.0, 0, 20.0, 0.0);
+        assert!(p.len() > 50, "{} puffs", p.len());
+    }
+
+    #[test]
+    fn grass_throws_clumps_and_the_wet_road_throws_spray() {
+        let mut p = Particles::default();
+        run(&mut p, 0.0, 2, 15.0, 0.0);
+        assert!(!p.is_empty());
+        let mut q = Particles::default();
+        run(&mut q, 0.0, 0, 30.0, 1.0);
+        assert!(q.len() > 15, "spray {}", q.len());
+        // No smoke off a wet road, however much the tyres slide.
+        let mut r = Particles::default();
+        run(&mut r, 15.0, 0, 5.0, 1.0);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn counts_are_capped_and_off_means_off() {
+        let mut p = Particles {
+            effects: Effects::Low,
+            ..Default::default()
+        };
+        for _ in 0..10 {
+            run(&mut p, 40.0, 0, 30.0, 0.0);
+        }
+        assert!(p.len() <= Effects::Low.cap());
+        let mut off = Particles {
+            effects: Effects::Off,
+            ..Default::default()
+        };
+        run(&mut off, 40.0, 0, 30.0, 0.0);
+        off.update(0.1, Vec3::ZERO, 1.0);
+        assert!(off.is_empty() && off.rain.is_empty());
+    }
+
+    #[test]
+    fn rain_stays_around_the_camera() {
+        let mut p = Particles::default();
+        let mut eye = Vec3::ZERO;
+        for _ in 0..600 {
+            eye.x += 0.5;
+            p.update(1.0 / 60.0, eye, 1.0);
+        }
+        assert_eq!(p.rain.len(), Effects::High.rain_drops());
+        assert!(p
+            .rain
+            .iter()
+            .all(|d| (*d - eye).abs().cmple(RAIN_BOX + 0.01).all()));
+        let mut items = Vec::new();
+        p.items(MeshId(0), eye, Vec3::new(30.0, 0.0, 0.0), &mut items);
+        assert_eq!(items.len(), p.rain.len());
+    }
+}

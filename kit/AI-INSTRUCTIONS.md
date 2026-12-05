@@ -71,7 +71,7 @@ may be left out.
 
 | Type | Required | Optional |
 | --- | --- | --- |
-| `engine` | `torque_curve`, `idle_rpm`, `redline_rpm`, `inertia_kgm2`, `peak_efficiency`, `fuel_energy_mj_per_kg` | `mass_kg`, `cylinders`, `layout` (`inline`, `v`, `flat`, `rotary`), `bank_angle_deg`, `firing_order`, `firing_angles_deg`, `left_bank` |
+| `engine` | `torque_curve`, `idle_rpm`, `redline_rpm`, `inertia_kgm2`, `peak_efficiency`, `fuel_energy_mj_per_kg` | `mass_kg`, `displacement_l` (litres; sets engine friction, so it matters for fuel use), `cylinders`, `layout` (`inline`, `v`, `flat`, `rotary`), `bank_angle_deg`, `firing_order`, `firing_angles_deg`, `left_bank` |
 | `exhaust` | `header` (`equal_length`, `unequal_length`, `dual_separate`), `mass_kg`, `torque_scale`, `sound` | |
 | `transmission` | `gear_ratios` (first gear up), `reverse_ratio`, `efficiency`, `shift_time_s` | |
 | `differential` | `final_drive`, `kind` (`open`, `limited_slip`, `locked`), `driven_axle` (`front`, `rear`) | `locking` (required for `limited_slip`) |

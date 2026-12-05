@@ -64,6 +64,10 @@
         "v": 209,
         "est": "Typical dry mass for an engine of this type, by comparison with similar engines."
       },
+      "displacement_l": {
+        "v": 3.982,
+        "src": "wp-amg-gt"
+      },
       "cylinders": {
         "v": 8,
         "src": "wp-amg-gt"
@@ -494,6 +498,12 @@
   ],
   "reference_performance": [
     {
+      "metric": "nedc_l_per_100km",
+      "v": 9.4,
+      "src": "km77-amg-gt-s",
+      "conditions": "Official NEDC combined, AMG GT S 510 PS with 7-speed DCT and engine stop/start (not simulated)."
+    },
+    {
       "metric": "zero_to_100_kmh_s",
       "v": 4.0,
       "src": "wp-amg-gt",
@@ -507,6 +517,11 @@
     }
   ],
   "sources": [
+    {
+      "id": "km77-amg-gt-s",
+      "title": "km77: Mercedes-AMG GT S (2014-2017) technical data",
+      "url": "https://www.km77.com/coches/mercedes/amg-gt/2015/coupe/s/amg-gt-s/datos"
+    },
     {
       "id": "wp-amg-gt",
       "title": "Wikipedia: Mercedes-AMG GT (C190 specifications)",
