@@ -27,10 +27,46 @@ export function sameText(a: string, b: string): boolean {
   return d === 0;
 }
 
-/// A display name: letters, digits, spaces and a little punctuation, up to 16 characters.
+/// A display name: letters, digits, spaces and a little punctuation, up to 16 characters. Rude names become the
+/// fallback.
 export function cleanName(name: unknown, fallback = 'DRIVER'): string {
-  const s = String(name ?? '').replace(/[^\p{L}\p{N} _.-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 16);
-  return s || fallback;
+  return cleanText(name, 16, fallback);
+}
+
+/// Any text other players see (names, track names, build and car names): letters, digits, spaces and a little
+/// punctuation, at most `max` characters, never rude (then `fallback`). Nothing in it can be read as HTML.
+export function cleanText(v: unknown, max: number, fallback: string, extra = ''): string {
+  const allowed = new RegExp(`[^\\p{L}\\p{N} _.\\-${extra}]`, 'gu');
+  const s = String(v ?? '').slice(0, max * 4).replace(allowed, '').replace(/\s+/g, ' ').trim().slice(0, max);
+  return s && !isRude(s) ? s : fallback;
+}
+
+/// Words no name may contain anywhere inside a word (after undoing look-alike digits and dropping punctuation).
+/// Only words that don't hide inside ordinary ones, so "class", "Scunthorpe" and "Mitsubishi" stay fine. A short
+/// list on purpose: it stops the obvious; players can still report builds, and names can be changed.
+const RUDE = [
+  'fuck', 'fuk', 'shit', 'nigger', 'nigga', 'faggot', 'bitch', 'whore', 'slut', 'retard', 'nazi', 'hitler',
+  'kike', 'penis', 'vagina', 'pussy', 'porn', 'wank', 'twat', 'bastard', 'dildo', 'jizz', 'boob', 'molest',
+  'motherf', 'killyourself',
+];
+/// Worst words, caught even when spaced out ("f u c k").
+const RUDE_SPACED = ['fuck', 'nigger', 'nigga', 'faggot'];
+/// Words that are only rude on their own, not inside another word (grape, torpedo, cucumber, canal, and any word
+/// starting "cunt", which Scunthorpe doesn't).
+const RUDE_WORDS = [
+  'ass', 'arse', 'dick', 'cock', 'fag', 'spic', 'chink', 'tit', 'tits', 'sex', 'cum', 'anal', 'rape', 'raped',
+  'rapist', 'pedo', 'paedo', 'kys', 'heil', 'kkk', 'nonce', 'fck', 'stfu',
+];
+const LOOKALIKE: Record<string, string> = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b', '9': 'g', '$': 's', '@': 'a' };
+
+export function isRude(text: string): boolean {
+  const lower = text.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+  const plain = lower.replace(/[0-9$@]/g, (c) => LOOKALIKE[c] ?? c);
+  const words = plain.split(/\s+/).map((w) => w.replace(/[^a-z]/g, '')).filter(Boolean);
+  if (words.some((w) => RUDE.some((r) => w.includes(r)))) return true;
+  if (words.some((w) => RUDE_WORDS.includes(w) || /^(ass|arse|dick|cock)(hole|head|face|wipe)s?$/.test(w) || /^cunt/.test(w))) return true;
+  const squashed = words.join('');
+  return RUDE_SPACED.some((r) => squashed.includes(r));
 }
 
 /// Fixed-window counters: at most `limit` hits per key in each window. Used to slow down account creation,
@@ -71,6 +107,14 @@ export const VOTE_AFTER_MS = 60 * 60_000;
 
 export interface Voter { id: string; created: number }
 
+/// Why a report can't be made, or null when it can. New accounts wait like voters do, so a few fresh accounts
+/// can't hide someone's build.
+export function reportRefusal(reporter: Voter, author: string, now = Date.now()): string | null {
+  if (reporter.id === author) return 'That is your own build.';
+  if (now - reporter.created < VOTE_AFTER_MS) return 'New accounts can report builds an hour after they are made.';
+  return null;
+}
+
 /// Why a vote can't be cast, or null when it can.
 export function voteRefusal(voter: Voter, author: string, stars: unknown, now = Date.now()): string | null {
   if (voter.id === author) return 'You can\'t rate your own build.';
@@ -110,6 +154,9 @@ export interface HubPayload {
 }
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+/// Largest imported part file in a shared build, and all of them together, characters.
+export const MAX_PART = 64 * 1024;
+export const MAX_PARTS_TOTAL = 256 * 1024;
 const SLOT = /^[a-z]+(\.[a-z]+)?$/;
 const HEX = /^#[0-9a-f]{6}$/i;
 const PATTERNS = ['plain', 'twin_stripes', 'centre_stripe', 'side_stripe', 'two_tone', 'hoop'];
@@ -124,8 +171,11 @@ export function cleanPayload(v: unknown): HubPayload | null {
     if (SLOT.test(slot) && typeof id === 'string' && ID.test(id)) build[slot] = id;
   }
   const parts: Record<string, string> = {};
+  let total = 0;
   for (const [id, text] of Object.entries((o.parts ?? {}) as Record<string, unknown>)) {
-    if (typeof text === 'string' && Object.values(build).includes(id)) parts[id] = text;
+    if (typeof text !== 'string' || !Object.values(build).includes(id)) continue;
+    if (text.length > MAX_PART || (total += text.length) > MAX_PARTS_TOTAL) return null;
+    parts[id] = text;
   }
   const p = (o.paint ?? {}) as Record<string, unknown>;
   const paint: Record<string, unknown> = {
@@ -136,7 +186,7 @@ export function cleanPayload(v: unknown): HubPayload | null {
     number: Number.isInteger(p.number) && (p.number as number) >= 0 && (p.number as number) <= 99 ? p.number : null,
     roundel: HEX.test(String(p.roundel)) ? String(p.roundel).toLowerCase() : '#f2f2f2',
   };
-  const name = String(o.name ?? '').replace(/[^\p{L}\p{N} _.'-]/gu, '').trim().slice(0, 32).toUpperCase() || 'SHARED BUILD';
+  const name = cleanText(o.name, 32, 'SHARED BUILD', "'").toUpperCase();
   return { name, car: o.car, build, paint, parts };
 }
 
@@ -145,4 +195,26 @@ export async function buildFingerprint(p: HubPayload): Promise<string> {
   const slots = Object.keys(p.build).sort();
   const text = JSON.stringify([p.car, slots.map((s) => [s, p.build[s], p.parts[p.build[s]] ?? ''])]);
   return (await sha256Hex(text)).slice(0, 32);
+}
+
+/// How often one connection may send messages to a room: at most `limit` in any `windowMs`. The game sends about
+/// ten a second while racing; a connection that floods is closed.
+export class MessageBudget {
+  private start = 0;
+  private n = 0;
+  private limit: number;
+  private windowMs: number;
+  constructor(limit = 60, windowMs = 1000) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+  }
+
+  /// Count one message; false when this connection has sent too many.
+  take(now = Date.now()): boolean {
+    if (now - this.start >= this.windowMs) {
+      this.start = now;
+      this.n = 0;
+    }
+    return ++this.n <= this.limit;
+  }
 }

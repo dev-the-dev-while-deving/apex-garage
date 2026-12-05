@@ -9,6 +9,8 @@
 // race under their rating. Rooms can be limited to a performance class (classes.ts), measured by the server.
 // Ghosts of laps the server counted can be shared: the fastest few on each track are kept for anyone to race.
 
+import { testServer } from './server-url.ts';
+
 export interface RoomPlayer { id: number; name: string; car: string; build: string; racing: boolean; rating: number | null; cls?: string; pi?: number | null }
 export interface RoomState {
   host: number;
@@ -65,9 +67,10 @@ export const sharedGhost = (trackKey: string, mode: string, i: number) =>
 /// The game server's address, set at build time (APEX_SERVER), or `?server=` for testing against a local server.
 declare const __APEX_SERVER__: string;
 export function serverUrl(): string {
-  const q = new URLSearchParams(location.search).get('server');
+  const q = testServer(new URLSearchParams(location.search).get('server'), location.hostname);
   return (q || (typeof __APEX_SERVER__ === 'string' ? __APEX_SERVER__ : '')).replace(/\/$/, '');
 }
+
 
 export function newRoomCode(): string {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

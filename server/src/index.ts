@@ -18,7 +18,7 @@ import { initSync, RaceReferee, track_key, hub_check, vehicle_class, daily_check
 // Wrangler turns .wasm imports into a compiled WebAssembly.Module.
 import wasm from '../pkg/apex_online_bg.wasm';
 import { raceDeltas, pickRoom, isOpen, validPid, checkGhost, START_RATING, type PublicRoom, type GhostLap } from './rank';
-import { bearer, parseToken, cleanName, cleanPayload, CLASS_IDS } from './community';
+import { bearer, parseToken, cleanName, cleanText, cleanPayload, MessageBudget, CLASS_IDS } from './community';
 import { MAX_SAVE } from './objects';
 import { dayOf, dayOpen, decodeInputs } from './daily';
 import { lookOf, type Look } from './look';
@@ -45,6 +45,14 @@ const FINISH_GRACE_MS = 60_000;
 const MAX_RACE_MS = 20 * 60_000;
 const RESULTS_MS = 15_000;
 const MAX_MESSAGE = 256 * 1024;
+/// Open connections one room accepts (8 players, and a few joining or watching).
+const MAX_SOCKETS = 12;
+/// A connection that hasn't joined by then is closed.
+const JOIN_WITHIN_MS = 15_000;
+/// Connections to rooms one address may open, per ten minutes.
+const CONNECTS_PER_10_MIN = 120;
+/// Largest shared build, characters (its part files are most of it).
+const MAX_BUILD = 300 * 1024;
 
 const cors = {
   'access-control-allow-origin': '*',
@@ -176,6 +184,7 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
   }
   if (path === '/hub' && m === 'POST') {
     const b = await body(req);
+    if (JSON.stringify(b.payload ?? null).length > MAX_BUILD) return reply({ error: 'That build is too big to share.' }, 413);
     const payload = cleanPayload(b.payload);
     if (!payload) return reply({ error: 'That is not a build.' }, 400);
     if (!(await allowed(env, req, 'hub', 30, 86_400_000))) return reply({ error: 'Too many builds shared from here today.' }, 429);
@@ -193,7 +202,7 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
       const b = await body(req);
       return withCors(await hub(env).fetch('https://hub/rate', post({ voter: who.id, created: who.created, item: item[1], stars: b.stars })));
     }
-    if (m === 'POST' && item[2] === '/report') return withCors(await hub(env).fetch('https://hub/report', post({ reporter: who.id, item: item[1] })));
+    if (m === 'POST' && item[2] === '/report') return withCors(await hub(env).fetch('https://hub/report', post({ reporter: who.id, created: who.created, item: item[1] })));
   }
   return reply({ error: 'not found' }, 404);
 }
@@ -205,6 +214,7 @@ export default {
     const m = url.pathname.match(/^\/room\/([A-Za-z0-9]{4,12})$/);
     if (m) {
       if (req.headers.get('upgrade') !== 'websocket') return new Response('expected a WebSocket', { status: 426, headers: cors });
+      if (!(await allowed(env, req, 'room', CONNECTS_PER_10_MIN, 600_000))) return new Response('too many connections from here', { status: 429, headers: cors });
       return env.ROOM.get(env.ROOM.idFromName(m[1].toUpperCase())).fetch(req);
     }
     try {
@@ -282,10 +292,11 @@ function measure(p: Player) {
   }
 }
 
-function clean(name: unknown): string {
-  const s = String(name ?? '').replace(/[^\p{L}\p{N} _.-]/gu, '').trim().slice(0, 16);
-  return s || 'DRIVER';
-}
+const clean = (name: unknown) => cleanName(name);
+/// A track's name as other players see it in the lobby list.
+const trackTitle = (v: unknown, fallback: string) => cleanText(v, 40, fallback, "'");
+/// A build's or car's name as other players see it.
+const label = (v: unknown, fallback: string) => cleanText(v, 40, fallback, "'+()");
 
 export class Room extends DurableObject<Env> {
   private players: Player[] = [];
@@ -305,14 +316,33 @@ export class Room extends DurableObject<Env> {
   private firstFinish = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private board: unknown = null;
+  /// Open connections, joined or not.
+  private sockets = 0;
+  /// When the host last changed the settings (each change rebuilds the referee, so it is rate limited).
+  private lastSetup = 0;
 
   async fetch(req: Request): Promise<Response> {
     this.code ||= new URL(req.url).pathname.split('/').pop()!.toUpperCase();
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     server.accept();
+    if (this.sockets >= MAX_SOCKETS) {
+      send(server, { t: 'err', msg: 'the room is full' });
+      server.close(1013, 'room full');
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    this.sockets++;
     const id = this.nextId++;
+    const budget = new MessageBudget();
+    // Connections that never join don't get to hold the room open.
+    const joinBy = setTimeout(() => {
+      if (!this.players.some((p) => p.id === id)) try { server.close(1008, 'did not join'); } catch { /* closed */ }
+    }, JOIN_WITHIN_MS);
     server.addEventListener('message', (e) => {
+      if (!budget.take()) {
+        try { server.close(1008, 'too many messages'); } catch { /* closed */ }
+        return;
+      }
       try {
         const text = typeof e.data === 'string' ? e.data : '';
         if (text.length > MAX_MESSAGE) throw new Error('message too large');
@@ -321,7 +351,14 @@ export class Room extends DurableObject<Env> {
         send(server, { t: 'err', msg: err instanceof Error ? err.message : String(err) });
       }
     });
-    const gone = () => this.leave(id);
+    let closed = false;
+    const gone = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(joinBy);
+      this.sockets--;
+      this.leave(id);
+    };
     server.addEventListener('close', gone);
     server.addEventListener('error', gone);
     return new Response(null, { status: 101, webSocket: client });
@@ -342,9 +379,11 @@ export class Room extends DurableObject<Env> {
     switch (m.t) {
       case 'setup':
         if (id !== this.host || this.phase !== 'lobby') return;
+        if (Date.now() - this.lastSetup < 300) return send(ws, { t: 'err', msg: 'settings changed too fast' });
+        this.lastSetup = Date.now();
         this.configure({
           track: String(m.track ?? ''),
-          trackName: String(m.trackName ?? 'Track').slice(0, 40),
+          trackName: trackTitle(m.trackName, 'Track'),
           mode: MODES.includes(m.mode) ? m.mode : 'fun',
           laps: Math.max(1, Math.min(20, Math.floor(Number(m.laps) || 3))),
           public: m.public === undefined ? this.setup.public : !!m.public,
@@ -389,7 +428,7 @@ export class Room extends DurableObject<Env> {
     if (this.players.length >= 8) throw new Error('the room is full (8 players)');
     const pid = claimed && !this.players.some((q) => q.pid === claimed) ? claimed : '';
     const p: Player = {
-      id, ws, pid, rating: START_RATING, name: clean(m.name), car: '', build: String(m.build ?? 'stock').slice(0, 40),
+      id, ws, pid, rating: START_RATING, name: clean(m.name), car: '', build: label(m.build, 'stock'),
       vehicle: String(m.vehicle ?? ''), look: lookOf(m.look), racing: false, verified: [], pi: null, cls: '',
     };
     measure(p);
@@ -398,7 +437,7 @@ export class Room extends DurableObject<Env> {
       this.host = id;
       this.configure({
         track: String(m.track ?? ''),
-        trackName: String(m.trackName ?? 'Garage Test Loop').slice(0, 40),
+        trackName: trackTitle(m.trackName, 'Custom track'),
         mode: MODES.includes(m.mode) ? m.mode : 'fun',
         laps: Math.max(1, Math.min(20, Math.floor(Number(m.laps) || 3))),
         public: !!m.public,
@@ -408,7 +447,7 @@ export class Room extends DurableObject<Env> {
     if (this.phase === 'lobby') {
       const refused = this.refusal(p);
       if (refused) throw new Error(refused);
-      p.car = this.referee!.join(id, p.name, p.vehicle);
+      p.car = label(this.referee!.join(id, p.name, p.vehicle), 'Custom car');
       p.racing = true;
     }
     this.players.push(p);
@@ -476,7 +515,7 @@ export class Room extends DurableObject<Env> {
     try {
       const refused = this.refusal(p);
       if (refused) throw new Error(refused);
-      p.car = this.referee!.join(p.id, p.name, p.vehicle);
+      p.car = label(this.referee!.join(p.id, p.name, p.vehicle), 'Custom car');
       p.racing = true;
     } catch (e) {
       p.racing = false;
@@ -592,7 +631,7 @@ export class Room extends DurableObject<Env> {
     try {
       const r = await this.boardStub().fetch('https://board/ghost', {
         method: 'POST',
-        body: JSON.stringify({ name: p.name, build: p.build, car: p.car, mode: this.setup.mode, ghost }),
+        body: JSON.stringify({ name: p.name, build: p.build, car: boardCar(p), mode: this.setup.mode, ghost }),
       });
       const b = (await r.json()) as { top: unknown; ghosts: unknown; kept: boolean };
       this.board = b.top;
@@ -661,7 +700,7 @@ export class Room extends DurableObject<Env> {
     try {
       const r = await this.boardStub().fetch('https://board/', {
         method: 'POST',
-        body: JSON.stringify({ name: p.name, car: p.car, build: p.build, mode: this.setup.mode, time }),
+        body: JSON.stringify({ name: p.name, car: boardCar(p), build: p.build, mode: this.setup.mode, time }),
       });
       const b = (await r.json()) as { top: unknown; ghosts: unknown };
       this.board = b.top;
@@ -697,6 +736,11 @@ export class Room extends DurableObject<Env> {
       try { p.ws.send(text); } catch { /* closing */ }
     }
   }
+}
+
+/// A car as the leaderboards list it: with its measured class, so a home-made car can't pass for a stock one.
+function boardCar(p: Player): string {
+  return p.cls ? `${p.car} (${p.cls})` : p.car;
 }
 
 function send(ws: WebSocket, m: unknown) {
@@ -774,10 +818,7 @@ export class Lobby extends DurableObject<Env> {
   private rooms: Map<string, PublicRoom> | null = null;
 
   private async load(): Promise<Map<string, PublicRoom>> {
-    if (!this.rooms) {
-      const saved = (await this.ctx.storage.get<PublicRoom[]>('rooms')) ?? [];
-      this.rooms = new Map(saved.map((r) => [r.code, r]));
-    }
+    this.rooms ??= new Map();
     const now = Date.now();
     for (const [code, r] of this.rooms) if (!isOpen(r, now) && now - r.at > 60_000) this.rooms.delete(code);
     return this.rooms;
@@ -791,7 +832,8 @@ export class Lobby extends DurableObject<Env> {
       const b = (await req.json()) as PublicRoom;
       if (url.pathname === '/update' && /^[A-Z0-9]{4,12}$/.test(String(b.code))) rooms.set(b.code, { ...b, at: now });
       else if (url.pathname === '/remove') rooms.delete(String(b.code));
-      await this.ctx.storage.put('rooms', [...rooms.values()]);
+      // Kept in memory only: rooms report every 15 s, so after a restart the list refills by itself, and the free
+      // plan's daily storage writes aren't spent on it.
       return Response.json({ ok: true });
     }
     const mode = url.searchParams.get('mode') ?? '';
