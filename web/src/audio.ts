@@ -69,6 +69,10 @@ class EngineProcessor extends AudioWorkletProcessor {
     // the blow-off valve hisses when the throttle snaps shut on boost.
     this.boost = 0; this.whistle = 0; this.bov = 0; this.bovTone = new Biquad(); this.lastThrottle = 0;
     this.seed = 12345;
+    // Wind and tyre roar from the car's speed: shaped noise that rises with the square of speed (wind) and with
+    // speed (the road), so pace is heard as well as seen. Separate noise each side, for width.
+    this.speed = 0; this.targetSpeed = 0;
+    this.windL = new Biquad(); this.windR = new Biquad(); this.roadL = new Biquad(); this.roadR = new Biquad();
     this.port.onmessage = (e) => {
       const m = e.data;
       if (m.bank) this.bank = this.unpack(m.bank);
@@ -77,6 +81,7 @@ class EngineProcessor extends AudioWorkletProcessor {
       if (m.throttle !== undefined) this.targetThrottle = m.throttle;
       if (m.on !== undefined) this.targetOn = m.on ? 1 : 0;
       if (m.volume !== undefined) this.volume = m.volume;
+      if (m.speed !== undefined) this.targetSpeed = m.speed;
     };
   }
   // See Bank::to_flat in bake.rs.
@@ -138,6 +143,13 @@ class EngineProcessor extends AudioWorkletProcessor {
     const whistleHz = 1800 + 6500 * Math.min(1, rpm / redline) * (0.4 + 0.6 * this.boost);
     const whistleAmp = turbo * 0.09 * this.boost * this.boost;
     const gain = this.volume * this.on * (p ? p.loudness : 1) * 1.6;
+    this.speed += (this.targetSpeed - this.speed) * 0.2;
+    const spd = Math.max(0, this.speed);
+    const windHz = 300 + 18 * spd;
+    this.windL.bandpass(windHz, 0.45, sr); this.windR.bandpass(windHz * 1.07, 0.45, sr);
+    this.roadL.bandpass(110 + 1.5 * spd, 0.8, sr); this.roadR.bandpass(120 + 1.5 * spd, 0.8, sr);
+    const windAmp = Math.min(0.55, 0.32 * (spd / 55) * (spd / 55)) * this.volume * this.on;
+    const roadAmp = Math.min(0.35, 0.3 * spd / 50) * this.volume * this.on;
     const cycles = b.cycles;
     for (let s = 0; s < n; s++) {
       this.phase += step;
@@ -180,8 +192,13 @@ class EngineProcessor extends AudioWorkletProcessor {
           this.bov *= 0.99985;
         }
       }
-      left[s] = Math.tanh((l + pop + tb) * gain);
-      right[s] = Math.tanh((r + pop + tb) * gain);
+      let wl = 0, wr = 0;
+      if (windAmp + roadAmp > 1e-4) {
+        wl = this.windL.run(this.rand() * 2 - 1) * windAmp + this.roadL.run(this.rand() * 2 - 1) * roadAmp;
+        wr = this.windR.run(this.rand() * 2 - 1) * windAmp + this.roadR.run(this.rand() * 2 - 1) * roadAmp;
+      }
+      left[s] = Math.tanh((l + pop + tb) * gain) + wl;
+      right[s] = Math.tanh((r + pop + tb) * gain) + wr;
     }
     return true;
   }
@@ -239,8 +256,8 @@ export class EngineAudio {
     this.node?.port.postMessage({ volume: v });
   }
 
-  /// Once per frame. `on` fades the engine in and out (menus, pause).
-  update(rpm: number, throttle: number, on: boolean) {
-    this.node?.port.postMessage({ rpm, throttle, on });
+  /// Once per frame. `on` fades the engine in and out (menus, pause); `speed` (m/s) sets the wind and road noise.
+  update(rpm: number, throttle: number, on: boolean, speed = 0) {
+    this.node?.port.postMessage({ rpm, throttle, on, speed });
   }
 }

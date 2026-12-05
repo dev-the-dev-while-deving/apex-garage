@@ -33,6 +33,7 @@ import {
   OnlineRoom, newRoomCode, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
 } from './online';
+import { SpeedLines } from './speed-fx.ts';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
 import {
   type RaceSetup, type Assists, type Standings, type Format, type Grid, DEFAULT_SETUP, FORMATS, R, PHASE, LearnedCache,
@@ -2843,7 +2844,9 @@ function loop(now: number) {
       try { updateHud(state, now); } catch (e) { if (!hudFault) { hudFault = true; console.error('HUD update failed', e); } }
     }
     const driving = racing && !finished;
-    audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound);
+    const mps = Math.abs(state[S.speed]) / 3.6;
+    audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound, mps);
+    speedLines.update(mps, Math.min(dt, 0.1), driving && !paused && screen === 'hud' && settings.effects >= 1);
     game.show_racing_line(settings.line && racing);
     // Recolour the line ahead about ten times a second as your speed changes.
     if (settings.line && driving && liveLine && now - lineAt > 100) {
@@ -3503,6 +3506,7 @@ let framesOthers: Float32Array = EMPTY;
 /// The replay viewer, or (live) watching an online race you are not in.
 interface Viewer { t: number; playing: boolean; speed: number; cam: number; car: number; inT: number | null; outT: number | null; back: string; live?: boolean }
 let viewer: Viewer | null = null;
+const speedLines = new SpeedLines($('speed-fx') as HTMLCanvasElement);
 interface Photo { yaw: number; pitch: number; dist: number; car: number; back: 'pause' | 'replay' }
 let photo: Photo | null = null;
 let photoShot = false;
@@ -3854,6 +3858,8 @@ if (new URLSearchParams(location.search).has('test')) {
     remoteCars: () => (room ? [...room.cars].map(([id, c]) => ({ id, vehicle: c.vehicle.length, look: c.look })) : []),
     otherCarsKey: () => otherCarsKey,
     state: () => state && [state[S.speed], state[S.throttle], state[S.brake], state[S.gear], state[S.simTime]],
+    pose: () => state && [state[0], state[1], state[3], state[4], state[5], state[6]],
+    aim: (ahead: number) => (state && game ? [...game.endless_aim(state[0], state[1], ahead)] : []),
   };
 }
 

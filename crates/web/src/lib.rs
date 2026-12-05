@@ -169,6 +169,10 @@ struct Motion {
     long_s: f32,
     lat_s: f32,
     kick: f32,
+    /// Where the followed car was last frame: the eased camera moves with it first, so easing only smooths turns
+    /// and bumps. Easing world positions instead left the camera trailing by speed / rate, about 8 m extra at
+    /// 200 km/h, so the car shrank and the world seemed to crawl the faster you went.
+    anchor: Vec3,
 }
 
 /// Glowing head and tail lamps for a simple body at `p`, `q`.
@@ -620,9 +624,11 @@ impl World {
         let fwd = self.pose.rotation * Vec3::X;
         let flat = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X);
         let pos = self.pose.position;
+        // A little lower at speed, so more of the ground rushing past is in view.
+        let low = (self.motion.speed / 70.0).clamp(0.0, 1.0);
         match self.view {
-            View::Chase => Camera::chase(pos, flat, 7.5, 2.6),
-            View::Far => Camera::chase(pos, flat, 13.0, 5.0),
+            View::Chase => Camera::chase(pos, flat, 7.5, 2.6 - 0.45 * low),
+            View::Far => Camera::chase(pos, flat, 13.0, 5.0 - 0.8 * low),
             View::Bonnet => {
                 let up = self.pose.rotation * Vec3::Z;
                 let eye = pos + fwd * 0.2 + up * (1.05 - self.dims.cg_height + 0.25);
@@ -663,14 +669,16 @@ impl World {
         let k = 1.0 - (-dt * 4.0).exp();
         m.long_s += (m.long.clamp(-1.5, 1.5) - m.long_s) * k;
         m.lat_s += (m.lat.clamp(-1.5, 1.5) - m.lat_s) * k;
-        // Wider with speed (up to about 12% at 200 km/h) and a kick under hard acceleration.
-        let fast = (m.speed / 55.0).clamp(0.0, 1.0);
-        let kick_target = 0.12 * fast * fast + 0.05 * m.long_s.clamp(0.0, 1.0);
+        // Wider with speed (at full strength up to 30% at 250 km/h, 18% at the default) and a kick under hard
+        // acceleration. It starts early, so even town speeds open the view a little.
+        let fast = (m.speed / 70.0).clamp(0.0, 1.0);
+        let kick_target = 0.3 * fast.powf(1.4) + 0.06 * m.long_s.clamp(0.0, 1.0);
         m.kick += (kick_target - m.kick) * (1.0 - (-dt * 2.5).exp());
         let inside = matches!(self.view, View::Bonnet | View::Cockpit);
         let fov = 1.0 + fx.fov_kick * m.kick * if inside { 0.6 } else { 1.0 };
         // Shake: a buzz that grows with speed and road texture, and jolts from bumps and kerbs.
-        let texture = (0.002 * fast + 0.01 * m.road.min(0.5)) * if inside { 1.5 } else { 1.0 };
+        let texture =
+            (0.004 * fast * fast + 0.01 * m.road.min(0.5)) * if inside { 1.5 } else { 1.0 };
         let jolt = 0.02 * m.bump.abs().min(2.0);
         let amp = fx.shake * (texture + jolt);
         let t = m.t;
@@ -698,6 +706,17 @@ impl World {
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
         let (shake, fov) = self.camera_fx(dt);
+        // Carry the eased camera along with the car it follows (see `Motion::anchor`).
+        let anchor = match self.rig {
+            Rig::Follow { car, .. } => self.car_at(car).0,
+            _ => self.pose.position,
+        };
+        let moved = anchor - self.motion.anchor;
+        self.motion.anchor = anchor;
+        if self.camera_ready && moved.length_squared() < 400.0 {
+            self.camera.eye += moved;
+            self.camera.target += moved;
+        }
         if let Some(target) = self.rig_camera() {
             // Replays, spectating and photos: no shake; the TV and orbit cameras are placed, not eased.
             let snap = !self.camera_ready || !matches!(self.rig, Rig::Follow { .. });
@@ -1238,6 +1257,18 @@ impl Game {
     /// The biome the car is driving through in Endless mode (index into `apex_spec::Biome::ALL`), or -1.
     pub fn endless_biome(&self) -> i32 {
         self.world.endless.as_ref().map_or(-1, |e| e.biome() as i32)
+    }
+
+    /// Endless mode: the road point `ahead` metres on from the one nearest `(x, y)`, as `[x, y]` (empty off the
+    /// road or off Endless mode). For test drivers and demo clips that steer along the road.
+    pub fn endless_aim(&self, x: f32, y: f32, ahead: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        e.road
+            .locate(x as f64, y as f64, 30.0)
+            .and_then(|s| e.road.at(s + ahead as f64))
+            .map_or(Vec::new(), |p| vec![p.pos[0] as f32, p.pos[1] as f32])
     }
 
     /// Name of a biome by index, for the HUD.
