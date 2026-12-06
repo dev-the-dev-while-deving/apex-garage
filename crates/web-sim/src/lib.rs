@@ -450,6 +450,27 @@ pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
         .map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// The drag strip's computer driver launching a car (empty means the standard car) in `mode` over `distance_m`:
+/// `[t, d, kmh, t, d, kmh, ...]` every 50 ms from the moment it is on the throttle (see
+/// [`apex_sim::validation::launch_trace`]).
+#[wasm_bindgen]
+pub fn drag_run(vehicle: &str, mode: &str, distance_m: f64) -> Result<Vec<f32>, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    let trace = apex_sim::validation::launch_trace(
+        &car,
+        parse_mode(mode),
+        distance_m.clamp(10.0, 2000.0),
+        0.05,
+    )
+    .map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(trace.iter().flatten().map(|&x| x as f32).collect())
+}
+
 /// The dyno sheet for a vehicle file (empty means the standard car): see [`garage::dyno`].
 #[wasm_bindgen]
 pub fn dyno_json(vehicle: &str) -> Result<String, JsError> {

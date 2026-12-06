@@ -111,6 +111,37 @@ pub fn acceleration(
     mode: Mode,
     max_time: f64,
 ) -> Result<AccelerationRun, ParamsError> {
+    acceleration_watched(spec, mode, max_time, |_, _, _| true)
+}
+
+/// A launch's path: `[time s, distance m, speed km/h]` every `step` seconds from the first moment the robot
+/// driver is on the throttle (the same driver as [`acceleration`]), until the car has covered `distance_m`.
+/// The drag strip's computer opponent drives it.
+pub fn launch_trace(
+    spec: &Spec,
+    mode: Mode,
+    distance_m: f64,
+    step: f64,
+) -> Result<Vec<[f64; 3]>, ParamsError> {
+    let mut out: Vec<[f64; 3]> = vec![[0.0, 0.0, 0.0]];
+    acceleration_watched(spec, mode, 90.0, |t, d, v| {
+        // Every `step`, and the moment it gets there.
+        if t >= out.len() as f64 * step - 1e-9 || d >= distance_m {
+            out.push([t, d, v * 3.6]);
+        }
+        d < distance_m
+    })?;
+    Ok(out)
+}
+
+/// [`acceleration`], telling `watch` the time, distance (m) and speed (m/s) after every substep; the run stops
+/// early when it returns false.
+fn acceleration_watched(
+    spec: &Spec,
+    mode: Mode,
+    max_time: f64,
+    mut watch: impl FnMut(f64, f64, f64) -> bool,
+) -> Result<AccelerationRun, ParamsError> {
     let (mut world, id) = world_with(spec, mode)?;
     let dt = world.substep;
     let start = world.vehicle(id).body.pos;
@@ -179,6 +210,9 @@ pub fn acceleration(
         if out.quarter_mile_s.is_none() && dist >= QUARTER_MILE_M {
             out.quarter_mile_s = Some(t - ro);
             out.quarter_mile_trap_kmh = Some(speed * 3.6);
+        }
+        if !watch(t, dist, speed) {
+            break;
         }
         if speed > best + 0.01 {
             best = speed;
