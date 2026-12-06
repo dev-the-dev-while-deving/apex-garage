@@ -9,6 +9,8 @@
 //
 // The pattern is a pure function of (step, mood, intensity, seed) so it can be tested without audio.
 
+import { safeOut } from './limiter.ts';
+
 const BPM = 118;
 const STEP = 60 / BPM / 4; // a sixteenth, s
 const BAR = 16;
@@ -176,7 +178,7 @@ export class DriveMusic {
     this.out = ctx.createGain();
     this.out.gain.value = 0;
     this.filter.connect(this.out);
-    this.out.connect(ctx.destination);
+    this.out.connect(safeOut(ctx));
     const len = Math.floor(ctx.sampleRate * 0.5);
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noise.getChannelData(0);

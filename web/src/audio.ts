@@ -26,7 +26,7 @@ export interface SoundProfile {
 }
 
 // The worklet runs on the audio thread. Kept as a string and loaded from a Blob, so it needs no extra build step.
-const WORKLET = String.raw`
+export const WORKLET = String.raw`
 const TAU = Math.PI * 2;
 
 class Biquad {
@@ -54,10 +54,15 @@ function place(grid, v, log) {
   return [i, f];
 }
 
-// Leaves normal levels alone and rounds off peaks, so a squeal on top of a loud engine never clips harshly.
-function soft(x) {
-  const a = Math.abs(x);
-  return a < 0.8 ? x : Math.sign(x) * (0.8 + 0.2 * Math.tanh((a - 0.8) / 0.2));
+// Overall level, and the most the output may ever reach (about -10 dBFS): loud enough over the speakers of a
+// laptop, safe in headphones. The limiter below holds everything under CEILING.
+const MASTER = 0.36;
+const CEILING = 0.32;
+const LOOKAHEAD = 120; // samples (2.5 ms at 48 kHz)
+
+function clip(x) {
+  const a = Math.abs(x), knee = CEILING * 0.85;
+  return a < knee ? x : Math.sign(x) * (knee + (CEILING - knee) * Math.tanh((a - knee) / (CEILING - knee)));
 }
 
 class EngineProcessor extends AudioWorkletProcessor {
@@ -72,10 +77,10 @@ class EngineProcessor extends AudioWorkletProcessor {
     // sound never repeats exactly.
     this.phase = 0; // 0 to 1 through the current cycle
     this.cur = 0; this.prev = 0; this.fade = 0; this.fadeLen = 1;
-    this.pop = 0; this.popTone = new Biquad();
+    this.pop = 0; this.popTarget = 0; this.popTone = new Biquad();
     // A turbo kit: boost builds behind the throttle (as the physics models it), the turbine whistles with it, and
     // the blow-off valve hisses when the throttle snaps shut on boost.
-    this.boost = 0; this.whistle = 0; this.bov = 0; this.bovTone = new Biquad(); this.lastThrottle = 0;
+    this.boost = 0; this.whistle = 0; this.bov = 0; this.bovA = 0; this.bovTone = new Biquad(); this.lastThrottle = 0;
     this.seed = 12345;
     // Wind and tyre roar from the car's speed: shaped noise that rises with the square of speed (wind) and with
     // speed (the road), so pace is heard as well as seen. Separate noise each side, for width.
@@ -86,11 +91,14 @@ class EngineProcessor extends AudioWorkletProcessor {
     // Tyres (see drive-feel.ts): a squeal per side whose note wavers like a real one, kerb rumble and dirt crunch.
     this.tyre = { squealL: 0, squealR: 0, pitch: 1100, rough: 0, kerb: 0, kerbHz: 20, dirt: 0 };
     this.sqL = 0; this.sqR = 0; this.sqPitch = 1100; this.rough = 0; this.kerb = 0; this.dirt = 0;
+    this.sqAL = 0; this.sqAR = 0; this.kerbA = 0; this.dirtA = 0;
     this.sqToneL = new Biquad(); this.sqToneR = new Biquad(); this.sqHarmL = new Biquad(); this.sqHarmR = new Biquad();
     this.sqOsc = 0; this.sqWob = 0; this.sqWobRate = 7; this.kerbPhase = 0; this.kerbTone = new Biquad();
-    this.dirtTone = new Biquad(); this.dirtCrunch = new Biquad(); this.grain = 0;
+    this.dirtTone = new Biquad();
     // A gear change: the dog rings engaging (a low thud) and the lever's click.
-    this.clunk = 0; this.clunkPhase = 0; this.clunkHz = 70; this.click = 0; this.clickTone = new Biquad();
+    this.clunkPeak = 0; this.clunkAge = 1e9; this.clunkPhase = 0; this.clunkHz = 70;
+    // The master limiter (see limit()): a short look-ahead delay so it turns down a peak before it is heard.
+    this.lim = 1; this.limEnv = 0; this.dl = new Float32Array(256); this.dr = new Float32Array(256); this.dAt = 0;
     this.port.onmessage = (e) => {
       const m = e.data;
       if (m.bank) this.bank = this.unpack(m.bank);
@@ -103,8 +111,8 @@ class EngineProcessor extends AudioWorkletProcessor {
       if (m.tyre) this.tyre = m.tyre;
       if (m.shift) {
         // Upshifts are firmer than downshifts (the clutch is in, the drive is loaded).
-        this.clunk = m.shift > 0 ? 1 : 0.7; this.clunkPhase = 0; this.clunkHz = m.shift > 0 ? 62 : 78;
-        this.click = m.shift > 0 ? 0.9 : 0.6;
+        // Both start from silence and fade in over a few milliseconds: never an instant jump.
+        this.clunkPeak = m.shift > 0 ? 1 : 0.7; this.clunkAge = 0; this.clunkPhase = 0; this.clunkHz = m.shift > 0 ? 62 : 78;
       }
     };
   }
@@ -122,6 +130,24 @@ class EngineProcessor extends AudioWorkletProcessor {
     }
     return { cycles, cycleDeg, rpms, loads, cells, nl };
   }
+  // The master limiter. The sound is delayed by LOOKAHEAD samples; the gain follows the loudest of what is about
+  // to play, coming down within the look-ahead (so a peak is already turned down when it arrives) and recovering
+  // over a quarter of a second, so turning down is smooth rather than pumping. A soft clip at the ceiling catches
+  // anything left over. Nothing louder than CEILING ever leaves here.
+  limit(left, right, s, xl, xr) {
+    const dl = this.dl, dr = this.dr, size = dl.length;
+    dl[this.dAt] = xl; dr[this.dAt] = xr;
+    const read = (this.dAt - LOOKAHEAD + size) % size;
+    this.dAt = (this.dAt + 1) % size;
+    const peak = Math.max(Math.abs(xl), Math.abs(xr));
+    const rel = 1 - Math.exp(-1 / (0.25 * sampleRate));
+    this.limEnv = peak > this.limEnv ? peak : this.limEnv + (peak - this.limEnv) * rel;
+    const want = this.limEnv > CEILING * 0.85 ? CEILING * 0.85 / this.limEnv : 1;
+    const att = 1 - Math.exp(-1 / (0.0008 * sampleRate));
+    this.lim += (want - this.lim) * (want < this.lim ? att : rel);
+    left[s] = clip(dl[read] * this.lim);
+    right[s] = clip(dr[read] * this.lim);
+  }
   rand() {
     this.seed = (this.seed * 1664525 + 1013904223) >>> 0;
     return this.seed / 4294967296;
@@ -134,7 +160,8 @@ class EngineProcessor extends AudioWorkletProcessor {
     if (!b) { left.fill(0); if (right !== left) right.fill(0); return true; }
     const sr = sampleRate;
     this.rpm += (this.targetRpm - this.rpm) * 0.35;
-    this.throttle += (this.targetThrottle - this.throttle) * 0.3;
+    // About 40 ms: a stab of throttle swells the sound rather than switching it.
+    this.throttle += (this.targetThrottle - this.throttle) * 0.06;
     this.on += (this.targetOn - this.on) * 0.08;
     const rpm = Math.max(this.rpm, 0);
     // The four loops around this speed and throttle, and how much of each.
@@ -177,35 +204,32 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.gustAt -= blockS;
     if (this.gustAt <= 0) { this.gustAt = 0.6 + 1.6 * this.rand(); this.gustTarget = 0.78 + 0.44 * this.rand(); }
     this.gust += (this.gustTarget - this.gust) * Math.min(1, blockS * 1.5);
-    const windAmp = Math.min(0.55, 0.32 * (spd / 55) * (spd / 55)) * this.volume * this.on * this.gust;
-    const roadAmp = Math.min(0.35, 0.3 * spd / 50) * this.volume * this.on;
+    const windAmp = Math.min(0.32, 0.2 * (spd / 55) * (spd / 55)) * this.volume * this.on * this.gust;
+    const roadAmp = Math.min(0.2, 0.17 * spd / 50) * this.volume * this.on;
     const whistleHz2 = 1300 + 9 * spd;
     this.whistleL.bandpass(whistleHz2, 9, sr); this.whistleR.bandpass(whistleHz2 * 1.11, 9, sr);
-    const whistleAmp2 = Math.max(0, Math.min(0.12, 0.12 * (spd - 35) / 40)) * this.volume * this.on * this.gust;
-    // Tyres. Loudness and pitch ease towards the targets so a flicker in grip does not click.
+    const whistleAmp2 = Math.max(0, Math.min(0.03, 0.03 * (spd - 35) / 40)) * this.volume * this.on * this.gust;
+    // Tyres. Pitch and roughness ease per block; loudness eases per sample (below), slowly in and out, so a
+    // flicker in grip, or the squeal starting, is a swell and never a jump.
     const ty = this.tyre;
-    const ease = Math.min(1, blockS * 18);
-    this.sqL += (ty.squealL - this.sqL) * ease; this.sqR += (ty.squealR - this.sqR) * ease;
+    const ease = Math.min(1, blockS * 6);
     this.sqPitch += (ty.pitch - this.sqPitch) * ease; this.rough += (ty.rough - this.rough) * ease;
-    this.kerb += (ty.kerb - this.kerb) * ease; this.dirt += (ty.dirt - this.dirt) * Math.min(1, blockS * 8);
     const tyreGain = this.volume * this.on;
-    const sqAmpL = 0.9 * this.sqL * tyreGain, sqAmpR = 0.9 * this.sqR * tyreGain;
+    const sqTL = 1.0 * (ty.squealL || 0) * tyreGain, sqTR = 1.0 * (ty.squealR || 0) * tyreGain;
+    const kerbT = 1.2 * (ty.kerb || 0) * tyreGain, dirtT = 0.7 * (ty.dirt || 0) * tyreGain;
+    const up = 1 - Math.exp(-1 / (0.12 * sr)), down = 1 - Math.exp(-1 / (0.3 * sr));
     // The note wavers a few percent, a few times a second, as the rubber sticks and lets go.
     this.sqWob += this.sqWobRate * blockS;
     if (this.rand() < blockS * 3) this.sqWobRate = 5 + 6 * this.rand();
-    const sqHz = this.sqPitch * (1 + 0.035 * Math.sin(this.sqWob * TAU));
-    // Narrow (a clear note) near the limit, wider (a ragged tearing) in a big slide.
-    const q = 16 - 11 * this.rough;
+    const sqHz = this.sqPitch * (1 + 0.03 * Math.sin(this.sqWob * TAU));
+    // Narrower (a clear note) near the limit, wider (a ragged tearing) in a big slide.
+    const q = 8 - 5 * this.rough;
     this.sqToneL.bandpass(sqHz, q, sr); this.sqToneR.bandpass(sqHz * 1.015, q, sr);
     this.sqHarmL.bandpass(sqHz * 2.02, q, sr); this.sqHarmR.bandpass(sqHz * 2.05, q, sr);
-    const kerbAmp = 0.3 * this.kerb * tyreGain;
     this.kerbTone.bandpass(95, 1.2, sr);
     const kerbStep = (ty.kerbHz || 0) / sr;
-    const dirtAmp = 0.28 * this.dirt * tyreGain;
-    this.dirtTone.bandpass(160 + 2 * spd, 0.7, sr); this.dirtCrunch.bandpass(2400, 1.5, sr);
-    const crunchRate = 40 + 6 * spd;
-    this.clickTone.bandpass(2600, 2, sr);
-    const tyreOn = sqAmpL + sqAmpR + kerbAmp + dirtAmp + this.clunk + this.click > 1e-4;
+    this.dirtTone.bandpass(160 + 2 * spd, 0.7, sr);
+    const tyreOn = sqTL + sqTR + kerbT + dirtT + this.sqAL + this.sqAR + this.kerbA + this.dirtA > 1e-4 || this.clunkAge < 0.2 * sr;
     const cycles = b.cycles;
     for (let s = 0; s < n; s++) {
       this.phase += step;
@@ -235,16 +259,19 @@ class EngineProcessor extends AudioWorkletProcessor {
         r += w * sr2;
       }
       // Overrun pops from unburnt fuel in the exhaust: random, so not baked.
-      if (popRate > 0 && this.rand() < popRate / sr) this.pop = 0.6 + 0.8 * this.rand();
-      const pop = this.pop > 0.001 ? this.popTone.run((this.rand() * 2 - 1) * this.pop) * 0.6 : 0;
-      this.pop *= 0.996;
+      // Each pop swells in over about 2 ms rather than starting at full strength.
+      if (popRate > 0 && this.popTarget < 0.001 && this.rand() < popRate / sr) this.popTarget = 0.4 + 0.4 * this.rand();
+      this.pop += (this.popTarget - this.pop) * 0.01;
+      this.popTarget *= 0.996;
+      const pop = this.pop > 0.001 ? this.popTone.run((this.rand() * 2 - 1) * this.pop) * 0.35 : 0;
       let tb = 0;
       if (turbo > 0) {
         this.whistle += whistleHz / sr;
         if (this.whistle >= 1) this.whistle -= 1;
         tb = whistleAmp * Math.sin(this.whistle * 6.283185307);
         if (this.bov > 0.001) {
-          tb += this.bovTone.run((this.rand() * 2 - 1) * this.bov) * turbo * 0.9;
+          this.bovA += (this.bov - this.bovA) * 0.003; // swells in over about 10 ms
+          tb += this.bovTone.run((this.rand() * 2 - 1) * this.bovA) * turbo * 0.5;
           this.bov *= 0.99985;
         }
       }
@@ -259,44 +286,41 @@ class EngineProcessor extends AudioWorkletProcessor {
       }
       let tl = 0, tr = 0;
       if (tyreOn) {
+        this.sqAL += (sqTL - this.sqAL) * (sqTL > this.sqAL ? up : down);
+        this.sqAR += (sqTR - this.sqAR) * (sqTR > this.sqAR ? up : down);
+        this.kerbA += (kerbT - this.kerbA) * (kerbT > this.kerbA ? up : down);
+        this.dirtA += (dirtT - this.dirtA) * (dirtT > this.dirtA ? up : down);
         // Squeal: a resonant note (noise rung through a narrow filter, so it is never a pure beep) with a
-        // fainter second harmonic, and more raw noise mixed in as the slide grows.
-        if (sqAmpL + sqAmpR > 1e-4) {
+        // fainter second harmonic, and a little raw noise as the slide grows.
+        if (this.sqAL + this.sqAR > 1e-5) {
           const nl = this.rand() * 2 - 1, nr = this.rand() * 2 - 1;
-          const raw = 0.08 * this.rough;
-          tl += sqAmpL * (this.sqToneL.run(nl) * 3 + this.sqHarmL.run(nl) * 1.2 + raw * nl);
-          tr += sqAmpR * (this.sqToneR.run(nr) * 3 + this.sqHarmR.run(nr) * 1.2 + raw * nr);
+          const raw = 0.05 * this.rough;
+          tl += this.sqAL * (this.sqToneL.run(nl) * 1.6 + this.sqHarmL.run(nl) * 0.5 + raw * nl);
+          tr += this.sqAR * (this.sqToneR.run(nr) * 1.6 + this.sqHarmR.run(nr) * 0.5 + raw * nr);
         }
-        if (kerbAmp > 1e-4) {
-          // Each stripe is a thump: a pulse train at the stripe rate, rung through a low filter.
+        if (this.kerbA > 1e-5) {
+          // A soft throb at the stripe rate: low noise, its level rising and falling smoothly with each stripe.
           this.kerbPhase += kerbStep;
           if (this.kerbPhase >= 1) this.kerbPhase -= 1;
-          const pulse = this.kerbPhase < 0.5 ? 1 : -1;
-          const k = this.kerbTone.run(pulse * 0.6 + (this.rand() * 2 - 1) * 0.3) * kerbAmp;
+          const throb = 0.5 - 0.5 * Math.cos(this.kerbPhase * TAU);
+          const k = this.kerbTone.run(this.rand() * 2 - 1) * this.kerbA * (0.55 + 0.45 * throb) * 1.6;
           tl += k; tr += k;
         }
-        if (dirtAmp > 1e-4) {
-          // A low rumble, and stones: random sharp ticks.
-          if (this.rand() < crunchRate / sr) this.grain = 0.5 + 0.5 * this.rand();
-          const g = this.dirtCrunch.run((this.rand() * 2 - 1) * this.grain) * 0.6;
-          this.grain *= 0.993;
-          const d = this.dirtTone.run(this.rand() * 2 - 1) * dirtAmp;
-          tl += d + g * dirtAmp; tr += d * 0.9 + g * dirtAmp * 1.1;
+        if (this.dirtA > 1e-5) {
+          // A low, steady rumble.
+          const d = this.dirtTone.run(this.rand() * 2 - 1) * this.dirtA * 1.5;
+          tl += d; tr += d * 0.9;
         }
-        if (this.clunk > 1e-3) {
+        if (this.clunkAge < 0.2 * sr) {
+          // The gear change: a soft, low thunk that rises over 15 ms and dies away over about 0.1 s.
+          const age = this.clunkAge++ / sr;
+          const env = Math.min(1, age / 0.015) * Math.exp(-Math.max(0, age - 0.015) / 0.035);
           this.clunkPhase += this.clunkHz / sr;
-          const c = Math.sin(this.clunkPhase * TAU) * this.clunk * 0.32 * tyreGain;
-          this.clunk *= 0.9988; // dies away in about a tenth of a second
-          tl += c; tr += c;
-        }
-        if (this.click > 1e-3) {
-          const c = this.clickTone.run((this.rand() * 2 - 1) * this.click) * 0.25 * tyreGain;
-          this.click *= 0.996; // a few milliseconds
+          const c = Math.sin(this.clunkPhase * TAU) * env * this.clunkPeak * 0.1 * tyreGain;
           tl += c; tr += c;
         }
       }
-      left[s] = soft(Math.tanh((l + pop + tb) * gain) + wl + tl);
-      right[s] = soft(Math.tanh((r + pop + tb) * gain) + wr + tr);
+      this.limit(left, right, s, MASTER * (Math.tanh((l + pop + tb) * gain) + wl + tl), MASTER * (Math.tanh((r + pop + tb) * gain) + wr + tr));
     }
     return true;
   }
