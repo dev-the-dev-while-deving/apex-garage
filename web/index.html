@@ -66,8 +66,43 @@
       <button class="play-card" id="play-daily"><span class="label good" id="play-daily-tag">NEW EVERY DAY</span><span class="stack-8"><span class="h2">DAILY CHALLENGE</span><span class="body">Same car and track for everyone today, on one shared board.</span></span></button>
       <button class="play-card" id="play-endless"><span class="label">CRUISE AND EXPLORE</span><span class="stack-8"><span class="h2">ENDLESS</span><span class="body">A road that never ends, built as you drive: hills, ghats, passes and canyons.</span></span></button>
       <button class="play-card" id="free-roam"><span class="label">NO FINISH LINE</span><span class="stack-8"><span class="h2">FREE ROAM</span><span class="body">Drive the track as long as you like. Launches, stops and corners are timed.</span></span></button>
+      <button class="play-card wide" id="play-drag"><span class="label accent">QUARTER MILE · CHRISTMAS TREE · TIMESLIP</span><span class="stack-8"><span class="h2">DRAG STRIP</span><span class="body">Side by side down a straight: the computer in the stock car, your own best, or a friend's run.</span></span></button>
     </div>
     <button class="btn" data-go="setup"><span>CUSTOM RACE</span><span class="hint">PICK MODE, TRACK, RULES AND WEATHER ›</span></button>
+  </div>
+</section>
+
+<!-- Drag strip: distance, who to race, and what the robot driver says your car will do -->
+<section id="drag" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="play">BACK</button>
+      <h1 class="h1">DRAG STRIP</h1>
+      <span class="label right" id="dg-mode">FUN MODE</span>
+    </header>
+    <section class="stack-12" aria-label="Distance">
+      <h2 class="label">DISTANCE</h2>
+      <div class="grid-2" role="radiogroup" aria-label="Distance">
+        <button class="mode-card dg-dist" role="radio" data-dist="quarter"><span class="h2">1/4 MILE</span><span class="body">402 m. The classic.</span></button>
+        <button class="mode-card dg-dist" role="radio" data-dist="eighth"><span class="h2">1/8 MILE</span><span class="body">201 m. All about the launch.</span></button>
+      </div>
+    </section>
+    <section class="stack-12" aria-label="Opponent">
+      <h2 class="label">RACE AGAINST</h2>
+      <div class="grid-2 dg-opps" role="radiogroup" aria-label="Opponent">
+        <button class="mode-card dg-opp" role="radio" data-opp="stock"><span class="h2">STOCK CAR</span><span class="body" id="dg-stock-what">The computer drives the stock version of your car.</span></button>
+        <button class="mode-card dg-opp" role="radio" data-opp="build"><span class="h2">PERFECT LAUNCH</span><span class="body">The computer drives your own build, launching like a test driver.</span></button>
+        <button class="mode-card dg-opp" role="radio" data-opp="best"><span class="h2">YOUR BEST</span><span class="body" id="dg-best-what">Your quickest run in this build, as a ghost.</span></button>
+        <button class="mode-card dg-opp" role="radio" data-opp="friend"><span class="h2">FRIEND</span><span class="body" id="dg-friend-what">Open a friend's drag link to race their run.</span></button>
+      </div>
+    </section>
+    <div class="card stack-8" id="dg-robot" aria-live="polite"><span class="label">ROBOT DRIVER</span><span class="body" id="dg-robot-text">Working out the runs…</span></div>
+    <p class="small muted-text">Hold BRAKE to stay on the line and rev with THROTTLE, then let go of the brake on green. Or just hit the throttle on green. Leave before the green and it's a red light.</p>
+    <footer class="row gap-10 end wrap">
+      <button class="btn" id="dg-share">SHARE MY BEST</button>
+      <button class="btn primary big" id="dg-start">STAGE</button>
+    </footer>
+    <p class="small accent" id="dg-msg" hidden></p>
   </div>
 </section>
 
@@ -235,6 +270,25 @@
     <p class="warn" id="hud-offtrack" hidden>LAP WON'T COUNT</p>
   </div>
   <ol class="hud-order box" id="hud-order" hidden aria-label="Race order"></ol>
+  <div class="hud-drag" id="hud-drag" hidden>
+    <div class="tree box" id="dg-tree" role="img" aria-label="Start tree"><i data-l="prestage"></i><i data-l="stage"></i><i data-l="amber1"></i><i data-l="amber2"></i><i data-l="amber3"></i><i data-l="green"></i><i data-l="red"></i></div>
+    <div class="box stack-4 dg-live">
+      <span class="label accent" id="dg-status">STAGING</span>
+      <div class="dg-lane"><span class="tiny">YOU</span><span class="dg-bar"><i id="dg-me"></i></span><span class="small" id="dg-me-d"></span></div>
+      <div class="dg-lane" id="dg-them-row"><span class="tiny" id="dg-them-name">THEM</span><span class="dg-bar"><i id="dg-them"></i></span><span class="small" id="dg-them-d"></span></div>
+    </div>
+  </div>
+  <div class="slip box stack-8" id="dg-slip" role="dialog" aria-label="Timeslip" hidden>
+    <span class="label accent">TIMESLIP</span>
+    <span class="h2" id="dg-verdict">WIN</span>
+    <table class="slip-t"><thead><tr><th></th><th>YOU</th><th id="dg-slip-them">THEM</th></tr></thead><tbody id="dg-slip-rows"></tbody></table>
+    <span class="small" id="dg-slip-note"></span>
+    <div class="row gap-10 end wrap">
+      <button class="btn small" id="dg-slip-share">SHARE RUN</button>
+      <button class="btn small" id="dg-slip-menu">DONE</button>
+      <button class="btn small primary" id="dg-again">RUN AGAIN</button>
+    </div>
+  </div>
   <div class="hud-bench box stack-4" id="hud-bench" hidden aria-label="Test bench">
     <span class="label">TEST BENCH</span>
     <span class="small accent" id="hb-status"></span>

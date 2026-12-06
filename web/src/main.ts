@@ -21,6 +21,10 @@ import {
 import { today, untilTomorrow, cleanBests, recordBest, encodeInputs, decodeInputs, eventId, eventKey, RunRecorder, type Challenge as DailyChallenge, type Board as DailyBoard, type Ticket, type WeekBoard } from './daily.ts';
 import { thisWeek, untilNextWeek, friendCode, readCode, showCode, cleanFriends, addFriend, inviteLink, readInvite, runGhostPose } from './friends.ts';
 import { TestBench, fmtBench, type BenchResult } from './testbench.ts';
+import {
+  type Distance, type DragRun, type Path, type Slip, DRAG_STRIP, LENGTH, FOOT, timeAt, slipOf, runAt, runSlip, verdictOf, treeAt, greenAt,
+  aiReaction, trimPath, readRun, encodeRun, decodeRun, pathOf, fmtS,
+} from './drag.ts';
 import { figuresOf, realFor, verdict, goalLine, shortName, type RealFigure } from './proof.ts';
 import { ReplayRecorder, sample, carsAt, tvSpots, mediaName, clipFormat, CAMERAS } from './replay.ts';
 import { CLASSES, classColor } from './classes.ts';
@@ -268,11 +272,11 @@ let LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'play', 'hub', 'replay', 'photo', 'career', 'weekly'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'play', 'hub', 'replay', 'photo', 'career', 'weekly', 'drag'];
 let screen = 'loading';
 let controlsReturn = 'title';
 /// Where Escape goes from each menu screen: one step back up the menu tree.
-const ESCAPE_TO: Record<string, string> = { play: 'title', setup: 'play', career: 'play', weekly: 'play', tracks: 'setup', garage: 'title', results: 'title', controls: 'title', hub: 'online' };
+const ESCAPE_TO: Record<string, string> = { play: 'title', setup: 'play', career: 'play', weekly: 'play', drag: 'play', tracks: 'setup', garage: 'title', results: 'title', controls: 'title', hub: 'online' };
 
 /// The Play screen: what QUICK RACE will start, and whether online is on (shown on the title's ONLINE hint).
 function fillPlay() {
@@ -431,6 +435,7 @@ async function boot() {
     show('title');
     if (/^#room=/.test(location.hash)) show('online');
     else if (/^#friend=/.test(location.hash)) void takeInvite();
+    else if (/^#drag=/.test(location.hash)) void garageReady.then(takeDragLink);
     else if (firstVisit()) void garageReady.then(startFirstDrive);
     requestAnimationFrame(loop);
   } catch (e) {
@@ -469,6 +474,7 @@ function onWorker(e: MessageEvent) {
     if (m.error !== undefined) w?.fail(new Error(m.error));
     else w?.ok(m.result);
   } else if (m.type === 'ready') {
+    if (drag) drag.ready = true;
     centreline = Array.from(m.centreline as Float32Array);
     liveLine = new LiveLine(m.racingLine as Float32Array);
     game?.set_racing_line(liveLine.points);
@@ -695,6 +701,7 @@ function pickEndless(on: boolean) {
 }
 
 function startEndless() {
+  leaveDrag();
   leaveFreeRoam();
   endDaily();
   endCareer();
@@ -847,11 +854,12 @@ function setMode(m: string) {
   mode = m;
   settings.mode = m;
   saveSettings();
-  for (const c of all('.mode-card')) c.setAttribute('aria-checked', String(c.dataset.mode === m));
+  for (const c of all('.mode-card[data-mode]')) c.setAttribute('aria-checked', String(c.dataset.mode === m));
   fillSetup();
 }
 
 function startRace(free = false) {
+  leaveDrag();
   if (!free && raceSetup.format !== 'time_trial') return startFieldRace();
   endCareer();
   endDaily();
@@ -1598,6 +1606,7 @@ $('setup-assists-reset').onclick = () => {
 };
 
 function startFieldRace() {
+  leaveDrag();
   leaveFreeRoam();
   endDaily();
   careerScored = false;
@@ -1825,9 +1834,352 @@ function leaveFreeRoam() {
   $('hud-bench').hidden = true;
 }
 
+// ---------- Drag strip: a christmas tree, two lanes, and a timeslip (drag.ts) ----------
+
+interface DragSetup { distance: Distance; opp: 'stock' | 'build' | 'best' | 'friend' }
+let dragSetup: DragSetup = store('apex.dragsetup', { distance: 'quarter', opp: 'stock' } as DragSetup);
+/// A friend's run from a link, to race (this visit only).
+let dragFriend: DragRun | null = null;
+/// The computer driver's runs, by car file, mode and distance (they take a moment to work out).
+const robotRuns = new Map<string, Promise<DragRun>>();
+
+interface DragLive {
+  distance: Distance;
+  opp: DragRun | null;
+  /// Draw the opponent as a solid car (the computer) rather than a ghost.
+  solid: boolean;
+  /// The new session is running (states before its ready message are the old one's).
+  ready: boolean;
+  /// Sim time the tree started, and its random hold before the ambers.
+  treeT: number | null;
+  hold: number;
+  /// The car's place on the line: position, and its pose for placing the other lane's car.
+  base: Float32Array | null;
+  /// Holding the brake on the line (else the throttle on green launches).
+  armed: boolean;
+  /// Released from the line (s after green), and whether that was before the green.
+  released: number | null;
+  jumped: boolean;
+  path: Path;
+  mine: Slip | null;
+  theirs: Slip | null;
+  doneAt: number | null;
+  /// This run became your best (and your ghost).
+  newBest: boolean;
+}
+let drag: DragLive | null = null;
+
+const dragLen = () => LENGTH[drag?.distance ?? dragSetup.distance];
+const kmhText = (kmh: number | null) => (kmh === null ? '-' : settings.mph ? `${(kmh * 0.621371).toFixed(1)} MPH` : `${kmh.toFixed(1)} KM/H`);
+/// A speed for the slip's table (the unit is in the row's label).
+const speedNum = (kmh: number | null) => (kmh === null ? '-' : (settings.mph ? kmh * 0.621371 : kmh).toFixed(1));
+const dragBestKey = (d: Distance) => `apex.drag.${buildId}.${mode}.${d}`;
+const dragBest = (d: Distance): DragRun | null => readRun(store<unknown>(dragBestKey(d), null));
+
+function robotRun(text: string, carName: string, d: Distance): Promise<DragRun> {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  const key = `${h >>> 0}|${text.length}|${mode}|${d}`;
+  let p = robotRuns.get(key);
+  if (!p) {
+    p = garageCall('drag', text, `${mode}|${LENGTH[d] + 30}`).then((j) => ({
+      name: 'COMPUTER', car: carName, mode, distance: d, lead: 0, path: pathOf(JSON.parse(j) as number[]),
+    }));
+    p.catch(() => robotRuns.delete(key));
+    robotRuns.set(key, p);
+  }
+  return p;
+}
+
+function openDrag() {
+  $('dg-mode').textContent = `${mode.toUpperCase()} MODE`;
+  $('dg-msg').hidden = true;
+  fillDragSetup();
+  show('drag');
+}
+
+function fillDragSetup() {
+  const d = dragSetup.distance;
+  for (const b of all('.dg-dist')) b.setAttribute('aria-checked', String(b.dataset.dist === d));
+  const best = dragBest(d);
+  const car = garage.fittedCar();
+  $('dg-best-what').textContent = best ? `Your ghost: ${fmtS(runSlip(best).et)} s.` : 'No run yet in this build and mode: set one first.';
+  $('dg-friend-what').textContent = dragFriend
+    ? `${dragFriend.name}'s run in the ${dragFriend.car || 'their car'}: ${fmtS(runSlip(dragFriend).et)} s over ${dragFriend.distance === 'quarter' ? '1/4' : '1/8'} mile.`
+    : "Open a friend's drag link to race their run.";
+  $('dg-stock-what').textContent = car ? `The computer drives a stock ${shortName(car.name)}.` : 'The computer drives the stock version of your car.';
+  for (const b of all<HTMLButtonElement>('.dg-opp')) {
+    const o = b.dataset.opp;
+    b.disabled = (o === 'best' && !best) || (o === 'friend' && !dragFriend);
+    if (b.disabled && dragSetup.opp === o) dragSetup.opp = 'stock';
+  }
+  for (const b of all('.dg-opp')) b.setAttribute('aria-checked', String(b.dataset.opp === dragSetup.opp));
+  $<HTMLButtonElement>('dg-share').disabled = !best;
+  void fillRobot();
+}
+
+/// What the robot driver gets out of the stock car and your build, next to the real car's published figure.
+async function fillRobot() {
+  const car = garage.fittedCar();
+  const out = $('dg-robot-text');
+  if (!car) { out.textContent = ''; return; }
+  const d = dragSetup.distance;
+  const name = shortName(car.name);
+  try {
+    const stock = runSlip(await robotRun(car.text, name, d));
+    const parts = [`Stock ${name}: ${fmtS(stock.et)} s at ${kmhText(stock.trapKmh)}`];
+    if (!car.stock && vehicle) {
+      const mine = runSlip(await robotRun(vehicle, name, d));
+      const gain = (stock.et ?? 0) - (mine.et ?? 0);
+      parts.push(`your build: ${fmtS(mine.et)} s at ${kmhText(mine.trapKmh)} (${gain >= 0 ? `${gain.toFixed(2)} s quicker` : `${(-gain).toFixed(2)} s slower`})`);
+    }
+    const real = d === 'quarter' ? figuresOf(car.text).find((f) => f.metric === 'quarter_mile_s') : undefined;
+    if (real) parts.push(`the real car's published quarter mile: ${real.v} s`);
+    out.textContent = `${parts.join(' · ')}. ${mode === 'realistic' ? '' : `In ${mode.toUpperCase()} mode.`}`;
+  } catch (e) {
+    out.textContent = `The robot couldn't run this car: ${e instanceof Error ? e.message : e}`;
+  }
+}
+
+for (const b of all('.dg-dist')) b.addEventListener('click', () => { dragSetup.distance = b.dataset.dist as Distance; save('apex.dragsetup', dragSetup); fillDragSetup(); });
+for (const b of all('.dg-opp')) b.addEventListener('click', () => { dragSetup.opp = b.dataset.opp as DragSetup['opp']; save('apex.dragsetup', dragSetup); fillDragSetup(); });
+$('play-drag').onclick = openDrag;
+$('dg-start').onclick = () => void startDrag();
+$('dg-again').onclick = () => void startDrag();
+$('dg-slip-menu').onclick = () => { quit(); openDrag(); };
+$('dg-share').onclick = () => void shareDrag(dragBest(dragSetup.distance), $('dg-msg'));
+$('dg-slip-share').onclick = () => void shareDrag(dragBest(drag?.distance ?? dragSetup.distance), $('dg-slip-note'));
+
+async function shareDrag(run: DragRun | null, msg: HTMLElement) {
+  if (!run) return;
+  const named = { ...run, name: (store<string>('apex.nick', '') || 'A FRIEND').toUpperCase() };
+  const link = `${location.origin}${location.pathname}#drag=${encodeRun(named)}`;
+  msg.hidden = false;
+  try {
+    await navigator.clipboard.writeText(link);
+    msg.textContent = `LINK TO YOUR ${fmtS(runSlip(run).et)} S RUN COPIED. WHOEVER OPENS IT RACES YOUR GHOST.`;
+  } catch {
+    msg.textContent = link;
+  }
+}
+
+/// Opened from a friend's drag link: their run is ready to race.
+function takeDragLink() {
+  const code = location.hash.match(/^#drag=([A-Za-z0-9_-]+)$/)?.[1];
+  history.replaceState(null, '', location.pathname + location.search);
+  const run = code ? decodeRun(code) : null;
+  if (!run) { flash('THAT DRAG LINK IS DAMAGED', 2500); return; }
+  dragFriend = run;
+  dragSetup = { distance: run.distance, opp: 'friend' };
+  openDrag();
+  $('dg-msg').hidden = false;
+  $('dg-msg').textContent = `${run.name} CHALLENGES YOU: ${fmtS(runSlip(run).et)} S IN THE ${run.car.toUpperCase() || 'THEIR CAR'}${run.mode !== mode ? ` (${run.mode.toUpperCase()} MODE)` : ''}.`;
+}
+
+async function startDrag() {
+  if (!worker) return;
+  const d = dragSetup.distance;
+  let opp: DragRun | null = null;
+  const car = garage.fittedCar();
+  try {
+    if (dragSetup.opp === 'stock' && car) opp = await robotRun(car.text, shortName(car.name), d);
+    else if (dragSetup.opp === 'build') opp = await robotRun(vehicle, shortName(car?.name ?? ''), d);
+    else if (dragSetup.opp === 'best') opp = dragBest(d);
+    else if (dragSetup.opp === 'friend' && dragFriend?.distance === d) opp = dragFriend;
+  } catch (e) {
+    console.warn('no computer opponent:', e);
+  }
+  const solid = dragSetup.opp === 'stock' || dragSetup.opp === 'build';
+  // The computer reacts like a quick human.
+  if (opp && solid) opp = { ...opp, lead: aiReaction(Math.random()) };
+  if (racing) quit();
+  endCareer();
+  endDaily();
+  leaveEndless();
+  leaveFieldRace();
+  leaveFreeRoam();
+  drag = { distance: d, opp, solid, ready: false, treeT: null, hold: 0.4 + Math.random() * 1.2, base: null, armed: false, released: null, jumped: false, path: [], mine: null, theirs: null, doneAt: null, newBest: false };
+  try { game?.set_track(JSON.stringify(DRAG_STRIP)); } catch (e) { console.warn(e); }
+  game?.clear_other_cars();
+  otherCarsKey = 'drag';
+  if (opp && solid) {
+    try { game?.set_other_car(0, dragSetup.opp === 'stock' ? car?.text ?? '' : vehicle, ''); } catch (e) { console.warn(e); }
+  }
+  LAPS = FREE_ROAM_LAPS;
+  finished = false;
+  paused = false;
+  racing = true;
+  governor.reset();
+  lastLap = 0;
+  traces.restart();
+  replays.clear();
+  steer = 0;
+  if (settings.sound) void audio.start();
+  game?.set_ghost(new Float32Array(0));
+  worker.postMessage({ type: 'start', wetness: 0, mode, vehicle, track: JSON.stringify(DRAG_STRIP), slot: 0, assists: assistsJson() });
+  txt('hud-mode', `${mode.toUpperCase()} MODE`);
+  showAssistChips();
+  $('hud').classList.add('drag');
+  $('hud-drag').hidden = false;
+  $('dg-slip').hidden = true;
+  $('dg-them-row').hidden = !opp;
+  $('dg-them-name').textContent = opp ? (solid ? 'CPU' : dragSetup.opp === 'best' ? 'GHOST' : opp.name.slice(0, 6)) : '';
+  for (const i of all('#dg-tree i')) i.classList.remove('on');
+  flash('HOLD BRAKE, REV, LET GO ON GREEN', 2500);
+  show('hud');
+}
+
+function leaveDrag() {
+  if (!drag) return;
+  drag = null;
+  $('hud').classList.remove('drag');
+  $('hud-drag').hidden = true;
+  $('dg-slip').hidden = true;
+  game?.clear_other_cars();
+  game?.set_others(new Float32Array(0));
+  game?.set_ghost(new Float32Array(0));
+  otherCarsKey = '';
+  try { game?.set_track(trackJson || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
+}
+
+type Controls = ReturnType<typeof readControls>;
+
+/// On the line the car is held (clutch in, so it can rev) until it's released: by letting go of the brake if you
+/// held it, else by the throttle. Releasing before the green is a red light, but the car still waits for it.
+function dragControls(c: Controls): Controls {
+  const g = drag;
+  if (!g || g.released !== null || g.treeT === null || !state) return c;
+  const since = state[S.simTime] - g.treeT - greenAt(g.hold);
+  if (c.brake > 0.5) g.armed = true;
+  const leaving = g.armed ? c.brake < 0.2 : c.throttle > 0.5;
+  if (leaving && since < 0 && !g.jumped && treeAt(state[S.simTime] - g.treeT, g.hold) !== 'prestage') g.jumped = true;
+  if (since >= 0 && (leaving || g.jumped)) {
+    g.released = since;
+    return c;
+  }
+  return { ...c, brake: 0, handbrake: 1, clutch: 1 };
+}
+
+function updateDrag(s: Float32Array) {
+  const g = drag!;
+  const t = s[S.simTime];
+  if (!g.ready) return;
+  if (!g.base) {
+    g.base = s.slice(0, 7);
+    g.treeT = t;
+  }
+  const lights = treeAt(t - g.treeT!, g.hold);
+  const order = ['prestage', 'stage', 'amber1', 'amber2', 'amber3', 'green'];
+  const k = order.indexOf(lights);
+  for (const i of all('#dg-tree i')) {
+    const l = i.dataset.l!;
+    // Prestage and stage stay lit; the ambers light together as on a sportsman tree's countdown.
+    const on = l === 'red' ? g.jumped : l === 'green' ? k === 5 && !g.jumped : order.indexOf(l) <= k && (l === 'prestage' || l === 'stage' || k < 5);
+    i.classList.toggle('on', on);
+  }
+  const sinceGreen = t - g.treeT! - greenAt(g.hold);
+  const d = s[0] - g.base[0];
+  if (sinceGreen >= -0.5 && g.path.length === 0) g.path.push([sinceGreen, 0, 0]);
+  if (g.path.length && g.mine === null && sinceGreen > g.path[g.path.length - 1][0]) g.path.push([sinceGreen, Math.max(0, d), Math.abs(s[S.speed])]);
+  const len = LENGTH[g.distance];
+  if (g.mine === null && d >= len) {
+    const roll = timeAt(g.path, FOOT) ?? 0;
+    g.mine = slipOf(g.path, roll, g.distance, g.jumped);
+    g.doneAt = t;
+    keepDragBest(g);
+  }
+  if (g.opp && g.theirs === null && sinceGreen > 0 && runAt(g.opp, sinceGreen).d >= len) g.theirs = runSlip(g.opp);
+  // Status line and the two lanes' progress.
+  const st = $('dg-status');
+  st.textContent = g.mine ? (g.theirs || !g.opp ? 'FINISHED' : 'WAITING…')
+    : sinceGreen < 0 ? (lights === 'prestage' ? 'STAGING' : g.jumped ? 'RED LIGHT' : g.armed ? 'STAGED · ON THE BRAKE' : 'STAGED')
+    : g.released === null ? 'GO!' : `${(sinceGreen - (g.released ?? 0)).toFixed(2)} S`;
+  const pct = (x: number) => `${Math.min(100, Math.max(0, (x / len) * 100))}%`;
+  $('dg-me').style.width = pct(d);
+  txt('dg-me-d', `${Math.max(0, Math.round(d))} M`);
+  if (g.opp) {
+    const od = sinceGreen > 0 ? runAt(g.opp, sinceGreen).d : 0;
+    $('dg-them').style.width = pct(od);
+    txt('dg-them-d', `${Math.round(od)} M`);
+  }
+  // The slip once both are through, or 8 s after you are if they never get there.
+  if (g.mine && $('dg-slip').hidden && (g.theirs || !g.opp || t - g.doneAt! > 8)) showSlip(g);
+}
+
+function keepDragBest(g: DragLive) {
+  if (!g.mine || g.mine.redLight || g.mine.et === null) return;
+  const old = dragBest(g.distance);
+  if (old && (runSlip(old).et ?? 1e9) <= g.mine.et) return;
+  const car = garage.fittedCar();
+  const run: DragRun = { name: 'YOU', car: car ? shortName(car.name) : '', mode, distance: g.distance, lead: 0, path: trimPath(g.path, g.distance) };
+  save(dragBestKey(g.distance), run);
+  g.newBest = true;
+}
+
+function showSlip(g: DragLive) {
+  const me = g.mine!, them = g.theirs;
+  const v = verdictOf(me, them);
+  $('dg-verdict').textContent = v.text;
+  $('dg-verdict').className = `h2 ${v.won ? 'good' : 'warn'}`;
+  $('dg-slip-them').textContent = g.opp ? (g.solid ? 'CPU' : g.opp.name.slice(0, 10)) : '';
+  const unit = settings.mph ? 'MPH' : 'KM/H';
+  const rows: [string, (x: Slip) => string, (x: Slip) => number | null][] = [
+    ['R/T', (x) => (x.redLight ? 'RED' : fmtS(x.rt)), (x) => (x.redLight ? null : x.rt)],
+    ['60 FT', (x) => fmtS(x.sixty), (x) => x.sixty],
+    ['330 FT', (x) => fmtS(x.s330), (x) => x.s330],
+    ['1/8 ET', (x) => fmtS(x.eighth), (x) => x.eighth],
+    [`1/8 ${unit}`, (x) => speedNum(x.eighthKmh), (x) => (x.eighthKmh === null ? null : -x.eighthKmh)],
+  ];
+  if (g.distance === 'quarter') rows.push(
+    ['1000 FT', (x) => fmtS(x.s1000), (x) => x.s1000],
+    ['1/4 ET', (x) => fmtS(x.quarter), (x) => x.quarter],
+  );
+  rows.push([`TRAP ${unit}`, (x) => speedNum(x.trapKmh), (x) => (x.trapKmh === null ? null : -x.trapKmh)]);
+  $('dg-slip-rows').replaceChildren(...rows.map(([label, f, key]) => {
+    const tr = el('tr');
+    const a = key(me), b = them ? key(them) : null;
+    const td1 = el('td', a !== null && (b === null || a <= b) && them ? 'win' : '', f(me));
+    const td2 = el('td', b !== null && (a === null || b < a) ? 'win' : '', them ? f(them) : '');
+    tr.append(el('td', '', label), td1, td2);
+    return tr;
+  }));
+  const car = garage.fittedCar();
+  const real = g.distance === 'quarter' && car ? figuresOf(car.text).find((f) => f.metric === 'quarter_mile_s') : undefined;
+  const notes = [];
+  if (g.newBest) notes.push('NEW BEST: SAVED AS YOUR GHOST.');
+  if (g.opp && g.solid) notes.push(dragSetup.opp === 'stock' ? `CPU: A STOCK ${g.opp.car.toUpperCase()}.` : 'CPU: YOUR BUILD, TEST-DRIVER LAUNCH.');
+  if (real) notes.push(`THE REAL ${shortName(car!.name).toUpperCase()}'S PUBLISHED QUARTER MILE: ${real.v} S${car!.stock ? '' : ' (STOCK)'}.`);
+  $('dg-slip-note').textContent = notes.join(' ');
+  $<HTMLButtonElement>('dg-slip-share').disabled = !dragBest(g.distance);
+  $('dg-slip').hidden = false;
+}
+
+/// The other lane: the computer's car or the ghost, alongside on the line and then down the strip.
+function dragFrame() {
+  const g = drag!;
+  if (!g.opp || !g.base || g.treeT === null || !state) {
+    game?.set_others(new Float32Array(0));
+    game?.set_ghost(new Float32Array(0));
+    return;
+  }
+  const since = state[S.simTime] - g.treeT - greenAt(g.hold);
+  const d = since > 0 ? runAt(g.opp, since).d : 0;
+  // The strip runs along +x; the player stages in the left lane, the other car in the right one.
+  const lane = DRAG_STRIP.width_m * 0.45;
+  const pose = [g.base[0] + d, g.base[1] - lane, g.base[2], g.base[3], g.base[4], g.base[5], g.base[6]];
+  if (g.solid) {
+    game?.set_others(Float32Array.from([...pose, 0.92, 0.93, 0.95]));
+    game?.set_ghost(new Float32Array(0));
+  } else {
+    game?.set_others(new Float32Array(0));
+    game?.set_ghost(Float32Array.from(pose));
+  }
+}
+
 function quit() {
   racing = false;
   leaveFreeRoam();
+  leaveDrag();
   const fromDaily = endDaily();
   paused = false;
   finished = false;
@@ -1993,6 +2345,7 @@ function updateHud(s: Float32Array, now: number) {
   txt('hud-rpm-text', `${Math.round(rpm / 50) * 50} RPM`);
 
   if (freeRoam) updateBench(s);
+  if (drag) updateDrag(s);
   if (endlessSeed !== null) {
     updateEndlessHud(s);
   } else {
@@ -2021,7 +2374,7 @@ function updateHud(s: Float32Array, now: number) {
       txt('hud-delta', 'LAP NOT COUNTED');
       $('hud-delta').className = 'warn small';
     }
-    if (lastLap === 0 && lap === 1 && !raceOn) flash('CLOCK RUNNING', 1200);
+    if (lastLap === 0 && lap === 1 && !raceOn && !drag) flash('CLOCK RUNNING', 1200);
     if (raceOn && lap > 1 && lap === LAPS && LAPS > 1) flash('FINAL LAP', 1500);
     lastLap = lap;
     if (racing && lap > LAPS && !raceOn) {
@@ -2555,7 +2908,7 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': if (dailyRun) void startEvent(dailyRun.c); else if (endlessSeed !== null) startEndless(); else startRace(freeRoam); break;
+      case 'restart': if (drag) void startDrag(); else if (dailyRun) void startEvent(dailyRun.c); else if (endlessSeed !== null) startEndless(); else startRace(freeRoam); break;
       case 'quit': quit(); break;
       case 'look': toggleDrawer('look'); break;
       case 'replay': openViewer(); break;
@@ -2564,7 +2917,7 @@ for (const b of all('[data-action]')) {
     }
   });
 }
-for (const c of all('.mode-card')) c.addEventListener('click', () => setMode(c.dataset.mode!));
+for (const c of all('.mode-card[data-mode]')) c.addEventListener('click', () => setMode(c.dataset.mode!));
 $('start').onclick = start;
 $('free-roam').onclick = () => { pickEndless(false); startRace(true); };
 $('play-quick').onclick = () => { pickEndless(false); startRace(); };
@@ -3234,7 +3587,7 @@ function loop(now: number) {
   lastFrame = now;
 
   if (worker) {
-    if (isDriving()) worker.postMessage(readControls(dt));
+    if (isDriving()) worker.postMessage(drag ? dragControls(readControls(dt)) : readControls(dt));
     else if ((!racing || (onlineRace && paused)) && now - controlsSent > 200) {
       worker.postMessage(idleControls);
       controlsSent = now;
@@ -3266,7 +3619,7 @@ function loop(now: number) {
     if (live && settings.sound) audio.shift(shiftOf(lastGear, gear));
     lastGear = gear;
     speedLines.update(mps, Math.min(dt, 0.1), live && screen === 'hud' && settings.effects >= 1, feel ? limitCue(grip, slide, surf, mps) : 0);
-    game.show_racing_line(settings.line && racing);
+    game.show_racing_line(settings.line && racing && !drag);
     // Recolour the line ahead about ten times a second as your speed changes.
     if (settings.line && driving && liveLine && now - lineAt > 100) {
       lineAt = now;
@@ -3278,6 +3631,8 @@ function loop(now: number) {
       game.set_others(framesOthers = othersFrom(raceState));
       game.set_ghost(new Float32Array(0));
       updateRaceDots(raceState);
+    } else if (drag) {
+      dragFrame();
     } else if (onlineRace && room) {
       if (racing && !paused) lapRec.record(state[S.lap], state[S.lapTime], state);
       syncOtherCars(room);
