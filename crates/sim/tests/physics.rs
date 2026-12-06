@@ -879,3 +879,26 @@ fn a_car_on_the_suzuka_bridge_drives_over_the_road_beneath() {
         "climbed onto the bridge: {highest:.1}"
     );
 }
+
+/// The drag strip's opponent drives the same launch as the quarter-mile test: its path, timed from a 1-foot
+/// rollout, gives the same quarter mile.
+#[test]
+fn launch_trace_matches_the_quarter_mile_run() {
+    let car = mx5();
+    let run = validation::acceleration(&car, Mode::Realistic, 60.0).unwrap();
+    let trace = validation::launch_trace(&car, Mode::Realistic, 402.336, 0.05).unwrap();
+    let at = |d: f64| {
+        let i = trace.iter().position(|p| p[1] >= d).unwrap();
+        let (a, b) = (trace[i - 1], trace[i]);
+        a[0] + (b[0] - a[0]) * (d - a[1]) / (b[1] - a[1])
+    };
+    let et = at(402.336) - at(0.3048);
+    let real = run.quarter_mile_s.unwrap();
+    assert!(
+        (et - real).abs() < 0.06,
+        "trace {et:.3} s vs run {real:.3} s"
+    );
+    assert!(trace
+        .windows(2)
+        .all(|w| w[1][0] > w[0][0] && w[1][1] >= w[0][1] - 1e-6));
+}

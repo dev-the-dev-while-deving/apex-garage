@@ -3,7 +3,7 @@
 // A start with `race` (a RaceConfig as JSON) puts computer drivers on the grid: the state message then carries the
 // race's numbers too, and standings follow four times a second.
 // Messages out: ready, state, standings, telemetry, and garage answers (same id as the request).
-import init, { SimCore, parts_catalogue_json, stock_cars_json, upgrades_json, part_changes_json, check_part_json, test_drive_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json, pack_input, dyno_json, event_json, event_judge_json, event_ghost, cycle_json } from './pkg/apex_web_sim.js';
+import init, { SimCore, parts_catalogue_json, stock_cars_json, upgrades_json, part_changes_json, check_part_json, test_drive_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json, pack_input, dyno_json, event_json, event_judge_json, event_ghost, cycle_json, drag_run } from './pkg/apex_web_sim.js';
 
 type In =
   | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number; race?: string; assists?: string; wetness?: number }
@@ -19,7 +19,7 @@ type In =
   | { type: 'telemetry' }
   | { type: 'stop' }
   | { type: 'flush' }
-  | { type: 'garage'; id: number; op: 'catalogue' | 'upgrades' | 'cars' | 'changes' | 'check' | 'drive' | 'build' | 'performance' | 'tracks' | 'track-check' | 'dyno' | 'event' | 'event-judge' | 'event-ghost' | 'cycle'; a?: string; b?: string };
+  | { type: 'garage'; id: number; op: 'catalogue' | 'upgrades' | 'cars' | 'changes' | 'check' | 'drive' | 'build' | 'performance' | 'tracks' | 'track-check' | 'dyno' | 'event' | 'event-judge' | 'event-ghost' | 'cycle' | 'drag'; a?: string; b?: string };
 
 // The garage's calls: the parts catalogue, checking an uploaded part, fitting parts, and the comparison figures.
 function garage(op: string, a = '', b = ''): string {
@@ -36,6 +36,8 @@ function garage(op: string, a = '', b = ''): string {
     case 'track-check': return check_track_json(a);
     case 'dyno': return dyno_json(a);
     case 'cycle': return cycle_json(a);
+    // The drag strip's computer driver: b is "mode|distance".
+    case 'drag': return JSON.stringify(Array.from(drag_run(a, b.split('|')[0], Number(b.split('|')[1])), (v) => Math.round(v * 1000) / 1000));
     // Events are named "kind:id": "daily:20793", "weekly:2970".
     case 'event': return event_json(a.split(':')[0], Number(a.split(':')[1]));
     case 'event-judge': return event_judge_json(a.split(':')[0], Number(a.split(':')[1]), Uint32Array.from(JSON.parse(b) as number[]));
@@ -135,7 +137,8 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
           ? SimCore.endless(m.mode, m.vehicle ?? '', m.endless)
           : new SimCore(m.mode, m.vehicle ?? '', m.track ?? '');
         online = !!m.online;
-        if (online) core.grid_slot(m.slot ?? 0);
+        // Online races, and the drag strip's lane, start from a place on the grid.
+        if (online || m.slot !== undefined) core.grid_slot(m.slot ?? 0);
         if (m.assists) core.set_assists(m.assists);
         // Weather only offline: online races are always dry, so every player's referee agrees.
         if (!online && m.wetness) core.set_wetness(m.wetness);

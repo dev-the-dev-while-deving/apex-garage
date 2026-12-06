@@ -4,7 +4,7 @@
 //! thins out in the pixel style without blending. Counts are capped by the player's effects level.
 
 use apex_render::{DrawItem, MeshId};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 /// How many particles the player wants: off, a few, or the full show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,14 @@ impl Effects {
             Effects::Off => 0,
             Effects::Low => 90,
             Effects::High => 260,
+        }
+    }
+
+    pub fn skid_cap(self) -> usize {
+        match self {
+            Effects::Off => 0,
+            Effects::Low => 220,
+            Effects::High => 600,
         }
     }
 }
@@ -315,6 +323,141 @@ enum Kind {
     Spray,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct SkidSeg {
+    model: Mat4,
+    color: [f32; 4],
+}
+
+/// Persistent ring-buffered tyre skid marks and off-road ruts left by sliding tyres.
+#[derive(Default)]
+pub struct SkidMarks {
+    segs: Vec<SkidSeg>,
+    cursor: usize,
+    prev: Vec<Option<Vec3>>,
+}
+
+impl SkidMarks {
+    pub fn len(&self) -> usize {
+        self.segs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.segs.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.segs.clear();
+        self.cursor = 0;
+        self.prev.clear();
+    }
+
+    /// Resize or clear the ring buffer when the player changes the effects level.
+    pub fn set_effects(&mut self, effects: Effects) {
+        let cap = effects.skid_cap();
+        if cap == 0 {
+            self.clear();
+            return;
+        }
+        if self.segs.len() > cap {
+            self.segs.truncate(cap);
+            self.cursor %= cap;
+        }
+    }
+
+    /// Lay down ground-hugging dark rubber strips (or earthy off-road ruts) whenever a tyre slides.
+    pub fn record(
+        &mut self,
+        slot: usize,
+        tyres: &[TyreSource; 4],
+        widths: [f32; 4],
+        ground_normal: Vec3,
+        wet: f32,
+        effects: Effects,
+    ) {
+        let cap = effects.skid_cap();
+        if cap == 0 {
+            return;
+        }
+        if self.segs.len() > cap {
+            self.segs.truncate(cap);
+            self.cursor %= cap;
+        }
+        let mut up = ground_normal.normalize_or(Vec3::Z);
+        if up.z < 0.0 {
+            up = -up;
+        }
+        let wet = wet.clamp(0.0, 1.0);
+        for (k, t) in tyres.iter().enumerate() {
+            let key = slot * 4 + k;
+            if self.prev.len() <= key {
+                self.prev.resize(key + 1, None);
+            }
+            let min_slide = if t.surface >= 2 { 1.2 } else { 1.5 };
+            if t.slide <= min_slide {
+                self.prev[key] = None;
+                continue;
+            }
+            let pos = t.contact;
+            let Some(prev) = self.prev[key] else {
+                self.prev[key] = Some(pos);
+                continue;
+            };
+            let delta = pos - prev;
+            let dist = delta.length();
+            if dist < 0.25 {
+                continue;
+            }
+            if dist > 4.5 {
+                self.prev[key] = Some(pos);
+                continue;
+            }
+            let fwd = (delta - up * delta.dot(up)).normalize_or(delta / dist);
+            let left = up.cross(fwd).normalize_or(Vec3::Y);
+            let fwd = left.cross(up).normalize_or(fwd);
+            let rot = Quat::from_mat3(&Mat3::from_cols(fwd, left, up));
+            let mid = (prev + pos) * 0.5 + up * 0.035;
+            let width = widths[k].clamp(0.16, 0.44);
+            let size = Vec3::new(dist + 0.08, width, 0.012);
+            let s = ((t.slide - min_slide) / 5.0).clamp(0.0, 1.0);
+            let (col, opacity) = match t.surface {
+                2 => ([0.24, 0.18, 0.11], (0.55 + 0.40 * s).clamp(0.35, 0.96)),
+                3 => ([0.42, 0.31, 0.19], (0.50 + 0.42 * s).clamp(0.35, 0.96)),
+                _ => {
+                    let wet_scale = 1.0 - 0.35 * wet;
+                    (
+                        [0.08, 0.08, 0.09],
+                        ((0.50 + 0.48 * s) * wet_scale).clamp(0.28, 0.99),
+                    )
+                }
+            };
+            let seg = SkidSeg {
+                model: Mat4::from_scale_rotation_translation(size, rot, mid),
+                color: [col[0], col[1], col[2], 2.0 + opacity],
+            };
+            if self.segs.len() < cap {
+                self.segs.push(seg);
+                self.cursor = self.segs.len() % cap;
+            } else {
+                self.segs[self.cursor] = seg;
+                self.cursor = (self.cursor + 1) % cap;
+            }
+            self.prev[key] = Some(pos);
+        }
+    }
+
+    /// Emit all live skid-mark quads as draw items using the shared unit box mesh.
+    pub fn items(&self, boxes: MeshId, out: &mut Vec<DrawItem>) {
+        for s in &self.segs {
+            out.push(DrawItem {
+                mesh: boxes,
+                model: s.model,
+                color: s.color,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +543,47 @@ mod tests {
         let mut items = Vec::new();
         p.items(MeshId(0), eye, Vec3::new(30.0, 0.0, 0.0), &mut items);
         assert_eq!(items.len(), p.rain.len());
+    }
+
+    #[test]
+    fn skid_marks_record_and_ring_cap_cleanly() {
+        let mut skids = SkidMarks::default();
+        let widths = [0.22, 0.22, 0.28, 0.28];
+        for step in 0..100 {
+            let x = step as f32 * 0.6;
+            let t = [
+                TyreSource {
+                    contact: Vec3::new(x, 0.75, 0.0),
+                    slide: 4.0,
+                    surface: 0,
+                    rear: false,
+                },
+                TyreSource {
+                    contact: Vec3::new(x, -0.75, 0.0),
+                    slide: 4.0,
+                    surface: 0,
+                    rear: false,
+                },
+                TyreSource {
+                    contact: Vec3::new(x - 2.4, 0.75, 0.0),
+                    slide: 6.0,
+                    surface: 2,
+                    rear: true,
+                },
+                TyreSource {
+                    contact: Vec3::new(x - 2.4, -0.75, 0.0),
+                    slide: 0.5,
+                    surface: 0,
+                    rear: true,
+                },
+            ];
+            skids.record(0, &t, widths, Vec3::Z, 0.0, Effects::Low);
+        }
+        assert_eq!(skids.len(), Effects::Low.skid_cap());
+        let mut items = Vec::new();
+        skids.items(MeshId(0), &mut items);
+        assert_eq!(items.len(), Effects::Low.skid_cap());
+        skids.set_effects(Effects::Off);
+        assert!(skids.is_empty());
     }
 }

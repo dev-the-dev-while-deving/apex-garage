@@ -1,21 +1,27 @@
-// Pass 2: the pixel finishing pass, at low resolution. Sky, outlines, colour grade, then palette snapping
-// with ordered dithering.
+// Pass 3: the pixel finishing pass at low resolution.
+// Stylized sky dome with drifting chunky clouds, solar halo & moon (or studio showroom backdrop),
+// clean view-space depth/normal dark-indigo ink outlines, additive emissive bloom, colour grade,
+// and 32^3 perceptual OKLab palette LUT with ordered Bayer dithering.
 
 struct Post {
     inv_view_proj: mat4x4f,
-    camera_pos: vec4f,
-    sky_top: vec4f,
-    sky_horizon: vec4f,
-    sun_dir: vec4f,
-    sun_color: vec4f,
-    outline: vec4f, // x = thickness (px), y = strength, z = far distance, w = fog density
-    grade: vec4f,   // x = saturation, y = contrast, z = dither, w = dither size
-    info: vec4f,    // x = palette count, y = low-res width, z = low-res height
-    palette: array<vec4f, 64>,
+    camera_pos: vec4f,  // xyz, w = time_s
+    sky_top: vec4f,     // rgb, w = cloud_cover (0..1)
+    sky_horizon: vec4f, // rgb, w = night (0..1)
+    sun_dir: vec4f,     // xyz towards sun/moon, w = disc visibility
+    sun_color: vec4f,   // rgb disc color, w = showroom flag (1 = studio)
+    outline: vec4f,     // x = thickness (px), y = strength, z = far distance, w = fog density
+    grade: vec4f,       // x = saturation, y = contrast, z = dither, w = dither size
+    info: vec4f,        // x = palette count, y = low-res width, z = low-res height, w = stars
+    bloom_info: vec4f,  // x = bloom strength, yzw = unused
 };
+
 @group(0) @binding(0) var<uniform> p: Post;
 @group(0) @binding(1) var color_tex: texture_2d<f32>;
 @group(0) @binding(2) var gbuf_tex: texture_2d<f32>;
+@group(0) @binding(3) var bloom_tex: texture_2d<f32>;
+@group(0) @binding(4) var bloom_smp: sampler;
+@group(0) @binding(5) var lut_tex: texture_2d<f32>;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -27,7 +33,7 @@ fn clamp_px(c: vec2i) -> vec2i {
     return clamp(c, vec2i(0), vec2i(i32(p.info.y) - 1, i32(p.info.z) - 1));
 }
 
-// Linear depth in metres, rebuilt from the 16 bits split across the two targets.
+// Linear view-space depth in metres, rebuilt from the 16 bits split across the two targets.
 fn depth_at(c: vec2i) -> f32 {
     let q = clamp_px(c);
     let hi = round(textureLoad(color_tex, q, 0).a * 255.0);
@@ -36,7 +42,8 @@ fn depth_at(c: vec2i) -> f32 {
 }
 
 fn normal_at(c: vec2i) -> vec3f {
-    return normalize(textureLoad(gbuf_tex, clamp_px(c), 0).rgb * 2.0 - 1.0);
+    let raw = textureLoad(gbuf_tex, clamp_px(c), 0).rgb * 2.0 - 1.0;
+    return raw / max(length(raw), 1e-4);
 }
 
 fn bayer(c: vec2i, size: f32) -> f32 {
@@ -54,85 +61,185 @@ fn bayer(c: vec2i, size: f32) -> f32 {
     return (f32(v) + 0.5) / 16.0;
 }
 
+fn hash2(c: vec2i) -> f32 {
+    var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u);
+    h = (h ^ (h >> 13u)) * 0x5bd1e995u;
+    h = h ^ (h >> 15u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
+fn vnoise2(pos: vec2f) -> f32 {
+    let i = vec2i(floor(pos));
+    let f = fract(pos);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash2(i);
+    let b = hash2(i + vec2i(1, 0));
+    let c = hash2(i + vec2i(0, 1));
+    let d = hash2(i + vec2i(1, 1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fbm_cloud(pos: vec2f) -> f32 {
+    var v = 0.0;
+    var amp = 0.56;
+    var q = pos;
+    for (var k = 0; k < 3; k++) {
+        v += vnoise2(q) * amp;
+        q = q * 2.08 + vec2f(13.7, -7.3);
+        amp *= 0.46;
+    }
+    return v;
+}
+
 fn sky(frag: vec2f) -> vec3f {
+    // Sleek dark studio backdrop with soft rim spotlight & vignette in showroom mode.
+    if (p.sun_color.w > 0.5) {
+        let uv = frag / vec2f(p.info.y, p.info.z);
+        let radial = length((uv - vec2f(0.5, 0.48)) * vec2f(1.25, 1.0));
+        let spot = exp(-radial * radial * 2.4);
+        let base = mix(vec3f(0.05, 0.065, 0.095), vec3f(0.11, 0.145, 0.21), smoothstep(1.0, 0.12, uv.y));
+        let studio = base + vec3f(0.09, 0.125, 0.18) * spot;
+        return studio * (1.0 - 0.30 * smoothstep(0.45, 1.15, radial));
+    }
+
     let ndc = vec2f(frag.x / p.info.y * 2.0 - 1.0, 1.0 - frag.y / p.info.z * 2.0);
     let w = p.inv_view_proj * vec4f(ndc, 1.0, 1.0);
     let dir = normalize(w.xyz / w.w - p.camera_pos.xyz);
-    var c = mix(p.sky_horizon.rgb, p.sky_top.rgb, smoothstep(0.0, 0.45, dir.z));
+    let elev = max(dir.z, 0.0);
+    let night = p.sky_horizon.w;
+
+    // Sky dome gradient + warm luminous horizon haze band.
+    var c = mix(p.sky_horizon.rgb, p.sky_top.rgb, smoothstep(0.0, 0.50, elev));
+    let haze = exp(-elev * 13.0) * (1.0 - night * 0.65);
+    c = mix(c, mix(p.sky_horizon.rgb, p.sun_color.rgb, 0.24), haze * 0.38);
+
+    // Warm atmospheric solar halo / Mie scatter + crisp sun or moon disc.
     let s = dot(dir, p.sun_dir.xyz);
-    c = mix(c, p.sun_color.rgb, smoothstep(0.9965, 0.998, s) * p.sun_dir.w);
-    // Stars: a fixed scatter over the sky dome (cells of direction, so they stay put as the camera turns).
+    let halo_wide = pow(max(s, 0.0), 5.0) * 0.26 * p.sun_dir.w * (1.0 - night * 0.78);
+    let halo_tight = pow(max(s, 0.0), 42.0) * 0.44 * p.sun_dir.w * (1.0 - night * 0.55);
+    c += p.sun_color.rgb * (halo_wide + halo_tight);
+
+    let disc_r = select(0.9960, 0.9974, night > 0.5);
+    let disc_m = smoothstep(disc_r, disc_r + 0.0014, s) * p.sun_dir.w;
+    if (night > 0.5 && disc_m > 0.01) {
+        // Crisp lit moon with subtle surface shading.
+        let m_tex = 0.88 + 0.14 * vnoise2(dir.xy * 120.0);
+        c = mix(c, p.sun_color.rgb * m_tex * 1.08, disc_m);
+    } else {
+        c = mix(c, p.sun_color.rgb * 1.06, disc_m);
+    }
+
+    // Stars: fixed scatter over the sky dome (occluded naturally by clouds below).
     let stars = p.info.w;
     if (stars > 0.0 && dir.z > 0.03) {
         let q = floor(dir * 220.0);
         let h = fract(sin(dot(q, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
-        if (h > 0.9965) {
-            let twinkle = 0.6 + 0.4 * fract(h * 7919.0);
-            c = mix(c, vec3f(0.92, 0.94, 1.0), stars * twinkle * smoothstep(0.03, 0.25, dir.z));
+        if (h > 0.9962) {
+            let phase = p.camera_pos.w * (1.4 + 2.0 * fract(h * 131.0)) + h * 62.8;
+            let twinkle = 0.62 + 0.38 * (0.5 + 0.5 * sin(phase));
+            let star_col = mix(vec3f(0.86, 0.92, 1.0), vec3f(1.0, 0.94, 0.84), fract(h * 419.0));
+            c = mix(c, star_col, stars * twinkle * smoothstep(0.03, 0.24, dir.z));
         }
     }
-    return c;
+
+    // Layered chunky stylized pixel clouds, drifting slowly with time_s.
+    let cover = p.sky_top.w;
+    if (cover > 0.02 && dir.z > 0.015) {
+        let proj = dir.xy / (dir.z + 0.14);
+        let drift = vec2f(p.camera_pos.w * 0.014, p.camera_pos.w * 0.005);
+        let p1 = proj * 0.95 + drift;
+        let p2 = proj * 2.15 + drift * 1.65 + vec2f(17.3, -9.1);
+        let raw = fbm_cloud(p1) * 0.66 + fbm_cloud(p2) * 0.34;
+        let thresh = mix(0.55, 0.23, clamp(cover, 0.0, 1.0));
+        let density = smoothstep(thresh, thresh + 0.16, raw);
+        if (density > 0.01) {
+            // Sample towards the sun for warm sunlit cloud tops vs cool shaded undersides.
+            let sun_step = p.sun_dir.xy * 0.18;
+            let n_sun = fbm_cloud(p1 + sun_step) * 0.66 + fbm_cloud(p2 + sun_step * 1.7) * 0.34;
+            let sun_lit = clamp(0.56 + (raw - n_sun) * 4.2 + pow(max(s, 0.0), 3.0) * 0.35, 0.0, 1.0);
+            let lit_band = floor(sun_lit * 2.5 + 0.5) / 2.5;
+            let day_top = mix(vec3f(1.0, 0.98, 0.94), p.sun_color.rgb, 0.40);
+            let day_bot = mix(p.sky_top.rgb * 0.68 + vec3f(0.18, 0.22, 0.30), p.sky_horizon.rgb * 0.76, 0.38);
+            // Keep night clouds cool navy-slate (G >= R) so palette quantization never drifts into violet.
+            let h_lum = dot(p.sky_horizon.rgb, vec3f(0.299, 0.587, 0.114));
+            let t_lum = dot(p.sky_top.rgb, vec3f(0.299, 0.587, 0.114));
+            let night_top = vec3f(0.08, 0.12, 0.20) + vec3f(0.32, 0.46, 0.68) * h_lum;
+            let night_bot = vec3f(0.035, 0.055, 0.10) + vec3f(0.28, 0.40, 0.60) * t_lum;
+            let c_top = mix(day_top, night_top, night);
+            let c_bot = mix(day_bot, night_bot, night);
+            let overcast_dim = 1.0 - smoothstep(0.65, 0.95, cover) * 0.24;
+            let cloud_col = mix(c_bot, c_top, lit_band) * overcast_dim;
+            let horizon_fade = smoothstep(0.015, 0.11, dir.z);
+            c = mix(c, cloud_col, density * horizon_fade * mix(0.90, 0.96, cover));
+        }
+    }
+
+    return clamp(c, vec3f(0.0), vec3f(1.0));
 }
 
 @fragment
 fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let pc = vec2i(frag.xy);
     let far = p.outline.z;
-    let dc = depth_at(pc);
+    let dc_raw = depth_at(pc);
     var c = textureLoad(color_tex, pc, 0).rgb;
-    let is_sky = dc >= far * 0.999;
+    let is_sky = dc_raw >= far * 0.999;
     if (is_sky) {
         c = sky(frag.xy);
     }
 
-    // Outlines: silhouettes where depth jumps (a kink in inverse depth, which is flat across any plane, so
-    // ground seen at a grazing angle stays clean) and creases where the surface normal turns sharply.
+    // Outlines: silhouettes from view-space inverse-depth kinks (mathematically flat on grazing
+    // asphalt) and distance-attenuated normal creases, tinted toward deep cool-indigo ink.
     let thickness = i32(p.outline.x);
     if (thickness > 0 && !is_sky) {
+        let dc = max(dc_raw, 1e-4);
         let nc = normal_at(pc);
         let ic = 1.0 / dc;
+        let crease_fade = 1.0 - smoothstep(22.0, 90.0, dc);
         var edge = 0.0;
         for (var t = 1; t <= thickness; t++) {
             var offs = array<vec2i, 2>(vec2i(t, 0), vec2i(0, t));
             for (var k = 0; k < 2; k++) {
                 let o = offs[k];
-                let da = depth_at(pc + o);
-                let db = depth_at(pc - o);
+                let da = max(depth_at(pc + o), 1e-4);
+                let db = max(depth_at(pc - o), 1e-4);
                 let kink = abs(1.0 / da + 1.0 / db - 2.0 * ic) / ic;
-                if (kink > 0.25 && dc < max(da, db) - 0.05) {
+                if (kink > 0.26 && dc < max(da, db) - 0.05) {
                     edge = 1.0;
                 }
-                if (t == 1 && dot(nc, normal_at(pc + o)) < 0.45 && abs(da - dc) < dc * 0.1) {
-                    edge = max(edge, 0.6);
+                if (t == 1 && crease_fade > 0.01 && dot(nc, normal_at(pc + o)) < 0.42 && abs(da - dc) < dc * 0.08) {
+                    edge = max(edge, 0.56 * crease_fade);
                 }
             }
         }
-        // Outlines fade into the fog with the surface they belong to.
-        edge *= exp(-2.0 * p.outline.w * dc);
-        c = mix(c, c * 0.18, edge * p.outline.y);
+        // Fade outlines smoothly into distance fog (skip fog fade in showroom).
+        let fog_fade = select(exp(-2.0 * p.outline.w * dc), 1.0, p.sun_color.w > 0.5);
+        edge *= fog_fade;
+        let ink_tint = mix(vec3f(0.08, 0.11, 0.22), p.sky_top.rgb * 0.26, 0.40);
+        let ink = min(c * 0.24, c * 0.15 + ink_tint * 0.34);
+        c = mix(c, ink, edge * p.outline.y);
     }
+
+    // Subtle additive emissive bloom (brake lights, headlights, sun disc & clearcoat glints),
+    // blended before colour grade and palette quantization.
+    let uv = frag.xy / vec2f(p.info.y, p.info.z);
+    let bloom = textureSample(bloom_tex, bloom_smp, uv).rgb;
+    c = clamp(c + bloom * p.bloom_info.x, vec3f(0.0), vec3f(1.0));
 
     // Colour grade.
     let l = dot(c, vec3f(0.299, 0.587, 0.114));
     c = mix(vec3f(l), c, p.grade.x);
     c = clamp((c - 0.5) * p.grade.y + 0.5, vec3f(0.0), vec3f(1.0));
 
-    // Palette with ordered dithering.
+    // 32^3 Perceptual OKLab Palette LUT lookup with ordered Bayer dithering.
     let count = i32(p.info.x);
     if (count > 0) {
-        let spread = p.grade.z * 0.6 / pow(f32(count), 1.0 / 3.0);
-        let q = c + (bayer(pc, p.grade.w) - 0.5) * spread;
-        var best = p.palette[0].rgb;
-        var best_d = 1e9;
-        for (var i = 0; i < count; i++) {
-            let e = q - p.palette[i].rgb;
-            let d = dot(e * e, vec3f(0.3, 0.59, 0.11));
-            if (d < best_d) {
-                best_d = d;
-                best = p.palette[i].rgb;
-            }
-        }
-        c = best;
+        let spread = p.grade.z * 0.58 / pow(f32(count), 1.0 / 3.0);
+        let q = clamp(c + (bayer(pc, p.grade.w) - 0.5) * spread, vec3f(0.0), vec3f(1.0));
+        let ri = i32(round(q.r * 31.0));
+        let gi = i32(round(q.g * 31.0));
+        let bi = i32(round(q.b * 31.0));
+        c = textureLoad(lut_tex, vec2i(bi * 32 + ri, gi), 0).rgb;
     }
     return vec4f(c, 1.0);
 }

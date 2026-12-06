@@ -81,6 +81,8 @@ pub struct Atmosphere {
     /// How much of the edge between two light steps is dithered (0 crisp, 1 the whole step), so light that
     /// changes with the clock moves pixel by pixel.
     pub step_dither: f32,
+    /// Procedural sky cloud density, 0 clear to 1 overcast.
+    pub cloud_cover: f32,
 }
 
 impl Default for Atmosphere {
@@ -95,6 +97,7 @@ impl Default for Atmosphere {
             headlights: false,
             lamps: 0.0,
             step_dither: 0.0,
+            cloud_cover: 0.25,
         }
     }
 }
@@ -185,6 +188,8 @@ struct Sky {
     rain: f32,
     /// Cloud cover, 0 clear to 1: hides the stars and brings in the grey colours.
     cloud: f32,
+    /// Visual sky cloud density, 0 clear to 1 overcast.
+    cloud_cover: f32,
     /// Headlights wanted for the weather alone.
     lamps: f32,
 }
@@ -198,7 +203,9 @@ fn weathered(w: Weather, day: &Sky) -> Sky {
     };
     let mut s = Sky { ..*day };
     match w {
-        Weather::Clear => {}
+        Weather::Clear => {
+            s.cloud_cover = 0.25;
+        }
         Weather::Cloudy => {
             s.top = overcast(day.top, 0.7, 0.9);
             s.horizon = overcast(day.horizon, 0.6, 0.92);
@@ -207,6 +214,7 @@ fn weathered(w: Weather, day: &Sky) -> Sky {
             s.disc = 0.0;
             s.saturation *= 0.9;
             s.cloud = 1.0;
+            s.cloud_cover = 0.75;
         }
         Weather::Rain => {
             s.top = overcast(day.top, 0.85, 0.62);
@@ -219,6 +227,7 @@ fn weathered(w: Weather, day: &Sky) -> Sky {
             s.fog = s.fog.max(0.007);
             s.saturation *= 0.82;
             s.cloud = 1.0;
+            s.cloud_cover = 0.92;
             s.lamps = 1.0;
         }
         Weather::Fog => {
@@ -231,6 +240,7 @@ fn weathered(w: Weather, day: &Sky) -> Sky {
             s.fog = s.fog.max(0.016);
             s.saturation *= 0.85;
             s.cloud = 1.0;
+            s.cloud_cover = 0.55;
             s.lamps = 1.0;
         }
     }
@@ -250,6 +260,7 @@ fn blend(a: &Sky, b: &Sky, t: f32) -> Sky {
         wet: f(a.wet, b.wet),
         rain: f(a.rain, b.rain),
         cloud: f(a.cloud, b.cloud),
+        cloud_cover: f(a.cloud_cover, b.cloud_cover),
         lamps: f(a.lamps, b.lamps),
     }
 }
@@ -286,6 +297,7 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
         wet: 0.0,
         rain: 0.0,
         cloud: 0.0,
+        cloud_cover: 0.25,
         lamps: 0.0,
     };
     // How far from the look's own day the clock has taken the sky (0 midday colours, 1 night), and how dark it is.
@@ -337,6 +349,7 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
     a.wet = sky.wet;
     a.rain = sky.rain;
     a.disc = sky.disc;
+    a.cloud_cover = sky.cloud_cover;
     a.lamps = sky.lamps.max(day.lamps);
     a.headlights = a.lamps > 0.02;
     // Stars, only through a clear sky.
