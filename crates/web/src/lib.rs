@@ -260,7 +260,7 @@ fn part_view(
     let mid_engine = d.detailed == Some(apex_render::bodies::Detailed::FlatSix);
     if let (Some(b), "engine") = (bay, part) {
         // Look down into the bay from the side the lid opens away from.
-        let at = b.place.transform_point3(Vec3::new(0.0, 0.0, 0.25));
+        let at = b.place.transform_point3(Vec3::new(0.0, 0.0, 0.2));
         return Some(if b.lid.front_lifts {
             (at, 0.6, 0.68, 0.78)
         } else {
@@ -355,11 +355,8 @@ impl Showroom {
 
     fn camera(&self, aspect: f32, fov_deg: f32) -> Camera {
         let d = &self.dims;
-        let whole = Self::whole(d);
-        let (point, close) = self.focus;
-        // How far into a close-up the camera is, 0 (whole car) to 1.
-        let t = ((1.0 - close) / 0.6).clamp(0.0, 1.0);
-        let centre = whole.lerp(point, t);
+        // The point looked at eases from the whole car's middle to the part (see `update_showroom`).
+        let (centre, close) = self.focus;
         let tan = (fov_deg.to_radians() / 2.0).tan();
         let [cx, cy, bw, bh] = self.frame;
         let reach = d.length.max(2.5) * 0.5;

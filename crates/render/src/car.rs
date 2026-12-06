@@ -255,10 +255,50 @@ pub fn engine_meshes(
             let x = v.pos[0];
             Some(g.map_or([x, x], |g| [g[0].max(x), g[1].min(x)]))
         });
-    let bay = crate::engines::bay(d, glass)?;
+    let mut bay = crate::engines::bay(d, glass)?;
     let lid_body = crate::engines::split_lid(body, &bay.lid, |_| true);
     let hatch = bay.kind == crate::engines::EngineKind::Flat6;
     let lid_trim = crate::engines::split_lid(trim, &bay.lid, |c| hatch || c != GLASS);
+    // The walls reach most of the way up the opening's side edges (its low front end aside), so the inside of
+    // the wings doesn't show above them.
+    let mut edge: Vec<f32> = lid_body
+        .vertices
+        .iter()
+        .filter(|v| v.pos[1].abs() > bay.lid.half_y - 0.02)
+        .map(|v| v.pos[2])
+        .collect();
+    edge.sort_by(f32::total_cmp);
+    if let Some(z) = edge.get(edge.len() * 7 / 10) {
+        bay.wall_top = z.min(bay.lid.hinge.z) - 0.02;
+    }
+    // Anything left inside the bay's box (the insides of the wings and lamp housings) would show through the
+    // walls' gaps, so it goes.
+    let (x0, x1) = (
+        bay.lid.x[0].min(bay.lid.x[1]),
+        bay.lid.x[0].max(bay.lid.x[1]),
+    );
+    let inside = |c: Vec3| {
+        c.x > x0 + 0.04
+            && c.x < x1 - 0.04
+            && c.y.abs() < bay.lid.half_y - 0.08
+            && c.z > bay.floor.0.z
+            && c.z < bay.wall_top
+    };
+    for m in [&mut *body, &mut *trim] {
+        let keep: Vec<u32> = m
+            .indices
+            .chunks(3)
+            .filter(|t| {
+                let c = t.iter().fold(Vec3::ZERO, |a, &i| {
+                    a + Vec3::from(m.vertices[i as usize].pos)
+                }) / 3.0;
+                !inside(c)
+            })
+            .flatten()
+            .copied()
+            .collect();
+        m.indices = keep;
+    }
     let (engine, extra) = crate::engines::engine_mesh(bay.kind, d.fitted.engine);
     Some((bay, lid_body, lid_trim, engine, extra))
 }
@@ -1104,21 +1144,29 @@ pub fn car_items_open(
             // The bay: a floor under the engine and inner walls in a darker shade of the paint.
             let (c, s) = e.bay.floor;
             let lid = &e.bay.lid;
-            let wall_h = (lid.min_z - c.z).max(0.1) + 0.06;
+            let wall_h = (e.bay.wall_top - c.z).max(0.1);
             let walls = [
                 (c, s, [0.2, 0.21, 0.24]),
                 (
-                    Vec3::new(c.x, lid.half_y + 0.03, c.z + wall_h / 2.0),
-                    Vec3::new(s.x, 0.04, wall_h),
+                    Vec3::new(c.x, lid.half_y - 0.07, c.z + wall_h / 2.0),
+                    Vec3::new(s.x / 0.85, 0.04, wall_h),
                     dark,
                 ),
                 (
-                    Vec3::new(c.x, -lid.half_y - 0.03, c.z + wall_h / 2.0),
-                    Vec3::new(s.x, 0.04, wall_h),
+                    Vec3::new(c.x, -lid.half_y + 0.07, c.z + wall_h / 2.0),
+                    Vec3::new(s.x / 0.85, 0.04, wall_h),
                     dark,
                 ),
             ];
-            for (c, s, col) in walls {
+            // Closed at both ends too, so the inside of the bodywork never shows through the opening.
+            let ends = lid.x.map(|x| {
+                (
+                    Vec3::new(x + (c.x - x).signum() * 0.03, 0.0, c.z + wall_h / 2.0),
+                    Vec3::new(0.04, lid.half_y * 2.0 + 0.06, wall_h),
+                    dark,
+                )
+            });
+            for (c, s, col) in walls.into_iter().chain(ends) {
                 items.push(DrawItem {
                     mesh: meshes.boxes,
                     model: body * Mat4::from_scale_rotation_translation(s, Quat::IDENTITY, c),

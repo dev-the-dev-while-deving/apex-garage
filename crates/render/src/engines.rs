@@ -77,6 +77,8 @@ pub struct Bay {
     pub lid: Lid,
     /// The bay's floor: centre and size, drawn dark under the engine.
     pub floor: (Vec3, Vec3),
+    /// How high the bay's walls reach: just under the edge of the opening (set once the lid is cut).
+    pub wall_top: f32,
 }
 
 /// The engine bay for a car, if it has a modelled engine. `glass_x` is where the glass meets the body in
@@ -88,22 +90,15 @@ pub fn bay(d: &CarDims, glass_x: Option<[f32; 2]>) -> Option<Bay> {
     let nose = front + (d.length - d.wheelbase) * 0.5;
     let tail = nose - d.length;
     let (kind, x, z, transverse) = match (d.detailed, d.style) {
-        (Some(Detailed::Roadster), _) => (EngineKind::Inline4, front - 0.28, 0.2, false),
-        (Some(Detailed::HotHatch), _) => (EngineKind::Inline4Turbo, front + 0.02, 0.22, true),
-        (Some(Detailed::Rotary), _) => (EngineKind::Rotary, front - 0.32, 0.2, false),
-        (Some(Detailed::FlatSix), _) => (EngineKind::Flat6, rear + 0.3, 0.2, false),
-        (Some(Detailed::V8Gt), _) => (EngineKind::V8HotVee, front - 0.4, 0.2, false),
-        (Some(Detailed::V10), _) => (EngineKind::V10, front - 0.42, 0.2, false),
+        // x: where the engine sits along the opening, 0 its back edge to 1 its front edge.
+        (Some(Detailed::Roadster), _) => (EngineKind::Inline4, 0.5, 0.2, false),
+        (Some(Detailed::HotHatch), _) => (EngineKind::Inline4Turbo, 0.5, 0.34, true),
+        (Some(Detailed::Rotary), _) => (EngineKind::Rotary, 0.5, 0.2, false),
+        (Some(Detailed::FlatSix), _) => (EngineKind::Flat6, 0.55, 0.2, false),
+        (Some(Detailed::V8Gt), _) => (EngineKind::V8HotVee, 0.5, 0.2, false),
+        (Some(Detailed::V10), _) => (EngineKind::V10, 0.5, 0.2, false),
         _ => return None,
     };
-    let rot = if transverse {
-        Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
-    } else {
-        Quat::IDENTITY
-    };
-    // Drawn a little larger than life so the parts read at pixel scale.
-    let place =
-        Mat4::from_scale_rotation_translation(Vec3::splat(1.2), rot, Vec3::new(x, 0.0, ground + z));
     let lid = if kind == EngineKind::Flat6 {
         // A rear hatch, glass and all, hinged at the back of the roof.
         let fwd = rear + 1.2;
@@ -117,7 +112,11 @@ pub fn bay(d: &CarDims, glass_x: Option<[f32; 2]>) -> Option<Bay> {
         }
     } else {
         // A bonnet hinged at the windscreen, its front edge lifting.
-        let back = glass_x.map_or(front - 0.9, |g| g[0] + 0.02);
+        // Where the windscreen meets the body, when the glass found is plausibly the windscreen.
+        let back = glass_x
+            .map(|g| g[0] + 0.02)
+            .filter(|&x| x > front - 1.3 && x < front - 0.4)
+            .unwrap_or(front - 0.9);
         Lid {
             x: [back, nose - 0.1],
             half_y: d.width * 0.39,
@@ -128,45 +127,110 @@ pub fn bay(d: &CarDims, glass_x: Option<[f32; 2]>) -> Option<Bay> {
         }
     };
     let (fx0, fx1) = (lid.x[0].min(lid.x[1]), lid.x[0].max(lid.x[1]));
+    // Centred in the opening, so it shows whole when the lid is up.
+    let x = fx0 + (fx1 - fx0) * x;
+    let rot = if transverse {
+        Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+    } else {
+        Quat::IDENTITY
+    };
+    // Drawn a little larger than life so the parts read at pixel scale.
+    let place =
+        Mat4::from_scale_rotation_translation(Vec3::splat(1.2), rot, Vec3::new(x, 0.0, ground + z));
+    // Kept inside the opening so it never shows through the bodywork.
     let floor = (
         Vec3::new((fx0 + fx1) / 2.0, 0.0, ground + z - 0.02),
-        Vec3::new(fx1 - fx0, lid.half_y * 2.0 + 0.1, 0.04),
+        Vec3::new((fx1 - fx0) * 0.85, lid.half_y * 2.0 - 0.12, 0.04),
     );
     Some(Bay {
         kind,
         place,
         lid,
         floor,
+        wall_top: lid.min_z,
     })
 }
 
-/// Move the lid's triangles out of `m` into a mesh of their own.
+/// Move the lid out of `m` into a mesh of its own. Upward-facing triangles are cut exactly along the opening's
+/// edges, so the lid and the hole it leaves have straight sides rather than the body's triangle outlines.
 pub fn split_lid(m: &mut MeshData, lid: &Lid, keep: impl Fn([f32; 3]) -> bool) -> MeshData {
+    use crate::mesh::Vertex;
     let (x0, x1) = (lid.x[0].min(lid.x[1]), lid.x[0].max(lid.x[1]));
-    let mut out = MeshData::default();
-    let mut rest = Vec::with_capacity(m.indices.len());
+    // Half-spaces whose intersection is the opening: (axis, sign, bound) meaning sign * p[axis] <= bound.
+    let planes = [
+        (0usize, -1.0f32, -x0),
+        (0, 1.0, x1),
+        (1, 1.0, lid.half_y),
+        (1, -1.0, lid.half_y),
+    ];
+    let lerp = |a: &Vertex, b: &Vertex, t: f32| {
+        let l = |p: [f32; 3], q: [f32; 3]| (Vec3::from(p).lerp(Vec3::from(q), t)).to_array();
+        Vertex {
+            pos: l(a.pos, b.pos),
+            normal: Vec3::from(l(a.normal, b.normal))
+                .normalize_or_zero()
+                .to_array(),
+            color: a.color,
+        }
+    };
+    // Clip a polygon to one side of a plane (`inside` true keeps sign * p <= bound).
+    let clip =
+        |poly: &[Vertex], (axis, sign, bound): (usize, f32, f32), inside: bool| -> Vec<Vertex> {
+            let d = |v: &Vertex| {
+                let e = sign * v.pos[axis] - bound;
+                if inside {
+                    e
+                } else {
+                    -e
+                }
+            };
+            let mut out = Vec::new();
+            for i in 0..poly.len() {
+                let (a, b) = (&poly[i], &poly[(i + 1) % poly.len()]);
+                let (da, db) = (d(a), d(b));
+                if da <= 0.0 {
+                    out.push(*a);
+                }
+                if (da < 0.0) != (db < 0.0) && (da - db).abs() > 1e-9 {
+                    out.push(lerp(a, b, da / (da - db)));
+                }
+            }
+            out
+        };
+    let mut lid_mesh = MeshData::default();
+    let mut rest = MeshData::default();
+    let fan = |mesh: &mut MeshData, poly: &[Vertex]| {
+        if poly.len() < 3 {
+            return;
+        }
+        let base = mesh.vertices.len() as u32;
+        mesh.vertices.extend_from_slice(poly);
+        for k in 1..poly.len() as u32 - 1 {
+            mesh.indices.extend([base, base + k, base + k + 1]);
+        }
+    };
+    let mut untouched = Vec::with_capacity(m.indices.len());
     for t in m.indices.chunks(3) {
         let v = [0, 1, 2].map(|j| m.vertices[t[j] as usize]);
-        let c = v.iter().fold(Vec3::ZERO, |a, v| a + Vec3::from(v.pos)) / 3.0;
-        let n = (Vec3::from(v[1].pos) - Vec3::from(v[0].pos))
-            .cross(Vec3::from(v[2].pos) - Vec3::from(v[0].pos))
-            .normalize_or_zero();
-        let on = c.x > x0
-            && c.x < x1
-            && c.y.abs() < lid.half_y
-            && c.z > lid.min_z
-            && n.z.abs() > 0.45
-            && keep(v[0].color);
-        if on {
-            let base = out.vertices.len() as u32;
-            out.vertices.extend_from_slice(&v);
-            out.indices.extend([base, base + 1, base + 2]);
-        } else {
-            rest.extend_from_slice(t);
+        let p = v.map(|v| Vec3::from(v.pos));
+        let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        let c = (p[0] + p[1] + p[2]) / 3.0;
+        let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+        let touches = hi.x > x0 && lo.x < x1 && lo.y < lid.half_y && hi.y > -lid.half_y;
+        if !(touches && c.z > lid.min_z && n.z.abs() > 0.45 && keep(v[0].color)) {
+            untouched.extend_from_slice(t);
+            continue;
         }
+        let mut poly = v.to_vec();
+        for plane in planes {
+            fan(&mut rest, &clip(&poly, plane, false));
+            poly = clip(&poly, plane, true);
+        }
+        fan(&mut lid_mesh, &poly);
     }
-    m.indices = rest;
-    out
+    m.indices = untouched;
+    m.append(&rest, Mat4::IDENTITY);
+    lid_mesh
 }
 
 // Colours. The pixel palette snaps them, so keep them distinct.
@@ -303,7 +367,7 @@ pub fn engine_mesh(kind: EngineKind, dress: EngineDress) -> (MeshData, MeshData)
                 Vec3::new(0.46, 0.22, 0.08),
                 STEEL,
             );
-            let cover = if turbo_stock { BLACK } else { RED };
+            let cover = if turbo_stock { STEEL } else { RED };
             block(
                 &mut m,
                 Vec3::new(0.0, 0.0, 0.45),

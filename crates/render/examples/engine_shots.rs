@@ -82,9 +82,18 @@ fn main() {
                 1.0,
             ));
             let target = e.bay.place.transform_point3(Vec3::new(0.0, 0.0, 0.3));
-            // From in front for a bonnet, from behind for an engine cover.
-            let ahead = if e.bay.lid.front_lifts { 1.0 } else { -1.0 };
-            let eye = target + Vec3::new(1.9 * ahead, 1.3, 1.7);
+            // As the garage sees it (crates/web/src/lib.rs part_view).
+            let (yaw, pitch) = if e.bay.lid.front_lifts {
+                (0.6f32, 0.68f32)
+            } else {
+                (std::f32::consts::PI - 0.6, 0.75)
+            };
+            let eye = target
+                + Vec3::new(
+                    pitch.cos() * yaw.cos(),
+                    pitch.cos() * yaw.sin(),
+                    pitch.sin(),
+                ) * 2.6;
             let scene = Scene {
                 camera: Camera {
                     eye,
