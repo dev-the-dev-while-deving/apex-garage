@@ -51,11 +51,13 @@ impl Camera {
 
     pub fn view_proj(&self, aspect: f32, fov_deg: f32) -> Mat4 {
         let view = Mat4::look_at_rh(self.eye, self.target, Vec3::Z);
+        // Reversed depth: near and far swapped, so the near plane is depth 1 and the far plane depth 0 (the
+        // renderer clears to 0 and keeps the greater depth).
         let proj = Mat4::perspective_rh(
             (fov_deg * self.fov_scale).clamp(10.0, 130.0).to_radians(),
             aspect.max(1e-3),
-            self.near,
             self.far,
+            self.near,
         );
         proj * view
     }
