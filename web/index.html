@@ -486,10 +486,22 @@
         <p class="body muted-text" id="c-empty" hidden>Nothing saved yet. In the garage, fit some parts, paint the car and press SAVE THIS BUILD.</p>
       </div>
       <div class="g-panel garage" data-gpanel="parts" role="tabpanel" hidden>
-        <div class="grid-2 g-import-row">
-          <button class="btn small" id="g-import">IMPORT PART</button>
-          <a class="btn small" id="g-kit" href="apex-part-kit.zip" download>PART KIT</a>
-        </div>
+        <section class="card stack-8 g-byo" aria-label="Design a part with any AI">
+          <h2 class="label">DESIGN A PART WITH ANY AI</h2>
+          <p class="body muted-text">Say what you want, copy the prompt into ChatGPT, Claude, Gemini or any AI, then paste its answer here. The game checks the format and the physical limits, then test-drives your car with the part.</p>
+          <input id="g-ask" class="text-input" maxlength="200" spellcheck="false" autocomplete="off" placeholder="WHAT PART? E.G. A 2.5 L TURBO FLAT-FOUR" aria-label="What part do you want">
+          <div class="grid-2">
+            <button class="btn small" id="g-prompt">COPY AI PROMPT</button>
+            <a class="btn small" id="g-kit" href="apex-part-kit.zip" download>PART KIT</a>
+          </div>
+          <textarea id="g-paste" class="text-input code-input" rows="3" spellcheck="false" autocomplete="off" placeholder="PASTE THE AI'S ANSWER" aria-label="The AI's answer"></textarea>
+          <div class="grid-2">
+            <button class="btn small primary" id="g-check">CHECK AND ADD</button>
+            <button class="btn small" id="g-import">IMPORT FILE</button>
+          </div>
+          <p class="body" id="g-byo-msg" aria-live="polite"></p>
+          <p class="body muted-text">Your parts (★) work in every offline mode and in unrated online rooms. They never count for ratings or leaderboards.</p>
+        </section>
         <section class="stack-14" aria-label="Parts">
           <div id="g-slots" class="stack-14"></div>
           <div id="g-report" class="card stack-8" hidden aria-live="polite"></div>

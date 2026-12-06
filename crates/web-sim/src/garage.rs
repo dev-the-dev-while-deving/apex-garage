@@ -395,3 +395,134 @@ pub fn efficiency(car: &apex_spec::Vehicle) -> Result<serde_json::Value, String>
         },
     }))
 }
+
+/// The hard limits of the test drive: past these a part has broken the car, whatever its file says. Loose on
+/// purpose (an F1 car stays inside them); the validator's ranges catch ordinary mistakes first.
+const DRIVE_LIMITS: DriveLimits = DriveLimits {
+    min_zero_to_100_s: 1.2,
+    max_top_speed_kmh: 450.0,
+    min_top_speed_kmh: 40.0,
+    min_braking_m: 15.0,
+    max_lateral_g: 6.0,
+    max_energy_error: 0.01,
+};
+
+struct DriveLimits {
+    min_zero_to_100_s: f64,
+    max_top_speed_kmh: f64,
+    min_top_speed_kmh: f64,
+    min_braking_m: f64,
+    max_lateral_g: f64,
+    max_energy_error: f64,
+}
+
+/// The test drive of the upload checker: fit one part to a car and let the robot driver run it (standing start,
+/// a stop from 100 km/h, a steady corner), then check that the physics still holds: every figure finite, the
+/// energy books closing, and nothing past [`DRIVE_LIMITS`]. Answers
+/// `{ok, errors: [text], warnings: [text], figures: [{key, before, after}]}`, the figures for the car without and
+/// with the part.
+pub fn test_drive(base: &str, part: &str) -> Value {
+    let fail = |e: String| json!({ "ok": false, "errors": [e], "warnings": [], "figures": [] });
+    let stock = match apex_spec::parse_vehicle(base) {
+        Ok(c) => c,
+        Err(e) => return fail(format!("the car: {e}")),
+    };
+    let fitted = match build_vehicle(base, &format!("[{part}]")) {
+        Ok(c) => c,
+        Err(e) => return fail(format!("it does not fit this car: {e}")),
+    };
+    let drive = |car: &Vehicle| -> Result<[f64; 5], ParamsError> {
+        let a = validation::acceleration(car, apex_sim::Mode::Realistic, 120.0)?;
+        let b = validation::braking(car, apex_sim::Mode::Realistic)?;
+        let c = validation::cornering(car, apex_sim::Mode::Realistic, 60.0, 2)?;
+        let energy = a
+            .energy_balance_error
+            .abs()
+            .max(b.energy_balance_error.abs())
+            .max(c.energy_balance_error.abs());
+        Ok([
+            a.zero_to_100_kmh_s.unwrap_or(f64::INFINITY),
+            a.top_speed_kmh,
+            b.distance_m,
+            c.max_lateral_g,
+            energy,
+        ])
+    };
+    let before = match drive(&stock) {
+        Ok(f) => f,
+        Err(e) => return fail(format!("the car: {e}")),
+    };
+    let after = match drive(&fitted) {
+        Ok(f) => f,
+        Err(e) => return fail(format!("the robot driver could not drive it: {e}")),
+    };
+    let l = &DRIVE_LIMITS;
+    let mut errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let [t100, top, stop, lat, energy] = after;
+    if after[1..].iter().any(|x| !x.is_finite()) || t100.is_nan() {
+        errors.push(
+            "the physics gave a number that is not finite: something in the file is out of balance"
+                .into(),
+        );
+    }
+    if energy > l.max_energy_error {
+        errors.push(format!(
+            "the energy books did not close ({:.1}% off): the part makes energy from nothing or loses it without a cause",
+            energy * 100.0
+        ));
+    }
+    if t100 < l.min_zero_to_100_s {
+        errors.push(format!(
+            "0-100 km/h in {t100:.2} s: faster than tyres can push a car"
+        ));
+    } else if t100.is_infinite() {
+        warnings.push("the car never reached 100 km/h".into());
+    }
+    if top > l.max_top_speed_kmh {
+        errors.push(format!(
+            "top speed {top:.0} km/h is past what the game allows ({:.0})",
+            l.max_top_speed_kmh
+        ));
+    }
+    // Allowed (a small engine in a heavy car with tall gears may not pull away), but the player should know.
+    if top < l.min_top_speed_kmh {
+        warnings.push(format!(
+            "on this car the robot driver only reached {top:.0} km/h: the gearing or engine may not suit it"
+        ));
+    }
+    if stop < l.min_braking_m {
+        errors.push(format!(
+            "stops from 100 km/h in {stop:.1} m: shorter than grip allows"
+        ));
+    }
+    if lat > l.max_lateral_g {
+        errors.push(format!("corners at {lat:.1} g: more than any car can"));
+    }
+    // Big changes are allowed but worth a second look.
+    if before[0].is_finite() && t100.is_finite() && t100 < before[0] * 0.6 {
+        warnings.push(format!(
+            "0-100 km/h drops from {:.1} s to {t100:.1} s: check the numbers are right",
+            before[0]
+        ));
+    }
+    if lat > before[3] * 1.3 {
+        warnings.push(format!(
+            "cornering grip rises from {:.2} g to {lat:.2} g: check the numbers are right",
+            before[3]
+        ));
+    }
+    let keys = [
+        "zero_to_100_kmh_s",
+        "top_speed_kmh",
+        "braking_100_0_m",
+        "max_lateral_g",
+    ];
+    let num = |x: f64| if x.is_finite() { json!(x) } else { Value::Null };
+    let figures: Vec<Value> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| json!({ "key": k, "before": num(before[i]), "after": num(after[i]) }))
+        .collect();
+    json!({ "ok": errors.is_empty(), "errors": errors, "warnings": warnings, "figures": figures })
+}
