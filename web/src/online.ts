@@ -10,6 +10,7 @@
 // Ghosts of laps the server counted can be shared: the fastest few on each track are kept for anyone to race.
 
 import { testServer } from './server-url.ts';
+import { diagnose } from './notice.ts';
 
 export interface RoomPlayer { id: number; name: string; car: string; build: string; racing: boolean; rating: number | null; cls?: string; pi?: number | null }
 export interface RoomState {
@@ -49,8 +50,18 @@ export function playerId(): string {
 }
 
 async function getJson<T>(path: string): Promise<T> {
-  const r = await fetch(`${serverUrl()}${path}`);
-  if (!r.ok) throw new Error(`the server answered ${r.status}`);
+  let r: Response;
+  try {
+    r = await fetch(`${serverUrl()}${path}`);
+  } catch (e) {
+    void diagnose(serverUrl());
+    throw e;
+  }
+  if (!r.ok) {
+    const body = (await r.clone().json().catch(() => ({}))) as Record<string, unknown>;
+    if (r.status >= 500 || body.status === 'limit') void diagnose(serverUrl(), r.status, body);
+    throw new Error(`the server answered ${r.status}`);
+  }
   return (await r.json()) as T;
 }
 

@@ -3,6 +3,7 @@
 // the "sync code" (the two together) signs another device in. The server keeps only a hash of the secret.
 // A sign-in provider (email, Google, Apple) can be added later in front of the same accounts.
 
+import { diagnose } from './notice.ts';
 import { serverUrl, playerId } from './online.ts';
 import { snapshot, merge, plan, apply, fingerprint, type Store, type Snapshot } from './sync.ts';
 
@@ -52,10 +53,14 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   try {
     r = await fetch(`${serverUrl()}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
+    void diagnose(serverUrl());
     throw new ApiError("Couldn't reach the game server.", 0);
   }
   const out = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!r.ok) throw new ApiError(String(out.error ?? `The server answered ${r.status}.`), r.status, out);
+  if (!r.ok) {
+    if (r.status >= 500 || out.status === 'limit') void diagnose(serverUrl(), r.status, out);
+    throw new ApiError(String(out.error ?? `The server answered ${r.status}.`), r.status, out);
+  }
   return out as T;
 }
 

@@ -41,6 +41,7 @@ import { skyFor, advanceClock, weatherFade, stepWetness, type Sky } from './jour
 import {
   OnlineRoom, newRoomCode, serverUrl, publicRooms, findMatch, myRating, sharedGhost, playerId,
   type Standing, type Board, type MyRating,
+  type RoomState,
 } from './online';
 import { SpeedLines } from './speed-fx.ts';
 import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
@@ -50,9 +51,11 @@ import {
   type RaceSetup, type Assists, type Standings, type Format, type Grid, DEFAULT_SETUP, FORMATS, R, PHASE, LearnedCache,
   modeAssists, sameAssists, difficultyName, plannedLaps, hasField, raceConfig, othersFrom, tyreClass, ordinal,
 } from './race-ui';
+import { notify, diagnose, watchNetwork, backAt } from './notice.ts';
 
 // Initialize Vercel Web Analytics
 inject();
+watchNetwork();
 
 // ---------- Small helpers ----------
 
@@ -1192,22 +1195,45 @@ async function judgeDaily() {
       [weekly ? 'week' : 'day']: id, pid: playerId(), name, inputs: encodeInputs(run.rec.inputs), claim: time,
     });
     let t: Ticket = sent;
+    if (t.state === 'wait' && !t.tomorrow) notify('info', 'RUN SENT', 'The server is checking it. Your board place shows up when it is done.', { key: 'run', ms: 0 });
+    let misses = 0;
     // The server replays the run a slice at a time (the free plan's small CPU allowance per request).
     while (t.state === 'wait') {
       if (dailyRun !== run) return;
-      if (t.tomorrow) { line.textContent = `${head} · THE SERVER CHECKS IT TOMORROW (TODAY'S CHECKS ARE USED UP)`; return; }
+      if (t.tomorrow) {
+        line.textContent = `${head} · THE SERVER CHECKS IT TOMORROW (TODAY'S CHECKS ARE USED UP)`;
+        notify('warn', 'QUEUED FOR TOMORROW', `Today's run checks are used up. Your run waits in the queue and gets its board place after ${backAt()}.`, { key: 'run', ms: 12000 });
+        return;
+      }
       const pct = t.of ? Math.round((100 * t.at) / t.of) : 0;
       line.textContent = `${head} · SERVER CHECKING ${t.ahead ? `(${t.ahead} AHEAD) ` : `${pct}%`}`;
-      await new Promise((ok) => setTimeout(ok, 2000));
-      t = await account.api<Ticket>('GET', `/run?ticket=${sent.ticket}`);
+      await new Promise((ok) => setTimeout(ok, 2000 * (1 + misses)));
+      try {
+        t = await account.api<Ticket>('GET', `/run?ticket=${sent.ticket}`);
+        if (misses) notify('info', 'RECONNECTED', 'Still checking your run.', { key: 'run', ms: 0 });
+        misses = 0;
+      } catch (e) {
+        // The run stays queued on the server: lost touch only means asking again a little later.
+        if (++misses > 5 || (e instanceof account.ApiError && e.status > 0 && e.status < 500)) throw e;
+        notify('info', 'RECONNECTING…', 'Lost touch with the server. Your run is still queued there.', { key: 'run', ms: 0 });
+      }
     }
     if (dailyRun !== run) return;
-    if (t.state === 'done' && t.ok) line.textContent = `${head} · ${t.rank ? `${ordinal(t.rank)} OF ${t.entries} ${span}` : 'SENT'}`;
-    else if (t.state === 'done') line.textContent = `${head} · THE SERVER DIDN'T COUNT IT: ${t.error.toUpperCase()}`;
-    else line.textContent = `${head} · SENT`;
+    if (t.state === 'done' && t.ok) {
+      line.textContent = `${head} · ${t.rank ? `${ordinal(t.rank)} OF ${t.entries} ${span}` : 'SENT'}`;
+      notify('good', t.rank ? `${ordinal(t.rank)} OF ${t.entries} ${span}` : 'RUN COUNTED', t.better ? 'Your new best is on the board.' : 'Checked. Your best stays on the board.', { key: 'run' });
+    } else if (t.state === 'done') {
+      line.textContent = `${head} · THE SERVER DIDN'T COUNT IT: ${t.error.toUpperCase()}`;
+      notify('bad', 'RUN NOT COUNTED', t.error, { key: 'run', ms: 9000 });
+    } else {
+      line.textContent = `${head} · SENT`;
+      notify('good', 'RUN SENT', '', { key: 'run', ms: 3000 });
+    }
   } catch (e) {
     if (dailyRun !== run) return;
-    line.textContent = `${lead}THE BOARD DIDN'T TAKE IT: ${(e instanceof Error ? e.message : String(e)).toUpperCase()}`;
+    const msg = e instanceof Error ? e.message : String(e);
+    line.textContent = `${lead}THE BOARD DIDN'T TAKE IT: ${msg.toUpperCase()}`;
+    notify('bad', "THE BOARD DIDN'T GET THIS RUN", `${msg} Your time is still saved on this device.`, { key: 'run', ms: 9000 });
   }
 }
 
@@ -3193,6 +3219,10 @@ $('t-drive').onclick = async () => {
 // ---------- Online racing ----------
 
 let room: OnlineRoom | null = null;
+/// Times in a row we've tried to get back into a room that dropped.
+let rejoinTries = 0;
+/// The room being rejoined (its public/class settings).
+let lastRoom: RoomState | null = null;
 let onlineRace = false;
 let desyncShown = false;
 let orderAt = 0;
@@ -3247,6 +3277,7 @@ function joinRoom(code: string, makePublic = false, classCap = '') {
   room = r;
   const current = trackJson ? (JSON.parse(trackJson) as { name: string }).name : 'Garage Test Loop';
   r.onRoom = (s) => {
+    if (rejoinTries) { rejoinTries = 0; notify('good', 'RECONNECTED', `Back in room ${r.code}.`, { key: 'server', ms: 3000 }); }
     fillLobby();
     if (s.phase === 'lobby' && screen !== 'online' && !racing) show('online');
   };
@@ -3279,9 +3310,23 @@ function joinRoom(code: string, makePublic = false, classCap = '') {
   r.onClose = () => {
     if (room !== r) return;
     room = null;
+    const inRace = !!onlineRace;
     if (onlineRace) quit();
-    setOnlineStatus('Disconnected from the room.', true);
     fillLobby();
+    // Dropped in the lobby: join the room again a few times before giving up (a race can't be picked up again).
+    if (!inRace && (r.room || rejoinTries) && rejoinTries < 3 && navigator.onLine !== false) {
+      rejoinTries++;
+      notify('info', 'RECONNECTING…', `Lost the room. Trying again (${rejoinTries} of 3).`, { key: 'server', ms: 0 });
+      const s = r.room ?? lastRoom;
+      if (r.room) lastRoom = r.room;
+      setTimeout(() => { if (rejoinTries && !room) joinRoom(r.code, s?.public ?? makePublic, s?.classCap ?? classCap); }, 1500 * rejoinTries);
+      return;
+    }
+    rejoinTries = 0;
+    setOnlineStatus('Disconnected from the room.', true);
+    void diagnose(serverUrl()).then((t) => {
+      if (!t) notify('bad', 'DISCONNECTED', inRace ? 'The race connection dropped. Join the room again from the lobby.' : 'Lost the room. Join it again from the lobby.', { key: 'server' });
+    });
   };
   r.connect({ name, vehicle, look: { paint: hexToRgb(paint.paint), livery: liveryJson(paint) }, build: buildId, track: trackJson, trackName: current, mode, laps: 3, public: makePublic,
     classCap, token: account.token(), custom: customCar });
@@ -3290,6 +3335,7 @@ function joinRoom(code: string, makePublic = false, classCap = '') {
 }
 
 function leaveRoom() {
+  rejoinTries = 0;
   room?.leave();
   room = null;
   lastResults = [];
