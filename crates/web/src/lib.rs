@@ -8,10 +8,10 @@ mod particles;
 pub use particles::{Effects, Particles, TyreSource};
 
 use apex_render::{
-    atmosphere, car_items, cockpit_items, driver_eye, racing_line_mesh, scenery_items, track_mesh,
-    Atmosphere, Camera, CarDims, CarLook, CarMeshes, CarPose, Conditions, DrawItem, EndlessScene,
-    Lamp, Livery, LiveryGpu, MeshId, Renderer, Scene, StyleDials, Weather, WheelPose, MAX_LIVERIES,
-    PRESETS,
+    atmosphere, car_items, car_items_open, cockpit_items, driver_eye, racing_line_mesh,
+    scenery_items, track_mesh, Atmosphere, Camera, CarDims, CarLook, CarMeshes, CarPose,
+    Conditions, DrawItem, EndlessScene, Lamp, Livery, LiveryGpu, MeshId, Renderer, Scene,
+    StyleDials, Weather, WheelPose, MAX_LIVERIES, PRESETS,
 };
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
@@ -243,11 +243,19 @@ pub struct Showroom {
     pub held: bool,
     /// The part in close-up ("" for the whole car).
     pub part: String,
+    /// How far the engine lid has opened, 0 to 1 (eased when drawn), and how far the engine upgrade's parts have
+    /// dropped into place.
+    pub lid: f32,
+    pub fit: f32,
 }
 
 /// Where each part sits on a car and the angle to see it from: (point, yaw, pitch, closeness).
 /// Points are in the car's frame (x forward from the centre of gravity, z up, the ground at -cg_height).
-fn part_view(d: &CarDims, part: &str) -> Option<(Vec3, f32, f32, f32)> {
+fn part_view(
+    d: &CarDims,
+    bay: Option<&apex_render::engines::Bay>,
+    part: &str,
+) -> Option<(Vec3, f32, f32, f32)> {
     use std::f32::consts::{FRAC_PI_2, PI};
     let g = -d.cg_height;
     let front = d.cg_to_front;
@@ -257,6 +265,15 @@ fn part_view(d: &CarDims, part: &str) -> Option<(Vec3, f32, f32, f32)> {
     let side = d.width * 0.5;
     let wheel = Vec3::new(front, side, g + d.tyre_radius);
     let mid_engine = d.detailed == Some(apex_render::bodies::Detailed::FlatSix);
+    if let (Some(b), "engine") = (bay, part) {
+        // Look down into the bay from the side the lid opens away from.
+        let at = b.place.transform_point3(Vec3::new(0.0, 0.0, 0.2));
+        return Some(if b.lid.front_lifts {
+            (at, 0.6, 0.68, 0.78)
+        } else {
+            (at, PI - 0.6, 0.75, 0.8)
+        });
+    }
     Some(match part {
         "engine" if mid_engine => (
             Vec3::new(rear + 0.55, 0.0, g + d.height * 0.75),
@@ -317,7 +334,11 @@ impl Showroom {
     /// Move the camera in on a part (see [`part_view`]); an unknown part or "" goes back to the whole car.
     pub fn focus_part(&mut self, part: &str) {
         self.part = part.to_string();
-        match part_view(&self.dims, part) {
+        match part_view(
+            &self.dims,
+            self.meshes.engine.as_ref().map(|e| &e.bay),
+            part,
+        ) {
             Some((point, yaw, pitch, close)) => {
                 self.focus_to = (point, close);
                 // Swing the short way round to the part's angle.
@@ -341,11 +362,8 @@ impl Showroom {
 
     fn camera(&self, aspect: f32, fov_deg: f32) -> Camera {
         let d = &self.dims;
-        let whole = Self::whole(d);
-        let (point, close) = self.focus;
-        // How far into a close-up the camera is, 0 (whole car) to 1.
-        let t = ((1.0 - close) / 0.6).clamp(0.0, 1.0);
-        let centre = whole.lerp(point, t);
+        // The point looked at eases from the whole car's middle to the part (see `update_showroom`).
+        let (centre, close) = self.focus;
         let tan = (fov_deg.to_radians() / 2.0).tan();
         let [cx, cy, bw, bh] = self.frame;
         let reach = d.length.max(2.5) * 0.5;
@@ -1001,6 +1019,12 @@ impl World {
             .map_or(((Showroom::whole(&dims), 1.0), false, String::new()), |s| {
                 (s.focus, s.held, s.part.clone())
             });
+        let lid = self.showroom.as_ref().map_or(0.0, |s| s.lid);
+        // A newly fitted engine upgrade drops its parts in; anything else is simply there.
+        let fresh = self.showroom.as_ref().is_some_and(|s| {
+            s.dims.fitted.engine != dims.fitted.engine && s.dims.detailed == dims.detailed
+        });
+        let fit = if fresh { 0.0 } else { 1.0 };
         let mut room = Showroom {
             dims,
             meshes,
@@ -1013,6 +1037,8 @@ impl World {
             view_to: None,
             held,
             part: String::new(),
+            lid,
+            fit,
         };
         // A new build of the same close-up stays on its part (the new car may be a different size).
         if held {
@@ -1042,6 +1068,16 @@ impl World {
             let k = 1.0 - (-dt * 6.0).exp();
             s.focus.0 = s.focus.0.lerp(s.focus_to.0, k);
             s.focus.1 += (s.focus_to.1 - s.focus.1) * k;
+            // The engine lid opens once the camera has nearly arrived, and the upgrade's parts drop in after it.
+            let arrived = (s.focus.1 - s.focus_to.1).abs() < 0.06;
+            if s.part == "engine" && arrived {
+                s.lid = (s.lid + dt * 1.3).min(1.0);
+            } else if s.part != "engine" {
+                s.lid = (s.lid - dt * 2.0).max(0.0);
+            }
+            if s.lid >= 1.0 || s.part != "engine" {
+                s.fit = (s.fit + dt * 1.6).min(1.0);
+            }
             if let Some((yaw, pitch)) = s.view_to {
                 s.yaw += (yaw - s.yaw) * k;
                 s.pitch += (pitch - s.pitch) * k;
@@ -1080,7 +1116,15 @@ impl World {
                 [0.32, 0.35, 0.42, 1.0],
             ),
         ];
-        items.extend(car_items(d, &pose, &self.look, &s.meshes));
+        let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+        items.extend(car_items_open(
+            d,
+            &pose,
+            &self.look,
+            &s.meshes,
+            ease(s.lid),
+            ease(s.fit),
+        ));
         Scene {
             camera: s.camera(self.aspect, fov),
             items,
