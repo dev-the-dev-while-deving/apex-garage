@@ -13,11 +13,11 @@ use glam::{Mat4, Quat, Vec3};
 use crate::mesh::MeshData;
 
 /// Shorthand for building a landmark in its own frame: x along the road, y away from it, z up, origin on the ground.
-struct Kit<'a> {
-    m: &'a mut MeshData,
-    origin: Vec3,
-    yaw: Quat,
-    cube: MeshData,
+pub(crate) struct Kit<'a> {
+    pub m: &'a mut MeshData,
+    pub origin: Vec3,
+    pub yaw: Quat,
+    pub cube: MeshData,
 }
 
 impl Kit<'_> {
@@ -39,7 +39,7 @@ impl Kit<'_> {
     }
 
     /// A box of `size` whose base centre is at `at`.
-    fn block(&mut self, size: [f32; 3], at: [f32; 3], col: [f32; 3]) {
+    pub fn block(&mut self, size: [f32; 3], at: [f32; 3], col: [f32; 3]) {
         let cube = std::mem::take(&mut self.cube);
         let s = Vec3::from(size);
         self.add(&cube, s, Vec3::from(at) + Vec3::Z * s.z * 0.5, 0.0, col);
@@ -47,7 +47,7 @@ impl Kit<'_> {
     }
 
     /// A cone or pyramid (`sides` 4) of base `width` and `height`, base centre at `at`.
-    fn spire(&mut self, sides: u32, width: [f32; 2], height: f32, at: [f32; 3], col: [f32; 3]) {
+    pub fn spire(&mut self, sides: u32, width: [f32; 2], height: f32, at: [f32; 3], col: [f32; 3]) {
         let cone = MeshData::cone(sides);
         let spin = if sides == 4 {
             std::f32::consts::FRAC_PI_4
@@ -64,7 +64,7 @@ impl Kit<'_> {
     }
 }
 
-fn hash(seed: u64, a: u64) -> u64 {
+pub(crate) fn hash(seed: u64, a: u64) -> u64 {
     let mut h = seed ^ a.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     h ^= h >> 33;
     h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
@@ -74,14 +74,14 @@ fn hash(seed: u64, a: u64) -> u64 {
 }
 
 /// A number in 0..1 from `h`, a different one for each `n`.
-fn unit(h: u64, n: u64) -> f32 {
+pub(crate) fn unit(h: u64, n: u64) -> f32 {
     (hash(h, n) >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const WHITE: [f32; 3] = [0.92, 0.90, 0.85];
-const TIMBER: [f32; 3] = [0.45, 0.30, 0.18];
-const DARK: [f32; 3] = [0.22, 0.20, 0.20];
-const STONE: [f32; 3] = [0.55, 0.53, 0.50];
+pub(crate) const WHITE: [f32; 3] = [0.92, 0.90, 0.85];
+pub(crate) const TIMBER: [f32; 3] = [0.45, 0.30, 0.18];
+pub(crate) const DARK: [f32; 3] = [0.22, 0.20, 0.20];
+pub(crate) const STONE: [f32; 3] = [0.55, 0.53, 0.50];
 
 /// Landmarks for road chunk `k` (its samples `pts`), baked into `m`.
 pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
@@ -203,7 +203,7 @@ fn water_tower(k: &mut Kit) {
     k.block([5.0, 4.0, 2.6], [-6.0, -1.0, 0.0], [0.80, 0.66, 0.48]);
 }
 
-fn chalet(k: &mut Kit) {
+pub(crate) fn chalet(k: &mut Kit) {
     k.block([8.0, 6.0, 2.6], [0.0, 0.0, 0.0], WHITE);
     k.block([8.0, 6.0, 2.4], [0.0, 0.0, 2.6], TIMBER);
     k.block([8.8, 0.8, 0.25], [0.0, -3.3, 2.6], [0.35, 0.22, 0.14]);
@@ -214,7 +214,7 @@ fn chalet(k: &mut Kit) {
 }
 
 /// A small hill temple: a white stepped plinth, a saffron spire with a flag, a bell arch at the steps.
-fn temple(k: &mut Kit) {
+pub(crate) fn temple(k: &mut Kit) {
     let saffron = [0.93, 0.52, 0.14];
     k.block([8.0, 8.0, 1.0], [0.0, 0.0, 0.0], WHITE);
     k.block([6.0, 6.0, 1.0], [0.0, 0.0, 1.0], WHITE);
@@ -232,7 +232,7 @@ fn temple(k: &mut Kit) {
 }
 
 /// A roadside chai stall: a hut with a blue tarpaulin awning, a bench, a kettle on the counter and a sign.
-fn chai_stall(k: &mut Kit) {
+pub(crate) fn chai_stall(k: &mut Kit) {
     let blue = [0.18, 0.38, 0.72];
     k.block([4.0, 3.0, 2.4], [0.0, 1.0, 0.0], [0.70, 0.52, 0.30]);
     for x in [-1.9, 1.9] {
@@ -245,7 +245,7 @@ fn chai_stall(k: &mut Kit) {
     k.block([2.6, 0.12, 0.9], [0.0, -0.45, 2.75], [0.95, 0.80, 0.16]);
 }
 
-fn stone_hut(k: &mut Kit) {
+pub(crate) fn stone_hut(k: &mut Kit) {
     k.block([5.5, 4.5, 2.4], [0.0, 0.0, 0.0], STONE);
     k.block([6.0, 5.0, 0.4], [0.0, 0.0, 2.4], [0.35, 0.33, 0.32]);
     k.block([1.0, 0.2, 1.8], [1.2, -2.25, 0.0], DARK);
@@ -259,7 +259,7 @@ fn stone_hut(k: &mut Kit) {
     }
 }
 
-fn filling_station(k: &mut Kit) {
+pub(crate) fn filling_station(k: &mut Kit) {
     let red = [0.78, 0.20, 0.16];
     for (x, y) in [(-3.0, -2.5), (3.0, -2.5), (-3.0, 1.5), (3.0, 1.5)] {
         k.block([0.3, 0.3, 4.2], [x, y, 0.0], WHITE);

@@ -18,6 +18,8 @@ use crate::Renderer;
 pub const TILE: f64 = 128.0;
 /// How far around the car land is drawn, m (the camera sees 800 m, fog hides the edge).
 pub const VIEW: f64 = 700.0;
+/// How far past the last chunk in view the road is generated, so the places along it are known, m.
+const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
 const CHUNK: usize = 64;
 
@@ -543,7 +545,9 @@ impl EndlessScene {
         }
         // Every chunk in view is generated in full before it is built: a chunk built while the road ahead was
         // still being generated would stay short, leaving a gap in the asphalt.
-        self.road.ensure(((hi + 1) * CHUNK as u64) as f64 * STEP);
+        // Places along a chunk are only known once the road is generated a kilometre past them.
+        self.road
+            .ensure(((hi + 1) * CHUNK as u64) as f64 * STEP + PLACES_AHEAD);
         for k in lo..=hi {
             if self.chunks.contains_key(&k) || k * (CHUNK as u64) < first {
                 continue;
@@ -554,6 +558,7 @@ impl EndlessScene {
             let mut mesh = road_mesh(&pts);
             roadside(&self.road, &pts, &mut mesh);
             crate::landmarks::landmarks(&self.road, k, &pts, &mut mesh);
+            crate::places::places(&self.road, &pts, &mut mesh);
             let id = self.upload(renderer, device, &mesh);
             self.chunks.insert(k, id);
         }

@@ -13,6 +13,7 @@ pub mod kit_list;
 pub mod landmarks;
 pub mod livery;
 pub mod mesh;
+pub mod places;
 pub mod renderer;
 pub mod scene;
 pub mod style;

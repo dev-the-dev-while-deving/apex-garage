@@ -193,8 +193,41 @@ pub struct RoadPoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     /// The apex of a switchback hairpin.
-    Hairpin,
+    Hairpin = 0,
+    /// The middle of a village or small town the road runs through ([`Place::len`] long).
+    Village = 1,
+    /// A lay-by on the drop side where the land falls away: a view to stop for.
+    Viewpoint = 2,
+    /// A roadside chai stall or dhaba to pull in at.
+    Stall = 3,
+    /// A filling station.
+    Fuel = 4,
+    /// An optional checkpoint gate across the road.
+    Checkpoint = 5,
+    /// A railway level crossing.
+    Crossing = 6,
 }
+
+/// A place along the road: where (distance along it, m), what, which side (+1 left of the road's direction, -1
+/// right) and how long it is along the road, m (0 for a point).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub s: f64,
+    pub kind: Feature,
+    pub side: f64,
+    pub len: f64,
+}
+
+/// Places are decided in slots of this many metres along the road, m.
+const SLOT: f64 = 500.0;
+/// Spacing of the optional checkpoints and of the filling stations, m.
+pub const CHECKPOINT_EVERY: f64 = 4000.0;
+pub const FUEL_EVERY: f64 = 7000.0;
+/// Length of a village along the road, m.
+pub const VILLAGE_LEN: f64 = 260.0;
+/// How far past a place the road must be generated before the place is known (its land may depend on a hairpin
+/// flight's hillside laid later), m.
+const PLACE_SETTLED: f64 = 1000.0;
 
 /// Radius of a switchback hairpin's tightest part, m (real ghat hairpins are about 12-20 m).
 pub const HAIRPIN_RADIUS: f64 = 17.0;
@@ -425,8 +458,9 @@ impl Endless {
         }
     }
 
-    /// Features of the road between `s_from` and `s_to` (distance along it, m), in order. Only the road generated
-    /// so far is known: call [`Endless::ensure`] first.
+    /// Features of the road between `s_from` and `s_to` (distance along it, m), in order: hairpin apexes and the
+    /// [`Endless::places`]. Only the road generated so far is known: call [`Endless::ensure`] first (places need
+    /// the road a kilometre past them).
     pub fn features(&self, s_from: f64, s_to: f64) -> Vec<(f64, Feature)> {
         let mut out: Vec<(f64, Feature)> = self
             .hills
@@ -434,9 +468,172 @@ impl Endless {
             .flat_map(|h| h.apexes.iter().copied())
             .filter(|&s| s >= s_from && s <= s_to)
             .map(|s| (s, Feature::Hairpin))
+            .chain(self.places(s_from, s_to).into_iter().map(|p| (p.s, p.kind)))
             .collect();
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out
+    }
+
+    /// Whether any part of the road between `a` and `b` is a hairpin, or too twisty for a place, or not yet known.
+    fn busy(&self, a: f64, b: f64, max_curvature: f64) -> bool {
+        let mut s = a;
+        while s <= b {
+            match self.at(s) {
+                Some(p) if !p.hairpin && p.curvature.abs() <= max_curvature => {}
+                _ => return true,
+            }
+            s += STEP;
+        }
+        false
+    }
+
+    /// The first spot at or after `s` (within 400 m) clear of hairpins and tight bends for `half` m either side.
+    fn clear_spot(&self, s: f64, half: f64, max_curvature: f64) -> Option<f64> {
+        (0..9)
+            .map(|i| s + i as f64 * 50.0)
+            .find(|&c| !self.busy(c - half, c + half, max_curvature))
+    }
+
+    /// Places between `s_from` and `s_to` (distance along the road, m), in order: villages, viewpoints, stalls,
+    /// filling stations, checkpoints and level crossings. A pure function of the seed and the road, so the physics
+    /// and the renderer agree. Only places at least [`PLACE_SETTLED`] m before the end of the generated road (and
+    /// not yet trimmed) are known.
+    pub fn places(&self, s_from: f64, s_to: f64) -> Vec<Place> {
+        let known = self.pts.back().map_or(0.0, |p| p.s) - PLACE_SETTLED;
+        let first = self.pts.front().map_or(0.0, |p| p.s);
+        let (s_from, s_to) = (s_from.max(first), s_to.min(known));
+        let mut out = Vec::new();
+        if s_to <= s_from {
+            return out;
+        }
+        let side_of = |h: u64| if h & 1 == 0 { 1.0 } else { -1.0 };
+        // Checkpoints and filling stations on a fixed spacing, nudged off hairpins.
+        for (every, offset, kind) in [
+            (CHECKPOINT_EVERY, 2000.0, Feature::Checkpoint),
+            (FUEL_EVERY, 3500.0, Feature::Fuel),
+        ] {
+            let k0 = ((s_from - offset - 400.0) / every).floor().max(0.0) as u64;
+            let k1 = ((s_to - offset) / every).ceil().max(0.0) as u64;
+            for k in k0..=k1 {
+                let want = offset + k as f64 * every;
+                let Some(at) = self.clear_spot(want, 40.0, 1.0 / 150.0) else {
+                    continue;
+                };
+                if at >= s_from && at <= s_to {
+                    let h = hash(self.seed ^ 0xF0E1, k as i64, kind as i64);
+                    out.push(Place {
+                        s: at,
+                        kind,
+                        side: side_of(h),
+                        len: 0.0,
+                    });
+                }
+            }
+        }
+        // A viewpoint at the top of every climbing flight of hairpins, looking back down over the stack.
+        for h in &self.hills {
+            if h.gv <= 0.0 {
+                continue;
+            }
+            let at = h.s_end - FL_BLEND_OUT;
+            let Some(p) = self.at(at) else {
+                continue;
+            };
+            if at < s_from || at > s_to {
+                continue;
+            }
+            let left = [-p.dir[1], p.dir[0]];
+            let side = if -(h.v[0] * left[0] + h.v[1] * left[1]) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            out.push(Place {
+                s: at,
+                kind: Feature::Viewpoint,
+                side,
+                len: 0.0,
+            });
+        }
+        // One place at most in each slot, picked by its hash.
+        let n0 = ((s_from - VILLAGE_LEN) / SLOT).floor().max(2.0) as i64;
+        let n1 = (s_to / SLOT).ceil() as i64;
+        for n in n0..=n1 {
+            let h = hash(self.seed ^ 0x9A1C, n, 0);
+            let r = (h >> 20) % 100;
+            let base = n as f64 * SLOT;
+            let place = match r {
+                0..15 => self
+                    .clear_spot(base + 150.0, VILLAGE_LEN / 2.0 + 30.0, 1.0 / 140.0)
+                    .map(|s| Place {
+                        s,
+                        kind: Feature::Village,
+                        side: side_of(h >> 7),
+                        len: VILLAGE_LEN,
+                    }),
+                15..28 => self
+                    .clear_spot(base + 100.0 + ((h >> 8) % 250) as f64, 30.0, 1.0 / 120.0)
+                    .map(|s| Place {
+                        s,
+                        kind: Feature::Stall,
+                        side: side_of(h >> 7),
+                        len: 0.0,
+                    }),
+                28..44 => self.viewpoint(base + 250.0),
+                44..52 => {
+                    let b = self.at(base + 250.0).map(|p| self.biome(p.pos[0]));
+                    let flat = matches!(
+                        b,
+                        Some(
+                            Biome::Meadow
+                                | Biome::Desert
+                                | Biome::Forest
+                                | Biome::Canyon
+                                | Biome::Alpine
+                        )
+                    );
+                    flat.then(|| self.clear_spot(base + 250.0, 60.0, 1.0 / 180.0))
+                        .flatten()
+                        .map(|s| Place {
+                            s,
+                            kind: Feature::Crossing,
+                            side: side_of(h >> 7),
+                            len: 0.0,
+                        })
+                }
+                _ => None,
+            };
+            if let Some(p) = place.filter(|p| p.s >= s_from && p.s <= s_to) {
+                out.push(p);
+            }
+        }
+        out.sort_by(|a, b| a.s.total_cmp(&b.s));
+        out
+    }
+
+    /// A viewpoint near `s`, on whichever side the land falls furthest below the road, if it falls far enough.
+    fn viewpoint(&self, s: f64) -> Option<Place> {
+        let s = self.clear_spot(s, 30.0, 1.0 / 200.0)?;
+        let p = self.at(s)?;
+        let left = [-p.dir[1], p.dir[0]];
+        let drop = |side: f64| {
+            // The land's own shape beyond where the road shapes it.
+            [80.0, 110.0, 140.0]
+                .iter()
+                .map(|o| {
+                    let (x, y) = (p.pos[0] + left[0] * o * side, p.pos[1] + left[1] * o * side);
+                    p.z - self.land(x, y)
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        let (l, r) = (drop(1.0), drop(-1.0));
+        let (side, d) = if l >= r { (1.0, l) } else { (-1.0, r) };
+        (d >= 10.0).then_some(Place {
+            s,
+            kind: Feature::Viewpoint,
+            side,
+            len: 0.0,
+        })
     }
 
     /// The first place after `x` where a flight of hairpins may start.
@@ -1247,11 +1444,52 @@ mod tests {
         let mut e = Endless::new(2024);
         e.ensure(60_000.0);
         let f = e.features(0.0, 60_000.0);
-        assert!(f.len() >= 4, "{f:?}");
-        assert!(f.windows(2).all(|w| w[0].0 < w[1].0));
-        for (s, _) in f {
+        assert!(f.windows(2).all(|w| w[0].0 <= w[1].0));
+        let pins: Vec<f64> = f
+            .iter()
+            .filter(|(_, k)| *k == Feature::Hairpin)
+            .map(|(s, _)| *s)
+            .collect();
+        assert!(pins.len() >= 4, "{f:?}");
+        for s in pins {
             assert!(e.at(s).unwrap().hairpin);
         }
+    }
+
+    #[test]
+    fn places_are_spread_along_the_road_and_off_the_hairpins() {
+        let mut e = Endless::new(2024);
+        e.ensure(42_000.0);
+        let places = e.places(0.0, 40_000.0);
+        let count = |k: Feature| places.iter().filter(|p| p.kind == k).count();
+        eprintln!(
+            "villages {} viewpoints {} stalls {} fuel {} checkpoints {} crossings {}",
+            count(Feature::Village),
+            count(Feature::Viewpoint),
+            count(Feature::Stall),
+            count(Feature::Fuel),
+            count(Feature::Checkpoint),
+            count(Feature::Crossing)
+        );
+        assert!(count(Feature::Village) >= 4);
+        assert!(count(Feature::Viewpoint) >= 2);
+        assert!(count(Feature::Stall) >= 5);
+        assert!(count(Feature::Fuel) >= 5);
+        assert!(count(Feature::Checkpoint) >= 9);
+        assert!(count(Feature::Crossing) >= 1);
+        for p in &places {
+            assert!(!e.at(p.s).unwrap().hairpin, "{p:?} on a hairpin");
+        }
+        // The same places however the road is streamed and whatever window is asked for.
+        let mut f = Endless::new(2024);
+        f.ensure(25_000.0);
+        f.trim(9_000.0);
+        let a: Vec<Place> = places
+            .iter()
+            .copied()
+            .filter(|p| p.s >= 10_000.0 && p.s <= 20_000.0)
+            .collect();
+        assert_eq!(f.places(10_000.0, 20_000.0), a);
     }
 
     #[test]
