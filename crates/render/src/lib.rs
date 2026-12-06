@@ -9,6 +9,7 @@ pub mod bodies;
 pub mod car;
 pub mod endless;
 pub mod engines;
+pub mod film;
 pub mod kit_list;
 pub mod landmarks;
 pub mod livery;
@@ -30,6 +31,7 @@ pub use car::{
     CarLook, CarMeshes, CarPose, EngineMeshes, Fitted, WheelPose,
 };
 pub use endless::EndlessScene;
+pub use film::Film;
 pub use livery::{Livery, LiveryGpu, Pattern, MAX_LIVERIES};
 pub use mesh::{MeshData, Rim, Vertex};
 pub use renderer::{FrameInfo, Renderer};

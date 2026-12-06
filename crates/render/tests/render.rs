@@ -325,3 +325,32 @@ fn fitted_upgrades_change_the_body() {
     assert!(n1 >= n0);
     assert!((z0 - z1 - 0.03).abs() < 1e-3, "{z0} {z1}");
 }
+
+/// The film look runs (the shader takes every part of it) and changes the picture; off, it changes nothing.
+#[test]
+fn the_film_look_grades_and_blurs_but_off_is_the_plain_picture() {
+    let Some(mut gpu) = Headless::new() else {
+        eprintln!("no GPU adapter: skipping");
+        return;
+    };
+    let scene = car_scene(&mut gpu.renderer, &gpu.device);
+    let style = StyleDials::preset("clean").unwrap();
+    let (w, h) = (320, 180);
+    let (plain, _) = gpu.render(w, h, &scene, &style);
+    gpu.renderer.set_film(Film::OFF, true);
+    let (off, _) = gpu.render(w, h, &scene, &style);
+    assert_eq!(plain, off);
+    let film = Film {
+        lift: [0.06, 0.02, 0.0],
+        gain: [1.1, 1.0, 0.85],
+        flare: 1.0,
+        focus: 6.0,
+        dof: 1.0,
+        blur: 1.0,
+    };
+    gpu.renderer.set_film(film, true);
+    let (graded, _) = gpu.render(w, h, &scene, &style);
+    // Warmer: more red than blue over the whole picture than before.
+    let warmth = |px: &[u8]| px.chunks(4).map(|p| p[0] as f64 - p[2] as f64).sum::<f64>();
+    assert!(warmth(&graded) > warmth(&plain) + (w * h) as f64 * 2.0);
+}

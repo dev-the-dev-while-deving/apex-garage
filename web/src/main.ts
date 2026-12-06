@@ -32,6 +32,7 @@ import { encodeShare, decodeShare as decodeBuildCode, type SharedBuild } from '.
 import * as account from './account.ts';
 import { listHub, getHubBuild, publishBuild, rateBuild, reportBuild, removeBuild, stars, type HubItem, type HubQuery } from './hub.ts';
 import { TrackEditor } from './editor';
+import { CinemaUi, titleFor } from './cinema.ts';
 import { Governor, pixelStep, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
@@ -148,6 +149,9 @@ const menuAudio = new MenuAudio();
 const driveMusic = new DriveMusic();
 /// The endless road's tape deck (top right): CC0 songs and the generated score, play/pause, next, stop.
 const tapeDeck = new TapeDeck(driveMusic, $('hud-tape'), (t) => save('apex.tape', t));
+/// Endless mode's cinematic camera (F or the FILM button), letterbox and region titles.
+const cinema = new CinemaUi($('cine'));
+let titleTimer = 0;
 tapeDeck.tape.load(store('apex.tape', {}));
 /// Screens where the menu music plays: everywhere but on track.
 const QUIET = new Set(['loading', 'hud', 'pause', 'replay', 'photo']);
@@ -530,6 +534,7 @@ window.addEventListener('keydown', (e) => {
       if (endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
       if (endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
       if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
+      if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
     keys.add(k);
@@ -771,8 +776,27 @@ function startEndless() {
   $('hud-offtrack').hidden = true;
   $('p-lap-label').textContent = 'DISTANCE';
   $('p-best-label').textContent = 'FURTHEST';
-  flash('ENDLESS ROAD · HOW FAR CAN YOU GO?', 3500);
+  // The run opens on its first title moment (it says what the old start banner did).
+  $('film-btn').hidden = false;
+  clearTimeout(titleTimer);
+  titleTimer = window.setTimeout(() => regionTitle(Math.max(0, game?.endless_biome() ?? 0), 'HOW FAR CAN YOU GO?'), 1200);
   show('hud');
+}
+
+/// The cinematic camera on or off (endless road only): the director takes the camera, bars slide in.
+function toggleCinema(on = !cinema.on) {
+  const ok = game?.set_cinematic(on, endlessSeed ?? 1) ?? false;
+  cinema.set(ok);
+  const b = $('film-btn');
+  b.setAttribute('aria-pressed', String(ok));
+}
+
+/// A title moment: the region's name fades in and the music swells under it.
+function regionTitle(biome: number, news: string) {
+  if (endlessSeed === null) return;
+  const { title, line } = titleFor(Game.biome_name(biome), Math.max(0, journey.road) / 1000, news);
+  cinema.showTitle(title, line);
+  tapeDeck.swell();
 }
 
 /// Back from the endless road to the track: the renderer draws the track again.
@@ -781,6 +805,11 @@ function leaveEndless() {
   endlessSeed = null;
   showAlbum(false);
   tapeDeck.eject();
+  clearTimeout(titleTimer);
+  game?.set_cinematic(false, 0);
+  cinema.reset();
+  $('film-btn').hidden = true;
+  $('film-btn').setAttribute('aria-pressed', 'false');
   game?.clear_endless();
   applyConditions();
   txt('hud-lap-label', 'LAP');
@@ -812,7 +841,7 @@ function updateEndlessHud(s: Float32Array) {
       journey.changedAt = performance.now();
     }
     journey.sky = sky;
-    flash(`ENTERING · ${Game.biome_name(biome).toUpperCase()}${news}`, 3000);
+    regionTitle(biome, news.replace(' · ', ''));
   } else if (s[S.road] >= endlessMilestone) {
     flash(`${endlessMilestone / 1000} KM · KEEP GOING`, 2000);
     endlessMilestone += 5000;
@@ -843,7 +872,7 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
   txt('hud-delta', `FUEL ${fuel.toFixed(1)} L${ahead !== null && fuel < TANK_L * 0.6 ? ` · STATION ${(ahead / 1000).toFixed(1)} KM` : ''}${roadside.checkpoints > 0 ? ` · CP ${roadside.checkpoints}` : ''}`);
   $('hud-delta').className = fuel < LOW_L ? 'warn small' : 'good small';
   // Stopped at a stall, viewpoint or village: the camera swings slowly round the car and the view.
-  if (roadside.panning && !photo && !viewer) {
+  if (roadside.panning && !photo && !viewer && !cinema.on) {
     game.set_camera_rig(4, 0, 2.2 + roadside.panT * 0.16, 0.18, 13);
     wasPanning = true;
   } else if (wasPanning) {
@@ -3052,6 +3081,7 @@ $('g-check').onclick = async () => {
   if (await garage.check([{ name: 'Pasted part', text }])) box.value = '';
 };
 $('pause-btn').onclick = togglePause;
+$('film-btn').onclick = () => toggleCinema();
 
 // ---------- Tracks: pick, edit, save and share ----------
 
@@ -4741,6 +4771,9 @@ if (new URLSearchParams(location.search).has('test')) {
     state: () => state && [state[S.speed], state[S.throttle], state[S.brake], state[S.gear], state[S.simTime]],
     pose: () => state && [state[0], state[1], state[3], state[4], state[5], state[6]],
     aim: (ahead: number) => (state && game ? [...game.endless_aim(state[0], state[1], ahead)] : []),
+    cine: () => game?.cinematic_shot() ?? '',
+    title: (biome: number, news: string) => regionTitle(biome, news),
+    hour: (h: number) => { journey.hour = h; },
   };
 }
 

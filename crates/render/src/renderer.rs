@@ -86,6 +86,14 @@ struct PostUniform {
     grade: [f32; 4],
     info: [f32; 4],
     bloom_info: [f32; 4],
+    /// The film look (see `Film`): last frame's view-projection for motion blur, then x = flare, y = focus m,
+    /// z = depth of field, w = motion blur; the lift (w: sun on screen, 0 or 1) and gain (w unused); and the
+    /// sun's place on screen in low-res pixels.
+    prev_view_proj: [[f32; 4]; 4],
+    film: [f32; 4],
+    lift: [f32; 4],
+    gain: [f32; 4],
+    sun_px: [f32; 4],
 }
 
 #[repr(C)]
@@ -356,6 +364,8 @@ pub struct Renderer {
     shadow_data_scratch: Vec<Instance>,
     shadow_ranges_scratch: Vec<(MeshId, u32, u32)>,
     targets: Option<Targets>,
+    film: crate::film::Film,
+    prev_view_proj: Option<Mat4>,
     box_mesh: MeshId,
     wheel_mesh: MeshId,
     cone_mesh: MeshId,
@@ -826,6 +836,8 @@ impl Renderer {
             shadow_data_scratch: Vec::new(),
             shadow_ranges_scratch: Vec::new(),
             targets: None,
+            film: crate::film::Film::OFF,
+            prev_view_proj: None,
             box_mesh: MeshId(0),
             wheel_mesh: MeshId(0),
             cone_mesh: MeshId(0),
@@ -1088,6 +1100,15 @@ impl Renderer {
         });
     }
 
+    /// The film look for the next frames (`Film::OFF` for none). `cut`: the camera jumped to a new shot, so
+    /// there is no movement since the last frame to blur.
+    pub fn set_film(&mut self, film: crate::film::Film, cut: bool) {
+        self.film = film;
+        if cut {
+            self.prev_view_proj = None;
+        }
+    }
+
     /// Draw a frame into `target`, a `width` x `height` texture of the renderer's output format.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
@@ -1249,7 +1270,33 @@ impl Renderer {
             grade: [saturation, contrast, dither, dither_size as f32],
             info: [palette_count as f32, low.0 as f32, low.1 as f32, atmo.stars],
             bloom_info: [bloom_strength, 0.0, 0.0, 0.0],
+            prev_view_proj: self.prev_view_proj.unwrap_or(view_proj).to_cols_array_2d(),
+            film: [
+                self.film.flare * atmo.disc,
+                self.film.focus.max(0.5),
+                self.film.dof,
+                self.film.blur,
+            ],
+            lift: [self.film.lift[0], self.film.lift[1], self.film.lift[2], 0.0],
+            gain: [self.film.gain[0], self.film.gain[1], self.film.gain[2], 0.0],
+            sun_px: {
+                // Where the sun's disc lands on the low-res image (w 1 when it is in front of the camera).
+                let far = cam.eye + Vec3::from(sun) * cam.far * 0.5;
+                let c = view_proj * far.extend(1.0);
+                if c.w > 0.0 {
+                    let (x, y) = (c.x / c.w, c.y / c.w);
+                    [
+                        (x * 0.5 + 0.5) * low.0 as f32,
+                        (0.5 - y * 0.5) * low.1 as f32,
+                        0.0,
+                        1.0,
+                    ]
+                } else {
+                    [0.0; 4]
+                }
+            },
         };
+        self.prev_view_proj = Some(view_proj);
         queue.write_buffer(&self.post_uniform, 0, bytemuck::bytes_of(&post));
         let srgb = if self.output_format.is_srgb() {
             1.0
