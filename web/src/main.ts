@@ -35,6 +35,7 @@ import {
   type Standing, type Board, type MyRating,
 } from './online';
 import { SpeedLines } from './speed-fx.ts';
+import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
 import {
   type RaceSetup, type Assists, type Standings, type Format, type Grid, DEFAULT_SETUP, FORMATS, R, PHASE, LearnedCache,
@@ -200,8 +201,10 @@ function applyQuality(h: number) {
 const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
   top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
-  pull: 50, texture: 51, latG: 52, longG: 53, bump: 54,
+  pull: 50, texture: 51, latG: 52, longG: 53, bump: 54, slide: 56, surface: 60,
 } as const;
+/// The gear last frame, to hear each change (see drive-feel.ts's shiftOf).
+let lastGear = 0;
 /// Laps in a race: 3 for a time trial, or what the online room's host chose.
 let LAPS = 3;
 
@@ -2852,8 +2855,15 @@ function loop(now: number) {
     }
     const driving = racing && !finished;
     const mps = Math.abs(state[S.speed]) / 3.6;
-    audio.update(state[S.rpm], state[S.throttle], driving && !paused && settings.sound, mps);
-    speedLines.update(mps, Math.min(dt, 0.1), driving && !paused && screen === 'hud' && settings.effects >= 1);
+    // Tyres and the grip limit, heard and seen (drive-feel.ts). Older states without the per-wheel slide skip it.
+    const feel = state.length >= 64;
+    const grip = state.subarray(S.grip, S.grip + 4), slide = state.subarray(S.slide, S.slide + 4), surf = state.subarray(S.surface, S.surface + 4);
+    const live = driving && !paused;
+    audio.update(state[S.rpm], state[S.throttle], live && settings.sound, mps, feel ? tyreVoice(grip, slide, surf, mps) : undefined);
+    const gear = state[S.gear];
+    if (live && settings.sound) audio.shift(shiftOf(lastGear, gear));
+    lastGear = gear;
+    speedLines.update(mps, Math.min(dt, 0.1), live && screen === 'hud' && settings.effects >= 1, feel ? limitCue(grip, slide, surf, mps) : 0);
     game.show_racing_line(settings.line && racing);
     // Recolour the line ahead about ten times a second as your speed changes.
     if (settings.line && driving && liveLine && now - lineAt > 100) {
@@ -3866,6 +3876,11 @@ if (new URLSearchParams(location.search).has('test')) {
     finishRace, traces, drawTraces, bench, finishDaily, judgeDaily, daily: () => dailyRun,
     remoteCars: () => (room ? [...room.cars].map(([id, c]) => ({ id, vehicle: c.vehicle.length, look: c.look })) : []),
     otherCarsKey: () => otherCarsKey,
+    feel: () => {
+      if (!state) return null;
+      const [g, sl, su, v] = [state.subarray(S.grip, S.grip + 4), state.subarray(S.slide, S.slide + 4), state.subarray(S.surface, S.surface + 4), Math.abs(state[S.speed]) / 3.6];
+      return { voice: tyreVoice(g, sl, su, v), limit: limitCue(g, sl, su, v), grip: [...g], slide: [...sl], surface: [...su] };
+    },
     state: () => state && [state[S.speed], state[S.throttle], state[S.brake], state[S.gear], state[S.simTime]],
     pose: () => state && [state[0], state[1], state[3], state[4], state[5], state[6]],
     aim: (ahead: number) => (state && game ? [...game.endless_aim(state[0], state[1], ahead)] : []),

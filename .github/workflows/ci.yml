@@ -24,7 +24,7 @@ jobs:
       - name: Server and controller tests
         run: |
           node --experimental-strip-types --test server/test/rank.test.ts server/test/community.test.ts server/test/daily.test.ts server/test/look.test.ts
-          node --experimental-strip-types --test web/test/input.test.ts web/test/culture.test.ts web/test/share.test.ts web/test/sync.test.ts web/test/depth.test.ts web/test/career.test.ts web/test/daily.test.ts web/test/quality.test.ts web/test/menu-audio.test.ts web/test/drive-music.test.ts web/test/tape.test.ts web/test/journey.test.ts web/test/server-url.test.ts
+          node --experimental-strip-types --test web/test/input.test.ts web/test/culture.test.ts web/test/share.test.ts web/test/sync.test.ts web/test/depth.test.ts web/test/career.test.ts web/test/daily.test.ts web/test/quality.test.ts web/test/menu-audio.test.ts web/test/drive-music.test.ts web/test/tape.test.ts web/test/journey.test.ts web/test/server-url.test.ts web/test/drive-feel.test.ts
       - name: Build the browser game
         run: |
           bash web/vercel-install.sh
