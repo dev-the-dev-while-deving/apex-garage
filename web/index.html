@@ -254,6 +254,7 @@
         </div>
       </div>
     </div>
+    <button class="box film-btn" id="film-btn" title="Cinematic camera (F)" aria-pressed="false" hidden>FILM</button>
     <button class="box icon-btn" id="pause-btn" aria-label="Pause"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="5" height="16" fill="currentColor"/><rect x="12" y="2" width="5" height="16" fill="currentColor"/></svg></button>
   </div>
   <div class="hud-bl box stack-8">
@@ -301,6 +302,10 @@
     </div>
     <div class="rpm" id="hud-rpm" role="img" aria-label="Engine speed"></div>
     <span class="label" id="hud-rpm-text">RPM</span>
+  </div>
+  <div class="cine" id="cine">
+    <div class="cine-bars" aria-hidden="true"><i></i><i></i></div>
+    <div class="cine-title" role="status" hidden><span class="ct-name"></span><span class="ct-line"></span></div>
   </div>
   <div class="hud-tm" id="hud-message" hidden></div>
   <div class="fd-goal box" id="fd-goal" hidden>

@@ -242,6 +242,20 @@ export class DriveMusic {
 
   get moodIndex() { return this.mood; }
 
+  /// A title moment: louder by `gain` over `rise` s, held, then back to the usual level, all on ramps (never a
+  /// jump). The filter opens a little with it. Skipped while ducked or stopped.
+  swell(gain: number, rise: number, hold: number, fall: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.out || !this.playing || this.ducked) return;
+    const g = this.out.gain, now = ctx.currentTime, base = this.level();
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(g.value, now);
+    g.linearRampToValueAtTime(base * Math.min(gain, 1.6), now + rise);
+    g.setValueAtTime(base * Math.min(gain, 1.6), now + rise + hold);
+    g.linearRampToValueAtTime(base, now + rise + hold + fall);
+    this.targetIntensity = Math.max(this.targetIntensity, 0.55);
+  }
+
   private clampMood(b: number) { return b >= 0 && b < MOODS.length ? b : 0; }
 
   private level() { return (this.ducked ? 0.05 : 0.2) * this.volume; }
