@@ -266,8 +266,18 @@
   </div>
   <p class="fps" id="fps" hidden></p>
   <div class="touch" id="touch" hidden>
-    <div class="row gap-6"><button class="tbtn" data-touch="left" aria-label="Steer left">◀</button><button class="tbtn" data-touch="right" aria-label="Steer right">▶</button></div>
-    <div class="row gap-6"><button class="tbtn" data-touch="brake" aria-label="Brake">BRK</button><button class="tbtn go" data-touch="throttle" aria-label="Throttle">GAS</button></div>
+    <div class="t-steer" data-mode="slide" aria-label="Steering: slide your thumb left or right">
+      <span class="t-hint">SLIDE TO STEER</span>
+      <div class="t-ring" hidden><i class="t-knob"></i></div>
+      <button class="tbtn t-arrow" data-arrow="left" aria-label="Steer left" tabindex="-1">◀</button><button class="tbtn t-arrow" data-arrow="right" aria-label="Steer right" tabindex="-1">▶</button>
+    </div>
+    <div class="t-right">
+      <div class="t-shift"><button class="tbtn t-sh" data-shift="down" aria-label="Shift down" tabindex="-1" hidden>−</button><button class="tbtn t-sh" data-shift="up" aria-label="Shift up" tabindex="-1" hidden>+</button></div>
+      <div class="t-pedals">
+        <div class="tbtn t-pedal" data-pedal="brake" role="button" aria-label="Brake">BRK</div>
+        <div class="tbtn t-pedal go" data-pedal="gas" role="button" aria-label="Throttle">GAS</div>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -747,6 +757,7 @@
         </div>
         <div class="row gap-12 dial"><label for="set-steer" class="w160">STEERING SPEED</label><input id="set-steer" type="range" min="0.5" max="2" step="0.05"><span class="w48 right" id="set-steer-v"></span></div>
         <label class="kv check"><span>TOUCH CONTROLS</span><input type="checkbox" id="set-touch"></label>
+        <div class="row gap-12 dial" id="set-tsteer-row"><span class="w160">TOUCH STEERING</span><div class="row gap-6" role="radiogroup" aria-label="Touch steering"><button class="btn small" data-tsteer="slide" aria-pressed="true">SLIDE</button><button class="btn small" data-tsteer="tilt" aria-pressed="false">TILT</button><button class="btn small" data-tsteer="buttons" aria-pressed="false">BUTTONS</button></div></div>
         <p class="body muted-text push">Realistic and Sandbox use an automatic clutch unless you hold the clutch key. Fun mode always shifts for you.</p>
       </section>
       <section class="card stack-14" aria-label="Display" data-spanel="display" role="tabpanel" hidden>

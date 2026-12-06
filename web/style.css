@@ -131,10 +131,25 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .tyres i { width: 16px; height: 20px; background: var(--good); display: block; }
 .tyres i.hi { background: var(--warn); } .tyres i.over { background: #d8412f; }
 .fps { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); font-size: 11px; background: rgba(14,17,22,0.8); padding: 3px 6px; }
-.touch { position: absolute; left: 0; right: 0; bottom: 150px; display: flex; justify-content: space-between; padding: 0 20px; }
-.tbtn { width: 76px; height: 76px; background: rgba(14, 17, 22, 0.7); border: 4px solid var(--text); font-size: 16px; touch-action: none; user-select: none; }
+/* Touch driving: the left side is a steering pad (slide a thumb), the right holds the pedals. */
+.touch { position: absolute; left: 0; right: 0; bottom: 0; height: 62%; display: flex; justify-content: space-between; align-items: flex-end; pointer-events: none; }
+.touch, .touch * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+.t-steer { position: relative; flex: 1; height: 100%; pointer-events: auto; display: flex; align-items: flex-end; gap: 10px; padding: 0 0 24px 20px; }
+.t-hint { position: absolute; left: 20px; bottom: 24px; font-size: 11px; color: var(--muted); opacity: 0.8; pointer-events: none; }
+.t-steer[data-mode="buttons"] .t-hint, .t-steer:not([data-mode="buttons"]) .t-arrow { display: none; }
+.t-steer.steering .t-hint { visibility: hidden; }
+.t-ring { position: absolute; width: 150px; height: 150px; margin: -75px 0 0 -75px; border: 4px solid rgba(232, 234, 240, 0.35); pointer-events: none; }
+.t-ring::before { content: ''; position: absolute; left: 50%; top: 8px; bottom: 8px; width: 4px; margin-left: -2px; background: rgba(232, 234, 240, 0.25); }
+.t-knob { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; background: rgba(255, 138, 76, 0.55); border: 4px solid var(--accent); transform: translate(-50%, -50%); }
+.t-right { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; padding: 0 20px 24px 0; pointer-events: none; }
+.t-shift { display: flex; gap: 10px; pointer-events: auto; }
+.t-pedals { display: flex; gap: 12px; pointer-events: auto; padding: 12px 0 0 12px; }
+.tbtn { width: 76px; height: 76px; display: flex; align-items: center; justify-content: center; background: rgba(14, 17, 22, 0.7); border: 4px solid var(--text); color: var(--text); font-size: 16px; }
+.t-pedal { width: 84px; height: 132px; align-items: flex-end; padding-bottom: 12px; }
+.t-sh { width: 60px; height: 52px; font-size: 22px; }
 .tbtn.go { border-color: var(--accent); color: var(--accent); }
 .tbtn.held { background: rgba(255, 138, 76, 0.35); }
+.t-pedal.held { transform: translateY(3px); }
 
 /* Drawers */
 .drawer { position: fixed; right: 0; top: 0; bottom: 0; width: min(460px, 100%); padding: 20px 22px; display: flex; flex-direction: column; gap: 12px; background: rgba(14, 17, 22, 0.94); border-left: 4px solid var(--text); overflow: auto; z-index: 5; }
@@ -232,7 +247,7 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
   .hud-br { top: 96px; bottom: auto; right: 12px; padding: 8px 12px; }
   .hud-br .rpm { display: none; }
   .hud-tm { font-size: 16px; top: 40%; width: min(80vw, 320px); }
-  .touch { bottom: 24px; padding: 0 12px; }
+  .t-steer { padding-left: 12px; } .t-right { padding-right: 12px; }
   .num-xl { font-size: 44px; }
   .map { display: none; }
   .alt { border-left: none; border-top: 4px solid var(--line); }
@@ -398,8 +413,10 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
   .hud-order, .hud-bench { left: 16px; top: 130px; }
   .hud-bl { display: none; }
   .hud-br { right: auto; left: 50%; bottom: 14px; top: auto; transform: translateX(-50%); }
-  .touch { bottom: 12px; padding: 0 12px; }
+  .t-steer { padding: 0 0 12px 12px; } .t-right { padding: 0 12px 12px 0; }
   .tbtn { width: 64px; height: 64px; }
+  .t-pedal { width: 72px; height: 104px; }
+  .t-sh { width: 52px; height: 44px; }
 }
 
 /* Title: the car card opens the garage */
