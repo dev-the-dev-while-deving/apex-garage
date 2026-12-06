@@ -655,6 +655,12 @@ export class Garage {
     return refused;
   }
 
+  /// The fitted car's file text and whether it is stock (no parts fitted), for comparing with its published figures.
+  fittedCar(): { text: string; name: string; stock: boolean } | null {
+    const c = this.cars.find((x) => x.car.id === this.car);
+    return c ? { text: c.text, name: c.car.name, stock: Object.keys(this.fitted).length === 0 } : null;
+  }
+
   /// A stock car's name, for lists.
   nameOfCar(id: string): string {
     return this.carName(id);
