@@ -1,6 +1,8 @@
 // Menu sound: short synthesised UI blips and a generative music loop for the menus, all made with Web Audio
 // oscillators so nothing is downloaded. The music fades out when driving starts, so the engine has the stage.
 
+import { safeOut } from './limiter.ts';
+
 const BPM = 92;
 const STEP = 60 / BPM / 4; // a sixteenth note, s
 const STEPS_PER_BAR = 16;
@@ -62,14 +64,14 @@ export class MenuAudio {
     this.ctx = ctx;
     this.sfx = ctx.createGain();
     this.sfx.gain.value = 0.25;
-    this.sfx.connect(ctx.destination);
+    this.sfx.connect(safeOut(ctx));
     this.filter = ctx.createBiquadFilter();
     this.filter.type = 'lowpass';
     this.filter.frequency.value = 2400;
     this.music = ctx.createGain();
     this.music.gain.value = 0;
     this.filter.connect(this.music);
-    this.music.connect(ctx.destination);
+    this.music.connect(safeOut(ctx));
     if (this.playing) this.startLoop();
   }
 
@@ -117,7 +119,9 @@ export class MenuAudio {
     o.type = type;
     o.frequency.setValueAtTime(freq, t);
     if (to) o.frequency.exponentialRampToValueAtTime(to, t + len);
-    g.gain.setValueAtTime(level, t);
+    // A 5 ms fade-in: a note that starts at full level clicks.
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.005);
     g.gain.exponentialRampToValueAtTime(0.001, t + len);
     o.connect(g).connect(this.sfx);
     o.start(t);
@@ -174,11 +178,13 @@ export class MenuAudio {
       g.gain.linearRampToValueAtTime(0, t + len);
     } else if (n.voice === 'bass') {
       osc('square');
-      g.gain.setValueAtTime(0.16, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.005);
       g.gain.exponentialRampToValueAtTime(0.001, t + len);
     } else {
       osc('triangle');
-      g.gain.setValueAtTime(0.14, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.14, t + 0.005);
       g.gain.exponentialRampToValueAtTime(0.001, t + len * 0.9);
     }
     for (const o of oscs) { o.start(t); o.stop(t + len + 0.05); }

@@ -169,6 +169,9 @@ struct Motion {
     long_s: f32,
     lat_s: f32,
     kick: f32,
+    /// The gear last frame, and a jolt that rings down after each change.
+    gear: f32,
+    shift: f32,
     /// Where the followed car was last frame: the eased camera moves with it first, so easing only smooths turns
     /// and bumps. Easing world positions instead left the camera trailing by speed / rate, about 8 m extra at
     /// 200 km/h, so the car shrank and the world seemed to crawl the faster you went.
@@ -560,6 +563,12 @@ impl World {
             m.lat = s[52];
             m.long = s[53];
             m.bump = s[54];
+            // A gear change nudges the view (not into or out of neutral, nor a restart's jump back to first).
+            let gear = s[29];
+            if gear > 0.0 && m.gear > 0.0 && gear != m.gear && (gear - m.gear).abs() <= 2.0 {
+                m.shift = 1.0;
+            }
+            m.gear = gear;
         }
         if s.len() >= 64 {
             for i in 0..4 {
@@ -805,9 +814,22 @@ impl World {
         let texture =
             (0.004 * fast * fast + 0.01 * m.road.min(0.5)) * if inside { 1.5 } else { 1.0 };
         let jolt = 0.02 * m.bump.abs().min(2.0);
+        // A fine judder while the tyres slide on tarmac: the grip limit felt through the seat.
+        let scrub = (0..4)
+            .filter(|&i| self.surface[i] < 2)
+            .map(|i| ((self.slide[i] - 1.0) / 6.0).clamp(0.0, 1.0))
+            .fold(0.0f32, f32::max);
         let amp = fx.shake * (texture + jolt);
         let t = m.t;
-        let shake = Vec3::new(wobble(t, 0.0), wobble(t, 1.7), wobble(t, 3.1)) * amp;
+        let mut shake = Vec3::new(wobble(t, 0.0), wobble(t, 1.7), wobble(t, 3.1)) * amp;
+        shake += Vec3::new(
+            wobble(t * 2.6, 5.3),
+            wobble(t * 2.6, 7.9),
+            wobble(t * 2.6, 9.4),
+        ) * (fx.shake * 0.012 * scrub);
+        // A gear change: a short dip of the view, as the drive lets go and bites again.
+        m.shift *= (-dt * 9.0).exp();
+        shake.z -= fx.shake * 0.1 * m.shift * (1.0 - m.shift);
         (shake, fov)
     }
 
