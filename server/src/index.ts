@@ -10,8 +10,12 @@
 // Ratings:      one Ratings object keeps every player's Elo rating, by the id their browser made up
 //               (GET /rating?pid=). Finished races update it. There are no accounts yet, so ratings are per browser.
 //
-// Messages are JSON. From a player: join, setup (host), start (host), in (inputs), lobby (host), ghost.
-// To players: you, room, go, cars, lap, results, rating, board, err. See web/src/online.ts for the other side.
+// Messages are JSON. From a player: join, setup (host), start (host), in (inputs, and where their car is now), lobby
+// (host), ghost, ping. To players: you, room, go, cars, pose, lap, results, rating, board, pong, err. See
+// web/src/online.ts and web/src/netcode.ts for the other side.
+// Timing: browsers read the server's clock with pings, and `go` says when the race starts by it, so every player's
+// tick N happens at the same moment. Each player's pose is passed on to the others the moment it comes (relay.ts),
+// so nobody's car is drawn late because someone else's inputs are.
 
 import { isLimit, troubleBody } from './status';
 import { DurableObject } from 'cloudflare:workers';
@@ -23,6 +27,7 @@ import { bearer, parseToken, cleanName, cleanText, cleanPayload, MessageBudget, 
 import { MAX_SAVE } from './objects';
 import { dayOf, dayOpen, decodeInputs, weekOf, weekOpen, friendCode, validCode, cleanCodes, KEEP_WEEKS } from './daily';
 import { lookOf, type Look } from './look';
+import { checkPose, type RefPos } from './relay';
 
 export { Account, Hub, Limits, Daily } from './objects';
 
@@ -356,6 +361,8 @@ export class Room extends DurableObject<Env> {
   private sockets = 0;
   /// When the host last changed the settings (each change rebuilds the referee, so it is rate limited).
   private lastSetup = 0;
+  /// The referee's latest copy of each car (from the last snapshot), to check the poses players send.
+  private refPos = new Map<number, RefPos>();
 
   async fetch(req: Request): Promise<Response> {
     this.code ||= new URL(req.url).pathname.split('/').pop()!.toUpperCase();
@@ -439,6 +446,10 @@ export class Room extends DurableObject<Env> {
         break;
       case 'ghost':
         void this.shareGhost(p, m);
+        break;
+      case 'ping':
+        // For the browser's reading of our clock (see web/src/netcode.ts).
+        send(ws, { t: 'pong', c: Number(m.c) || 0, s: Date.now() });
         break;
     }
   }
@@ -569,7 +580,9 @@ export class Room extends DurableObject<Env> {
     this.firstFinish = 0;
     for (const p of this.players) p.verified = [];
     // Grid order: each browser starts its car in the same place the referee does.
-    this.broadcast({ t: 'go', in: COUNTDOWN_MS, grid: Array.from(this.referee!.grid()) });
+    this.refPos.clear();
+    // `at` is the start by our clock (browsers that have read it start then); `in` for those that haven't.
+    this.broadcast({ t: 'go', in: COUNTDOWN_MS, at: this.startAt, grid: Array.from(this.referee!.grid()) });
     this.broadcastRoom();
     this.stopTimer();
     this.timer = setInterval(() => this.tick(), 100);
@@ -583,7 +596,9 @@ export class Room extends DurableObject<Env> {
       this.broadcastRoom();
     }
     if (this.phase !== 'race' || !this.referee) return;
-    this.broadcast({ t: 'cars', c: Array.from(this.referee.snapshot()), order: JSON.parse(this.referee.standings_json()) });
+    const c = Array.from(this.referee.snapshot());
+    for (let i = 0; i + 13 <= c.length; i += 13) this.refPos.set(c[i], { tick: c[i + 1], x: c[i + 2], y: c[i + 3], z: c[i + 4] });
+    this.broadcast({ t: 'cars', c, order: JSON.parse(this.referee.standings_json()) });
     const late = this.firstFinish && now - this.firstFinish > FINISH_GRACE_MS;
     if (late || now - this.startAt > MAX_RACE_MS) this.finish();
   }
@@ -601,6 +616,12 @@ export class Room extends DurableObject<Env> {
       laps: { id: number; lap: number; time: number; valid: boolean; finished: boolean }[];
       kicks: { id: number; tick: number; k: number[] }[];
     };
+    // Pass the car's pose on at once (for drawing; checked against the referee's copy first).
+    const pose = m.p === undefined ? null : checkPose(m.p, Number(m.k), this.refPos.get(p.id));
+    if (pose && Number(m.k) === from + list.length) {
+      const text = JSON.stringify({ t: 'pose', id: p.id, k: Number(m.k), p: pose });
+      for (const q of this.players) if (q !== p) try { q.ws.send(text); } catch { /* closing */ }
+    }
     for (const k of out.kicks) {
       const who = this.players.find((q) => q.id === k.id);
       if (who) send(who.ws, { t: 'kick', tick: k.tick, k: k.k });

@@ -4,13 +4,15 @@
 // race's numbers too, and standings follow four times a second.
 // Messages out: ready, state, standings, telemetry, and garage answers (same id as the request).
 import init, { SimCore, parts_catalogue_json, stock_cars_json, upgrades_json, part_changes_json, check_part_json, test_drive_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json, pack_input, dyno_json, event_json, event_judge_json, event_ghost, cycle_json, drag_run } from './pkg/apex_web_sim.js';
+import { poseOf } from './netcode.ts';
 
 type In =
-  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number; race?: string; assists?: string; wetness?: number; traffic?: number }
+  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; startEpoch?: number; slot?: number; endless?: number; race?: string; assists?: string; wetness?: number; traffic?: number }
   | { type: 'traffic'; density: number }
   | { type: 'assists'; json: string }
   | { type: 'standings' }
   | { type: 'kick'; tick: number; k: number[] }
+  | { type: 'clock'; startEpoch: number }
   | { type: 'check'; tick: number; x: number; y: number }
   | { type: 'controls'; throttle: number; brake: number; steer: number; handbrake: number; clutch: number; shiftUp: boolean; shiftDown: boolean }
   | { type: 'pause'; paused: boolean }
@@ -62,8 +64,14 @@ let inEndless = false;
 let standingsAt = 0;
 
 // Online races step in fixed 10 ms ticks with packed inputs, exactly as the server's referee replays them, and send
-// those inputs to the page (which forwards them to the server) ten times a second.
+// those inputs to the page (which forwards them to the server) twenty times a second, with where the car is now so the
+// server can show it to the others at once. The race clock is the server's (see netcode.ts): `onlineStart` is when
+// tick 0 was, on the page's shared clock, so every player's tick N happens at the same moment.
 const TICK_MS = 10;
+/// Ticks per message to the server (50 ms). Fewer messages cost less on the server's free plan; more cut delay.
+const SEND_EVERY = 5;
+/// Clock corrections smaller than this are applied as they come; bigger ones (a long stall) are left as slips.
+const MAX_CLOCK_FIX_MS = 250;
 let online = false;
 let onlineStart = 0;
 let onlineTick = 0;
@@ -73,8 +81,8 @@ let held = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
 let shiftUp = false;
 let shiftDown = false;
 let resetCar = false;
-/// Where the car was at recent ticks, to check against the server's copy.
-const history = new Map<number, [number, number]>();
+/// Where the car was at recent ticks (position + rotation), to check against the server's copy.
+const history = new Map<number, number[]>();
 
 function stepOnline() {
   // Only a daily run pauses (an online race never sends a pause): its clock stops with it.
@@ -93,12 +101,14 @@ function stepOnline() {
     onlineTick++;
     // Keyed by ticks done, as the server reports it.
     const s = core!.state();
-    history.set(onlineTick, [s[0], s[1]]);
+    history.set(onlineTick, Array.from(s.subarray(0, 7)));
     history.delete(onlineTick - 600);
   }
   if (onlineTick < due) onlineStart += (due - onlineTick) * TICK_MS; // fell behind: the race clock slips for us
-  if (pending.length >= 10) {
-    ctx.postMessage({ type: 'inputs', from: sent, i: pending });
+  if (pending.length >= SEND_EVERY) {
+    const back = Math.min(SEND_EVERY, onlineTick);
+    const pose = poseOf(history.get(onlineTick)!, history.get(onlineTick - back), back);
+    ctx.postMessage({ type: 'inputs', from: sent, i: pending, pose: { tick: onlineTick, p: pose } });
     sent += pending.length;
     pending = [];
   }
@@ -160,7 +170,8 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
             ctx.postMessage({ type: 'race-error', message: String(err) });
           }
         }
-        onlineStart = performance.now();
+        // The server's start time (on the shared clock) when we know it, else now.
+        onlineStart = m.startEpoch !== undefined ? m.startEpoch - performance.timeOrigin : performance.now();
         onlineTick = sent = 0;
         pending = [];
         history.clear();
@@ -186,7 +197,10 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
     case 'kick': {
       // The server pushed our car after a contact: wind back, push, replay (all inside the physics).
       if (!core || !online) break;
+      const before = core.state();
       core.kick(m.tick, Float64Array.from(m.k));
+      // The picture slides to the new place rather than jumping (main.ts fades this out).
+      ctx.postMessage({ type: 'nudge', before: Array.from(before.subarray(0, 3)), after: Array.from(core.state().subarray(0, 3)) });
       // Positions after that tick have changed; drop them rather than report false desyncs.
       for (const t of [...history.keys()]) if (t > m.tick) history.delete(t);
       break;
@@ -195,6 +209,13 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       // The server's copy of our car at a tick: it must be where ours was.
       const h = history.get(m.tick);
       if (h && Math.hypot(h[0] - m.x, h[1] - m.y) > 0.01) ctx.postMessage({ type: 'desync', tick: m.tick, off: Math.hypot(h[0] - m.x, h[1] - m.y) });
+      break;
+    }
+    case 'clock': {
+      // A better reading of the server's clock: move the race clock to it (small fixes only).
+      if (!online) break;
+      const start = m.startEpoch - performance.timeOrigin;
+      if (Math.abs(start - onlineStart) < MAX_CLOCK_FIX_MS) onlineStart = start;
       break;
     }
     case 'flush':

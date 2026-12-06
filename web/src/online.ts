@@ -11,6 +11,7 @@
 
 import { testServer } from './server-url.ts';
 import { diagnose } from './notice.ts';
+import { ClockSync, RemoteCarView, localEpoch, TICK_S } from './netcode.ts';
 
 export interface RoomPlayer { id: number; name: string; car: string; build: string; racing: boolean; rating: number | null; cls?: string; pi?: number | null }
 export interface RoomState {
@@ -95,8 +96,13 @@ const PAINTS: [number, number, number][] = [
 ];
 export const paintFor = (id: number) => PAINTS[id % PAINTS.length];
 
-/// Remote cars are drawn this far in the past, so there are always two snapshots to blend between.
+/// Without a live pose from a car (see netcode.ts), it is drawn from the server's snapshots this far in the past,
+/// so there are always two to blend between.
 const DELAY_MS = 150;
+/// A car's live pose counts while it is this fresh, ms; after that its server snapshots are drawn instead.
+const LIVE_MS = 1000;
+/// How often the clock is checked against the server's, ms (and a few quick pings on joining and at the start).
+const PING_EVERY_MS = 2000;
 
 interface Snap { at: number; pose: number[] }
 
@@ -117,8 +123,11 @@ export class OnlineRoom {
   cars = new Map<number, RemoteCar>();
 
   onRoom: (r: RoomState) => void = () => {};
-  /// The race starts in `inMs`; `grid` is the player ids in starting-grid order.
-  onGo: (inMs: number, grid: number[]) => void = () => {};
+  /// The race starts at `startEpoch` (our shared clock, see netcode.ts's localEpoch); `grid` is the player ids in
+  /// starting-grid order.
+  onGo: (startEpoch: number, grid: number[]) => void = () => {};
+  /// A better reading of the server's clock moved the race start to `startEpoch`.
+  onClock: (startEpoch: number) => void = () => {};
   /// Our car touched another after `tick` ticks: apply this push there (see `SimCore::kick`).
   onKick: (tick: number, k: number[]) => void = () => {};
   onLap: (m: { id: number; name: string; lap: number; time: number; valid: boolean; finished: boolean }) => void = () => {};
@@ -132,7 +141,35 @@ export class OnlineRoom {
   /// The server's copy of our own car at a tick, to check it matches ours.
   onSelf: (tick: number, x: number, y: number) => void = () => {};
 
+  /// The server's clock, as measured from here.
+  readonly clock = new ClockSync();
+  /// The race's start on the server's clock (ms), or 0 before a race.
+  private startAt = 0;
+  /// The race start on our clock we last told the game about.
+  private startSaid = 0;
+  private views = new Map<number, RemoteCarView>();
+  private lastFrame = 0;
+  private pinger: ReturnType<typeof setInterval> | null = null;
+
   constructor(readonly code: string) {}
+
+  /// When the race starts (or started) on our shared clock, by the latest reading of the server's; 0 before a race.
+  get startEpoch() { return this.startAt ? this.clock.toLocal(this.startAt) : 0; }
+
+  /// The round trip to the server, ms (0 until measured).
+  get ping() { return Math.round(this.clock.ping); }
+
+  /// The race clock now, in ticks (fractional), by the server's clock; 0 before a race.
+  raceTick(local = localEpoch()): number {
+    return this.startAt ? (this.clock.toServer(local) - this.startAt) / (TICK_S * 1000) : 0;
+  }
+
+  private pingNow() { this.send({ t: 'ping', c: localEpoch() }); }
+
+  /// A few pings in a row, for a quick first reading.
+  private pingBurst() {
+    for (let i = 0; i < 4; i++) setTimeout(() => this.pingNow(), i * 150);
+  }
 
   get connected() { return this.ws?.readyState === WebSocket.OPEN; }
   get isHost() { return this.room?.host === this.me; }
@@ -143,7 +180,7 @@ export class OnlineRoom {
     this.ws = ws;
     // A car with the player's own parts races unrated: no browser id, no account.
     ws.onopen = () => this.send({ t: 'join', pid: join.custom ? '' : playerId(), ...join, token: join.custom ? null : join.token });
-    ws.onclose = () => { if (this.ws === ws) { this.ws = null; this.onClose(); } };
+    ws.onclose = () => { if (this.ws === ws) { this.ws = null; this.stopPings(); this.onClose(); } };
     ws.onerror = () => this.onError("Couldn't reach the game server.");
     ws.onmessage = (e) => this.message(JSON.parse(e.data));
   }
@@ -152,8 +189,15 @@ export class OnlineRoom {
     const ws = this.ws;
     this.ws = null;
     ws?.close();
+    this.stopPings();
     this.snaps.clear();
+    this.views.clear();
     this.cars.clear();
+  }
+
+  private stopPings() {
+    if (this.pinger) clearInterval(this.pinger);
+    this.pinger = null;
   }
 
   send(m: unknown) {
@@ -162,10 +206,23 @@ export class OnlineRoom {
 
   private message(m: any) {
     switch (m.t) {
-      case 'you': this.me = m.id; break;
+      case 'you':
+        this.me = m.id;
+        this.pingBurst();
+        this.stopPings();
+        this.pinger = setInterval(() => this.pingNow(), PING_EVERY_MS);
+        break;
+      case 'pong': {
+        this.clock.add(Number(m.c), Number(m.s), localEpoch());
+        if (this.startAt && this.room?.phase !== 'lobby') {
+          const start = this.clock.toLocal(this.startAt);
+          if (Math.abs(start - this.startSaid) > 2) { this.startSaid = start; this.onClock(start); }
+        }
+        break;
+      }
       case 'room':
         this.room = m as RoomState;
-        if (m.phase === 'lobby') this.snaps.clear();
+        if (m.phase === 'lobby') { this.snaps.clear(); this.views.clear(); this.startAt = 0; }
         for (const id of [...this.cars.keys()]) if (!this.room.players.some((p) => p.id === id)) this.cars.delete(id);
         this.onRoom(this.room);
         break;
@@ -174,7 +231,25 @@ export class OnlineRoom {
           this.cars.set(m.id, { vehicle: m.vehicle, look: { paint: m.look.paint, livery: String(m.look.livery ?? '') } });
         }
         break;
-      case 'go': this.onGo(m.in, Array.isArray(m.grid) ? m.grid : []); break;
+      case 'go': {
+        // The server's start time when it sends one and we have read its clock; else its countdown from now.
+        const at = Number(m.at);
+        this.startAt = Number.isFinite(at) && at > 0 && this.clock.ready ? at : this.clock.toServer(localEpoch()) + Number(m.in);
+        this.startSaid = this.clock.toLocal(this.startAt);
+        this.snaps.clear();
+        this.views.clear();
+        this.pingBurst();
+        this.onGo(this.startSaid, Array.isArray(m.grid) ? m.grid : []);
+        break;
+      }
+      case 'pose': {
+        // Another car's latest pose, passed straight on by the server.
+        if (typeof m.id !== 'number' || m.id === this.me || !Array.isArray(m.p)) break;
+        const view = this.views.get(m.id) ?? new RemoteCarView();
+        this.views.set(m.id, view);
+        view.update(Number(m.k), m.p.map(Number), this.raceTick(), performance.now());
+        break;
+      }
       case 'kick': this.onKick(Number(m.tick), m.k); break;
       case 'cars': {
         const now = performance.now();
@@ -207,27 +282,41 @@ export class OnlineRoom {
 
   /// The players whose cars `others` gives, in the same order.
   othersIds(): number[] {
-    return [...this.snaps].filter(([, list]) => list.length).map(([id]) => id);
+    const ids = [...this.snaps].filter(([, list]) => list.length).map(([id]) => id);
+    for (const [id, v] of this.views) if (v.known && !ids.includes(id)) ids.push(id);
+    return ids;
   }
 
-  /// The other cars for the renderer at time `now`: `[x, y, z, qx, qy, qz, qw, r, g, b]` each.
+  /// The other cars for the renderer at time `now` (performance.now()): `[x, y, z, qx, qy, qz, qw, r, g, b]` each.
+  /// Cars that send their pose are drawn where they are on the race clock now; the rest from the server's copy.
   others(now: number): Float32Array {
-    const t = now - DELAY_MS;
+    const dt = this.lastFrame ? Math.min(0.1, (now - this.lastFrame) / 1000) : 0;
+    this.lastFrame = now;
+    const tick = this.raceTick(performance.timeOrigin + now);
     const out: number[] = [];
-    for (const [id, list] of this.snaps) {
-      if (!list.length) continue;
-      let a = list[0], b = list[list.length - 1];
-      for (let i = 0; i + 1 < list.length; i++) {
-        if (list[i].at <= t && list[i + 1].at >= t) { a = list[i]; b = list[i + 1]; break; }
-      }
-      const k = b.at > a.at ? Math.min(1, Math.max(0, (t - a.at) / (b.at - a.at))) : 1;
-      const p = a.pose.map((v, j) => v + (b.pose[j] - v) * k);
-      // Blending quaternions linearly is fine over 100 ms; keep the same hemisphere first.
-      if (a.pose[3] * b.pose[3] + a.pose[4] * b.pose[4] + a.pose[5] * b.pose[5] + a.pose[6] * b.pose[6] < 0) {
-        for (let j = 3; j < 7; j++) p[j] = b.pose[j];
-      }
-      out.push(...p, ...this.paintOf(id));
+    for (const id of this.othersIds()) {
+      const view = this.views.get(id);
+      const p = view?.known && now - view.heardAt < LIVE_MS ? view.frame(tick, dt) : this.fromSnaps(id, now);
+      if (p) out.push(...p, ...this.paintOf(id));
     }
     return new Float32Array(out);
+  }
+
+  /// A car from the server's snapshots, `DELAY_MS` in the past.
+  private fromSnaps(id: number, now: number): number[] | null {
+    const list = this.snaps.get(id);
+    if (!list?.length) return null;
+    const t = now - DELAY_MS;
+    let a = list[0], b = list[list.length - 1];
+    for (let i = 0; i + 1 < list.length; i++) {
+      if (list[i].at <= t && list[i + 1].at >= t) { a = list[i]; b = list[i + 1]; break; }
+    }
+    const k = b.at > a.at ? Math.min(1, Math.max(0, (t - a.at) / (b.at - a.at))) : 1;
+    const p = a.pose.map((v, j) => v + (b.pose[j] - v) * k);
+    // Blending quaternions linearly is fine over 100 ms; keep the same hemisphere first.
+    if (a.pose[3] * b.pose[3] + a.pose[4] * b.pose[4] + a.pose[5] * b.pose[5] + a.pose[6] * b.pose[6] < 0) {
+      for (let j = 3; j < 7; j++) p[j] = b.pose[j];
+    }
+    return p;
   }
 }
