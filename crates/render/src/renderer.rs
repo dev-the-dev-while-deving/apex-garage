@@ -775,7 +775,11 @@ mod cull_tests {
         assert!(sphere_in_view(&vp, Vec3::new(30.0, 0.0, 0.0), 1.0));
         assert!(!sphere_in_view(&vp, Vec3::new(-30.0, 0.0, 0.0), 1.0));
         assert!(!sphere_in_view(&vp, Vec3::new(5.0, 60.0, 0.0), 1.0));
-        assert!(!sphere_in_view(&vp, Vec3::new(cam.far + 50.0, 0.0, 0.0), 1.0));
+        assert!(!sphere_in_view(
+            &vp,
+            Vec3::new(cam.far + 50.0, 0.0, 0.0),
+            1.0
+        ));
         // A big object whose middle is behind the camera but which reaches into view still draws.
         assert!(sphere_in_view(&vp, Vec3::new(-5.0, 0.0, 0.0), 20.0));
         // Right at the lens (the near plane is not tested).
