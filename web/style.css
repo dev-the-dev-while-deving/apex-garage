@@ -556,3 +556,9 @@ button.car-card:hover .accent, button.car-card:focus-visible .accent { text-deco
 .slip-t td.win { color: var(--good); }
 @media (max-height: 520px) { .hud-drag, .slip { zoom: 0.65; } }
 #drag .mode-card { min-height: 0; padding: 14px; }
+
+/* Endless mode's postcard album. */
+.album { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(720px, 92vw); max-height: 80vh; overflow: auto; gap: 8px; z-index: 6; }
+.album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.postcard { border: 2px dashed rgba(255, 255, 255, 0.3); padding: 8px; font-size: 12px; min-height: 34px; display: flex; align-items: center; justify-content: center; text-align: center; opacity: 0.5; }
+.postcard.got { border: 2px solid var(--text); background: rgba(255, 200, 80, 0.12); opacity: 1; }
