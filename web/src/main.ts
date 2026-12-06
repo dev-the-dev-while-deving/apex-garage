@@ -52,6 +52,7 @@ import {
   modeAssists, sameAssists, difficultyName, plannedLaps, hasField, raceConfig, othersFrom, tyreClass, ordinal,
 } from './race-ui';
 import { notify, diagnose, watchNetwork, backAt } from './notice.ts';
+import { Nudge, localEpoch } from './netcode.ts';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -493,7 +494,9 @@ function onWorker(e: MessageEvent) {
     if (dailyRun) {
       dailyRun.rec.add(m.from, m.i);
       if (m.flushed && dailyRun.finishing) void judgeDaily();
-    } else room?.send({ t: 'in', from: m.from, i: m.i });
+    } else room?.send({ t: 'in', from: m.from, i: m.i, ...(m.pose ? { k: m.pose.tick, p: m.pose.p } : {}) });
+  } else if (m.type === 'nudge') {
+    if (onlineRace) nudge.add(m.before, m.after);
   } else if (m.type === 'desync') {
     console.warn(`out of step with the server at tick ${m.tick} (${m.off.toFixed(3)} m)`);
     if (!desyncShown) { desyncShown = true; flash('OUT OF STEP WITH THE SERVER: ITS TIMES COUNT', 3000); }
@@ -3230,6 +3233,8 @@ $('t-drive').onclick = async () => {
 // ---------- Online racing ----------
 
 let room: OnlineRoom | null = null;
+/// Our car's slide after a server push (see netcode.ts).
+let nudge = new Nudge();
 /// Times in a row we've tried to get back into a room that dropped.
 let rejoinTries = 0;
 /// The room being rejoined (its public/class settings).
@@ -3292,7 +3297,8 @@ function joinRoom(code: string, makePublic = false, classCap = '') {
     fillLobby();
     if (s.phase === 'lobby' && screen !== 'online' && !racing) show('online');
   };
-  r.onGo = (inMs, grid) => void goOnline(inMs, grid);
+  r.onGo = (startEpoch, grid) => void goOnline(startEpoch, grid);
+  r.onClock = (startEpoch) => { if (onlineRace) worker?.postMessage({ type: 'clock', startEpoch }); };
   r.onKick = (tick, k) => worker?.postMessage({ type: 'kick', tick, k });
   r.onLap = (l) => {
     if (!onlineRace) return;
@@ -3355,7 +3361,8 @@ function leaveRoom() {
 }
 
 /// The race starts in `inMs`: lay out the room's track, then start the physics on the dot.
-async function goOnline(inMs: number, grid: number[]) {
+async function goOnline(startEpoch: number, grid: number[]) {
+  const inMs = Math.max(0, startEpoch - localEpoch());
   leaveFieldRace();
   leaveFreeRoam();
   endDaily();
@@ -3397,7 +3404,9 @@ async function goOnline(inMs: number, grid: number[]) {
     racing = true;
     governor.reset();
     const slot = Math.max(0, grid.indexOf(r.me));
-    worker!.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track, online: true, slot });
+    nudge = new Nudge();
+    // The car starts on the server's clock, so every player's tick N happens at the same moment.
+    worker!.postMessage({ type: 'start', mode: s.mode, vehicle, track: s.track, online: true, startEpoch: r.startEpoch || startEpoch, slot });
     flash('GO!', 1200);
   }, inMs);
 }
@@ -3660,7 +3669,13 @@ function loop(now: number) {
     stepViewer(dt);
   } else if (state) {
     framesOthers = EMPTY;
-    game.set_state(state);
+    if (onlineRace && nudge.active) {
+      // After a contact the server moved our car: slide the picture there instead of jumping.
+      const d = nudge.step(dt);
+      const shown = state.slice();
+      for (let i = 0; i < 3; i++) shown[i] += d[i];
+      game.set_state(shown);
+    } else game.set_state(state);
     if (screen === 'hud') {
       // A fault in the HUD must never stop the picture: the frame still draws, and the fault is logged once.
       try { updateHud(state, now); } catch (e) { if (!hudFault) { hudFault = true; console.error('HUD update failed', e); } }
@@ -3695,7 +3710,11 @@ function loop(now: number) {
       syncOtherCars(room);
       game.set_others(framesOthers = room.others(now));
       game.set_ghost(new Float32Array(0));
-      if (now - orderAt > 250) { orderAt = now; fillOrder(); }
+      if (now - orderAt > 250) {
+        orderAt = now;
+        fillOrder();
+        txt('hud-mode', `${mode.toUpperCase()} MODE · ONLINE${room.ping ? ` · ${room.ping} MS` : ''}`);
+      }
     } else if (dailyRun?.ghost && driving) {
       game.set_ghost(settings.ghost ? runGhostPose(dailyRun.ghost.samples, state[S.simTime]) : new Float32Array(0));
     } else if (driving && state[S.lap] > 0) {
@@ -4691,6 +4710,7 @@ if (new URLSearchParams(location.search).has('test')) {
   (window as unknown as { apexTest: object }).apexTest = {
     finishRace, traces, drawTraces, bench, finishDaily, judgeDaily, daily: () => dailyRun,
     remoteCars: () => (room ? [...room.cars].map(([id, c]) => ({ id, vehicle: c.vehicle.length, look: c.look })) : []),
+    online: () => room && { me: room.me, tick: room.raceTick(), ping: room.ping, ids: room.othersIds(), others: [...room.others(performance.now())] },
     otherCarsKey: () => otherCarsKey,
     feel: () => {
       if (!state) return null;

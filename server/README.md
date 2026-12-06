@@ -8,7 +8,7 @@ Real-time races by link, refereed by the game's own physics. Runs on Cloudflare 
   player opens the room with their track and mode and is the host; friends join with the invite link
   (`#room=<code>`). Nicknames only, no accounts, no public matchmaking. Up to 8 players.
 - **Referee.** Each player drives in their own browser in fixed 10 ms ticks and sends the packed input of every
-  tick (10 messages a second). The room replays those inputs through the same Rust physics
+  tick (20 messages a second, 5 ticks each). The room replays those inputs through the same Rust physics
   (`crates/online`, compiled to WebAssembly), so positions, lap times and results come from the server. Inputs that
   run ahead of the race clock are refused, so nobody can drive faster than real time. The browser checks the
   server's copy of its car against its own and warns if they ever differ.
@@ -17,8 +17,16 @@ Real-time races by link, refereed by the game's own physics. Runs on Cloudflare 
   push (a change of position, velocity and spin). The server sends each pushed player the tick and the push; the
   browser, which runs a little ahead, winds its car back to that tick, applies the push and replays its own inputs
   since, landing exactly where the server's copy is. A player more than 3 s behind the pack is stepped alone as a
-  ghost until they catch up, so one bad connection can't stall the race. Other cars on screen are the server's
-  positions, so they can look slightly late in a close fight.
+  ghost until they catch up, so one bad connection can't stall the race.
+- **One race clock, cars drawn where they are now.** Browsers read the server's clock with pings (the shortest
+  round trip wins), and `go` carries the start time by it, so every player's tick N happens at the same moment
+  whatever their ping. Each input message also carries where the car is at its latest tick, its velocity and rate
+  of turn; the room passes that on to the others at once (`src/relay.ts`), after checking it is near the referee's
+  copy of that car. Browsers draw each other car carried forward to the race clock's tick now and fade small
+  corrections out over a tenth of a second (`web/src/netcode.ts`); a car whose poses stop is drawn from the
+  referee's snapshots instead. Before this, other cars were drawn from the referee, which waits for the slowest
+  player, so everyone saw everyone else roughly half a second late. A push after a contact slides your own car to
+  its new place over a moment instead of jumping. The HUD shows the round trip to the server.
 - **Leaderboards.** One Durable Object per track layout keeps the 20 best referee-checked laps per mode, one per
   driver and build. Names are not verified (no accounts), times are.
 
@@ -92,6 +100,7 @@ it the ONLINE screen says online racing is not set up.
 
 Everything fits the Workers Free plan for a group of friends. Durable Objects on the free plan allow 100,000
 requests and 13,000 GB-s of run time a day. Incoming WebSocket messages count 20 to a request, so one player
-racing for an hour is about 1,800 requests. A room stays awake while anyone is connected (128 MB, so about
+racing for an hour is about 3,800 requests (inputs 20 times a second plus a ping every 2 s). Messages the
+server sends are free. A room stays awake while anyone is connected (128 MB, so about
 28 hours of open rooms a day). The referee's WebAssembly is about 300 KB compressed, well under the 3 MB limit. If
 usage grows past that, the Workers Paid plan is $5 a month with much higher allowances.
