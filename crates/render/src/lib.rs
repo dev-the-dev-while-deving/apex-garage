@@ -8,6 +8,7 @@ pub mod atmosphere;
 pub mod bodies;
 pub mod car;
 pub mod endless;
+pub mod engines;
 pub mod kit_list;
 pub mod landmarks;
 pub mod livery;
@@ -23,8 +24,8 @@ pub mod headless;
 pub use atmosphere::{Atmosphere, Conditions, Weather};
 pub use bodies::Detailed;
 pub use car::{
-    body_meshes, car_items, car_mesh_data, cockpit_items, driver_eye, CarDims, CarLook, CarMeshes,
-    CarPose, Fitted, WheelPose,
+    body_meshes, car_items, car_items_open, car_mesh_data, cockpit_items, driver_eye, CarDims,
+    CarLook, CarMeshes, CarPose, EngineMeshes, Fitted, WheelPose,
 };
 pub use endless::EndlessScene;
 pub use livery::{Livery, LiveryGpu, Pattern, MAX_LIVERIES};
