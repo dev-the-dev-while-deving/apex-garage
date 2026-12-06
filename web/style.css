@@ -500,6 +500,21 @@ button.car-card:hover .accent, button.car-card:focus-visible .accent { text-deco
   .proof { zoom: 0.8; top: 22%; }
 }
 
+/* Pop-up notes about the game server (notice.ts): top right, never in the way, gone on a click. */
+.notices { position: fixed; top: 16px; right: 16px; z-index: 30; display: flex; flex-direction: column; gap: 8px; width: min(340px, calc(100vw - 32px)); pointer-events: none; }
+.notice { pointer-events: auto; cursor: pointer; display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; background: rgba(14, 17, 22, 0.94); border: 3px solid var(--line-2); border-left-width: 8px; font-size: 13px; animation: notice-in 0.2s steps(4) both; }
+.notice b { font-weight: normal; letter-spacing: 0.04em; }
+.notice span { font-family: var(--sans); font-size: 13px; line-height: 1.35; color: var(--text-2); }
+.notice.info { border-left-color: var(--text); }
+.notice.good { border-left-color: var(--good); }
+.notice.warn { border-left-color: var(--warn); }
+.notice.bad { border-left-color: var(--accent); }
+.notice.out { animation: notice-out 0.2s steps(4) both; }
+@keyframes notice-in { from { opacity: 0; transform: translateX(24px); } }
+@keyframes notice-out { to { opacity: 0; transform: translateX(24px); } }
+@media (max-width: 640px) { .notices { top: 8px; right: 50%; transform: translateX(50%); } .notice { font-size: 12px; } }
+@media (prefers-reduced-motion: reduce) { .notice, .notice.out { animation: none; } }
+
 /* Drag strip */
 .mode-card:disabled { opacity: 0.45; cursor: default; }
 .hud.drag .hud-tl, .hud.drag #hud-map-box { display: none; }
