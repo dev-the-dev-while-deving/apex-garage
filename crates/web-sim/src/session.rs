@@ -229,13 +229,20 @@ impl Session {
         let Some(run) = self.endless.as_mut() else {
             return;
         };
-        let found = run.road.read().ok().and_then(|r| r.locate(p.x, p.y, 200.0));
+        // Near the car's last place on the road, so a car between two legs of a hairpin flight stays on its own.
+        let found = run
+            .road
+            .read()
+            .ok()
+            .and_then(|r| r.locate_near(p.x, p.y, 200.0, run.s));
         if let Some(s) = found {
             run.s = s;
             run.furthest = run.furthest.max(s);
         }
         let mut r = run.road.write().unwrap_or_else(|e| e.into_inner());
         r.ensure(run.furthest + ENDLESS_AHEAD);
+        // Everything that shapes the ground around the car is known (a hairpin flight ahead may double back).
+        r.ensure_x(p.x + 200.0);
         r.trim(run.s.min(run.furthest) - ENDLESS_BEHIND);
     }
 

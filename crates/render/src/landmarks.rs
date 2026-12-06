@@ -334,9 +334,9 @@ mod tests {
     #[test]
     fn landmarks_turn_up_in_every_biome_and_stay_off_the_road() {
         let mut e = Endless::new(2024);
-        e.ensure(60_000.0);
+        e.ensure(80_000.0);
         let mut seen = std::collections::HashSet::new();
-        for k in 1..(58_000.0 / (STEP * 64.0)) as u64 {
+        for k in 1..(78_000.0 / (STEP * 64.0)) as u64 {
             let Some(pts) = chunk_points(&e, k) else {
                 continue;
             };
