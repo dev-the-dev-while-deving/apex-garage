@@ -182,6 +182,8 @@ pub struct World {
     pub skids: SkidMarks,
     /// Accumulated elapsed render time (seconds), driving drifting clouds and subtle animation.
     pub time_s: f32,
+    /// Endless mode's road traffic, drawn while the endless road is.
+    pub traffic: Option<apex_render::traffic::TrafficView>,
     /// The player's tyres: how fast each slides (m/s) and the ground under it (see the physics state).
     slide: [f32; 4],
     surface: [u8; 4],
@@ -533,6 +535,7 @@ impl World {
             particles: Particles::default(),
             skids: SkidMarks::default(),
             time_s: 0.0,
+            traffic: None,
             slide: [0.0; 4],
             surface: [0; 4],
             others_motion: Vec::new(),
@@ -1183,6 +1186,9 @@ impl World {
         let mut items = Vec::with_capacity(self.scenery.len() + self.skids.len() + 160);
         if let Some(e) = &self.endless {
             e.items(&mut items);
+            if let Some(t) = &self.traffic {
+                t.items(&mut items);
+            }
         } else {
             items.push(DrawItem {
                 mesh: self.track,
@@ -1843,6 +1849,19 @@ impl Game {
     /// Go back to drawing the track after Endless mode.
     pub fn clear_endless(&mut self) {
         self.world.set_endless(&mut self.renderer, None);
+        if let Some(t) = &mut self.world.traffic {
+            t.set(&[], 0.0);
+        }
+    }
+
+    /// Place Endless mode's traffic from the physics worker: 8 numbers a vehicle (see `apex-web-sim`'s
+    /// `SimCore::traffic_state`).
+    pub fn set_traffic(&mut self, state: &[f32]) {
+        let time = self.world.time_s;
+        let view = self.world.traffic.get_or_insert_with(|| {
+            apex_render::traffic::TrafficView::new(&mut self.renderer, &self.device)
+        });
+        view.set(state, time);
     }
 
     /// Show a vehicle file (JSON) on the garage turntable, in place of the world.

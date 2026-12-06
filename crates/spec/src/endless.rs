@@ -520,7 +520,11 @@ impl Endless {
             let tau = t - first - i as f64 * span;
             if i < f.hairpins && tau < f.turn() {
                 // Clothoid ramp in, constant curvature, ramp out: integrate the curvature over the last step.
-                let dir = if i.is_multiple_of(2) { f.sigma } else { -f.sigma };
+                let dir = if i.is_multiple_of(2) {
+                    f.sigma
+                } else {
+                    -f.sigma
+                };
                 let mid = tau - STEP / 2.0;
                 let kappa = if mid < 0.0 {
                     0.0

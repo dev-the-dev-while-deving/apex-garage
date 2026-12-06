@@ -9,6 +9,7 @@ pub mod online;
 pub mod race;
 pub mod session;
 pub mod sound;
+pub mod traffic;
 
 use apex_sim::Controls;
 use wasm_bindgen::prelude::*;
@@ -180,6 +181,18 @@ impl SimCore {
     /// See [`Session::state`] for the layout.
     pub fn state(&self) -> Vec<f32> {
         self.session.state().to_vec()
+    }
+
+    /// How busy Endless mode's road is: a share of the usual traffic (0 none).
+    pub fn set_traffic_density(&mut self, density: f64) {
+        if let Some(t) = self.session.traffic_mut() {
+            t.density = density.clamp(0.0, 2.0);
+        }
+    }
+
+    /// Endless mode's road traffic for the renderer (see [`traffic::Traffic::state`]); empty on a circuit.
+    pub fn traffic_state(&self) -> Vec<f32> {
+        self.session.traffic_state()
     }
 
     pub fn reset_to_track(&mut self) {

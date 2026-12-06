@@ -109,6 +109,8 @@ interface Settings {
   quality: Quality;
   /// Menu music volume, 0 to 1 (menu sounds follow `sound`).
   music: number;
+  /// Endless mode's traffic, as a share of the usual (0 none).
+  traffic: number;
 }
 
 /// HUD text as last written, so a frame only touches the page where something changed: rewriting the same text
@@ -123,7 +125,8 @@ let rpmLit = -1;
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4 });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1 });
+if (typeof settings.traffic !== 'number') settings.traffic = 1;
 if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
 if (!['slide', 'tilt', 'buttons'].includes(settings.touchSteer)) settings.touchSteer = 'slide';
 settings.curves = { ...DEFAULT_CURVES, ...settings.curves };
@@ -449,6 +452,7 @@ function onWorker(e: MessageEvent) {
   if (m.type === 'state') {
     state = m.state as Float32Array;
     raceState = (m.race as Float32Array | undefined) ?? null;
+    if (m.traffic) game?.set_traffic(m.traffic as Float32Array);
   } else if (m.type === 'standings') {
     standings = JSON.parse(m.json) as Standings | null;
     if (finished && raceOn) fillRaceResults();
@@ -722,7 +726,7 @@ function startEndless() {
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
   tapeDeck.start(endlessSeed, 0, settings.sound);
-  worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson() });
+  worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson(), traffic: settings.traffic });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
   $('p-mode').textContent = label;
@@ -2340,6 +2344,7 @@ function syncSettings() {
   floorFor.level = -1;
   for (const b of all('[data-effects]')) b.setAttribute('aria-checked', String(Number(b.dataset.effects) === settings.effects));
   for (const b of all('[data-quality]')) b.setAttribute('aria-checked', String(b.dataset.quality === settings.quality));
+  for (const b of all('[data-traffic]')) b.setAttribute('aria-checked', String(Number(b.dataset.traffic) === settings.traffic));
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
   $<HTMLInputElement>('set-music').value = String(settings.music);
   audio.setVolume(settings.volume);
@@ -2350,6 +2355,12 @@ for (const b of all('[data-device]')) b.onclick = () => showKeymap(b.dataset.dev
 for (const b of all('[data-quality]')) b.onclick = () => {
   settings.quality = b.dataset.quality as Quality;
   governor.setMode(settings.quality);
+  saveSettings();
+  syncSettings();
+};
+for (const b of all('[data-traffic]')) b.onclick = () => {
+  settings.traffic = Number(b.dataset.traffic);
+  worker?.postMessage({ type: 'traffic', density: settings.traffic });
   saveSettings();
   syncSettings();
 };

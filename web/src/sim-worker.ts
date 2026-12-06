@@ -6,7 +6,8 @@
 import init, { SimCore, parts_catalogue_json, stock_cars_json, upgrades_json, part_changes_json, check_part_json, test_drive_json, build_vehicle_json, performance_json, check_track_json, stock_tracks_json, pack_input, dyno_json, event_json, event_judge_json, event_ghost, cycle_json } from './pkg/apex_web_sim.js';
 
 type In =
-  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number; race?: string; assists?: string; wetness?: number }
+  | { type: 'start'; mode: string; vehicle?: string; track?: string; online?: boolean; slot?: number; endless?: number; race?: string; assists?: string; wetness?: number; traffic?: number }
+  | { type: 'traffic'; density: number }
   | { type: 'assists'; json: string }
   | { type: 'standings' }
   | { type: 'kick'; tick: number; k: number[] }
@@ -54,6 +55,8 @@ let last = 0;
 let timer = 0;
 let ready: Promise<unknown> | null = null;
 let inRace = false;
+/** Driving the endless road: its traffic goes out with every state. */
+let inEndless = false;
 let standingsAt = 0;
 
 // Online races step in fixed 10 ms ticks with packed inputs, exactly as the server's referee replays them, and send
@@ -114,6 +117,9 @@ function tick() {
       standingsAt = now;
       ctx.postMessage({ type: 'standings', json: core.race_json() });
     }
+  } else if (inEndless) {
+    const traffic = new Float32Array(core.traffic_state());
+    ctx.postMessage({ type: 'state', state, traffic }, [state.buffer, traffic.buffer]);
   } else {
     ctx.postMessage({ type: 'state', state }, [state.buffer]);
   }
@@ -130,6 +136,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       core?.free();
       core = null;
       inRace = false;
+      inEndless = m.endless !== undefined;
       try {
         core = m.endless !== undefined
           ? SimCore.endless(m.mode, m.vehicle ?? '', m.endless)
@@ -137,6 +144,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
         online = !!m.online;
         if (online) core.grid_slot(m.slot ?? 0);
         if (m.assists) core.set_assists(m.assists);
+        if (m.traffic !== undefined) core.set_traffic_density(m.traffic);
         // Weather only offline: online races are always dry, so every player's referee agrees.
         if (!online && m.wetness) core.set_wetness(m.wetness);
         if (m.race && !online) {
@@ -224,6 +232,9 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
         ctx.postMessage({ type: 'garage', id: m.id, error: err instanceof Error ? err.message : String(err) });
       }
       last = performance.now();
+      break;
+    case 'traffic':
+      core?.set_traffic_density(m.density);
       break;
     case 'stop':
       online = false;

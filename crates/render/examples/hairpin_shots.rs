@@ -38,8 +38,29 @@ fn main() {
         .collect();
     println!("hairpins at {pins:.0?}");
     let apex = pins[1];
+    // A little traffic round the hairpin: every kind of vehicle, in its lane, some coming down.
+    let mut traffic = apex_render::traffic::TrafficView::new(&mut gpu.renderer, &gpu.device);
+    let mut state = Vec::new();
+    for (i, off) in [-30.0f64, -8.0, 14.0, 40.0, 70.0].into_iter().enumerate() {
+        let q = world.road.at(apex + off).unwrap();
+        let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let left = [-q.dir[1], q.dir[0]];
+        let heading = q.dir[1].atan2(q.dir[0]) + if dir < 0.0 { std::f64::consts::PI } else { 0.0 };
+        state.extend_from_slice(&[
+            (q.pos[0] - left[0] * 2.3 * dir) as f32,
+            (q.pos[1] - left[1] * 2.3 * dir) as f32,
+            q.z as f32,
+            heading as f32,
+            i as f32,
+            (i * 3 % 8) as f32,
+            (i == 1) as u8 as f32,
+            0.0,
+        ]);
+    }
+    traffic.set(&state, 0.0);
     for (name, at, cam) in [
         ("approach", apex - 70.0, 0),
+        ("traffic", apex - 50.0, 0),
         ("in-hairpin", apex - 14.0, 0),
         ("above", apex - 60.0, 1),
         ("valley", apex + 40.0, 2),
@@ -68,6 +89,7 @@ fn main() {
         };
         let mut items = Vec::new();
         world.items(&mut items);
+        traffic.items(&mut items);
         items.extend(car_items(&d, &pose, &CarLook::default(), &meshes));
         let camera = match cam {
             0 => Camera::chase(car, fwd, 7.5, 2.6),

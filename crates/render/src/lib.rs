@@ -17,6 +17,7 @@ pub mod renderer;
 pub mod scene;
 pub mod style;
 pub mod track;
+pub mod traffic;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod headless;

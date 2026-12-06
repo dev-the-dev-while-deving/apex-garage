@@ -78,14 +78,19 @@ impl Footprint {
     }
 }
 
-/// The kicks for cars `a` and `b` if they touch.
-pub fn collide(a: &Vehicle, fa: Footprint, b: &Vehicle, fb: Footprint) -> Option<(Kick, Kick)> {
-    let (pa, pb) = (a.body.pos, b.body.pos);
+/// Where two footprints overlap: depth, normal (from `a` towards `b`) and contact point, or `None`.
+#[allow(clippy::too_many_arguments)]
+fn touch(
+    pa: DVec3,
+    ua: DVec3,
+    fa: Footprint,
+    pb: DVec3,
+    ub: DVec3,
+    fb: Footprint,
+) -> Option<(f64, DVec3, DVec3)> {
     if (pa.z - pb.z).abs() > HEIGHT_GAP {
         return None;
     }
-    let flat = |v: DVec3| DVec3::new(v.x, v.y, 0.0).normalize_or(DVec3::X);
-    let (ua, ub) = (flat(a.forward()), flat(b.forward()));
     let (va, vb) = (DVec3::Z.cross(ua), DVec3::Z.cross(ub));
     let d = DVec3::new(pb.x - pa.x, pb.y - pa.y, 0.0);
     let reach = fa.half_length.hypot(fa.half_width) + fb.half_length.hypot(fb.half_width);
@@ -107,8 +112,9 @@ pub fn collide(a: &Vehicle, fa: Footprint, b: &Vehicle, fb: Footprint) -> Option
         }
     }
     let (depth, axis) = best?;
-    let n = if d.dot(axis) < 0.0 { -axis } else { axis }; // from a towards b
-                                                          // Contact point: midway between the corner of each car that reaches furthest into the other.
+    // From a towards b.
+    let n = if d.dot(axis) < 0.0 { -axis } else { axis };
+    // Contact point: midway between the corner of each car that reaches furthest into the other.
     let corners = |p: DVec3, f: Footprint, u: DVec3, v: DVec3| {
         [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
             .map(|(s, t)| p + u * (s * f.half_length) + v * (t * f.half_width))
@@ -122,7 +128,17 @@ pub fn collide(a: &Vehicle, fa: Footprint, b: &Vehicle, fb: Footprint) -> Option
     let cb = deepest(corners(pb, fb, ub, vb), -n);
     let mut point = (ca + cb) * 0.5;
     point.z = (pa.z + pb.z) * 0.5;
+    Some((depth, n, point))
+}
 
+fn flat(v: DVec3) -> DVec3 {
+    DVec3::new(v.x, v.y, 0.0).normalize_or(DVec3::X)
+}
+
+/// The kicks for cars `a` and `b` if they touch.
+pub fn collide(a: &Vehicle, fa: Footprint, b: &Vehicle, fb: Footprint) -> Option<(Kick, Kick)> {
+    let (pa, pb) = (a.body.pos, b.body.pos);
+    let (depth, n, point) = touch(pa, flat(a.forward()), fa, pb, flat(b.forward()), fb)?;
     let (ra, rb) = (point - pa, point - pb);
     let (ia, ib) = (
         a.body.inertia_world().inverse(),
@@ -160,6 +176,51 @@ pub fn collide(a: &Vehicle, fa: Footprint, b: &Vehicle, fb: Footprint) -> Option
         dang: ib * rb.cross(impulse),
     };
     Some((kick_a, kick_b))
+}
+
+/// A car `v` (footprint `f`) against a vehicle that only moves along its path (road traffic): at `pos`, facing
+/// `heading`, moving at `vel`, of `mass` (it neither turns nor bounces). Returns the car's kick and the change of
+/// the other vehicle's velocity, if they touch.
+pub fn obstacle(
+    v: &Vehicle,
+    f: Footprint,
+    pos: DVec3,
+    heading: f64,
+    vel: DVec3,
+    fo: Footprint,
+    mass: f64,
+) -> Option<(Kick, DVec3)> {
+    let pa = v.body.pos;
+    let uo = DVec3::new(heading.cos(), heading.sin(), 0.0);
+    let (depth, n, point) = touch(pa, flat(v.forward()), f, pos, uo, fo)?;
+    let ra = point - pa;
+    let ia = v.body.inertia_world().inverse();
+    let (ma, mb) = (1.0 / v.body.mass, 1.0 / mass);
+    let k = |dir: DVec3| ma + mb + dir.dot((ia * ra.cross(dir)).cross(ra));
+    let rel = vel - v.body.point_velocity(point);
+    let closing = rel.dot(n);
+    let mut impulse = DVec3::ZERO;
+    if closing < 0.0 {
+        let j = -(1.0 + RESTITUTION) * closing / k(n);
+        let slide = rel - n * closing;
+        let slide = DVec3::new(slide.x, slide.y, 0.0);
+        let t = slide.normalize_or_zero();
+        let jt = if t == DVec3::ZERO {
+            0.0
+        } else {
+            (-slide.length() / k(t)).max(-BODY_FRICTION * j)
+        };
+        impulse = n * j + t * jt;
+    }
+    let push = (depth - SLOP).max(0.0) * 0.8 / (ma + mb);
+    Some((
+        Kick {
+            dpos: -n * push * ma,
+            dvel: -impulse * ma,
+            dang: ia * ra.cross(-impulse),
+        },
+        impulse * mb,
+    ))
 }
 
 /// The kick from a barrier (see [`Ground::wall`]) on a car with footprint `f`, if it is touching one: the car's
