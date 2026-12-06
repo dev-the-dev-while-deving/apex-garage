@@ -25,7 +25,7 @@ import { encodeShare, decodeShare as decodeBuildCode, type SharedBuild } from '.
 import * as account from './account.ts';
 import { listHub, getHubBuild, publishBuild, rateBuild, reportBuild, removeBuild, stars, type HubItem, type HubQuery } from './hub.ts';
 import { TrackEditor } from './editor';
-import { Governor, pixelFloor, effectsFor, type Quality } from './quality.ts';
+import { Governor, pixelStep, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
@@ -35,6 +35,7 @@ import {
   type Standing, type Board, type MyRating,
 } from './online';
 import { SpeedLines } from './speed-fx.ts';
+import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type TrackFile, loadSaved, storeSaved, newTrack, shapeKey, shareLink, decodeShare } from './tracks';
 import {
   type RaceSetup, type Assists, type Standings, type Format, type Grid, DEFAULT_SETUP, FORMATS, R, PHASE, LearnedCache,
@@ -82,6 +83,8 @@ interface Settings {
   mph: boolean;
   fps: boolean;
   touch: boolean;
+  /// How touch steering works: slide a thumb, tilt the phone, or two buttons.
+  touchSteer: TouchSteer;
   steer: number;
   view: number;
   mode: string;
@@ -104,10 +107,21 @@ interface Settings {
   music: number;
 }
 
+/// HUD text as last written, so a frame only touches the page where something changed: rewriting the same text
+/// every frame still makes the browser restyle the HUD, which shows on slow laptops.
+const hudText = new Map<string, string>();
+function txt(id: string, value: string) {
+  if (hudText.get(id) === value) return;
+  hudText.set(id, value);
+  $(id).textContent = value;
+}
+let rpmLit = -1;
+
 const isTouch = matchMedia('(pointer: coarse)').matches;
-const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
+const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
   curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4 });
 if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
+if (!['slide', 'tilt', 'buttons'].includes(settings.touchSteer)) settings.touchSteer = 'slide';
 settings.curves = { ...DEFAULT_CURVES, ...settings.curves };
 if (typeof settings.music !== 'number') settings.music = 0.4;
 const saveSettings = () => save('apex.settings', settings);
@@ -190,7 +204,7 @@ let floorFor = { level: -1, h: 0 };
 function applyQuality(h: number) {
   if (!game || (floorFor.level === governor.level && floorFor.h === h)) return;
   floorFor = { level: governor.level, h };
-  game.set_pixel_floor(pixelFloor(governor.level, h));
+  game.set_pixel_step(pixelStep(governor.level));
   game.set_effects(effectsFor(governor.level, settings.effects));
   if (settings.quality === 'auto') save('apex.qlevel', governor.level);
 }
@@ -428,7 +442,6 @@ function onWorker(e: MessageEvent) {
 // ---------- Input ----------
 
 const keys = new Set<string>();
-const touchHeld = new Set<string>();
 let steer = 0;
 let shiftUp = false;
 let shiftDown = false;
@@ -475,19 +488,10 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
-window.addEventListener('blur', () => { keys.clear(); touchHeld.clear(); });
+window.addEventListener('blur', () => { keys.clear(); touch.release(); });
 
-for (const b of all('.tbtn')) {
-  const name = b.dataset.touch!;
-  const down = (e: Event) => { e.preventDefault(); touchHeld.add(name); b.classList.add('held'); };
-  const up = (e: Event) => { e.preventDefault(); touchHeld.delete(name); b.classList.remove('held'); };
-  b.addEventListener('pointerdown', down);
-  b.addEventListener('pointerup', up);
-  b.addEventListener('pointercancel', up);
-  b.addEventListener('pointerleave', up);
-  b.addEventListener('contextmenu', (e) => e.preventDefault());
-}
-
+const touch = new TouchControls($('touch'));
+touch.setMode(settings.touchSteer);
 /// The controller to read: the set-up wheel when it is plugged in, else the first gamepad.
 function pad(): Gamepad | null {
   const pads = (navigator.getGamepads?.() ?? []).filter((p): p is Gamepad => !!p && p.connected);
@@ -497,10 +501,10 @@ function pad(): Gamepad | null {
 
 function readControls(dt: number) {
   const down = (...codes: string[]) => codes.some((c) => keys.has(c));
-  let throttle = down('KeyW', 'ArrowUp') || touchHeld.has('throttle') ? 1 : 0;
-  let brake = down('KeyS', 'ArrowDown') || touchHeld.has('brake') ? 1 : 0;
-  const left = down('KeyA', 'ArrowLeft') || touchHeld.has('left');
-  const right = down('KeyD', 'ArrowRight') || touchHeld.has('right');
+  let throttle = down('KeyW', 'ArrowUp') ? 1 : 0;
+  let brake = down('KeyS', 'ArrowDown') ? 1 : 0;
+  const left = down('KeyA', 'ArrowLeft');
+  const right = down('KeyD', 'ArrowRight');
   let handbrake = down('Space') ? 1 : 0;
   let clutch = down('KeyC') ? 1 : -1;
 
@@ -510,6 +514,14 @@ function readControls(dt: number) {
   steer += clamp(target - steer, -rate * dt, rate * dt);
 
   let steerOut = steer;
+  if (settings.touch) {
+    const t = touch.read(dt);
+    throttle = Math.max(throttle, t.throttle);
+    brake = Math.max(brake, t.brake);
+    if (t.steer !== 0) steerOut = t.steer;
+    if (t.shiftUp) shiftUp = true;
+    if (t.shiftDown) shiftDown = true;
+  }
   const p = pad();
   if (p) {
     const b = (i: number) => p.buttons[i]?.value ?? 0;
@@ -572,6 +584,11 @@ function feedback(now: number) {
   if (p && !(settings.wheel && p.id === settings.wheel.id) && now - rumbleAt > 100) {
     rumbleAt = now;
     playRumble(p, rumble(f, strength));
+  } else if (!p && settings.touch && now - rumbleAt > 140) {
+    // Phones: a short buzz while the tyres slide or the car runs over kerbs, so the grip limit is felt in the hand.
+    rumbleAt = now;
+    const r = rumble(f, strength);
+    if (r.strong > 0.3) buzz(Math.round(12 + 30 * r.strong));
   }
 }
 
@@ -658,12 +675,12 @@ function startEndless() {
   tapeDeck.start(endlessSeed, 0, settings.sound);
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, assists: assistsJson() });
   const label = mode.toUpperCase();
-  $('hud-mode').textContent = `${label} MODE`;
+  txt('hud-mode', `${label} MODE`);
   $('p-mode').textContent = label;
   showAssistChips();
-  $('hud-delta').textContent = '';
-  $('hud-lap-label').textContent = 'KM';
-  $('hud-laps').textContent = '';
+  txt('hud-delta', '');
+  txt('hud-lap-label', 'KM');
+  txt('hud-laps', '');
   $('hud-map-box').hidden = true;
   $('hud-offtrack').hidden = true;
   $('p-lap-label').textContent = 'DISTANCE';
@@ -679,7 +696,7 @@ function leaveEndless() {
   tapeDeck.eject();
   game?.clear_endless();
   applyConditions();
-  $('hud-lap-label').textContent = 'LAP';
+  txt('hud-lap-label', 'LAP');
   $('hud-map-box').hidden = false;
   $('p-lap-label').textContent = 'LAP';
   $('p-best-label').textContent = 'BEST LAP';
@@ -687,15 +704,15 @@ function leaveEndless() {
 
 function updateEndlessHud(s: Float32Array) {
   const km = Math.max(0, s[S.road]) / 1000;
-  $('hud-lap').textContent = km.toFixed(km < 10 ? 2 : 1);
-  $('hud-time').textContent = fmtTime(s[S.simTime]);
+  txt('hud-lap', km.toFixed(km < 10 ? 2 : 1));
+  txt('hud-time', fmtTime(s[S.simTime]));
   const furthest = s[S.furthest];
   if (furthest > endlessBest) {
     endlessBest = furthest;
     if (!endlessRecordShown) { endlessRecordShown = true; flash('NEW RECORD! KEEP GOING', 2500); }
     if (++hudTick % 60 === 0) save('apex.endless.best', endlessBest);
   }
-  $('hud-best').textContent = `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`;
+  txt('hud-best', `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`);
   const biome = game?.endless_biome() ?? -1;
   if (biome >= 0 && biome !== endlessBiome) {
     endlessBiome = biome;
@@ -766,7 +783,7 @@ function startRace(free = false) {
   leaveFieldRace();
   freeRoam = free;
   LAPS = free ? FREE_ROAM_LAPS : 3;
-  $('hud-laps').textContent = free ? '' : `/${LAPS}`;
+  txt('hud-laps', free ? '' : `/${LAPS}`);
   $('hud-bench').hidden = !free;
   bench.reset();
   benchDist = 0;
@@ -786,10 +803,10 @@ function startRace(free = false) {
   game?.set_ghost(new Float32Array(0));
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, track: trackJson, assists: assistsJson() });
   const label = mode.toUpperCase();
-  $('hud-mode').textContent = `${label} MODE`;
+  txt('hud-mode', `${label} MODE`);
   $('p-mode').textContent = label;
   showAssistChips();
-  $('hud-delta').textContent = '';
+  txt('hud-delta', '');
   if (free) flash('FREE ROAM · STOP, THEN LAUNCH TO TIME IT', 3500);
   else flash(assists().auto_shift ? 'GO! CROSS THE LINE TO START THE CLOCK' : 'GO! E SHIFTS UP, Q SHIFTS DOWN', 3500);
   show('hud');
@@ -1000,11 +1017,11 @@ async function startDaily(c: DailyChallenge) {
     game?.set_vehicle(c.vehicle);
   } catch (e) { console.warn(e); }
   game?.set_ghost(new Float32Array(0));
-  $('hud-laps').textContent = `/${LAPS}`;
-  $('hud-mode').textContent = `${mode.toUpperCase()} MODE · DAILY`;
+  txt('hud-laps', `/${LAPS}`);
+  txt('hud-mode', `${mode.toUpperCase()} MODE · DAILY`);
   $('p-mode').textContent = mode.toUpperCase();
   $('hud-assists').hidden = mode !== 'fun';
-  $('hud-delta').textContent = '';
+  txt('hud-delta', '');
   show('hud');
   if (settings.sound) void audio.start();
   // On the grid, still, until the lights: the clock starts with the first tick.
@@ -1203,6 +1220,9 @@ function showAssistChips() {
   $('as-abs').hidden = !a.abs;
   $('as-tc').hidden = !a.traction_control;
   $('as-esc').hidden = !a.stability_control;
+  // Fun mode shifts for you; the others get gear buttons above the pedals.
+  touch.showShift(mode !== 'fun');
+  touch.release();
 }
 
 function fillSetup() {
@@ -1275,7 +1295,7 @@ function startFieldRace() {
   laps = [];
   steer = 0;
   LAPS = plannedLaps(raceSetup);
-  $('hud-laps').textContent = `/${LAPS}`;
+  txt('hud-laps', `/${LAPS}`);
   if (settings.sound) void audio.start();
   game?.set_ghost(new Float32Array(0));
   const seed = (Math.random() * 0x7fffffff) >>> 0;
@@ -1285,10 +1305,10 @@ function startFieldRace() {
     race: raceConfig(raceSetup, seed, known),
   });
   const label = mode.toUpperCase();
-  $('hud-mode').textContent = `${label} MODE`;
+  txt('hud-mode', `${label} MODE`);
   $('p-mode').textContent = label;
   showAssistChips();
-  $('hud-delta').textContent = '';
+  txt('hud-delta', '');
   const field = hasField(raceSetup.format);
   $('hud-pos-box').hidden = !field;
   $('hud-order').hidden = !field;
@@ -1338,21 +1358,21 @@ function updateRaceHud(r: Float32Array) {
   racePhase = phase;
 
   if (hasField(raceSetup.format)) {
-    $('hud-pos').textContent = String(r[R.position] | 0);
-    $('hud-of').textContent = `/${r[R.inRace] | 0}`;
+    txt('hud-pos', String(r[R.position] | 0));
+    txt('hud-of', `/${r[R.inRace] | 0}`);
     const ahead = fmtGap(r[R.ahead]);
     const behind = fmtGap(r[R.behind]);
-    $('hud-gaps').textContent = [ahead && `▲ ${ahead}`, behind && `▼ ${behind}`].filter(Boolean).join('  ');
+    txt('hud-gaps', [ahead && `▲ ${ahead}`, behind && `▼ ${behind}`].filter(Boolean).join('  '));
   }
   if (raceSetup.format === 'drift') {
-    $('hud-drift-score').textContent = Math.round(r[R.driftScore]).toLocaleString('en-US');
+    txt('hud-drift-score', Math.round(r[R.driftScore]).toLocaleString('en-US'));
     const chain = r[R.chain];
-    $('hud-drift-chain').textContent = chain > 0 ? `+${Math.round(chain)} x${r[R.multiplier].toFixed(1)}` : '';
+    txt('hud-drift-chain', chain > 0 ? `+${Math.round(chain)} x${r[R.multiplier].toFixed(1)}` : '');
   }
   if (++raceHudTick % 6) return;
   // Car condition.
   const heat = r[R.heat] > 0.5;
-  $('hud-tyre-label').textContent = heat ? 'TYRES' : 'TYRE WEAR';
+  txt('hud-tyre-label', heat ? 'TYRES' : 'TYRE WEAR');
   all('#hud-tyre-cond i').forEach((el, i) => {
     const t = r[R.tyres + i * 3];
     const w = r[R.tyres + i * 3 + 1];
@@ -1454,6 +1474,7 @@ function fillRaceResults() {
 function togglePause() {
   if (!racing || finished) return;
   paused = !paused;
+  touch.release();
   // An online race can't be paused: the menu opens and the car brakes, but the clock keeps running.
   if (!onlineRace) worker?.postMessage({ type: 'pause', paused });
   if (paused) {
@@ -1614,29 +1635,33 @@ function drawMaps() {
 }
 
 let hudTick = 0;
+
 function updateHud(s: Float32Array, now: number) {
   const lap = s[S.lap];
   const speed = settings.mph ? s[S.speed] * 0.621371 : s[S.speed];
-  $('hud-speed').textContent = Math.round(Math.abs(speed)).toString();
+  txt('hud-speed', Math.round(Math.abs(speed)).toString());
   const gear = s[S.gear];
-  $('hud-gear').textContent = gear === 0 ? 'N' : gear < 0 ? 'R' : String(gear);
+  txt('hud-gear', gear === 0 ? 'N' : gear < 0 ? 'R' : String(gear));
   const rpm = s[S.rpm];
   const redline = s[S.redline] || 7500;
   const lit = Math.round((rpm / redline) * rpmBars.length);
-  rpmBars.forEach((b, i) => {
-    const zone = i >= rpmBars.length - 3 ? 'red' : i >= rpmBars.length - 7 && i < lit ? 'hi' : '';
-    b.className = `${i < lit ? 'on' : ''} ${zone}`;
-  });
-  $('hud-rpm-text').textContent = `${Math.round(rpm / 50) * 50} RPM`;
+  if (lit !== rpmLit) {
+    rpmLit = lit;
+    rpmBars.forEach((b, i) => {
+      const zone = i >= rpmBars.length - 3 ? 'red' : i >= rpmBars.length - 7 && i < lit ? 'hi' : '';
+      b.className = `${i < lit ? 'on' : ''} ${zone}`;
+    });
+  }
+  txt('hud-rpm-text', `${Math.round(rpm / 50) * 50} RPM`);
 
   if (freeRoam) updateBench(s);
   if (endlessSeed !== null) {
     updateEndlessHud(s);
   } else {
   // Lap and times.
-  $('hud-lap').textContent = lap > 0 ? String(Math.min(lap, LAPS)) : '-';
-  $('hud-time').textContent = lap > 0 ? fmtTime(s[S.lapTime]) : '0:00.00';
-  $('hud-best').textContent = `BEST ${s[S.best] > 0 ? fmtTime(s[S.best]) : '-'}`;
+  txt('hud-lap', lap > 0 ? String(Math.min(lap, LAPS)) : '-');
+  txt('hud-time', lap > 0 ? fmtTime(s[S.lapTime]) : '0:00.00');
+  txt('hud-best', `BEST ${s[S.best] > 0 ? fmtTime(s[S.best]) : '-'}`);
   if (lap > 0) traces.push(s[S.simTime], s[S.speed], s[S.throttle], s[S.brake], s[S.gear]);
   if (lap !== lastLap) {
     if (lastLap > 0) traces.endLap(lastLap, Math.abs(s[S.last]), s[S.last] > 0);
@@ -1655,7 +1680,7 @@ function updateHud(s: Float32Array, now: number) {
       }
     } else if (lastLap > 0) {
       if (!raceOn) ghost.lapFinished(s[S.last], false);
-      $('hud-delta').textContent = 'LAP NOT COUNTED';
+      txt('hud-delta', 'LAP NOT COUNTED');
       $('hud-delta').className = 'warn small';
     }
     if (lastLap === 0 && lap === 1 && !raceOn) flash('CLOCK RUNNING', 1200);
@@ -1671,7 +1696,7 @@ function updateHud(s: Float32Array, now: number) {
   if (raceOn && raceState) {
     if (raceState[R.laps] > 0 && raceState[R.laps] !== LAPS) {
       LAPS = raceState[R.laps];
-      $('hud-laps').textContent = `/${LAPS}`;
+      txt('hud-laps', `/${LAPS}`);
     }
     updateRaceHud(raceState);
   }
@@ -1680,7 +1705,7 @@ function updateHud(s: Float32Array, now: number) {
   // Every few frames is plenty for the rest.
   if (++hudTick % 6) return;
   const l100 = s[S.l100];
-  $('hud-fuel').textContent = l100 > 0 && l100 < 200 ? `${l100.toFixed(1)} L/100` : '-';
+  txt('hud-fuel', l100 > 0 && l100 < 200 ? `${l100.toFixed(1)} L/100` : '-');
   tyreEls.forEach((el, i) => {
     const g = s[S.grip + i];
     el.className = g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '';
@@ -1971,9 +1996,11 @@ function syncSettings() {
   $<HTMLInputElement>('set-mph').checked = settings.mph;
   $<HTMLInputElement>('set-fps').checked = settings.fps;
   $<HTMLInputElement>('set-touch').checked = settings.touch;
-  $('hud-unit').textContent = settings.mph ? 'MPH' : 'KM/H';
+  txt('hud-unit', settings.mph ? 'MPH' : 'KM/H');
   $('fps').hidden = !settings.fps;
   $('touch').hidden = !settings.touch;
+  $('set-tsteer-row').hidden = !settings.touch;
+  for (const b of all('[data-tsteer]')) b.setAttribute('aria-pressed', String(b.dataset.tsteer === settings.touchSteer));
   $<HTMLInputElement>('set-sound').checked = settings.sound;
   $<HTMLInputElement>('set-ghost').checked = settings.ghost;
   $<HTMLInputElement>('set-line').checked = settings.line;
@@ -2058,6 +2085,18 @@ for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', '
     syncSettings();
   };
 }
+for (const b of all('[data-tsteer]')) b.onclick = async () => {
+  const m = b.dataset.tsteer as TouchSteer;
+  // Tilt needs the browser's permission, which can only be asked from a tap like this one.
+  if (m === 'tilt' && !(await touch.askTilt())) {
+    b.textContent = 'TILT (NOT ALLOWED)';
+    return;
+  }
+  settings.touchSteer = m;
+  touch.setMode(m);
+  saveSettings();
+  syncSettings();
+};
 $('controls-back').onclick = () => show(controlsReturn);
 
 // Gamepad curves, camera effects and the wheel.
@@ -2564,10 +2603,10 @@ async function goOnline(inMs: number, grid: number[]) {
   steer = 0;
   try { game?.set_track(s.track || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
   mode = s.mode;
-  $('hud-laps').textContent = `/${LAPS}`;
-  $('hud-mode').textContent = `${mode.toUpperCase()} MODE · ONLINE`;
+  txt('hud-laps', `/${LAPS}`);
+  txt('hud-mode', `${mode.toUpperCase()} MODE · ONLINE`);
   $('hud-assists').hidden = mode !== 'fun';
-  $('hud-delta').textContent = '';
+  txt('hud-delta', '');
   $('hud-order').hidden = false;
   show('hud');
   if (settings.sound) void audio.start();
