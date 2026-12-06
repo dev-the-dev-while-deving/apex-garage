@@ -49,8 +49,12 @@ impl Camera {
         }
     }
 
+    pub fn view(&self) -> Mat4 {
+        Mat4::look_at_rh(self.eye, self.target, Vec3::Z)
+    }
+
     pub fn view_proj(&self, aspect: f32, fov_deg: f32) -> Mat4 {
-        let view = Mat4::look_at_rh(self.eye, self.target, Vec3::Z);
+        let view = self.view();
         // Reversed depth: near and far swapped, so the near plane is depth 1 and the far plane depth 0 (the
         // renderer clears to 0 and keeps the greater depth).
         let proj = Mat4::perspective_rh(
@@ -72,14 +76,41 @@ pub struct Lamp {
     pub strength: f32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     pub camera: Camera,
     pub items: Vec<DrawItem>,
-    /// Time of day and weather extras (stars, wet shine); the default is a plain day.
+    /// Time of day and weather extras (stars, wet shine, cloud cover); the default is a plain day.
     pub atmosphere: crate::atmosphere::Atmosphere,
     /// The player's headlights, when they are on.
     pub lamp: Option<Lamp>,
+    /// Additional headlight cones (dual L/R lamps, nearby rival cars).
+    pub extra_lamps: Vec<Lamp>,
+    /// World-space brake/tail light bounce emitters: (xyz, intensity 0..1).
+    pub brake_glows: Vec<([f32; 3], f32)>,
     /// Liveries the cars' looks point into (at most [`crate::MAX_LIVERIES`]).
     pub liveries: Vec<crate::livery::LiveryGpu>,
+    /// Elapsed time in seconds, driving cloud drift and subtle animation.
+    pub time_s: f32,
+    /// Enable directional shadow map pass.
+    pub shadows: bool,
+    /// Studio showroom lighting and backdrop mode.
+    pub showroom: bool,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            camera: Camera::default(),
+            items: Vec::new(),
+            atmosphere: crate::atmosphere::Atmosphere::default(),
+            lamp: None,
+            extra_lamps: Vec::new(),
+            brake_glows: Vec::new(),
+            liveries: Vec::new(),
+            time_s: 0.0,
+            shadows: true,
+            showroom: false,
+        }
+    }
 }

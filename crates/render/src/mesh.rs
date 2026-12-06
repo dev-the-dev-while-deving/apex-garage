@@ -2,7 +2,7 @@
 //! because the pixel pass is what gives the look.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -46,10 +46,41 @@ impl MeshData {
         self.flat(&c, n, color, &[0, 1, 2, 0, 2, 3]);
     }
 
+    /// Add a flat-shaded quad with per-vertex colours (counter-clockwise from the front).
+    pub fn quad_colored(&mut self, c: [Vec3; 4], colors: [[f32; 3]; 4]) {
+        let n = (c[1] - c[0]).cross(c[2] - c[0]).normalize_or_zero();
+        let normal = n.to_array();
+        let base = self.vertices.len() as u32;
+        for (p, color) in c.iter().zip(colors) {
+            self.vertices.push(Vertex {
+                pos: p.to_array(),
+                normal,
+                color,
+            });
+        }
+        self.indices
+            .extend([0, 1, 2, 0, 2, 3].iter().map(|i| base + i));
+    }
+
     /// Add a flat-shaded triangle (counter-clockwise from the front).
     pub fn tri(&mut self, c: [Vec3; 3], color: [f32; 3]) {
         let n = (c[1] - c[0]).cross(c[2] - c[0]).normalize_or_zero();
         self.flat(&c, n, color, &[0, 1, 2]);
+    }
+
+    /// Add a flat-shaded triangle with per-vertex colours (counter-clockwise from the front).
+    pub fn tri_colored(&mut self, c: [Vec3; 3], colors: [[f32; 3]; 3]) {
+        let n = (c[1] - c[0]).cross(c[2] - c[0]).normalize_or_zero();
+        let normal = n.to_array();
+        let base = self.vertices.len() as u32;
+        for (p, color) in c.iter().zip(colors) {
+            self.vertices.push(Vertex {
+                pos: p.to_array(),
+                normal,
+                color,
+            });
+        }
+        self.indices.extend([0, 1, 2].iter().map(|i| base + i));
     }
 
     fn flat(&mut self, corners: &[Vec3], n: Vec3, color: [f32; 3], idx: &[u32]) {
@@ -80,6 +111,79 @@ impl MeshData {
             });
         }
         self.indices.extend(other.indices.iter().map(|i| base + i));
+    }
+
+    /// Append another mesh, transformed and multiplied by `tint`.
+    pub fn append_tinted(&mut self, other: &MeshData, transform: Mat4, tint: [f32; 3]) {
+        let start = self.vertices.len();
+        self.append(other, transform);
+        for v in &mut self.vertices[start..] {
+            v.color = [
+                v.color[0] * tint[0],
+                v.color[1] * tint[1],
+                v.color[2] * tint[2],
+            ];
+        }
+    }
+
+    /// Push a solid oriented box of `size` centred on `center` directly into this mesh (no extra allocation).
+    pub fn push_box(&mut self, size: Vec3, rot: Quat, center: Vec3, color: [f32; 3]) {
+        let h = size * 0.5;
+        let v = |x: f32, y: f32, z: f32| center + rot * Vec3::new(x * h.x, y * h.y, z * h.z);
+        self.quad(
+            [
+                v(1., -1., -1.),
+                v(1., 1., -1.),
+                v(1., 1., 1.),
+                v(1., -1., 1.),
+            ],
+            color,
+        );
+        self.quad(
+            [
+                v(-1., 1., -1.),
+                v(-1., -1., -1.),
+                v(-1., -1., 1.),
+                v(-1., 1., 1.),
+            ],
+            color,
+        );
+        self.quad(
+            [
+                v(1., 1., -1.),
+                v(-1., 1., -1.),
+                v(-1., 1., 1.),
+                v(1., 1., 1.),
+            ],
+            color,
+        );
+        self.quad(
+            [
+                v(-1., -1., -1.),
+                v(1., -1., -1.),
+                v(1., -1., 1.),
+                v(-1., -1., 1.),
+            ],
+            color,
+        );
+        self.quad(
+            [
+                v(-1., -1., 1.),
+                v(1., -1., 1.),
+                v(1., 1., 1.),
+                v(-1., 1., 1.),
+            ],
+            color,
+        );
+        self.quad(
+            [
+                v(-1., 1., -1.),
+                v(1., 1., -1.),
+                v(1., -1., -1.),
+                v(-1., -1., -1.),
+            ],
+            color,
+        );
     }
 
     /// A 1 m cube centred on the origin, white (instances tint it).

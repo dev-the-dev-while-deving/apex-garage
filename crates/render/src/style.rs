@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Most palette entries the shader accepts.
-pub const MAX_PALETTE: usize = 64;
+/// Most palette entries the renderer accepts (baked into a perceptual OKLab LUT).
+pub const MAX_PALETTE: usize = 128;
 
 /// Every dial that shapes the look. Changing any of them takes effect on the next frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,20 +1,8 @@
-// Pass 1: the 3D world at low resolution. Writes colour (lit, stepped, fogged) and a small G-buffer
-// (normal, plus linear depth split across the two targets' alpha channels) for the pixel pass.
+// Pass 1: the 3D world at low resolution.
+// Sun-drenched Art of Rally + Auto Modellista lighting: directional PCF shadows, cool-indigo shadow
+// hue shift vs warm golden sunlight, hemisphere sky/ground bounce, glossy cel clearcoat car paint
+// & reflective dark glass, multi-lamp headlights, brake-light asphalt bounce, and view-space depth.
 
-struct Globals {
-    view_proj: mat4x4f,
-    camera_pos: vec4f, // xyz, w = far distance
-    sun_dir: vec4f,    // xyz towards the sun, w = light steps (0 = smooth)
-    sun_color: vec4f,  // rgb, w = ambient
-    fog: vec4f,        // rgb = fog colour, w = density
-    lamp_pos: vec4f,   // headlights: xyz, w = strength (0 = off)
-    lamp_dir: vec4f,   // xyz unit direction, w = range, m
-    extra: vec4f,      // x = wetness, y = night, z = how much of each light step's edge is dithered
-    liveries: array<Livery, 16>,
-};
-
-// A car's livery (see livery.rs): pattern, number and stripe width; stripe colour; roundel colour; and where
-// the car's nose, tail, half width and waist are, then the door, roundel height and radius, in the body frame.
 struct Livery {
     p: vec4f,
     stripe: vec4f,
@@ -22,7 +10,25 @@ struct Livery {
     dims: vec4f,
     door: vec4f,
 };
+
+struct Globals {
+    view_proj: mat4x4f,
+    light_vp: mat4x4f,
+    camera_pos: vec4f,           // xyz, w = far distance
+    sun_dir: vec4f,              // xyz towards the sun, w = light steps (0 = smooth)
+    sun_color: vec4f,            // rgb, w = ambient
+    sky_top: vec4f,              // rgb, w = showroom flag (1 = studio)
+    fog: vec4f,                  // rgb = fog / horizon colour, w = density
+    extra: vec4f,                // x = wetness, y = night, z = step_dither, w = shadows_enabled
+    lamp_pos: array<vec4f, 6>,   // headlights: xyz, w = strength (0 = off)
+    lamp_dir: array<vec4f, 6>,   // xyz unit direction, w = range, m
+    brake_glow: array<vec4f, 4>, // rear brake bounce: xyz world pos, w = intensity (0 = off)
+    liveries: array<Livery, 16>,
+};
+
 @group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var shadow_tex: texture_depth_2d;
+@group(0) @binding(2) var shadow_smp: sampler_comparison;
 
 struct VIn {
     @location(0) pos: vec3f,
@@ -46,6 +52,7 @@ struct VOut {
     @location(3) lit: f32,
     @location(4) local: vec3f,
     @location(5) vcol: vec3f,
+    @location(6) view_z: f32,
 };
 
 @vertex
@@ -61,6 +68,8 @@ fn vs(v: VIn) -> VOut {
     o.lit = v.tint.a;
     o.local = v.pos;
     o.vcol = v.color;
+    // Right-handed perspective clip.w equals linear view-space depth (-view.z).
+    o.view_z = o.clip.w;
     return o;
 }
 
@@ -131,7 +140,7 @@ fn livery_color(l: Livery, q: vec3f, base: vec3f) -> vec3f {
     return c;
 }
 
-/// A repeatable random number 0 to 1 for a grid cell.
+// Repeatable 2D hash 0..1 for an integer grid cell.
 fn hash2(c: vec2i) -> f32 {
     var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u);
     h = (h ^ (h >> 13u)) * 0x5bd1e995u;
@@ -139,103 +148,336 @@ fn hash2(c: vec2i) -> f32 {
     return f32(h & 0xffffu) / 65535.0;
 }
 
+// Smooth 2D value noise for wet puddles.
+fn vnoise2(p: vec2f) -> f32 {
+    let i = vec2i(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash2(i);
+    let b = hash2(i + vec2i(1, 0));
+    let c = hash2(i + vec2i(0, 1));
+    let d = hash2(i + vec2i(1, 1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// 4x4 Bayer threshold in 0..1.
+fn bayer4(p: vec2u) -> f32 {
+    let a = (p.x ^ p.y) & 3u;
+    let b = p.y & 3u;
+    let v = ((a & 1u) << 3u) | ((b & 1u) << 2u) | (a & 2u) | ((b & 2u) >> 1u);
+    return (f32(v) + 0.5) / 16.0;
+}
+
+// Hardware-filtered 4-tap PCF directional shadow lookup (WebGL2 + WebGPU safe),
+// with normal-offset + slope-scaled depth bias and smooth edge fade.
+fn sample_shadow(world: vec3f, n: vec3f, ndl: f32) -> f32 {
+    if (g.extra.w < 0.5) {
+        return 1.0;
+    }
+    let offset_world = world + n * (0.035 + 0.065 * (1.0 - ndl));
+    let lp = g.light_vp * vec4f(offset_world, 1.0);
+    let ndc = lp.xyz / lp.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let bias = 0.00025 + 0.00075 * (1.0 - ndl);
+    let ref_z = ndc.z - bias;
+    let texel = 1.0 / 1024.0;
+    let pcf = 0.25 * (
+        textureSampleCompareLevel(shadow_tex, shadow_smp, uv + vec2f(-0.5, -0.5) * texel, ref_z) +
+        textureSampleCompareLevel(shadow_tex, shadow_smp, uv + vec2f( 0.5, -0.5) * texel, ref_z) +
+        textureSampleCompareLevel(shadow_tex, shadow_smp, uv + vec2f(-0.5,  0.5) * texel, ref_z) +
+        textureSampleCompareLevel(shadow_tex, shadow_smp, uv + vec2f( 0.5,  0.5) * texel, ref_z)
+    );
+    let edge = max(abs(ndc.x), abs(ndc.y));
+    let fade = 1.0 - smoothstep(0.76, 0.98, edge);
+    return mix(1.0, pcf, fade);
+}
+
+// Material tags:
+// 0 = unlit / emissive / flat dark
+// 1 = matte lit (asphalt, grass, trees, buildings, kerbs)
+// 2 = dithered particle
+// 3 = glossy car paint (clearcoat specular + sky-horizon reflection + rim)
+// 4 = car trim / dark glass & chrome (high-gloss crisp reflection + sharp specular)
+// 5 = reflective studio showroom floor
 @fragment
 fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
-    // A negative light amount marks a ghost car: drawn as a checkerboard dither, so it reads as see-through
-    // in the pixel style without needing blending. Light amount for a ghost is -1 - lit.
     var lit_amount = i.lit;
     var base_color = i.color;
-    // Plain lit surfaces (not cars, ghosts, particles or glows) get the ground grain below.
-    let grain_ok = lit_amount > 0.5 && lit_amount < 1.5;
+    var mat_kind = 1u;
+
     if (lit_amount > 9.5) {
-        // A livered body: paint panels (near-white vertex colour) take the livery; trim keeps the paint tint.
+        // Liveried glossy car body: paint panels (near-white vertex colour) take the livery and
+        // glossy car paint shading; darker trim/glass panels get high-gloss trim shading.
         let l = g.liveries[min(u32(lit_amount - 10.0 + 0.5), 15u)];
         if (min(i.vcol.r, min(i.vcol.g, i.vcol.b)) > 0.8) {
             let paint = i.color / max(i.vcol, vec3f(1e-3));
             base_color = i.vcol * livery_color(l, i.local, paint);
+            mat_kind = 3u;
+        } else {
+            mat_kind = 4u;
         }
         lit_amount = 1.0;
     } else if (lit_amount < -0.5) {
+        // Ghost car: checkerboard dither, inner material encoded as -1 - inner.
         let p = vec2u(i.clip.xy);
         if (((p.x + p.y) & 1u) == 0u) {
             discard;
         }
-        lit_amount = -1.0 - lit_amount;
+        let inner = -1.0 - lit_amount;
+        if (inner > 3.5 && inner < 4.5) {
+            mat_kind = 3u;
+            lit_amount = 1.0;
+        } else if (inner > 4.5 && inner < 5.5) {
+            mat_kind = 4u;
+            lit_amount = 1.0;
+        } else {
+            lit_amount = clamp(inner, 0.0, 1.0);
+            mat_kind = select(0u, 1u, lit_amount > 0.5);
+        }
+    } else if (lit_amount > 5.5 && lit_amount < 6.5) {
+        mat_kind = 5u;
+        lit_amount = 1.0;
+    } else if (lit_amount > 4.5 && lit_amount <= 5.5) {
+        mat_kind = 4u;
+        lit_amount = 1.0;
+    } else if (lit_amount > 3.5 && lit_amount <= 4.5) {
+        mat_kind = 3u;
+        lit_amount = 1.0;
     } else if (lit_amount > 1.5) {
-        // Particles (smoke, dust, spray, rain): light amount 2 + opacity. Fade by ordered dither, which keeps
-        // the pixel look and needs no blending or sorting.
+        // Particles (smoke, dust, spray, rain): light amount 2 + opacity.
         let p = vec2u(i.clip.xy);
-        let a = (p.x ^ p.y) & 3u;
-        let b = p.y & 3u;
-        let v = ((a & 1u) << 3u) | ((b & 1u) << 2u) | (a & 2u) | ((b & 2u) >> 1u);
-        if ((f32(v) + 0.5) / 16.0 >= lit_amount - 2.0) {
+        if (bayer4(p) >= lit_amount - 2.0) {
             discard;
         }
+        mat_kind = 2u;
         lit_amount = 0.6;
+    } else if (lit_amount <= 0.5) {
+        mat_kind = 0u;
+        lit_amount = clamp(lit_amount, 0.0, 1.0);
     }
+
     var n = normalize(i.normal);
     if (!front) {
         n = -n;
     }
-    // Ground grain: flat surfaces get a faint patchwork fixed to the world, in cells about a metre across. The
-    // palette dither is fixed to the screen, so without it a big field of grass or asphalt looks the same from
-    // frame to frame and gives no cue of how fast it passes under the car. Fades out with distance, where the
-    // cells would be smaller than a pixel and shimmer.
-    if (grain_ok && n.z > 0.75) {
-        let cam_d = distance(i.world, g.camera_pos.xyz);
-        // Kept gentle and close: stronger or farther, the palette snaps whole runs of cells to the next colour
-        // and the road shows big pale blotches (most visible in fog and at dusk).
-        let near = 1.0 - smoothstep(14.0, 40.0, cam_d);
-        if (near > 0.0) {
-            let cell = vec2i(floor(i.world.xy / vec2f(1.1, 0.9)));
-            let h = hash2(cell) - 0.5;
-            base_color *= 1.0 + 0.12 * h * near;
-        }
-    }
-    let ndl = max(dot(n, g.sun_dir.xyz), 0.0);
+
+    let showroom = g.sky_top.w > 0.5;
     let steps = g.sun_dir.w;
-    var light = ndl;
-    if (steps > 0.5) {
-        // With the clock running, the edge between two steps is dithered, so a whole flat field lit by a sinking
-        // sun moves down a step pixel by pixel instead of all at once.
-        let p = vec2u(i.clip.xy);
-        let a = (p.x ^ p.y) & 3u;
-        let b = p.y & 3u;
-        let v = ((a & 1u) << 3u) | ((b & 1u) << 2u) | (a & 2u) | ((b & 2u) >> 1u);
-        let jitter = ((f32(v) + 0.5) / 16.0 - 0.5) * g.extra.z;
-        light = floor(ndl * steps + 0.5 + jitter) / steps;
-    }
-    let ambient = g.sun_color.w;
-    var lit = vec3f(ambient) + (1.0 - ambient) * light * g.sun_color.rgb;
-    // Headlights: a cone ahead of the player's car, fading with distance, stepped like the sun.
-    if (g.lamp_pos.w > 0.0) {
-        let to = i.world - g.lamp_pos.xyz;
-        let d = max(length(to), 1e-3);
-        let dir = to / d;
-        let cone = smoothstep(0.82, 0.95, dot(dir, g.lamp_dir.xyz));
-        let fall = clamp(1.0 - d / g.lamp_dir.w, 0.0, 1.0);
-        // The road ahead is lit at a grazing angle: soften the facing term so it still shows.
-        var spot = cone * fall * fall * pow(max(dot(n, -dir), 0.0), 0.3) * g.lamp_pos.w;
-        if (steps > 0.5) {
-            spot = floor(spot * steps + 0.5) / steps;
+    let view_vec = g.camera_pos.xyz - i.world;
+    let dist = max(length(view_vec), 1e-3);
+    let view_dir = view_vec / dist;
+    let ndv = max(dot(n, view_dir), 0.0);
+
+    // Fine multi-scale asphalt / ground grain for crisp speed cue without coarse blotches.
+    if (mat_kind == 1u && n.z > 0.75 && !showroom) {
+        let near = 1.0 - smoothstep(16.0, 52.0, i.view_z);
+        if (near > 0.0) {
+            let fine = hash2(vec2i(floor(i.world.xy * 2.8))) - 0.5;
+            let med = hash2(vec2i(floor(i.world.xy * 0.65))) - 0.5;
+            let micro = hash2(vec2i(floor(i.world.xy * 6.5))) - 0.5;
+            let grain = fine * 0.52 + med * 0.28 + micro * 0.20;
+            base_color *= 1.0 + 0.095 * grain * near;
         }
-        lit += spot * vec3f(1.0, 0.92, 0.74);
     }
+
+    // Direct + Hemisphere + Hue-shifted stylized lighting.
+    var lit = vec3f(1.0);
+    var shadow = 1.0;
+    var key_dir = g.sun_dir.xyz;
+    var key_col = g.sun_color.rgb;
+
+    if (showroom) {
+        // Studio showroom lighting: crisp overhead softbox + warm key + cool cyan-blue rim fill.
+        key_dir = normalize(vec3f(0.38, -0.46, 0.80));
+        key_col = vec3f(1.05, 0.99, 0.92);
+        let fill_dir = normalize(vec3f(-0.68, 0.52, 0.48));
+        var k_ndl = max(dot(n, key_dir), 0.0);
+        let f_ndl = max(dot(n, fill_dir), 0.0);
+        let overhead = smoothstep(0.40, 0.96, n.z);
+        if (steps > 0.5) {
+            k_ndl = floor(k_ndl * steps + 0.5) / steps;
+        }
+        let studio_amb = mix(vec3f(0.18, 0.20, 0.27), vec3f(0.34, 0.38, 0.48), n.z * 0.5 + 0.5);
+        lit = studio_amb + key_col * k_ndl * 0.72 + vec3f(0.40, 0.64, 0.94) * f_ndl * 0.34 + vec3f(0.95, 0.97, 1.0) * overhead * 0.16;
+    } else {
+        let ndl = max(dot(n, g.sun_dir.xyz), 0.0);
+        if (ndl > 0.01 && mat_kind != 0u && mat_kind != 2u) {
+            shadow = sample_shadow(i.world, n, ndl);
+        }
+        let direct_raw = ndl * shadow;
+        var light = direct_raw;
+        if (steps > 0.5) {
+            let p = vec2u(i.clip.xy);
+            let jitter = (bayer4(p) - 0.5) * g.extra.z;
+            light = floor(direct_raw * steps + 0.5 + jitter) / steps;
+        }
+        let ambient = g.sun_color.w;
+        // Sky-tinted upper hemisphere + warm earthy ground bounce underside.
+        let sky_tint = mix(g.fog.rgb, g.sky_top.rgb, 0.52);
+        let sky_lum = max(dot(sky_tint, vec3f(0.299, 0.587, 0.114)), 0.15);
+        let sky_amb = mix(vec3f(1.0), clamp(sky_tint / sky_lum, vec3f(0.74), vec3f(1.26)), 0.48);
+        let ground_amb = vec3f(0.88, 0.78, 0.66);
+        let hemi_col = mix(ground_amb, sky_amb, n.z * 0.5 + 0.5);
+        // Cool indigo shadow hue shift vs warm sunlit faces (Art of Rally vibrancy).
+        let shadow_cool = mix(vec3f(0.75, 0.86, 1.18), vec3f(0.90, 0.95, 1.08), g.extra.y);
+        let amb_col = hemi_col * mix(shadow_cool, vec3f(1.0), light) * ambient;
+        // Warm golden sun punch on sunlit faces.
+        let sun_warm = mix(vec3f(1.05, 1.01, 0.94), vec3f(1.0), g.extra.y);
+        lit = amb_col + (1.0 - ambient * 0.84) * light * g.sun_color.rgb * sun_warm;
+
+        // Multi-lamp headlights (player dual L/R + nearby rival cones).
+        for (var li = 0u; li < 6u; li++) {
+            let lpos = g.lamp_pos[li];
+            if (lpos.w > 0.0) {
+                let ldir = g.lamp_dir[li];
+                let to = i.world - lpos.xyz;
+                let d = max(length(to), 1e-3);
+                let dir = to / d;
+                let cone = smoothstep(0.80, 0.95, dot(dir, ldir.xyz));
+                let fall = clamp(1.0 - d / max(ldir.w, 1.0), 0.0, 1.0);
+                var spot = cone * fall * fall * pow(max(dot(n, -dir), 0.0), 0.3) * lpos.w;
+                if (steps > 0.5) {
+                    spot = floor(spot * steps + 0.5) / steps;
+                }
+                lit += spot * vec3f(1.0, 0.93, 0.76);
+            }
+        }
+    }
+
     var c = base_color * mix(vec3f(1.0), lit, lit_amount);
-    // A wet surface facing up darkens and mirrors the sky towards the horizon, with a glint of the sun.
-    let wet = g.extra.x;
-    if (wet > 0.0 && n.z > 0.8 && lit_amount > 0.7) {
-        let view = normalize(i.world - g.camera_pos.xyz);
-        let fres = pow(1.0 - max(dot(-view, n), 0.0), 5.0);
-        let glint = pow(max(dot(reflect(view, n), g.sun_dir.xyz), 0.0), 80.0);
-        c = c * (1.0 - 0.3 * wet) + (g.fog.rgb * fres * 0.6 + g.sun_color.rgb * glint * 0.5) * wet;
+
+    // Brake-light road bounce: casts vivid warm crimson glow onto asphalt & rear bodywork.
+    if (mat_kind != 0u && mat_kind != 2u) {
+        let night_boost = 0.55 + 0.85 * g.extra.y + 0.45 * g.extra.x;
+        for (var bi = 0u; bi < 4u; bi++) {
+            let bg = g.brake_glow[bi];
+            if (bg.w > 0.0) {
+                let d = length(i.world - bg.xyz);
+                let att = clamp(1.0 - d / 7.5, 0.0, 1.0);
+                let facing = 0.35 + 0.65 * max(n.z, 0.0);
+                let bounce = att * att * bg.w * facing * night_boost;
+                c += vec3f(1.0, 0.12, 0.07) * bounce * 0.65;
+            }
+        }
     }
-    let dist = distance(i.world, g.camera_pos.xyz);
-    let fog = clamp(1.0 - exp(-g.fog.w * dist), 0.0, 1.0);
-    c = mix(c, g.fog.rgb, fog);
-    let d16 = u32(clamp(dist / g.camera_pos.w, 0.0, 1.0) * 65535.0);
+
+    // Procedural sky-horizon environment reflection for glossy car paint, dark glass & showroom floor.
+    let refl = reflect(-view_dir, n);
+    let fresnel = pow(1.0 - ndv, 2.8);
+    var env_refl = vec3f(0.0);
+    if (mat_kind >= 3u) {
+        if (showroom) {
+            let softbox = smoothstep(0.46, 0.70, refl.z) * smoothstep(0.62, 0.14, abs(refl.y));
+            let side_strip = exp(-abs(refl.z - 0.09) * 11.0);
+            let cool_fill = smoothstep(-0.15, 0.35, refl.y) * smoothstep(0.5, 0.0, abs(refl.z - 0.18));
+            env_refl = vec3f(0.06, 0.08, 0.12)
+                + vec3f(0.55, 0.74, 0.96) * side_strip * 0.75
+                + vec3f(0.32, 0.62, 0.95) * cool_fill * 0.35
+                + vec3f(1.0, 0.98, 0.94) * softbox * 1.15;
+        } else {
+            // Auto Modellista clear sky-horizon reflection ribbon across bonnets, roofs & windscreens!
+            let ground_refl = mix(vec3f(0.11, 0.13, 0.18), g.fog.rgb * 0.42, smoothstep(-0.5, -0.04, refl.z));
+            let sky_grad = mix(g.fog.rgb, g.sky_top.rgb, smoothstep(0.02, 0.50, refl.z));
+            let horizon_ribbon = exp(-abs(refl.z - 0.05) * 10.5);
+            let sun_band = pow(max(dot(refl, g.sun_dir.xyz), 0.0), 10.0) * (1.0 - g.extra.y * 0.7);
+            env_refl = mix(ground_refl, sky_grad, smoothstep(-0.06, 0.05, refl.z))
+                + mix(g.fog.rgb, vec3f(1.0, 0.99, 0.95), 0.45) * horizon_ribbon * 0.58
+                + g.sun_color.rgb * sun_band * 0.38;
+            // Subtle crisp banding in cel mode for signature stylized car reflections.
+            if (steps > 0.5) {
+                let band_l = floor(dot(env_refl, vec3f(0.299, 0.587, 0.114)) * 5.0 + 0.5) / 5.0;
+                let cur_l = max(dot(env_refl, vec3f(0.299, 0.587, 0.114)), 1e-3);
+                env_refl = mix(env_refl, env_refl * (band_l / cur_l), 0.45);
+            }
+        }
+    }
+
+    if (mat_kind == 3u) {
+        // Glossy car paint: rich saturated base with Auto Modellista clearcoat horizon ribbon,
+        // sharp stepped specular glints, and silhouette rim light.
+        let half_v = normalize(key_dir + view_dir);
+        var spec = pow(max(dot(n, half_v), 0.0), 64.0) * shadow;
+        if (steps > 0.5) {
+            // Crisp 2-tier cel clearcoat highlight.
+            spec = select(select(0.0, 0.45, spec > 0.22), 1.15, spec > 0.58);
+        }
+        let upward = 0.38 + 0.62 * smoothstep(-0.20, 0.45, n.z);
+        let paint_fres = pow(1.0 - ndv, 3.2);
+        let refl_amt = mix(0.05, 0.42, paint_fres) * upward;
+        let horizon_glint = exp(-abs(refl.z - 0.05) * 14.0) * (0.20 + 0.45 * paint_fres) * upward;
+        let rim_strength = pow(1.0 - ndv, 3.2) * smoothstep(-0.1, 0.65, n.z + 0.35);
+        let rim_col = select(mix(g.fog.rgb, g.sun_color.rgb, 0.55), vec3f(0.50, 0.80, 1.0), showroom);
+        c = mix(c, env_refl, refl_amt)
+            + env_refl * horizon_glint * 0.42
+            + key_col * spec * 0.78
+            + rim_col * rim_strength * 0.26;
+    } else if (mat_kind == 4u) {
+        // Car trim, dark smoked glass & chrome: sleek tinted sky reflection with crisp specular
+        // glint while keeping smoked side windows dark rather than clipping to solid white.
+        let half_v = normalize(key_dir + view_dir);
+        var spec = pow(max(dot(n, half_v), 0.0), 160.0) * shadow;
+        if (steps > 0.5) {
+            spec = select(select(0.0, 0.45, spec > 0.26), 0.95, spec > 0.64);
+        }
+        let v_lum = dot(base_color, vec3f(0.299, 0.587, 0.114));
+        let is_chrome = v_lum > 0.35;
+        let glass_fres = pow(1.0 - ndv, 2.8);
+        let glass_refl = select(mix(0.10, 0.34, glass_fres), mix(0.28, 0.76, glass_fres), is_chrome);
+        let clamped_env = min(env_refl, vec3f(0.88, 0.94, 1.0));
+        let refl_tint = select(clamped_env * vec3f(0.62, 0.74, 0.90), env_refl * 1.10, is_chrome);
+        let spec_scale = select(0.38, 0.85, is_chrome);
+        let rim_strength = pow(1.0 - ndv, 3.6) * select(0.08, 0.22, is_chrome);
+        c = mix(c, refl_tint, glass_refl) + key_col * spec * spec_scale + refl_tint * rim_strength;
+        if (!is_chrome) {
+            c = min(c, vec3f(0.66, 0.74, 0.84));
+        }
+    } else if (mat_kind == 5u) {
+        // Reflective studio showroom floor: architectural grid + Fresnel mirror sheen + radial vignette.
+        let g_uv = abs(fract(i.world.xy * 0.5 + 0.5) - 0.5);
+        let grid_line = 1.0 - smoothstep(0.0, 0.022, min(g_uv.x, g_uv.y));
+        let radial = length(i.world.xy);
+        let spot = smoothstep(14.0, 1.2, radial);
+        let ring = exp(-abs(radial - 3.2) * 3.8) * 0.35;
+        let floor_base = mix(vec3f(0.045, 0.055, 0.08), base_color * (0.55 + 0.55 * spot), spot);
+        let tiled = floor_base + vec3f(0.08, 0.12, 0.18) * (grid_line * 0.55 + ring) * spot;
+        let floor_refl = mix(0.10, 0.48, fresnel) * (0.35 + 0.65 * spot);
+        c = mix(tiled, env_refl * 0.72, floor_refl);
+    }
+
+    // Patchy wet-weather puddles on horizontal surfaces (rain/wet asphalt reflections + sun glint).
+    let wet = g.extra.x;
+    if (wet > 0.0 && n.z > 0.8 && mat_kind == 1u && !showroom) {
+        let p_noise = vnoise2(i.world.xy * 0.20) * 0.68 + vnoise2(i.world.xy * 0.52 + vec2f(13.1, 7.7)) * 0.32;
+        let puddle = smoothstep(0.36, 0.68, p_noise);
+        let fres = pow(1.0 - ndv, 4.0);
+        let glint = pow(max(dot(refl, g.sun_dir.xyz), 0.0), 85.0) * shadow;
+        let wet_darken = 1.0 - (0.18 + 0.24 * puddle) * wet;
+        let mirror_mix = (0.28 + 0.68 * puddle) * fres * wet;
+        let sky_mirror = mix(g.fog.rgb, g.sky_top.rgb, 0.35);
+        c = c * wet_darken + (sky_mirror * mirror_mix * 0.75 + g.sun_color.rgb * glint * (0.35 + 0.65 * puddle) * 0.65 * wet);
+    }
+
+    // Distance fog (disabled in showroom).
+    if (!showroom) {
+        let fog = clamp(1.0 - exp(-g.fog.w * dist), 0.0, 1.0);
+        c = mix(c, g.fog.rgb, fog);
+    }
+
+    // Encode linear view-space Z into 16 bits across both targets' alpha channels.
+    // View-space Z makes 1/z affine across planar surfaces so grazing asphalt has zero outline kinks.
+    let d16 = u32(clamp(i.view_z / g.camera_pos.w, 0.0, 1.0) * 65535.0);
+
+    // Flag unlit emissive pixels (brake lights, headlights, gantry lamps) via half-length normal in gbuf
+    // so bloom.wgsl can cleanly isolate them without affecting unit-normal decoding in post.wgsl.
+    let max_c = max(c.r, max(c.g, c.b));
+    let is_emissive = (mat_kind == 0u) && (max_c > 0.42);
+    let n_scale = select(0.5, 0.22, is_emissive);
+
     var o: FOut;
     o.color = vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), f32(d16 >> 8u) / 255.0);
-    o.gbuf = vec4f(n * 0.5 + 0.5, f32(d16 & 255u) / 255.0);
+    o.gbuf = vec4f(n * n_scale + 0.5, f32(d16 & 255u) / 255.0);
     return o;
 }
