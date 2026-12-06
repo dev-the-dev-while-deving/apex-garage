@@ -112,24 +112,32 @@ fn renders_chunky_pixels_in_the_palette() {
     };
     let scene = car_scene(&mut gpu.renderer, &gpu.device);
     let style = StyleDials::preset("arcade").unwrap();
+    let ps = style.pixel_size;
+    assert_eq!(ps, 2);
     let (w, h) = (320, 180);
     let (px, info) = gpu.render(w, h, &scene, &style);
     assert_eq!(px.len(), (w * h * 4) as usize);
-    assert_eq!(info.low_res, (80, 45));
-    // Instanced: one draw per mesh (box, wheel, body, trim, lamps, bonnet and its trim) plus the two
-    // full-screen passes.
-    assert_eq!(info.draw_calls, 9);
+    assert_eq!(info.low_res, (w / ps, h / ps));
+    // Instanced: one draw per mesh in scene + shadow casters + 5 full-screen passes
+    // (bloom extract/H/V, pixel pass, upscale).
+    assert!(
+        info.draw_calls >= 12 && info.draw_calls <= 24,
+        "draw_calls = {}",
+        info.draw_calls
+    );
 
-    // Every 4x4 block is one colour.
+    // Every ps x ps block is one colour.
     let at = |x: u32, y: u32| {
         let i = ((y * w + x) * 4) as usize;
         [px[i], px[i + 1], px[i + 2]]
     };
-    for by in 0..h / 4 {
-        for bx in 0..w / 4 {
-            let c = at(bx * 4, by * 4);
-            for k in 0..16 {
-                assert_eq!(at(bx * 4 + k % 4, by * 4 + k / 4), c, "block {bx},{by}");
+    for by in 0..h / ps {
+        for bx in 0..w / ps {
+            let c = at(bx * ps, by * ps);
+            for dy in 0..ps {
+                for dx in 0..ps {
+                    assert_eq!(at(bx * ps + dx, by * ps + dy), c, "block {bx},{by}");
+                }
             }
         }
     }
@@ -176,6 +184,114 @@ fn without_a_palette_the_car_is_red() {
         .count();
     let share = red as f32 / (w * h) as f32;
     assert!(share > 0.01, "red share {share}");
+}
+
+#[test]
+fn staggered_wheel_dimensions_come_from_both_axles() {
+    let f1 = CarDims::from_spec(&apex_spec::parse_vehicle(&root("vehicles/f1-2025.json")).unwrap())
+        .unwrap();
+    // F1 2025: 305/43 R18 front, 405/32 R18 rear.
+    assert!((f1.front_tyre_width - 0.305).abs() < 1e-3);
+    assert!((f1.rear_tyre_width - 0.405).abs() < 1e-3);
+    assert!(f1.rear_tyre_width > f1.front_tyre_width);
+    assert_eq!(
+        f1.wheel_dims(0),
+        (f1.front_tyre_radius, f1.front_tyre_width)
+    );
+    assert_eq!(
+        f1.wheel_dims(1),
+        (f1.front_tyre_radius, f1.front_tyre_width)
+    );
+    assert_eq!(f1.wheel_dims(2), (f1.rear_tyre_radius, f1.rear_tyre_width));
+    assert_eq!(f1.wheel_dims(3), (f1.rear_tyre_radius, f1.rear_tyre_width));
+}
+
+#[test]
+fn remove_mesh_reuses_slots_and_protects_builtins() {
+    let Some(mut gpu) = Headless::new() else {
+        eprintln!("no GPU adapter: skipping");
+        return;
+    };
+    let box_id = gpu.renderer.box_mesh();
+    let wheel_id = gpu.renderer.wheel_mesh();
+    let cone_id = gpu.renderer.cone_mesh();
+    // Built-ins must never be freed or recycled.
+    gpu.renderer.remove_mesh(box_id);
+    gpu.renderer.remove_mesh(wheel_id);
+    gpu.renderer.remove_mesh(cone_id);
+
+    let custom_a = gpu.renderer.add_mesh(&gpu.device, &MeshData::unit_box());
+    let custom_b = gpu.renderer.add_mesh(&gpu.device, &MeshData::unit_box());
+    assert_ne!(custom_a, box_id);
+    assert_ne!(custom_b, custom_a);
+
+    // Freeing custom_a lets the next add_mesh reuse its slot cleanly.
+    gpu.renderer.remove_mesh(custom_a);
+    let reused = gpu.renderer.add_mesh(&gpu.device, &MeshData::unit_box());
+    assert_eq!(reused, custom_a);
+
+    // Rendering a scene that still references a removed mesh must not panic.
+    gpu.renderer.remove_mesh(custom_b);
+    let scene = Scene {
+        items: vec![
+            DrawItem {
+                mesh: custom_b,
+                model: Mat4::IDENTITY,
+                color: [1.0, 0.2, 0.2, 1.0],
+            },
+            DrawItem {
+                mesh: box_id,
+                model: Mat4::from_scale(Vec3::splat(2.0)),
+                color: [0.3, 0.6, 0.3, 1.0],
+            },
+        ],
+        ..Default::default()
+    };
+    let style = StyleDials::preset("clean").unwrap();
+    let (px, _) = gpu.render(160, 90, &scene, &style);
+    assert_eq!(px.len(), 160 * 90 * 4);
+}
+
+#[test]
+fn directional_shadow_pass_casts_and_toggles_cleanly() {
+    let Some(mut gpu) = Headless::new() else {
+        eprintln!("no GPU adapter: skipping");
+        return;
+    };
+    let mut scene = car_scene(&mut gpu.renderer, &gpu.device);
+    // View perpendicular to sun azimuth (215 deg) so the car's cast shadow falls visibly on the ground.
+    scene.camera.eye = Vec3::new(4.5, -5.0, 2.5);
+    let style = StyleDials::preset("clean").unwrap();
+    let (w, h) = (320, 180);
+
+    scene.shadows = false;
+    let (px_no_shadow, info_no_shadow) = gpu.render(w, h, &scene, &style);
+
+    scene.shadows = true;
+    let (px_shadow, info_shadow) = gpu.render(w, h, &scene, &style);
+
+    assert!(
+        info_shadow.draw_calls > info_no_shadow.draw_calls,
+        "expected shadow pass to add draw calls ({} vs {})",
+        info_shadow.draw_calls,
+        info_no_shadow.draw_calls
+    );
+    // Count pixels that became noticeably darker when directional shadows are enabled.
+    let darkened = px_no_shadow
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(px_shadow.as_chunks::<4>().0.iter())
+        .filter(|(a, b)| {
+            let la = a[0] as i32 + a[1] as i32 + a[2] as i32;
+            let lb = b[0] as i32 + b[1] as i32 + b[2] as i32;
+            la - lb > 24
+        })
+        .count();
+    assert!(
+        darkened > 40,
+        "expected directional shadow to darken ground/car pixels, only {darkened} changed"
+    );
 }
 
 /// Fitted upgrades show on the body: their kit pieces are drawn, a stock piece they replace is not, and the

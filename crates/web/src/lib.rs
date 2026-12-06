@@ -5,7 +5,7 @@
 
 mod particles;
 
-pub use particles::{Effects, Particles, TyreSource};
+pub use particles::{Effects, Particles, SkidMarks, TyreSource};
 
 use apex_render::{
     atmosphere, car_items, car_items_open, cockpit_items, driver_eye, racing_line_mesh,
@@ -18,6 +18,8 @@ use wasm_bindgen::prelude::*;
 
 const MX5: &str = include_str!("../../../vehicles/mx5-nd2.json");
 const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
+/// Cap cached rival car mesh sets so online lobbies cannot grow GPU memory without bound.
+const MAX_OTHER_MESHES: usize = 16;
 
 /// Camera views the player can cycle through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,89 @@ pub struct OtherCar {
     pub livery: Option<Livery>,
 }
 
+/// Motion estimated from pose updates for rival cars and the best-lap ghost: velocity for spray,
+/// front/rear wheel spin, front steer angle from yaw rate, and deceleration-driven brake lights.
+#[derive(Clone, Copy, Debug, Default)]
+struct RemoteMotion {
+    last_pos: Vec3,
+    last_rot: Quat,
+    vel: Vec3,
+    fwd_speed: f32,
+    spin_f: f32,
+    spin_r: f32,
+    steer: f32,
+    braking: f32,
+    dt_acc: f32,
+    ready: bool,
+}
+
+impl RemoteMotion {
+    fn update(&mut self, pos: Vec3, rot: Quat, d: &CarDims, dt: f32) {
+        if !self.ready || (pos - self.last_pos).length_squared() > 2500.0 {
+            self.last_pos = pos;
+            self.last_rot = rot;
+            self.vel = Vec3::ZERO;
+            self.fwd_speed = 0.0;
+            self.steer = 0.0;
+            self.braking = 0.0;
+            self.dt_acc = 0.0;
+            self.ready = true;
+            return;
+        }
+        self.dt_acc += dt;
+        if pos != self.last_pos || rot != self.last_rot {
+            let step_dt = self.dt_acc.max(1e-3);
+            let dp = pos - self.last_pos;
+            let v = dp / step_dt;
+            if v.length() < 120.0 {
+                let fwd = rot * Vec3::X;
+                let dist_fwd = dp.dot(fwd);
+                let new_fwd_speed = dist_fwd / step_dt;
+                let decel = (self.fwd_speed - new_fwd_speed) / step_dt;
+                let brake_target = if new_fwd_speed > 3.0 && decel > 3.5 {
+                    ((decel - 3.5) / 6.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                self.braking += (brake_target - self.braking) * (1.0 - (-step_dt * 10.0).exp());
+                self.vel = v;
+                self.fwd_speed = new_fwd_speed;
+                self.spin_f = (self.spin_f + dist_fwd / d.front_tyre_radius.max(0.1))
+                    .rem_euclid(std::f32::consts::TAU);
+                self.spin_r = (self.spin_r + dist_fwd / d.rear_tyre_radius.max(0.1))
+                    .rem_euclid(std::f32::consts::TAU);
+                // Estimate yaw change between consecutive orientations and map to front steer angle.
+                let prev_fwd = self.last_rot * Vec3::X;
+                let yaw_delta = prev_fwd.x * fwd.y - prev_fwd.y * fwd.x;
+                let yaw_cos = prev_fwd.x * fwd.x + prev_fwd.y * fwd.y;
+                let yaw_rate = yaw_delta.atan2(yaw_cos) / step_dt;
+                let raw_steer = if new_fwd_speed.abs() > 1.0 {
+                    (d.wheelbase * yaw_rate / new_fwd_speed.abs())
+                        .atan()
+                        .clamp(-0.55, 0.55)
+                } else {
+                    0.0
+                };
+                self.steer += (raw_steer - self.steer) * (1.0 - (-step_dt * 12.0).exp());
+            } else {
+                self.vel = Vec3::ZERO;
+                self.fwd_speed = 0.0;
+                self.steer = 0.0;
+                self.braking = 0.0;
+            }
+            self.last_pos = pos;
+            self.last_rot = rot;
+            self.dt_acc = 0.0;
+        } else if self.dt_acc > 0.25 {
+            let decay = (-dt * 6.0).exp();
+            self.steer *= decay;
+            self.braking *= decay;
+            self.fwd_speed *= decay;
+            self.vel *= decay;
+        }
+    }
+}
+
 /// The renderer plus what it draws, independent of the browser so it can be tested natively.
 pub struct World {
     pub track: MeshId,
@@ -62,6 +147,7 @@ pub struct World {
     /// The best-lap ghost's body position and rotation, when one is replaying.
     pub ghost: Option<(Vec3, Quat)>,
     pub ghost_look: CarLook,
+    ghost_motion: RemoteMotion,
     /// Other players' cars in an online race: position, rotation and paint. Drawn with this car's shape.
     pub others: Vec<(Vec3, Quat, [f32; 3])>,
     /// The other cars' own shapes and liveries, by their place in `others` (`None`: drawn with this car's).
@@ -92,11 +178,15 @@ pub struct World {
     pub conditions: Conditions,
     pub atmosphere: Atmosphere,
     pub particles: Particles,
+    /// Persistent ring-buffered tyre skid marks and off-road ruts.
+    pub skids: SkidMarks,
+    /// Accumulated elapsed render time (seconds), driving drifting clouds and subtle animation.
+    pub time_s: f32,
     /// The player's tyres: how fast each slides (m/s) and the ground under it (see the physics state).
     slide: [f32; 4],
     surface: [u8; 4],
-    /// Other cars' velocities, estimated from how they move: (last position, velocity, time since it moved).
-    others_motion: Vec<(Vec3, Vec3, f32)>,
+    /// Other cars' estimated velocity, wheel spin, steer angle, and braking state.
+    others_motion: Vec<RemoteMotion>,
     last_eye: Vec3,
     camera_velocity: Vec3,
     /// Who the camera watches and how, for replays, spectating and photos (`Rig::Driver` is the normal views).
@@ -419,6 +509,7 @@ impl World {
                 ghost: true,
                 ..Default::default()
             },
+            ghost_motion: RemoteMotion::default(),
             look: CarLook::default(),
             others: Vec::new(),
             other_cars: Vec::new(),
@@ -440,6 +531,8 @@ impl World {
             conditions: Conditions::default(),
             atmosphere: Atmosphere::default(),
             particles: Particles::default(),
+            skids: SkidMarks::default(),
+            time_s: 0.0,
             slide: [0.0; 4],
             surface: [0; 4],
             others_motion: Vec::new(),
@@ -452,6 +545,27 @@ impl World {
         })
     }
 
+    /// True if any active car, showroom turntable, or rival cache still references `body`.
+    fn car_meshes_in_use(&self, body: MeshId) -> bool {
+        self.meshes.body == body
+            || self
+                .showroom
+                .as_ref()
+                .is_some_and(|s| s.meshes.body == body)
+            || self
+                .other_cars
+                .iter()
+                .any(|c| c.is_some_and(|c| c.meshes.body == body))
+            || self.other_meshes.iter().any(|(_, m)| m.body == body)
+    }
+
+    /// Free `meshes` on the GPU when nothing in `World` still references it.
+    fn free_car_meshes(&self, renderer: &mut Renderer, meshes: CarMeshes) {
+        if !self.car_meshes_in_use(meshes.body) {
+            meshes.remove(renderer);
+        }
+    }
+
     /// Use a different vehicle (after the garage fits parts): rebuilds the body for its dimensions.
     pub fn set_vehicle(
         &mut self,
@@ -461,9 +575,24 @@ impl World {
     ) -> Result<(), String> {
         let dims = CarDims::from_spec(spec).ok_or("vehicle has no body or tyres")?;
         if dims != self.dims {
+            let old_dims = self.dims;
+            let old_meshes = self.meshes;
             self.dims = dims;
             self.meshes = CarMeshes::new(renderer, device, &dims);
             self.pose.wheels = rest_wheels(&dims);
+            if self
+                .other_cars
+                .iter()
+                .any(|c| c.is_some_and(|c| c.meshes.body == old_meshes.body))
+                && !self
+                    .other_meshes
+                    .iter()
+                    .any(|(_, m)| m.body == old_meshes.body)
+            {
+                self.other_meshes.push((old_dims, old_meshes));
+            } else {
+                self.free_car_meshes(renderer, old_meshes);
+            }
         }
         Ok(())
     }
@@ -486,6 +615,24 @@ impl World {
                 } else if let Some(&(_, m)) = self.other_meshes.iter().find(|(d, _)| *d == dims) {
                     m
                 } else {
+                    while self.other_meshes.len() >= MAX_OTHER_MESHES {
+                        let evict = self.other_meshes.iter().position(|(_, m)| {
+                            m.body != self.meshes.body
+                                && !self
+                                    .showroom
+                                    .as_ref()
+                                    .is_some_and(|s| s.meshes.body == m.body)
+                                && !self
+                                    .other_cars
+                                    .iter()
+                                    .any(|c| c.is_some_and(|c| c.meshes.body == m.body))
+                        });
+                        let Some(idx) = evict else {
+                            break;
+                        };
+                        let (_, old) = self.other_meshes.remove(idx);
+                        self.free_car_meshes(renderer, old);
+                    }
                     let m = CarMeshes::new(renderer, device, &dims);
                     self.other_meshes.push((dims, m));
                     m
@@ -522,6 +669,7 @@ impl World {
         renderer.replace_mesh(device, self.track, &track_mesh(track));
         self.scenery = scenery_items(track, renderer.box_mesh(), renderer.cone_mesh());
         self.terrain = apex_spec::Terrain::new(track);
+        self.skids.clear();
         self.camera_ready = false;
     }
 
@@ -546,15 +694,20 @@ impl World {
             return;
         }
         self.pose.position = Vec3::new(s[0], s[1], s[2]);
-        self.pose.ground_z = self.ground_z(self.pose.position);
+        let (gz, gn) = self.ground_height_normal(self.pose.position);
+        self.pose.ground_z = gz;
+        self.look.ground_normal = Some(gn);
         self.pose.rotation = Quat::from_xyzw(s[3], s[4], s[5], s[6]).normalize();
-        for i in 0..4 {
+        for (i, w) in self.pose.wheels.iter_mut().enumerate() {
             let o = 7 + i * 5;
-            self.pose.wheels[i] = WheelPose {
+            *w = WheelPose {
                 centre: Vec3::new(s[o], s[o + 1], s[o + 2]),
                 spin: s[o + 3],
                 steer: s[o + 4],
             };
+        }
+        if s.len() >= 45 {
+            self.look.braking = s[44].clamp(0.0, 1.0);
         }
         if s.len() >= 55 {
             let m = &mut self.motion;
@@ -578,20 +731,21 @@ impl World {
         }
     }
 
-    /// Emit and move particles for a frame of `dt` s (after the camera has moved).
+    /// Emit and move particles, record persistent tyre skid marks, and update remote wheel motion for `dt` s.
     pub fn update_particles(&mut self, dt: f32) {
         if self.showroom.is_some() || dt <= 0.0 {
             return;
         }
-        let d = &self.dims;
+        let d = self.dims;
         let wet = self.atmosphere.wet;
         let rot = self.pose.rotation;
         let (fwd, up) = (rot * Vec3::X, rot * Vec3::Z);
         let mut tyres = [TyreSource::default(); 4];
         for (i, t) in tyres.iter_mut().enumerate() {
+            let (radius, _) = d.wheel_dims(i);
             let centre = self.pose.position + rot * self.pose.wheels[i].centre;
             *t = TyreSource {
-                contact: centre - up * d.tyre_radius,
+                contact: centre - up * radius,
                 slide: self.slide[i],
                 surface: self.surface[i],
                 rear: i >= 2,
@@ -599,34 +753,44 @@ impl World {
         }
         let speed = self.motion.speed;
         self.particles.emit(0, &tyres, fwd * speed, wet, dt);
-        // Other cars throw spray in the wet: their speed comes from how far they moved.
+        let widths = [
+            d.front_tyre_width,
+            d.front_tyre_width,
+            d.rear_tyre_width,
+            d.rear_tyre_width,
+        ];
+        self.skids.record(
+            0,
+            &tyres,
+            widths,
+            self.look.ground_normal.unwrap_or(Vec3::Z),
+            wet,
+            self.particles.effects,
+        );
+        // Ghost wheel spin/steer animation.
+        if let Some((gp, gq)) = self.ghost {
+            self.ghost_motion.update(gp, gq, &d, dt);
+        } else {
+            self.ghost_motion.ready = false;
+        }
+        // Other cars: wheel spin/steer, braking detection, and spray in the wet.
         self.others_motion
-            .resize(self.others.len(), (Vec3::ZERO, Vec3::ZERO, 0.0));
+            .resize(self.others.len(), RemoteMotion::default());
         for (j, &(p, q, _)) in self.others.iter().enumerate() {
-            let d = match self.other_cars.get(j) {
+            let od = match self.other_cars.get(j) {
                 Some(Some(c)) => c.dims,
-                _ => *d,
+                _ => d,
             };
-            let rear_x = d.cg_to_front - d.wheelbase;
-            let half = (d.width - d.tyre_width) / 2.0;
             let m = &mut self.others_motion[j];
-            m.2 += dt;
-            if p != m.0 {
-                let v = (p - m.0) / m.2.max(1e-3);
-                m.1 = if m.0 == Vec3::ZERO || v.length() > 120.0 {
-                    Vec3::ZERO
-                } else {
-                    v
-                };
-                m.0 = p;
-                m.2 = 0.0;
-            }
+            m.update(p, q, &od, dt);
             if wet <= 0.0 {
                 continue;
             }
+            let rear_x = od.cg_to_front - od.wheelbase;
+            let half = (od.width - od.rear_tyre_width) / 2.0;
             let wheel = |side: f32| {
-                q * Vec3::new(rear_x, side * half, d.tyre_radius - d.cg_height) + p
-                    - q * Vec3::Z * d.tyre_radius
+                q * Vec3::new(rear_x, side * half, od.rear_tyre_radius - od.cg_height) + p
+                    - q * Vec3::Z * od.rear_tyre_radius
             };
             let t = |side, rear| TyreSource {
                 contact: wheel(side),
@@ -635,7 +799,7 @@ impl World {
                 rear,
             };
             let tyres = [t(1.0, false), t(-1.0, false), t(1.0, true), t(-1.0, true)];
-            self.particles.emit(j + 1, &tyres, m.1, wet, dt);
+            self.particles.emit(j + 1, &tyres, m.vel, wet, dt);
         }
         let eye = self.camera.eye;
         let v = (eye - self.last_eye) / dt;
@@ -661,28 +825,124 @@ impl World {
         out
     }
 
-    /// The player's headlights, when the conditions call for them.
-    fn lamp(&self) -> Option<Lamp> {
-        if !self.atmosphere.headlights {
-            return None;
+    /// Dual left/right headlights for the player plus up to 2 nearby rival headlights at dusk/night.
+    fn lamps(&self) -> (Option<Lamp>, Vec<Lamp>) {
+        if !self.atmosphere.headlights || self.atmosphere.lamps <= 0.0 {
+            return (None, Vec::new());
         }
-        let d = &self.dims;
-        let rot = self.pose.rotation;
-        let front = d.cg_to_front + (d.length - d.wheelbase) * 0.5;
-        let height = 0.62 - d.cg_height;
-        Some(Lamp {
-            position: self.pose.position + rot * Vec3::new(front, 0.0, height),
-            direction: (rot * Vec3::new(1.0, 0.0, -0.07)).normalize(),
-            strength: self.atmosphere.lamps,
-        })
+        let mut primary = None;
+        let mut extra = Vec::with_capacity(3);
+        if !self.player_hidden {
+            let d = &self.dims;
+            let rot = self.pose.rotation;
+            let front = d.cg_to_front + (d.length - d.wheelbase) * 0.5;
+            let height = 0.60 - d.cg_height;
+            let lat = d.width * 0.34;
+            let strength = self.atmosphere.lamps * 0.78;
+            primary = Some(Lamp {
+                position: self.pose.position + rot * Vec3::new(front, lat, height),
+                direction: (rot * Vec3::new(1.0, 0.025, -0.07)).normalize(),
+                strength,
+            });
+            extra.push(Lamp {
+                position: self.pose.position + rot * Vec3::new(front, -lat, height),
+                direction: (rot * Vec3::new(1.0, -0.025, -0.07)).normalize(),
+                strength,
+            });
+        }
+        // Add headlights for up to 2 closest rivals within 95 m of the camera.
+        let eye = self.camera.eye;
+        let mut nearby: Vec<(f32, usize)> = self
+            .others
+            .iter()
+            .enumerate()
+            .map(|(j, &(p, _, _))| (p.distance_squared(eye), j))
+            .filter(|&(d2, _)| d2 < 95.0 * 95.0)
+            .collect();
+        nearby.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, j) in nearby.into_iter().take(2) {
+            let (p, q, _) = self.others[j];
+            let (od, _) = self.other_dims(j);
+            let front = od.cg_to_front + (od.length - od.wheelbase) * 0.5;
+            let height = 0.60 - od.cg_height;
+            let lamp = Lamp {
+                position: p + q * Vec3::new(front, 0.0, height),
+                direction: (q * Vec3::new(1.0, 0.0, -0.07)).normalize(),
+                strength: self.atmosphere.lamps * 0.75,
+            };
+            if primary.is_none() {
+                primary = Some(lamp);
+            } else {
+                extra.push(lamp);
+            }
+        }
+        (primary, extra)
+    }
+
+    /// World-space red tail/brake light bounce positions on the asphalt behind braking (or night-time) cars.
+    fn brake_glows(&self) -> Vec<([f32; 3], f32)> {
+        let mut glows = Vec::with_capacity(4);
+        let night_tail = if self.atmosphere.headlights {
+            0.22 * self.atmosphere.lamps
+        } else {
+            0.0
+        };
+        let rear_pos = |d: &CarDims, p: Vec3, q: Quat| {
+            let rear_x = d.cg_to_front + (d.length - d.wheelbase) * 0.53 - d.length - 0.32;
+            p + q * Vec3::new(rear_x, 0.0, 0.42 - d.cg_height)
+        };
+        if !self.player_hidden {
+            let strength = self.look.braking.clamp(0.0, 1.0).max(night_tail);
+            if strength > 0.05 {
+                glows.push((
+                    rear_pos(&self.dims, self.pose.position, self.pose.rotation).to_array(),
+                    strength,
+                ));
+            }
+        }
+        let eye = self.camera.eye;
+        let mut rivals: Vec<(f32, usize, f32)> = self
+            .others
+            .iter()
+            .enumerate()
+            .filter_map(|(j, &(p, _, _))| {
+                let d2 = p.distance_squared(eye);
+                if d2 > 80.0 * 80.0 {
+                    return None;
+                }
+                let b = self.others_motion.get(j).map_or(0.0, |m| m.braking);
+                let strength = b.max(night_tail);
+                (strength > 0.05).then_some((d2, j, strength))
+            })
+            .collect();
+        rivals.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, j, strength) in rivals.into_iter().take(4 - glows.len()) {
+            let (p, q, _) = self.others[j];
+            let (od, _) = self.other_dims(j);
+            glows.push((rear_pos(od, p, q).to_array(), strength));
+        }
+        glows
+    }
+
+    fn ground_height_normal(&self, p: Vec3) -> (f32, Vec3) {
+        if let Some(e) = &self.endless {
+            let (z, n) = e.road.height_normal(p.x as f64, p.y as f64);
+            return (
+                z as f32,
+                Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32).normalize_or(Vec3::Z),
+            );
+        }
+        let (z, n) = self
+            .terrain
+            .height_normal_at(p.x as f64, p.y as f64, p.z as f64 + 0.5);
+        (
+            z as f32,
+            Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32).normalize_or(Vec3::Z),
+        )
     }
 
     fn ground_z(&self, p: Vec3) -> f32 {
-        if let Some(e) = &self.endless {
-            return e.height(p.x, p.y);
-        }
-        self.terrain
-            .height_at(p.x as f64, p.y as f64, p.z as f64 + 0.5) as f32
+        self.ground_height_normal(p).0
     }
 
     /// Where car `car` is: 0 is the player's, then the others in order (the player's when out of range).
@@ -833,10 +1093,25 @@ impl World {
         (shake, fov)
     }
 
-    /// Switch to Endless mode's world generated from `seed` (`None` goes back to the track).
-    pub fn set_endless(&mut self, seed: Option<u64>) {
+    /// Switch to Endless mode's world generated from `seed` (`None` goes back to the track),
+    /// freeing the previous endless world's uploaded tile and road-chunk GPU buffers.
+    pub fn set_endless(&mut self, renderer: &mut Renderer, seed: Option<u64>) {
+        if let Some(old) = self.endless.take() {
+            let mut old_items = Vec::new();
+            old.items(&mut old_items);
+            for item in old_items {
+                if item.mesh != self.track
+                    && item.mesh != renderer.box_mesh()
+                    && item.mesh != renderer.wheel_mesh()
+                    && item.mesh != renderer.cone_mesh()
+                {
+                    renderer.remove_mesh(item.mesh);
+                }
+            }
+        }
         self.endless = seed.map(EndlessScene::new);
         self.endless_fresh = true;
+        self.skids.clear();
         self.camera_ready = false;
     }
 
@@ -905,7 +1180,7 @@ impl World {
         if let Some(s) = &self.showroom {
             return self.showroom_scene(s, renderer, self.fov_deg);
         }
-        let mut items = Vec::with_capacity(self.scenery.len() + 160);
+        let mut items = Vec::with_capacity(self.scenery.len() + self.skids.len() + 160);
         if let Some(e) = &self.endless {
             e.items(&mut items);
         } else {
@@ -923,6 +1198,7 @@ impl World {
             }
             items.extend(self.scenery.iter().copied());
         }
+        self.skids.items(renderer.box_mesh(), &mut items);
         if self.player_hidden {
             // Spectating: the player's own car is not in this race.
         } else if self.view == View::Cockpit && self.rig == Rig::Driver {
@@ -939,22 +1215,26 @@ impl World {
             let pose = CarPose {
                 position,
                 rotation,
-                wheels: rest_wheels(&self.dims),
+                wheels: animated_wheels(&self.dims, Some(&self.ghost_motion)),
                 ground_z: self.ground_z(position),
             };
             items.extend(car_items(&self.dims, &pose, &self.ghost_look, &self.meshes));
         }
         for (j, &(position, rotation, paint)) in self.others.iter().enumerate() {
             let (dims, meshes) = self.other_dims(j);
+            let (ground_z, ground_normal) = self.ground_height_normal(position);
+            let motion = self.others_motion.get(j);
             let pose = CarPose {
                 position,
                 rotation,
-                wheels: rest_wheels(dims),
-                ground_z: self.ground_z(position),
+                wheels: animated_wheels(dims, motion),
+                ground_z,
             };
             let look = CarLook {
                 paint,
                 livery: Some((1 + j % (MAX_LIVERIES - 1)) as u8),
+                braking: motion.map_or(0.0, |m| m.braking),
+                ground_normal: Some(ground_normal),
                 ..Default::default()
             };
             items.extend(car_items(dims, &pose, &look, meshes));
@@ -979,18 +1259,24 @@ impl World {
             self.camera_velocity,
             &mut items,
         );
+        let (lamp, extra_lamps) = self.lamps();
         Scene {
             camera: self.camera,
             items,
             atmosphere: self.atmosphere,
-            lamp: self.lamp(),
+            lamp,
+            extra_lamps,
+            brake_glows: self.brake_glows(),
             liveries: self.liveries(),
+            time_s: self.time_s,
+            shadows: true,
+            showroom: false,
         }
     }
 }
 
 impl World {
-    /// Show `spec` on the garage turntable.
+    /// Show `spec` on the garage turntable, freeing the previous turntable car's GPU meshes when unused.
     pub fn set_showroom(
         &mut self,
         renderer: &mut Renderer,
@@ -1044,8 +1330,18 @@ impl World {
         if held {
             room.focus_part(&part);
         }
-        self.showroom = Some(room);
+        let old = self.showroom.replace(room);
+        if let Some(old) = old {
+            self.free_car_meshes(renderer, old.meshes);
+        }
         Ok(())
+    }
+
+    /// Leave the garage turntable and free its GPU meshes if not shared with the driven car.
+    pub fn clear_showroom(&mut self, renderer: &mut Renderer) {
+        if let Some(old) = self.showroom.take() {
+            self.free_car_meshes(renderer, old.meshes);
+        }
     }
 
     /// Turn the showroom car by a drag of `dx`, `dy` radians.
@@ -1098,29 +1394,60 @@ impl World {
             ground_z: ground,
         };
         let mid = d.cg_to_front - d.wheelbase / 2.0;
-        let floor = |size: Vec3, z: f32, color: [f32; 4]| DrawItem {
+        let box_at = |pos: Vec3, size: Vec3, color: [f32; 4]| DrawItem {
             mesh: renderer.box_mesh(),
-            model: Mat4::from_scale_rotation_translation(
-                size,
-                Quat::IDENTITY,
-                Vec3::new(mid, 0.0, ground + z),
-            ),
+            model: Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, pos),
             color,
         };
+        let plinth_w = d.width + 1.15;
+        let plinth_l = d.length + 1.15;
         let mut items = vec![
-            floor(Vec3::new(400.0, 400.0, 0.1), -0.06, [0.16, 0.18, 0.23, 1.0]),
-            // The turntable: a low plinth just bigger than the car, lit like a studio floor.
-            floor(
-                Vec3::new(d.length + 1.0, d.width + 1.0, 0.04),
-                -0.02,
-                [0.32, 0.35, 0.42, 1.0],
+            // Reflective studio floor (material 6.0: architectural grid, Fresnel sheen & vignette).
+            box_at(
+                Vec3::new(mid, 0.0, ground - 0.065),
+                Vec3::new(400.0, 400.0, 0.1),
+                [0.14, 0.16, 0.22, 6.0],
+            ),
+            // Chamfered brushed-metal plinth rim around the turntable.
+            box_at(
+                Vec3::new(mid, 0.0, ground - 0.028),
+                Vec3::new(plinth_l + 0.18, plinth_w + 0.18, 0.03),
+                [0.42, 0.46, 0.54, 5.0],
+            ),
+            // Reflective studio turntable plinth directly under the hero car.
+            box_at(
+                Vec3::new(mid, 0.0, ground - 0.018),
+                Vec3::new(plinth_l, plinth_w, 0.036),
+                [0.24, 0.27, 0.35, 6.0],
+            ),
+            // Overhead warm-white main softbox light bar (high enough to never occlude the camera).
+            box_at(
+                Vec3::new(mid, 0.0, ground + 3.85),
+                Vec3::new(d.length * 1.15, 0.55, 0.05),
+                [0.98, 0.96, 0.90, 0.0],
+            ),
+            // Cool-cyan and warm-amber side overhead studio accent strips.
+            box_at(
+                Vec3::new(mid, 2.35, ground + 3.60),
+                Vec3::new(d.length * 1.0, 0.16, 0.05),
+                [0.62, 0.84, 1.0, 0.0],
+            ),
+            box_at(
+                Vec3::new(mid, -2.35, ground + 3.60),
+                Vec3::new(d.length * 1.0, 0.16, 0.05),
+                [1.0, 0.85, 0.64, 0.0],
             ),
         ];
+        let showroom_look = CarLook {
+            braking: 0.0,
+            ground_normal: Some(Vec3::Z),
+            ..self.look
+        };
         let ease = |t: f32| t * t * (3.0 - 2.0 * t);
         items.extend(car_items_open(
             d,
             &pose,
-            &self.look,
+            &showroom_look,
             &s.meshes,
             ease(s.lid),
             ease(s.fit),
@@ -1129,26 +1456,43 @@ impl World {
             camera: s.camera(self.aspect, fov),
             items,
             liveries: vec![self.livery.unwrap_or_default().gpu(d)],
+            time_s: self.time_s,
+            shadows: false,
+            showroom: true,
             ..Default::default()
         }
     }
 }
 
-/// Wheels at rest, for a car that isn't driven by the physics (the starting grid, the ghost).
+/// Wheels at rest, using staggered front/rear tyre heights, for cars not driven directly by physics.
 fn rest_wheels(d: &CarDims) -> [WheelPose; 4] {
-    let wheel = |x: f32, y: f32| WheelPose {
-        centre: Vec3::new(x, y, d.tyre_radius - d.cg_height),
+    let wheel = |x: f32, y: f32, r: f32| WheelPose {
+        centre: Vec3::new(x, y, r - d.cg_height),
         spin: 0.0,
         steer: 0.0,
     };
     let half = d.width * 0.43 + d.fitted.track_mm as f32 / 1000.0;
     let (front, rear) = (d.cg_to_front, d.cg_to_front - d.wheelbase);
     [
-        wheel(front, half),
-        wheel(front, -half),
-        wheel(rear, half),
-        wheel(rear, -half),
+        wheel(front, half, d.front_tyre_radius),
+        wheel(front, -half, d.front_tyre_radius),
+        wheel(rear, half, d.rear_tyre_radius),
+        wheel(rear, -half, d.rear_tyre_radius),
     ]
+}
+
+/// Wheels animated from estimated forward displacement (spin) and yaw rate (front steer).
+fn animated_wheels(d: &CarDims, motion: Option<&RemoteMotion>) -> [WheelPose; 4] {
+    let mut w = rest_wheels(d);
+    if let Some(m) = motion {
+        w[0].spin = m.spin_f;
+        w[0].steer = m.steer;
+        w[1].spin = m.spin_f;
+        w[1].steer = m.steer;
+        w[2].spin = m.spin_r;
+        w[3].spin = m.spin_r;
+    }
+    w
 }
 
 /// The game's renderer, bound to a canvas.
@@ -1304,8 +1648,10 @@ impl Game {
 
     /// Particle effects: 0 off, 1 low, 2 high.
     pub fn set_effects(&mut self, level: u32) {
-        self.world.particles.effects = Effects::from_index(level);
-        if self.world.particles.effects == Effects::Off {
+        let fx = Effects::from_index(level);
+        self.world.particles.effects = fx;
+        self.world.skids.set_effects(fx);
+        if fx == Effects::Off {
             self.world.particles.clear();
         }
     }
@@ -1346,7 +1692,9 @@ impl Game {
     pub fn set_tv_spots(&mut self, points: &[f32]) {
         let w = &mut self.world;
         w.tv_spots = points
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| {
                 let g = Vec3::new(p[0], p[1], 0.0);
                 Vec3::new(p[0], p[1], w.ground_z(g) + 4.0)
@@ -1396,7 +1744,9 @@ impl Game {
     /// Place the other players' cars: 10 numbers each, `[x, y, z, qx, qy, qz, qw, r, g, b]`. Empty hides them.
     pub fn set_others(&mut self, cars: &[f32]) {
         self.world.others = cars
-            .chunks_exact(10)
+            .as_chunks::<10>()
+            .0
+            .iter()
             .map(|c| {
                 (
                     Vec3::new(c[0], c[1], c[2]),
@@ -1461,7 +1811,8 @@ impl Game {
 
     /// Draw Endless mode's world generated from `seed` (the physics worker must run the same seed).
     pub fn set_endless(&mut self, seed: u32) {
-        self.world.set_endless(Some(seed as u64));
+        self.world
+            .set_endless(&mut self.renderer, Some(seed as u64));
     }
 
     /// The biome the car is driving through in Endless mode (index into `apex_spec::Biome::ALL`), or -1.
@@ -1491,7 +1842,7 @@ impl Game {
 
     /// Go back to drawing the track after Endless mode.
     pub fn clear_endless(&mut self) {
-        self.world.set_endless(None);
+        self.world.set_endless(&mut self.renderer, None);
     }
 
     /// Show a vehicle file (JSON) on the garage turntable, in place of the world.
@@ -1504,7 +1855,7 @@ impl Game {
 
     /// Go back to drawing the world.
     pub fn clear_showroom(&mut self) {
-        self.world.showroom = None;
+        self.world.clear_showroom(&mut self.renderer);
     }
 
     /// Turn the turntable car by a drag, in radians.
@@ -1553,14 +1904,16 @@ impl Game {
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
         }
+        let step = dt.clamp(0.0, 0.1);
+        self.world.time_s += step;
         self.world.aspect = width as f32 / height as f32;
         self.world.fov_deg = self.style.fov_deg;
-        self.world.update_showroom(dt.clamp(0.0, 0.1));
+        self.world.update_showroom(step);
         self.world.update_endless(&mut self.renderer, &self.device);
-        self.world.update_camera(dt.clamp(0.0, 0.1));
+        self.world.update_camera(step);
         let (outdoor, atmo) = atmosphere::apply(&self.style, &self.world.conditions);
         self.world.atmosphere = atmo;
-        self.world.update_particles(dt.clamp(0.0, 0.1));
+        self.world.update_particles(step);
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -1643,5 +1996,34 @@ mod rig_tests {
             Some(1)
         );
         assert_eq!(pick_tv_spot(&[], Vec3::ZERO, None), None);
+    }
+
+    #[test]
+    fn remote_motion_estimates_wheel_spin_steer_and_braking() {
+        let spec = apex_spec::parse_vehicle(MX5).unwrap();
+        let dims = CarDims::from_spec(&spec).unwrap();
+        let mut m = RemoteMotion::default();
+        let dt = 1.0 / 60.0;
+        let mut pos = Vec3::ZERO;
+        let mut yaw = 0.0f32;
+        // Cruise at 20 m/s while turning gently left.
+        for _ in 0..30 {
+            let rot = Quat::from_rotation_z(yaw);
+            m.update(pos, rot, &dims, dt);
+            pos += rot * Vec3::X * (20.0 * dt);
+            yaw += 0.6 * dt;
+        }
+        assert!(m.spin_f > 0.0 && m.spin_r > 0.0);
+        assert!(m.steer > 0.02, "expected left steer, got {}", m.steer);
+        assert!(m.braking < 0.05);
+        // Brake hard from 20 m/s down to 10 m/s.
+        let mut speed = 20.0f32;
+        for _ in 0..30 {
+            speed = (speed - 12.0 * dt).max(5.0);
+            let rot = Quat::from_rotation_z(yaw);
+            pos += rot * Vec3::X * (speed * dt);
+            m.update(pos, rot, &dims, dt);
+        }
+        assert!(m.braking > 0.25, "expected braking glow, got {}", m.braking);
     }
 }

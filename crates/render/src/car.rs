@@ -1,6 +1,6 @@
 //! The car: a body lofted from the real car's profile, trim, lamps and wheels, posed from the physics each frame.
 
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::bodies::{self, Detailed};
 use crate::mesh::MeshData;
@@ -17,8 +17,13 @@ pub struct CarDims {
     /// Distance from the centre of gravity forward to the front axle.
     pub cg_to_front: f32,
     pub wheelbase: f32,
+    /// Rear tyre radius and width (kept for compatibility; see `front_tyre_*` / `rear_tyre_*`).
     pub tyre_radius: f32,
     pub tyre_width: f32,
+    pub front_tyre_radius: f32,
+    pub front_tyre_width: f32,
+    pub rear_tyre_radius: f32,
+    pub rear_tyre_width: f32,
     pub style: apex_spec::BodyStyle,
     /// The detailed body for a stock car, when there is one (see [`crate::bodies`]).
     pub detailed: Option<Detailed>,
@@ -80,7 +85,7 @@ impl Fitted {
 
 /// One wheel, in the car's body frame (x forward, y left, z up, origin at the centre of gravity).
 impl CarDims {
-    /// Dimensions from a vehicle spec's body and rear tyres. `None` if either component is missing.
+    /// Dimensions from a vehicle spec's body and tyres. `None` if body or rear tyre component is missing.
     pub fn from_spec(spec: &apex_spec::Vehicle) -> Option<Self> {
         use apex_spec::{Axle, Component};
         let Some(Component::Body {
@@ -97,19 +102,24 @@ impl CarDims {
         else {
             return None;
         };
-        let (tyre_radius, tyre_width) = spec.components.iter().find_map(|c| match c {
-            Component::Tyre {
-                axle: Axle::Rear,
-                width_mm,
-                aspect_pct,
-                rim_in,
-                ..
-            } => Some((
-                rim_in.v * 0.0254 / 2.0 + width_mm.v * aspect_pct.v / 100.0 / 1000.0,
-                width_mm.v / 1000.0,
-            )),
-            _ => None,
-        })?;
+        let tyre_for = |want: Axle| {
+            spec.components.iter().find_map(|c| match c {
+                Component::Tyre {
+                    axle,
+                    width_mm,
+                    aspect_pct,
+                    rim_in,
+                    ..
+                } if *axle == want => Some((
+                    (rim_in.v * 0.0254 / 2.0 + width_mm.v * aspect_pct.v / 100.0 / 1000.0) as f32,
+                    (width_mm.v / 1000.0) as f32,
+                )),
+                _ => None,
+            })
+        };
+        let (rear_tyre_radius, rear_tyre_width) = tyre_for(Axle::Rear)?;
+        let (front_tyre_radius, front_tyre_width) =
+            tyre_for(Axle::Front).unwrap_or((rear_tyre_radius, rear_tyre_width));
         Some(Self {
             length: length_m.v as f32,
             width: width_m.v as f32,
@@ -118,14 +128,27 @@ impl CarDims {
             // The centre of gravity sits behind the front axle by the rear axle's share of the weight.
             cg_to_front: (wheelbase_m.v * (1.0 - front_weight_share.v)) as f32,
             wheelbase: wheelbase_m.v as f32,
-            tyre_radius: tyre_radius as f32,
-            tyre_width: tyre_width as f32,
+            tyre_radius: rear_tyre_radius,
+            tyre_width: rear_tyre_width,
+            front_tyre_radius,
+            front_tyre_width,
+            rear_tyre_radius,
+            rear_tyre_width,
             style: style
                 .as_ref()
                 .map_or(apex_spec::BodyStyle::Roadster, |q| q.v),
             detailed: Detailed::for_vehicle(&spec.id),
             fitted: Fitted::from_spec(spec, Detailed::for_vehicle(&spec.id)),
         })
+    }
+
+    /// `(radius, width)` in metres for wheel index `0..4` (0/1 front, 2/3 rear).
+    pub fn wheel_dims(&self, index: usize) -> (f32, f32) {
+        if index < 2 {
+            (self.front_tyre_radius, self.front_tyre_width)
+        } else {
+            (self.rear_tyre_radius, self.rear_tyre_width)
+        }
     }
 }
 
@@ -157,6 +180,10 @@ pub struct CarLook {
     pub ghost: bool,
     /// Which of the scene's liveries to paint the body with ([`crate::Scene::liveries`]).
     pub livery: Option<u8>,
+    /// Brake light intensity, 0 (off) to 1 (full braking).
+    pub braking: f32,
+    /// Surface normal of the ground beneath the car, for slope-aligning the contact shadow.
+    pub ground_normal: Option<Vec3>,
 }
 
 impl Default for CarLook {
@@ -166,6 +193,8 @@ impl Default for CarLook {
             roof: [0.1, 0.1, 0.11],
             ghost: false,
             livery: None,
+            braking: 0.0,
+            ground_normal: None,
         }
     }
 }
@@ -179,8 +208,12 @@ pub struct CarMeshes {
     pub body: MeshId,
     /// Glass, soft top, grille and underbody in their own colours.
     pub trim: MeshId,
-    /// Lamps that glow, on detailed bodies.
+    /// Headlamps and accent lamps that glow, on detailed bodies.
     pub lamps: Option<MeshId>,
+    /// Tail / brake lamps, tinted dynamically by `CarLook::braking`.
+    pub tail_lamps: Option<MeshId>,
+    /// Measured rear brake-lamp overlay strips `(centre, size)` on left/right (or full bar) for detailed cars.
+    pub brake_strips: Option<[(Vec3, Vec3); 2]>,
     /// The engine under its lid, for cars with a modelled engine (see [`crate::engines`]).
     pub engine: Option<EngineMeshes>,
 }
@@ -197,9 +230,41 @@ pub struct EngineMeshes {
     pub extra: Option<MeshId>,
 }
 
+/// Measure tight left/right brake-light overlay strip boxes from a detailed car's tail-lamp mesh vertices.
+fn measure_brake_strips(tail: &MeshData) -> Option<[(Vec3, Vec3); 2]> {
+    if tail.vertices.is_empty() {
+        return None;
+    }
+    let mut bounds = [(Vec3::splat(f32::MAX), Vec3::splat(f32::NEG_INFINITY)); 2];
+    let mut counts = [0u32; 2];
+    for v in &tail.vertices {
+        let p = Vec3::from(v.pos);
+        let side = if p.y >= 0.0 { 0 } else { 1 };
+        bounds[side].0 = bounds[side].0.min(p);
+        bounds[side].1 = bounds[side].1.max(p);
+        counts[side] += 1;
+    }
+    if counts[0] == 0 || counts[1] == 0 {
+        return None;
+    }
+    let mut strips = [(Vec3::ZERO, Vec3::ZERO); 2];
+    for s in 0..2 {
+        let (lo, hi) = bounds[s];
+        let centre = Vec3::new(lo.x - 0.012, (lo.y + hi.y) * 0.5, (lo.z + hi.z) * 0.5);
+        let size = Vec3::new(
+            0.028,
+            ((hi.y - lo.y) * 0.72).clamp(0.14, 0.52),
+            ((hi.z - lo.z) * 0.65).clamp(0.035, 0.085),
+        );
+        strips[s] = (centre, size);
+    }
+    Some(strips)
+}
+
 impl CarMeshes {
     pub fn new(renderer: &mut crate::Renderer, device: &wgpu::Device, d: &CarDims) -> Self {
-        let (mut body, mut trim, lamps) = car_mesh_data(d);
+        let (mut body, mut trim, lamps, tail_lamps) = car_mesh_parts(d);
+        let brake_strips = tail_lamps.as_ref().and_then(measure_brake_strips);
         let engine =
             engine_meshes(d, &mut body, &mut trim).map(|(bay, lb, lt, e, x)| EngineMeshes {
                 bay,
@@ -233,7 +298,38 @@ impl CarMeshes {
             },
             body: renderer.add_mesh(device, &body),
             trim: renderer.add_mesh(device, &trim),
-            lamps: lamps.map(|l| renderer.add_mesh(device, &l)),
+            lamps: lamps
+                .filter(|l| !l.indices.is_empty())
+                .map(|l| renderer.add_mesh(device, &l)),
+            tail_lamps: tail_lamps
+                .filter(|l| !l.indices.is_empty())
+                .map(|l| renderer.add_mesh(device, &l)),
+            brake_strips,
+        }
+    }
+
+    /// Free every GPU mesh owned by this car, leaving the renderer's shared unit box and default wheel intact.
+    pub fn remove(self, renderer: &mut crate::Renderer) {
+        if self.wheels != renderer.wheel_mesh() {
+            renderer.remove_mesh(self.wheels);
+        }
+        renderer.remove_mesh(self.body);
+        renderer.remove_mesh(self.trim);
+        if let Some(id) = self.lamps {
+            renderer.remove_mesh(id);
+        }
+        if let Some(id) = self.tail_lamps {
+            renderer.remove_mesh(id);
+        }
+        if let Some(e) = self.engine {
+            renderer.remove_mesh(e.lid_body);
+            if let Some(id) = e.lid_trim {
+                renderer.remove_mesh(id);
+            }
+            renderer.remove_mesh(e.engine);
+            if let Some(id) = e.extra {
+                renderer.remove_mesh(id);
+            }
         }
     }
 }
@@ -754,10 +850,11 @@ fn formula_meshes(d: &CarDims) -> (MeshData, MeshData) {
     );
 
     // Wishbones from the chassis and gearbox to the wheels.
-    let track_f = (half - d.tyre_width / 2.0 - 0.03).min(0.82);
+    let track_f = (half - d.front_tyre_width / 2.0 - 0.03).min(0.82);
+    let track_r = (half - d.rear_tyre_width / 2.0 - 0.03).min(0.82);
     for s in [-1.0f32, 1.0] {
         let hub_f = fa;
-        let wy = s * (track_f - d.tyre_width * 0.5);
+        let wy = s * (track_f - d.front_tyre_width * 0.5);
         for (z_in, z_out) in [(0.48, 0.50), (0.24, 0.22)] {
             for dx in [0.28f32, -0.28] {
                 beam(
@@ -769,7 +866,7 @@ fn formula_meshes(d: &CarDims) -> (MeshData, MeshData) {
                 );
             }
         }
-        let wy = s * (track_f - d.tyre_width * 0.55);
+        let wy = s * (track_r - d.rear_tyre_width * 0.55);
         for (z_in, z_out) in [(0.44, 0.48), (0.22, 0.20)] {
             for dx in [0.25f32, -0.2] {
                 beam(
@@ -781,6 +878,17 @@ fn formula_meshes(d: &CarDims) -> (MeshData, MeshData) {
                 );
             }
         }
+    }
+    for vert in &mut body.vertices {
+        let ao = bodies::sill_arch_ao(
+            vert.pos[0] - fa,
+            vert.pos[2] - ground,
+            vert.normal[2],
+            d.wheelbase,
+            d.tyre_radius,
+            0.84,
+        );
+        vert.color = vert.color.map(|c| c * ao);
     }
     (body, trim)
 }
@@ -864,8 +972,8 @@ fn overhang_front(d: &CarDims) -> f32 {
     (d.length - d.wheelbase) * 0.53
 }
 
-/// Painted body, trim and (on detailed bodies) lamp meshes in the body frame.
-pub fn car_mesh_data(d: &CarDims) -> (MeshData, MeshData, Option<MeshData>) {
+/// Painted body, trim, head/accent lamps and dynamic tail/brake lamps in the body frame.
+fn car_mesh_parts(d: &CarDims) -> (MeshData, MeshData, Option<MeshData>, Option<MeshData>) {
     if let Some(which) = d.detailed {
         let m = bodies::build(
             which,
@@ -880,10 +988,23 @@ pub fn car_mesh_data(d: &CarDims) -> (MeshData, MeshData, Option<MeshData>) {
             },
             d.fitted.pieces,
         );
-        return (m.body, m.trim, Some(m.lamps));
+        return (m.body, m.trim, Some(m.lamps), Some(m.tail_lamps));
     }
     let (body, trim) = body_meshes(d);
-    (body, trim, None)
+    (body, trim, None, None)
+}
+
+/// Painted body, trim and (on detailed bodies) lamp meshes in the body frame.
+pub fn car_mesh_data(d: &CarDims) -> (MeshData, MeshData, Option<MeshData>) {
+    let (body, trim, lamps, tail_lamps) = car_mesh_parts(d);
+    let combined = match (lamps, tail_lamps) {
+        (Some(mut l), Some(t)) => {
+            l.append(&t, Mat4::IDENTITY);
+            Some(l)
+        }
+        (l, t) => l.or(t),
+    };
+    (body, trim, combined)
 }
 
 /// Painted body and trim meshes in the body frame (x forward, y left, z up, origin at the centre of gravity).
@@ -964,6 +1085,17 @@ pub fn body_meshes(d: &CarDims) -> (MeshData, MeshData) {
         &mut body,
         Vec3::new(front_x - d.length / 2.0, 0.0, ground + 0.5 * hs),
     );
+    for v in &mut body.vertices {
+        let ao = bodies::sill_arch_ao(
+            v.pos[0] - d.cg_to_front,
+            v.pos[2] - ground,
+            v.normal[2],
+            d.wheelbase,
+            d.tyre_radius,
+            0.83,
+        );
+        v.color = v.color.map(|c| c * ao);
+    }
 
     // Trim: windscreen, soft top and rear window as one loft over the cockpit.
     let mut trim = MeshData::default();
@@ -1025,6 +1157,19 @@ pub fn body_meshes(d: &CarDims) -> (MeshData, MeshData) {
         &mut trim,
         Vec3::new(front_x - d.length / 2.0, 0.0, ground + 0.6 * hs),
     );
+    for v in &mut trim.vertices {
+        if v.color != glass {
+            let ao = bodies::sill_arch_ao(
+                v.pos[0] - d.cg_to_front,
+                v.pos[2] - ground,
+                v.normal[2],
+                d.wheelbase,
+                d.tyre_radius,
+                0.72,
+            );
+            v.color = v.color.map(|c| c * ao);
+        }
+    }
     (body, trim)
 }
 
@@ -1094,14 +1239,17 @@ pub fn car_items_open(
     let w = d.width;
     let boxes = meshes.boxes;
     let wheels = meshes.wheels;
-    // A ghost is drawn as a see-through dither pattern: the shader reads a negative light amount as "ghost".
+    // A ghost is drawn as a see-through dither pattern: the shader reads a negative light amount as "ghost"
+    // (`-1.0 - lit`). For glossy materials (`4.0`, `5.0`), ghosts fall back to plain lit (`-2.0`).
     let lit = |a: f32| if look.ghost { -1.0 - a } else { a };
+    let mat = |m: f32| if look.ghost { -2.0 } else { m };
+    let braking = look.braking.clamp(0.0, 1.0);
     let mut items = Vec::new();
     let paint = look.paint;
     items.push(DrawItem {
         mesh: meshes.body,
         model: body,
-        // A livery is marked by a light amount of 10 + its index (the shader paints it, lit normally).
+        // A livery is marked by 10 + its index; plain car paint uses glossy material 4.0.
         color: [
             paint[0],
             paint[1],
@@ -1110,20 +1258,32 @@ pub fn car_items_open(
                 Some(i) if !look.ghost && (i as usize) < crate::livery::MAX_LIVERIES => {
                     10.0 + f32::from(i)
                 }
-                _ => lit(1.0),
+                _ => mat(4.0),
             },
         ],
     });
     items.push(DrawItem {
         mesh: meshes.trim,
         model: body,
-        color: [1.0, 1.0, 1.0, lit(1.0)],
+        color: [1.0, 1.0, 1.0, mat(5.0)],
     });
     if let Some(lamps) = meshes.lamps {
         items.push(DrawItem {
             mesh: lamps,
             model: body,
             color: [1.0, 1.0, 1.0, lit(0.0)],
+        });
+    }
+    if let Some(tail_lamps) = meshes.tail_lamps {
+        let tail_col = if braking > 0.05 {
+            [1.0, 0.14 + 0.14 * braking, 0.09 + 0.07 * braking]
+        } else {
+            [0.60, 0.07, 0.06]
+        };
+        items.push(DrawItem {
+            mesh: tail_lamps,
+            model: body,
+            color: [tail_col[0], tail_col[1], tail_col[2], lit(0.0)],
         });
     }
     if let Some(e) = &meshes.engine {
@@ -1136,7 +1296,7 @@ pub fn car_items_open(
             items.push(DrawItem {
                 mesh: t,
                 model: lid,
-                color: [1.0, 1.0, 1.0, lit(1.0)],
+                color: [1.0, 1.0, 1.0, mat(5.0)],
             });
         }
         if open > 0.01 {
@@ -1205,31 +1365,61 @@ pub fn car_items_open(
     };
     let formula = d.style == apex_spec::BodyStyle::Formula;
     let detailed = d.detailed.is_some();
-    // Lights, grille, bumpers.
+    // Lights, brake flares, grille, bumpers.
     let mut lamps = Vec::new();
     let mut lamp = |c: Vec3, s: Vec3, col: [f32; 3]| lamps.push((c, s, col));
+    let brake_col = [1.0, 0.16 + 0.14 * braking, 0.10 + 0.08 * braking];
+    if detailed && braking > 0.05 {
+        if let Some(strips) = meshes.brake_strips {
+            for (c, s) in strips {
+                lamp(c, s, brake_col);
+            }
+        }
+    }
     if formula {
-        // Rain light at the back of the floor.
+        // Rain / harvest / brake light at the back of the floor.
+        let rain_col = if braking > 0.05 {
+            brake_col
+        } else {
+            [0.72, 0.10, 0.08]
+        };
         lamp(
             Vec3::new(rear + 0.25, 0.0, ground + 0.35),
             Vec3::new(0.04, 0.12, 0.06),
-            [0.95, 0.15, 0.12],
+            rain_col,
         );
     }
-    for side in [-1.0f32, 1.0] {
-        if formula || detailed {
-            break;
+    if !formula && !detailed {
+        let tail_col = if braking > 0.05 {
+            brake_col
+        } else {
+            [0.64, 0.08, 0.07]
+        };
+        let tail_s = if braking > 0.05 {
+            Vec3::new(0.07, 0.29, 0.08)
+        } else {
+            Vec3::new(0.06, 0.26, 0.07)
+        };
+        for side in [-1.0f32, 1.0] {
+            lamp(
+                Vec3::new(front - 0.12, side * w * 0.34, z(0.56)),
+                Vec3::new(0.22, 0.3, 0.06),
+                [1.0, 0.95, 0.78],
+            );
+            lamp(
+                Vec3::new(rear - 0.01, side * w * 0.33, z(0.68)),
+                tail_s,
+                tail_col,
+            );
         }
-        lamp(
-            Vec3::new(front - 0.12, side * w * 0.34, z(0.56)),
-            Vec3::new(0.22, 0.3, 0.06),
-            [1.0, 0.95, 0.75],
-        );
-        lamp(
-            Vec3::new(rear - 0.01, side * w * 0.33, z(0.68)),
-            Vec3::new(0.06, 0.26, 0.07),
-            [0.95, 0.15, 0.12],
-        );
+        if braking > 0.05 {
+            // Centre high-mount stop lamp strip.
+            lamp(
+                Vec3::new(rear + 0.04, 0.0, z(0.77)),
+                Vec3::new(0.05, w * 0.24, 0.035),
+                brake_col,
+            );
+        }
     }
     // Rear diffuser and twin tailpipes.
     if !formula && !detailed {
@@ -1256,10 +1446,11 @@ pub fn car_items_open(
             color: [col[0], col[1], col[2], lit(0.0)],
         });
     }
-    // Wheels.
-    for wp in &pose.wheels {
+    // Staggered front/rear wheels.
+    for (i, wp) in pose.wheels.iter().enumerate() {
+        let (radius, width) = d.wheel_dims(i);
         let rot = Quat::from_rotation_z(wp.steer) * Quat::from_rotation_y(wp.spin);
-        let size = Vec3::new(d.tyre_radius * 2.0, d.tyre_width, d.tyre_radius * 2.0);
+        let size = Vec3::new(radius * 2.0, width, radius * 2.0);
         let m = body * Mat4::from_scale_rotation_translation(size, rot, wp.centre);
         items.push(DrawItem {
             mesh: wheels,
@@ -1268,11 +1459,7 @@ pub fn car_items_open(
         });
         if formula {
             // 18-inch wheel covers: flat dark discs over the spokes, leaving the rim's edge and the tyre showing.
-            let cover = Vec3::new(
-                d.tyre_radius * 1.3,
-                d.tyre_width + 0.012,
-                d.tyre_radius * 1.3,
-            );
+            let cover = Vec3::new(radius * 1.3, width + 0.012, radius * 1.3);
             items.push(DrawItem {
                 mesh: wheels,
                 model: body * Mat4::from_scale_rotation_translation(cover, rot, wp.centre),
@@ -1283,19 +1470,30 @@ pub fn car_items_open(
     if look.ghost {
         return items;
     }
-    // Blob shadow on the ground, following the car's heading only.
-    let (yaw, _, _) = pose.rotation.to_euler(EulerRot::ZYX);
-    let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-    let centre = pose.position + fwd * (mid - 0.0);
+    // Contact shadow aligned to the terrain normal and tapered gently with ride height.
+    let mut up = look.ground_normal.unwrap_or(Vec3::Z).normalize_or(Vec3::Z);
+    if up.z < 0.0 {
+        up = -up;
+    }
+    let car_fwd = pose.rotation * Vec3::X;
+    let fwd = (car_fwd - up * car_fwd.dot(up)).normalize_or(Vec3::X);
+    let left = up.cross(fwd).normalize_or(Vec3::Y);
+    let fwd = left.cross(up).normalize_or(Vec3::X);
+    let shadow_rot = Quat::from_mat3(&Mat3::from_cols(fwd, left, up));
+    let clearance = (pose.position.z - d.cg_height - pose.ground_z).max(0.0);
+    let taper = (1.0 - clearance * 0.45).clamp(0.45, 1.0);
+    let shade = 0.08 + (1.0 - taper) * 0.14;
+    let ground_anchor = Vec3::new(pose.position.x, pose.position.y, pose.ground_z);
+    let shadow_pos = ground_anchor + fwd * mid + up * 0.022;
     let shadow = Mat4::from_scale_rotation_translation(
-        Vec3::new(d.length * 0.96, w * 1.0, 0.02),
-        Quat::from_rotation_z(yaw),
-        Vec3::new(centre.x, centre.y, pose.ground_z + 0.03),
+        Vec3::new(d.length * 0.82 * taper, w * 0.84 * taper, 0.012),
+        shadow_rot,
+        shadow_pos,
     );
     items.push(DrawItem {
         mesh: boxes,
         model: shadow,
-        color: [0.07, 0.07, 0.08, 0.0],
+        color: [shade, shade + 0.005, shade + 0.025, 0.0],
     });
     items
 }
@@ -1329,18 +1527,19 @@ pub fn cockpit_items(
     let paint = look.paint;
     let trim = [0.07, 0.07, 0.08];
     let dash = [0.12, 0.12, 0.13];
-    let mut items = Vec::with_capacity(12);
-    let mut part = |centre: Vec3, size: Vec3, rot: Quat, color: [f32; 3]| {
+    let mut items = Vec::with_capacity(20);
+    let mut part_mat = |centre: Vec3, size: Vec3, rot: Quat, color: [f32; 3], mat: f32| {
         items.push(DrawItem {
             mesh: meshes.boxes,
             model: body * Mat4::from_scale_rotation_translation(size, rot, centre),
-            color: [color[0], color[1], color[2], 1.0],
+            color: [color[0], color[1], color[2], mat],
         });
     };
     let none = Quat::IDENTITY;
-    // Steering wheel: a rim of four bars facing the driver, tilted back a little.
+    // Steering wheel: rim + hub + spokes + bright red top-center marker, rotating around its steering column.
     let wheel_at = eye + Vec3::new(0.48, 0.0, -0.36);
     let tilt = Quat::from_rotation_y(-0.35);
+    let wheel_rot = tilt * Quat::from_rotation_x(-pose.wheels[0].steer * 6.0);
     let r = if d.style == apex_spec::BodyStyle::Formula {
         0.13
     } else {
@@ -1351,78 +1550,101 @@ pub fn cockpit_items(
         (0.0, -r, 2.0 * r, 0.035),
         (r, 0.0, 0.035, 2.0 * r),
         (-r, 0.0, 0.035, 2.0 * r),
+        // Centre hub, horizontal spokes and lower spoke so wheel rotation reads unmistakably.
+        (0.0, 0.0, 1.85 * r, 0.032),
+        (0.0, -r * 0.5, 0.032, r),
     ] {
-        part(
-            wheel_at + tilt * Vec3::new(0.0, dy, dz),
+        part_mat(
+            wheel_at + wheel_rot * Vec3::new(0.0, dy, dz),
             Vec3::new(0.03, sy, sz),
-            tilt,
+            wheel_rot,
             trim,
+            1.0,
         );
     }
+    // Bright motorsport red top-center steering wheel stripe.
+    part_mat(
+        wheel_at + wheel_rot * Vec3::new(-0.004, 0.0, r),
+        Vec3::new(0.036, 0.038, 0.042),
+        wheel_rot,
+        [0.96, 0.14, 0.10],
+        0.0,
+    );
     if d.style == apex_spec::BodyStyle::Formula {
-        // Cockpit sides, the nose running out ahead, and the front wheels out on their arms.
+        // Cockpit sides, the nose running out ahead, and the steered/spinning front wheels out on their arms.
         let side = d.width * 0.17;
         for s in [-1.0, 1.0] {
-            part(
+            part_mat(
                 eye + Vec3::new(0.2, s * side, -0.3),
                 Vec3::new(1.2, 0.08, 0.16),
                 none,
                 paint,
+                4.0,
             );
         }
         let nose_len = (front - eye.x - 0.5).max(0.5);
-        part(
+        part_mat(
             Vec3::new(eye.x + 0.5 + nose_len / 2.0, 0.0, eye.z - 0.42),
             Vec3::new(nose_len, 0.3, 0.14),
             none,
             paint,
+            4.0,
         );
-        let ground = -d.cg_height;
-        let half_track = (d.width - d.tyre_width) / 2.0;
-        for s in [-1.0, 1.0] {
-            let c = Vec3::new(d.cg_to_front, s * half_track, ground + d.tyre_radius);
-            part(
-                c,
-                Vec3::new(d.tyre_radius * 2.0, d.tyre_width, d.tyre_radius * 2.0),
-                none,
-                [0.05, 0.05, 0.05],
-            );
+        let (radius, width) = d.wheel_dims(0);
+        for wp in &pose.wheels[0..2] {
+            let rot = Quat::from_rotation_z(wp.steer) * Quat::from_rotation_y(wp.spin);
+            let size = Vec3::new(radius * 2.0, width, radius * 2.0);
+            items.push(DrawItem {
+                mesh: meshes.wheels,
+                model: body * Mat4::from_scale_rotation_translation(size, rot, wp.centre),
+                color: [1.0, 1.0, 1.0, 1.0],
+            });
+            let cover = Vec3::new(radius * 1.3, width + 0.012, radius * 1.3);
+            items.push(DrawItem {
+                mesh: meshes.wheels,
+                model: body * Mat4::from_scale_rotation_translation(cover, rot, wp.centre),
+                color: [0.16, 0.16, 0.18, 1.0],
+            });
         }
         return items;
     }
     // Dashboard across the car, its top just under the line of sight.
     let dash_x = eye.x + 0.78;
-    part(
+    part_mat(
         Vec3::new(dash_x, 0.0, eye.z - 0.41),
         Vec3::new(0.4, d.width * 0.9, 0.12),
         none,
         dash,
+        1.0,
     );
-    // Bonnet from the scuttle to the nose, falling slightly towards the front.
+    // Bonnet from the scuttle to the nose, falling slightly towards the front (glossy car paint).
     let start = dash_x + 0.2;
     let len = (front - start).max(0.4);
     let fall = Quat::from_rotation_y(0.06);
-    part(
+    part_mat(
         Vec3::new(start + len / 2.0, 0.0, eye.z - 0.47 - 0.03 * len),
         Vec3::new(len, d.width * 0.88, 0.06),
         fall,
         paint,
+        4.0,
     );
     // Windscreen pillars, raked back, and the header rail across the top of the screen.
     let rake = Quat::from_rotation_y(-0.62);
     for s in [-1.0, 1.0] {
-        part(
+        part_mat(
             Vec3::new(dash_x - 0.05, s * d.width * 0.45, eye.z - 0.05),
             Vec3::new(0.05, 0.06, 0.62),
             rake,
             trim,
+            1.0,
         );
     }
-    part(
+    part_mat(
         Vec3::new(dash_x - 0.32, 0.0, eye.z + 0.2),
         Vec3::new(0.08, d.width * 0.9, 0.05),
         none,
         trim,
+        1.0,
     );
     items
 }
