@@ -3,10 +3,12 @@
 //! The physics runs separately in a Web Worker (`apex-web-sim`) and posts its state each tick; the page
 //! passes the newest state to [`Game::set_state`] and calls [`Game::frame`] once per animation frame.
 
+mod cinema;
 mod particles;
 
 pub use particles::{Effects, Particles, TyreSource};
 
+use apex_render::Film;
 use apex_render::{
     atmosphere, car_items, car_items_open, cockpit_items, driver_eye, racing_line_mesh,
     scenery_items, track_mesh, Atmosphere, Camera, CarDims, CarLook, CarMeshes, CarPose,
@@ -106,6 +108,15 @@ pub struct World {
     /// Trackside camera positions for the TV rig, and the one in use.
     pub tv_spots: Vec<Vec3>,
     tv_spot: Option<usize>,
+    /// Endless mode's cinematic camera and auto-director, while it is on.
+    pub cinema: Option<cinema::Director>,
+    /// The film look it wants this frame, and whether the frame is a cut.
+    pub film: (Film, bool),
+    /// What the director knows of the road ahead, refreshed a few times a second (the land is costly to sample).
+    cues: cinema::Cues,
+    cues_age: f32,
+    /// Direction to the sun as the last frame lit it.
+    pub sun: Vec3,
 }
 
 /// The camera's job.
@@ -449,6 +460,11 @@ impl World {
             tv_spots: Vec::new(),
             tv_spot: None,
             camera_velocity: Vec3::ZERO,
+            cinema: None,
+            film: (Film::OFF, false),
+            cues: cinema::Cues::default(),
+            cues_age: 0.0,
+            sun: Vec3::Z,
         })
     }
 
@@ -836,6 +852,7 @@ impl World {
     /// Switch to Endless mode's world generated from `seed` (`None` goes back to the track).
     pub fn set_endless(&mut self, seed: Option<u64>) {
         self.endless = seed.map(EndlessScene::new);
+        self.cinema = None;
         self.endless_fresh = true;
         self.camera_ready = false;
     }
@@ -853,6 +870,9 @@ impl World {
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
         let (shake, fov) = self.camera_fx(dt);
+        if self.cinematic_camera(dt) {
+            return;
+        }
         // Carry the eased camera along with the car it follows (see `Motion::anchor`).
         let anchor = match self.rig {
             Rig::Follow { car, .. } => self.car_at(car).0,
@@ -899,6 +919,58 @@ impl World {
         // Shake rides on top of the eased camera (eased, it would smear away).
         self.camera.eye += shake;
         self.camera.target += shake * 1.5;
+    }
+
+    /// Endless mode's cinematic shots, when they are on and the player is driving: the director places the
+    /// camera and asks for the film look. False when the normal cameras are in charge.
+    fn cinematic_camera(&mut self, dt: f32) -> bool {
+        if self.endless.is_none() || self.rig != Rig::Driver || self.cinema.is_none() {
+            self.film = (Film::OFF, false);
+            return false;
+        }
+        self.cues_age -= dt;
+        if self.cues_age <= 0.0 {
+            self.cues_age = 0.25;
+            self.cues = self.cues();
+        }
+        let fwd = self.pose.rotation * Vec3::X;
+        let car = cinema::Subject {
+            pos: self.pose.position,
+            fwd: Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X),
+            speed: self.motion.speed,
+        };
+        let cues = self.cues;
+        let Some(e) = self.endless.as_ref() else {
+            return false;
+        };
+        let ground = |p: Vec3| e.height(p.x, p.y);
+        let Some(director) = self.cinema.as_mut() else {
+            return false;
+        };
+        let (camera, film, cut) = director.update(dt, &car, &cues, &ground);
+        self.camera = camera;
+        self.film = (film, cut || !self.camera_ready);
+        self.camera_ready = true;
+        true
+    }
+
+    /// What the road ahead holds, for the director: the tightest bend in the next 130 m (if it is tight), a
+    /// view over the land below, a point to place a pan from, the sun and the region's grade.
+    fn cues(&self) -> cinema::Cues {
+        let mut cues = cinema::Cues {
+            sun: self.sun,
+            // Low (under about 12 degrees) and visible: a sunset or sunrise.
+            sunset: ((0.21 - self.sun.z) / 0.12).clamp(0.0, 1.0)
+                * (self.sun.z > -0.02) as u8 as f32
+                * self.atmosphere.disc,
+            ..Default::default()
+        };
+        let Some(e) = self.endless.as_ref() else {
+            return cues;
+        };
+        cues.grade = cinema::biome_grade(e.biome() as usize);
+        cinema::road_cues(&e.road, e.distance(), &mut cues);
+        cues
     }
 
     pub fn scene(&self, renderer: &Renderer) -> Scene {
@@ -1489,6 +1561,29 @@ impl Game {
             .to_string()
     }
 
+    /// Endless mode's cinematic camera: film-style shots cut by an auto-director, with the film look. Only on the
+    /// endless road (returns false and does nothing elsewhere); off again when the road is left.
+    pub fn set_cinematic(&mut self, on: bool, seed: u32) -> bool {
+        let w = &mut self.world;
+        if w.endless.is_none() || !on {
+            w.cinema = None;
+            w.camera_ready = false;
+            return false;
+        }
+        if w.cinema.is_none() {
+            w.cinema = Some(cinema::Director::new(seed));
+        }
+        true
+    }
+
+    /// The cinematic shot now: `[cuts so far, shot, why it cut]` as text ("" when off), so the page can time
+    /// titles and the letterbox to the cuts.
+    pub fn cinematic_shot(&self) -> String {
+        self.world.cinema.as_ref().map_or(String::new(), |d| {
+            format!("{}:{}:{}", d.cuts, d.shot.name(), d.reason)
+        })
+    }
+
     /// Go back to drawing the track after Endless mode.
     pub fn clear_endless(&mut self) {
         self.world.set_endless(None);
@@ -1560,6 +1655,15 @@ impl Game {
         self.world.update_camera(dt.clamp(0.0, 0.1));
         let (outdoor, atmo) = atmosphere::apply(&self.style, &self.world.conditions);
         self.world.atmosphere = atmo;
+        self.world.sun = Vec3::from(outdoor.sun_dir());
+        let (mut film, cut) = self.world.film;
+        if self.world.particles.effects == Effects::Off {
+            // The quality governor (or the player) turned effects off: keep the cheap grade and flare, drop the
+            // blur taps.
+            film.dof = 0.0;
+            film.blur = 0.0;
+        }
+        self.renderer.set_film(film, cut);
         self.world.update_particles(dt.clamp(0.0, 0.1));
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)

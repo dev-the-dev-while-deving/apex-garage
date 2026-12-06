@@ -12,6 +12,12 @@ struct Post {
     grade: vec4f,   // x = saturation, y = contrast, z = dither, w = dither size
     info: vec4f,    // x = palette count, y = low-res width, z = low-res height
     palette: array<vec4f, 64>,
+    // Film look (cinematic shots only; every part is skipped at zero strength).
+    prev_view_proj: mat4x4f,
+    film: vec4f,   // x = flare, y = focus distance (m), z = depth of field, w = motion blur
+    lift: vec4f,   // grade: shadows lifted towards this
+    gain: vec4f,   // grade: highlights multiplied by this
+    sun_px: vec4f, // the sun's place on the low-res image (xy), w = 1 when it is in front of the camera
 };
 @group(0) @binding(0) var<uniform> p: Post;
 @group(0) @binding(1) var color_tex: texture_2d<f32>;
@@ -74,6 +80,93 @@ fn sky(frag: vec2f) -> vec3f {
     return c;
 }
 
+// The lit scene at a pixel: the sky where nothing was drawn.
+fn scene_at(c: vec2i) -> vec3f {
+    let q = clamp_px(c);
+    if (depth_at(q) >= p.outline.z * 0.999) {
+        return sky(vec2f(q) + 0.5);
+    }
+    return textureLoad(color_tex, q, 0).rgb;
+}
+
+// Motion blur: where this pixel was on screen last frame, if the world held still and only the camera moved.
+// Things at the focus distance (the car the camera follows) stay sharp: they moved with the camera.
+fn motion_blur(pc: vec2i, frag: vec2f, d: f32, c: vec3f) -> vec3f {
+    let size = vec2f(p.info.y, p.info.z);
+    let ndc = vec2f(frag.x / size.x * 2.0 - 1.0, 1.0 - frag.y / size.y * 2.0);
+    let w = p.inv_view_proj * vec4f(ndc, 1.0, 1.0);
+    let dir = normalize(w.xyz / w.w - p.camera_pos.xyz);
+    let world = p.camera_pos.xyz + dir * min(d, p.outline.z * 0.98);
+    let prev = p.prev_view_proj * vec4f(world, 1.0);
+    if (prev.w <= 0.0) {
+        return c;
+    }
+    let was = vec2f((prev.x / prev.w * 0.5 + 0.5) * size.x, (0.5 - prev.y / prev.w * 0.5) * size.y);
+    let near_focus = smoothstep(p.film.y * 1.15, p.film.y * 1.9, d);
+    var v = (frag - was) * p.film.w * near_focus;
+    let len = length(v);
+    if (len < 0.6) {
+        return c;
+    }
+    v = v * min(1.0, 7.0 / len);
+    var sum = c;
+    for (var i = 1; i <= 5; i++) {
+        sum += scene_at(pc - vec2i(round(v * f32(i) / 5.0)));
+    }
+    return sum / 6.0;
+}
+
+// Depth of field: a small disc blur that grows away from the focus distance (far more than near). Taps much
+// nearer than this pixel are left out, so a sharp car doesn't bleed into the blurred land behind it.
+fn depth_of_field(pc: vec2i, d: f32, c: vec3f) -> vec3f {
+    let f = p.film.y;
+    let coc = p.film.z * clamp(max((d - f) / (f * 3.0), (f * 0.5 - d) / (f * 0.5)), 0.0, 1.0);
+    if (coc < 0.15) {
+        return c;
+    }
+    let r = 2.0 * coc;
+    var sum = c;
+    var n = 1.0;
+    for (var i = 0; i < 8; i++) {
+        let a = f32(i) * 0.785398;
+        let q = pc + vec2i(round(vec2f(cos(a), sin(a)) * r));
+        if (depth_at(q) > d * 0.6) {
+            sum += scene_at(q);
+            n += 1.0;
+        }
+    }
+    return sum / n;
+}
+
+// Lens flare from the sun: a soft glow round it and a few rings strung along the line through the centre.
+fn flare(frag: vec2f) -> vec3f {
+    let size = vec2f(p.info.y, p.info.z);
+    let sun = p.sun_px.xy;
+    let on = vec2i(round(sun));
+    // Hidden when the sun is off screen or behind something.
+    if (p.sun_px.w < 0.5 || any(on < vec2i(0)) || any(on >= vec2i(size)) || depth_at(on) < p.outline.z * 0.999) {
+        return vec3f(0.0);
+    }
+    let unit = size.y;
+    let edge = 1.0 - smoothstep(0.35, 0.5, max(abs(sun.x / size.x - 0.5), abs(sun.y / size.y - 0.5)));
+    var glow = p.sun_color.rgb * 0.35 * exp(-length(frag - sun) / (unit * 0.12));
+    let centre = size * 0.5;
+    let ghosts = array<vec4f, 4>(
+        vec4f(0.55, 0.030, 1.0, 0.75),
+        vec4f(-0.25, 0.055, 0.7, 1.0),
+        vec4f(-0.70, 0.020, 1.0, 0.55),
+        vec4f(-1.05, 0.085, 0.55, 0.9),
+    );
+    for (var i = 0; i < 4; i++) {
+        let g = ghosts[i];
+        let at = centre + (sun - centre) * g.x;
+        let r = length(frag - at) / unit;
+        let disc = 1.0 - smoothstep(g.y * 0.8, g.y, r);
+        glow += vec3f(g.z, 0.85, g.w) * p.sun_color.rgb * disc * 0.12;
+    }
+    return glow * edge * p.film.x;
+}
+
 @fragment
 fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let pc = vec2i(frag.xy);
@@ -111,6 +204,18 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         edge *= exp(-2.0 * p.outline.w * dc);
         c = mix(c, c * 0.18, edge * p.outline.y);
     }
+
+    // Film look: blur, flare and grade before the palette, so they snap to its colours like everything else.
+    if (p.film.w > 0.0 && !is_sky) {
+        c = motion_blur(pc, frag.xy, dc, c);
+    }
+    if (p.film.z > 0.0 && !is_sky) {
+        c = depth_of_field(pc, dc, c);
+    }
+    if (p.film.x > 0.0) {
+        c += flare(frag.xy);
+    }
+    c = p.lift.rgb + c * (p.gain.rgb - p.lift.rgb);
 
     // Colour grade.
     let l = dot(c, vec3f(0.299, 0.587, 0.114));

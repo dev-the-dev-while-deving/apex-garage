@@ -12,6 +12,7 @@
 // The deck logic (`Tape`) is plain state, tested without audio; `TapeDeck` wires it to the players and the widget.
 
 import { DriveMusic, MOODS } from './drive-music.ts';
+import { SWELL, swellAt } from './cinema.ts';
 
 export type Track =
   | { kind: 'gen'; title: string; mood: number }
@@ -111,6 +112,8 @@ export class TapeDeck {
   /// The run ends: everything stops, the tape keeps its place.
   eject() {
     this.running = false;
+    clearInterval(this.swellTimer);
+    this.swellBy = 1;
     this.root.hidden = true;
     this.music.stop();
     this.audio?.pause();
@@ -149,8 +152,28 @@ export class TapeDeck {
     this.music.update(kmh, biome);
   }
 
+  /// A title moment: the music swells for a few seconds (both the generated score and a song).
+  swell() {
+    if (!this.running || this.ducked) return;
+    this.music.swell(SWELL.gain, SWELL.rise, SWELL.hold, SWELL.fall);
+    if (!this.audio || this.audio.paused) return;
+    // A song's element has no ramps: step its volume along the same curve, 20 times a second.
+    const t0 = performance.now();
+    clearInterval(this.swellTimer);
+    this.swellTimer = window.setInterval(() => {
+      const t = (performance.now() - t0) / 1000;
+      this.swellBy = swellAt(t);
+      this.level();
+      if (this.swellBy === 1) clearInterval(this.swellTimer);
+    }, 50);
+  }
+
+  private swellTimer = 0;
+  private swellBy = 1;
+
   private level() {
-    if (this.audio) this.audio.volume = Math.min(1, (this.ducked ? 0.15 : 0.7) * this.volume);
+    const by = this.ducked ? 1 : this.swellBy;
+    if (this.audio) this.audio.volume = Math.min(1, (this.ducked ? 0.15 : 0.7) * this.volume * by);
   }
 
   /// Make the players match the tape. `fresh`: the track changed or was stopped, so start it from the top.
