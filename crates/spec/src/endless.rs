@@ -7,9 +7,13 @@
 //!   (meadow, forest hills, desert, alpine, ghat, mountain pass, canyon), blending over a few hundred metres.
 //!   Ghats and passes lift the whole biome into a ridge the road has to climb and come down again.
 //! - **The road** is laid one 2 m step at a time. Its heading wanders with smooth noise but never turns more than
-//!   about 63° off the +x axis, so `x` always increases along the road: it can never cross or double back on
-//!   itself, and finding the road near a point is a binary search on `x`. Its height follows the land's broad
-//!   shape with a limited grade and gentle crests, so it cuts through hills and rides embankments over dips.
+//!   about 63° off the +x axis, so it keeps moving on in `x`. Its height follows the land's broad shape with a
+//!   limited grade and gentle crests, so it cuts through hills and rides embankments over dips.
+//! - **Hairpin flights**: on ghats and mountain passes the road sometimes climbs (or drops) a hillside in a stack
+//!   of real 180° switchbacks ([`Flight`]): a straight run in, two or four hairpins of about 17 m radius joined by
+//!   legs that double back, and a run out. The land there is laid as one hillside ([`Hill`]) rising across the
+//!   stack, so each leg has the bank above on one side and a drop-off (with parapets) on the other. Because the
+//!   road doubles back, finding it near a point uses bounding boxes of every 16 samples, not a search on `x`.
 //! - **Near the road** the land eases from the road's height back to its own over [`SPREAD`] metres, exactly as on
 //!   a hilly circuit ([`crate::Terrain`]).
 //!
@@ -181,6 +185,156 @@ pub struct RoadPoint {
     /// Signed curvature, 1/m (positive turns left).
     pub curvature: f64,
     pub kerb: bool,
+    /// Part of a switchback hairpin (tight, about 17 m radius).
+    pub hairpin: bool,
+}
+
+/// Something along the road worth knowing about ahead of time (for cameras, the HUD, goals).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    /// The apex of a switchback hairpin.
+    Hairpin = 0,
+    /// The middle of a village or small town the road runs through ([`Place::len`] long).
+    Village = 1,
+    /// A lay-by on the drop side where the land falls away: a view to stop for.
+    Viewpoint = 2,
+    /// A roadside chai stall or dhaba to pull in at.
+    Stall = 3,
+    /// A filling station.
+    Fuel = 4,
+    /// An optional checkpoint gate across the road.
+    Checkpoint = 5,
+    /// A railway level crossing.
+    Crossing = 6,
+}
+
+/// A place along the road: where (distance along it, m), what, which side (+1 left of the road's direction, -1
+/// right) and how long it is along the road, m (0 for a point).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub s: f64,
+    pub kind: Feature,
+    pub side: f64,
+    pub len: f64,
+}
+
+/// Places are decided in slots of this many metres along the road, m.
+const SLOT: f64 = 500.0;
+/// Spacing of the optional checkpoints and of the filling stations, m.
+pub const CHECKPOINT_EVERY: f64 = 4000.0;
+pub const FUEL_EVERY: f64 = 7000.0;
+/// Length of a village along the road, m.
+pub const VILLAGE_LEN: f64 = 260.0;
+/// How far past a place the road must be generated before the place is known (its land may depend on a hairpin
+/// flight's hillside laid later), m.
+const PLACE_SETTLED: f64 = 1000.0;
+
+/// Radius of a switchback hairpin's tightest part, m (real ghat hairpins are about 12-20 m).
+pub const HAIRPIN_RADIUS: f64 = 17.0;
+/// Grade the road holds while it climbs or drops a flight of hairpins.
+const FLIGHT_GRADE: f64 = 0.075;
+/// Lengths of a flight's parts, m (multiples of STEP): blend onto its axis, straight run in, clothoid ramps
+/// into and out of each hairpin, straight run out, blend back onto the road's own wander.
+const FL_BLEND: f64 = 80.0;
+const FL_RUN_IN: f64 = 40.0;
+const FL_RAMP: f64 = 16.0;
+const FL_RUN_OUT: f64 = 100.0;
+const FL_BLEND_OUT: f64 = 160.0;
+/// Where in a ghat or pass the road may climb (first) and drop (second) a flight, as a fraction of the biome.
+const FL_SITES: [f64; 2] = [0.16, 0.74];
+/// How far before its first hairpin a flight's hillside can reach back in x, m: the road is generated this far
+/// past any point before the land there is used, so a hillside is always known before anyone looks at it.
+pub const REACH_BACK: f64 = 480.0;
+/// Samples per bounding box of the road.
+const BOX: u64 = 16;
+
+/// A flight of hairpins being laid.
+#[derive(Clone, Copy, Debug)]
+struct Flight {
+    /// Distance along the road where it starts, m.
+    s0: f64,
+    /// The axis its legs run along (heading, radians) and which side the first hairpin turns to (+1 left).
+    theta: f64,
+    sigma: f64,
+    /// +1 climbing, -1 dropping.
+    climb: f64,
+    hairpins: u32,
+    leg: f64,
+    /// Length of the constant-curvature middle of each hairpin, m.
+    hold: f64,
+    /// Heading of the last sample laid.
+    heading: f64,
+}
+
+impl Flight {
+    fn turn(&self) -> f64 {
+        2.0 * FL_RAMP + self.hold
+    }
+    /// Distance from the start to hairpin `i`'s first sample, m.
+    fn hairpin_start(&self, i: u32) -> f64 {
+        FL_BLEND + FL_RUN_IN + i as f64 * (self.turn() + self.leg)
+    }
+    fn end(&self) -> f64 {
+        self.hairpin_start(self.hairpins) - self.leg + FL_RUN_OUT + FL_BLEND_OUT
+    }
+    fn peak(&self) -> f64 {
+        std::f64::consts::PI / (FL_RAMP + self.hold)
+    }
+}
+
+/// The hillside a flight of hairpins climbs: a slope rising across the stack of legs, falling away steeply below
+/// the lowest leg, blended into the land around it.
+#[derive(Clone, Debug)]
+struct Hill {
+    /// First hairpin's start, the axis along the legs and the direction the stack builds in (unit vectors).
+    o: [f64; 2],
+    u: [f64; 2],
+    v: [f64; 2],
+    /// Road height at `o`, rise per metre across the stack, and the stack's width, m.
+    z0: f64,
+    gv: f64,
+    width: f64,
+    /// Extent of the stack along the legs, m.
+    u_lo: f64,
+    u_hi: f64,
+    /// Distance along the road of each hairpin's apex, and where the flight ends.
+    apexes: Vec<f64>,
+    s_end: f64,
+}
+
+/// Two minima of the same stretch closer than this along the road share their weight in the ground's blend, m.
+const PAIR: f64 = 90.0;
+
+/// How far a hillside blends out into the land around it, m.
+const HILL_FADE: f64 = 70.0;
+/// Deepest the ground falls away below the lowest leg, m.
+const HILL_DROP: f64 = 30.0;
+
+impl Hill {
+    /// How much of the hillside there is at `(x, y)` (0..1) and its height there.
+    fn at(&self, x: f64, y: f64) -> (f64, f64) {
+        let (dx, dy) = (x - self.o[0], y - self.o[1]);
+        let u = dx * self.u[0] + dy * self.u[1];
+        let v = dx * self.v[0] + dy * self.v[1];
+        let (v_lo, v_hi) = (-12.0, self.width + 12.0);
+        let du = (self.u_lo - u).max(u - self.u_hi).max(0.0);
+        let dv = (v_lo - v).max(v - v_hi).max(0.0);
+        let out = du.hypot(dv);
+        if out >= HILL_FADE {
+            return (0.0, 0.0);
+        }
+        let m = 1.0 - smooth(out / HILL_FADE);
+        // Below the lowest leg the ground falls away steeply (to HILL_DROP); above the highest it keeps rising.
+        let low_v = if self.gv >= 0.0 { 0.0 } else { self.width };
+        let below = if self.gv >= 0.0 { -v } else { v - self.width };
+        let z_low = self.z0 + self.gv * low_v;
+        let h = if below > 0.0 {
+            z_low - HILL_DROP * (0.9 * below / HILL_DROP).tanh()
+        } else {
+            self.z0 + self.gv * v
+        };
+        (m, h)
+    }
 }
 
 /// Where the road generator has got to.
@@ -212,6 +366,15 @@ pub struct Endless {
     head: Head,
     /// Heading of the last two samples, for curvature.
     prev_heading: f64,
+    /// Bounding box `[min x, min y, max x, max y]` of samples `BOX * c ..= BOX * (c + 1)` for each chunk `c`,
+    /// from chunk `box_first`.
+    boxes: VecDeque<[f64; 4]>,
+    box_first: u64,
+    /// The flight of hairpins being laid, if any, the x where the next one may start, and the hillsides of the
+    /// flights still near the road kept.
+    flight: Option<Flight>,
+    next_site: f64,
+    hills: VecDeque<Hill>,
 }
 
 /// Size of the tight bends in twisty biomes (heading, radians) and their wavelength along the road, m.
@@ -246,7 +409,13 @@ impl Endless {
                 grade: 0.0,
             },
             prev_heading: 0.0,
+            boxes: VecDeque::new(),
+            box_first: 0,
+            flight: None,
+            next_site: 0.0,
+            hills: VecDeque::new(),
         };
+        e.next_site = e.site_after(0.0);
         // Start level with the land, heading where the road wants to go.
         e.head.z = e.road_target(0.0, 0.0);
         e.head.heading = e.target_heading(0.0, 0.0);
@@ -266,9 +435,10 @@ impl Endless {
         }
     }
 
-    /// Generate the road at least until it passes `x`.
+    /// Generate the road until everything that shapes the ground at `x` and before is known: the road has passed
+    /// `x` by [`REACH_BACK`], so no flight of hairpins still to come can double back or lay its hillside there.
     pub fn ensure_x(&mut self, x: f64) {
-        while self.head.x <= x {
+        while self.head.x <= x + REACH_BACK || self.flight.is_some() {
             self.extend();
         }
     }
@@ -279,6 +449,296 @@ impl Endless {
             self.pts.pop_front();
             self.first += 1;
         }
+        while self.boxes.len() > 1 && (self.box_first + 1) * BOX <= self.first {
+            self.boxes.pop_front();
+            self.box_first += 1;
+        }
+        while self.hills.front().is_some_and(|h| h.s_end < s) {
+            self.hills.pop_front();
+        }
+    }
+
+    /// Features of the road between `s_from` and `s_to` (distance along it, m), in order: hairpin apexes and the
+    /// [`Endless::places`]. Only the road generated so far is known: call [`Endless::ensure`] first (places need
+    /// the road a kilometre past them).
+    pub fn features(&self, s_from: f64, s_to: f64) -> Vec<(f64, Feature)> {
+        let mut out: Vec<(f64, Feature)> = self
+            .hills
+            .iter()
+            .flat_map(|h| h.apexes.iter().copied())
+            .filter(|&s| s >= s_from && s <= s_to)
+            .map(|s| (s, Feature::Hairpin))
+            .chain(self.places(s_from, s_to).into_iter().map(|p| (p.s, p.kind)))
+            .collect();
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    }
+
+    /// Whether any part of the road between `a` and `b` is a hairpin, or too twisty for a place, or not yet known.
+    fn busy(&self, a: f64, b: f64, max_curvature: f64) -> bool {
+        let mut s = a;
+        while s <= b {
+            match self.at(s) {
+                Some(p) if !p.hairpin && p.curvature.abs() <= max_curvature => {}
+                _ => return true,
+            }
+            s += STEP;
+        }
+        false
+    }
+
+    /// The first spot at or after `s` (within 400 m) clear of hairpins and tight bends for `half` m either side.
+    fn clear_spot(&self, s: f64, half: f64, max_curvature: f64) -> Option<f64> {
+        (0..9)
+            .map(|i| s + i as f64 * 50.0)
+            .find(|&c| !self.busy(c - half, c + half, max_curvature))
+    }
+
+    /// Places between `s_from` and `s_to` (distance along the road, m), in order: villages, viewpoints, stalls,
+    /// filling stations, checkpoints and level crossings. A pure function of the seed and the road, so the physics
+    /// and the renderer agree. Only places at least [`PLACE_SETTLED`] m before the end of the generated road (and
+    /// not yet trimmed) are known.
+    pub fn places(&self, s_from: f64, s_to: f64) -> Vec<Place> {
+        let known = self.pts.back().map_or(0.0, |p| p.s) - PLACE_SETTLED;
+        let first = self.pts.front().map_or(0.0, |p| p.s);
+        let (s_from, s_to) = (s_from.max(first), s_to.min(known));
+        let mut out = Vec::new();
+        if s_to <= s_from {
+            return out;
+        }
+        let side_of = |h: u64| if h & 1 == 0 { 1.0 } else { -1.0 };
+        // Checkpoints and filling stations on a fixed spacing, nudged off hairpins.
+        for (every, offset, kind) in [
+            (CHECKPOINT_EVERY, 2000.0, Feature::Checkpoint),
+            (FUEL_EVERY, 3500.0, Feature::Fuel),
+        ] {
+            let k0 = ((s_from - offset - 400.0) / every).floor().max(0.0) as u64;
+            let k1 = ((s_to - offset) / every).ceil().max(0.0) as u64;
+            for k in k0..=k1 {
+                let want = offset + k as f64 * every;
+                let Some(at) = self.clear_spot(want, 40.0, 1.0 / 150.0) else {
+                    continue;
+                };
+                if at >= s_from && at <= s_to {
+                    let h = hash(self.seed ^ 0xF0E1, k as i64, kind as i64);
+                    out.push(Place {
+                        s: at,
+                        kind,
+                        side: side_of(h),
+                        len: 0.0,
+                    });
+                }
+            }
+        }
+        // A viewpoint at the top of every climbing flight of hairpins, looking back down over the stack.
+        for h in &self.hills {
+            if h.gv <= 0.0 {
+                continue;
+            }
+            let at = h.s_end - FL_BLEND_OUT;
+            let Some(p) = self.at(at) else {
+                continue;
+            };
+            if at < s_from || at > s_to {
+                continue;
+            }
+            let left = [-p.dir[1], p.dir[0]];
+            let side = if -(h.v[0] * left[0] + h.v[1] * left[1]) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            out.push(Place {
+                s: at,
+                kind: Feature::Viewpoint,
+                side,
+                len: 0.0,
+            });
+        }
+        // One place at most in each slot, picked by its hash.
+        let n0 = ((s_from - VILLAGE_LEN) / SLOT).floor().max(2.0) as i64;
+        let n1 = (s_to / SLOT).ceil() as i64;
+        for n in n0..=n1 {
+            let h = hash(self.seed ^ 0x9A1C, n, 0);
+            let r = (h >> 20) % 100;
+            let base = n as f64 * SLOT;
+            let place = match r {
+                0..15 => self
+                    .clear_spot(base + 150.0, VILLAGE_LEN / 2.0 + 30.0, 1.0 / 140.0)
+                    .map(|s| Place {
+                        s,
+                        kind: Feature::Village,
+                        side: side_of(h >> 7),
+                        len: VILLAGE_LEN,
+                    }),
+                15..28 => self
+                    .clear_spot(base + 100.0 + ((h >> 8) % 250) as f64, 30.0, 1.0 / 120.0)
+                    .map(|s| Place {
+                        s,
+                        kind: Feature::Stall,
+                        side: side_of(h >> 7),
+                        len: 0.0,
+                    }),
+                28..44 => self.viewpoint(base + 250.0),
+                44..52 => {
+                    let b = self.at(base + 250.0).map(|p| self.biome(p.pos[0]));
+                    let flat = matches!(
+                        b,
+                        Some(
+                            Biome::Meadow
+                                | Biome::Desert
+                                | Biome::Forest
+                                | Biome::Canyon
+                                | Biome::Alpine
+                        )
+                    );
+                    flat.then(|| self.clear_spot(base + 250.0, 60.0, 1.0 / 180.0))
+                        .flatten()
+                        .map(|s| Place {
+                            s,
+                            kind: Feature::Crossing,
+                            side: side_of(h >> 7),
+                            len: 0.0,
+                        })
+                }
+                _ => None,
+            };
+            if let Some(p) = place.filter(|p| p.s >= s_from && p.s <= s_to) {
+                out.push(p);
+            }
+        }
+        out.sort_by(|a, b| a.s.total_cmp(&b.s));
+        out
+    }
+
+    /// A viewpoint near `s`, on whichever side the land falls furthest below the road, if it falls far enough.
+    fn viewpoint(&self, s: f64) -> Option<Place> {
+        let s = self.clear_spot(s, 30.0, 1.0 / 200.0)?;
+        let p = self.at(s)?;
+        let left = [-p.dir[1], p.dir[0]];
+        let drop = |side: f64| {
+            // The land's own shape beyond where the road shapes it.
+            [80.0, 110.0, 140.0]
+                .iter()
+                .map(|o| {
+                    let (x, y) = (p.pos[0] + left[0] * o * side, p.pos[1] + left[1] * o * side);
+                    p.z - self.land(x, y)
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        let (l, r) = (drop(1.0), drop(-1.0));
+        let (side, d) = if l >= r { (1.0, l) } else { (-1.0, r) };
+        (d >= 10.0).then_some(Place {
+            s,
+            kind: Feature::Viewpoint,
+            side,
+            len: 0.0,
+        })
+    }
+
+    /// The first place after `x` where a flight of hairpins may start.
+    fn site_after(&self, x: f64) -> f64 {
+        let cell = (x / BIOME_LENGTH).floor();
+        for c in [cell, cell + 1.0] {
+            for f in FL_SITES {
+                let at = (c + f) * BIOME_LENGTH;
+                if at > x {
+                    return at;
+                }
+            }
+        }
+        (cell + 2.0) * BIOME_LENGTH
+    }
+
+    /// Start a flight of hairpins here, if the land is a pure ghat or pass.
+    fn start_flight(&mut self) -> Option<Flight> {
+        let x = self.head.x;
+        let b = self.biomes(x);
+        if b.len() != 1 || !matches!(b[0].0, Biome::Ghat | Biome::Pass) {
+            return None;
+        }
+        let cell = (x / BIOME_LENGTH).floor() as i64;
+        let site = if (x / BIOME_LENGTH).rem_euclid(1.0) < 0.5 {
+            0
+        } else {
+            1
+        };
+        let h = hash(self.seed ^ 0xF1, cell, site);
+        let unit = |n: u32| ((h >> (n * 8)) & 0xFF) as f64 / 255.0;
+        let s0 = self.head.k as f64 * STEP;
+        // Two or four hairpins, legs 90-140 m, steps of the road's sample spacing.
+        let hairpins = if unit(0) < 0.6 { 4 } else { 2 };
+        let leg = (45.0 + (unit(1) * 25.0).round()) * STEP;
+        let hold = ((std::f64::consts::PI * HAIRPIN_RADIUS - FL_RAMP) / STEP).round() * STEP;
+        Some(Flight {
+            s0,
+            theta: self.target_heading(s0, x).clamp(-0.6, 0.6),
+            sigma: if unit(2) < 0.5 { 1.0 } else { -1.0 },
+            // Climb into the ridge on the way up, drop out of it on the way down.
+            climb: if site == 0 { 1.0 } else { -1.0 },
+            hairpins,
+            leg,
+            hold,
+            heading: self.head.heading,
+        })
+    }
+
+    /// Heading of the sample `t` metres into flight `f` (the road's own heading at `s` for the blends), and whether
+    /// it is part of a hairpin. Advances the flight's integrated heading.
+    fn flight_heading(&self, f: &mut Flight, t: f64, s: f64, x: f64) -> (f64, bool) {
+        let first = f.hairpin_start(0);
+        let leg_heading = |i: u32| {
+            f.theta
+                + if i % 2 == 1 {
+                    f.sigma * std::f64::consts::PI
+                } else {
+                    0.0
+                }
+        };
+        let h = if t < FL_BLEND {
+            let target = self.target_heading(s, x);
+            let k = smooth(t / FL_BLEND);
+            (target + (f.theta - target) * k, false)
+        } else if t < first {
+            (f.theta, false)
+        } else if t >= f.hairpin_start(f.hairpins) - f.leg {
+            // Run out along the axis, clear of the stack, then blend back onto the road's own wander.
+            let out = t - f.hairpin_start(f.hairpins) + f.leg - FL_RUN_OUT;
+            if out <= 0.0 {
+                (f.theta, false)
+            } else {
+                let target = self.target_heading(s, x);
+                let k = smooth(out / FL_BLEND_OUT);
+                (f.theta + (target - f.theta) * k, false)
+            }
+        } else {
+            let span = f.turn() + f.leg;
+            let i = ((t - first) / span).floor() as u32;
+            let tau = t - first - i as f64 * span;
+            if i < f.hairpins && tau < f.turn() {
+                // Clothoid ramp in, constant curvature, ramp out: integrate the curvature over the last step.
+                let dir = if i.is_multiple_of(2) {
+                    f.sigma
+                } else {
+                    -f.sigma
+                };
+                let mid = tau - STEP / 2.0;
+                let kappa = if mid < 0.0 {
+                    0.0
+                } else if mid < FL_RAMP {
+                    mid / FL_RAMP
+                } else if mid < FL_RAMP + f.hold {
+                    1.0
+                } else {
+                    ((f.turn() - mid) / FL_RAMP).max(0.0)
+                };
+                (f.heading + dir * kappa * f.peak() * STEP, tau > 0.0)
+            } else {
+                (leg_heading(i + 1), false)
+            }
+        };
+        f.heading = h.0;
+        h
     }
 
     /// The road generated so far (and not yet trimmed), oldest first.
@@ -297,9 +757,40 @@ impl Endless {
 
     fn extend(&mut self) {
         let h = self.head;
-        let target = self.target_heading(h.k as f64 * STEP, h.x);
-        // The heading noise is smooth, so the road turns smoothly; never past MAX_HEADING.
-        let heading = target.clamp(-MAX_HEADING, MAX_HEADING);
+        let s = h.k as f64 * STEP;
+        if self.flight.is_none() && h.x >= self.next_site {
+            self.flight = self.start_flight();
+            self.next_site = self.site_after(h.x + 400.0);
+        }
+        let mut hairpin = false;
+        let mut flight_grade = None;
+        let heading = match self.flight {
+            Some(mut f) => {
+                let t = s - f.s0;
+                if (t - f.hairpin_start(0)).abs() < STEP / 2.0 {
+                    self.lay_hill(&f);
+                }
+                let (hd, pin) = self.flight_heading(&mut f, t, s, h.x);
+                hairpin = pin;
+                let pin = pin || {
+                    // Level off a little before the hairpin too, so it is flat where it is tightest.
+                    let ahead = t + 12.0 - f.hairpin_start(0);
+                    let span = f.turn() + f.leg;
+                    ahead >= 0.0
+                        && ((ahead / span).floor() as u32) < f.hairpins
+                        && ahead.rem_euclid(span) < f.turn()
+                };
+                if t >= FL_BLEND && t < f.hairpin_start(f.hairpins) - f.leg + FL_RUN_OUT {
+                    // Hairpins themselves are nearly level, as on real ghats; the legs do the climbing.
+                    let g = if pin { 0.25 } else { 1.0 };
+                    flight_grade = Some(f.climb * FLIGHT_GRADE * g);
+                }
+                self.flight = (t + STEP < f.end()).then_some(f);
+                hd
+            }
+            // The heading noise is smooth, so the road turns smoothly; never past MAX_HEADING.
+            None => self.target_heading(s, h.x).clamp(-MAX_HEADING, MAX_HEADING),
+        };
         let dir = [heading.cos(), heading.sin()];
         let curvature = wrap(heading - self.prev_heading) / STEP;
         let point = RoadPoint {
@@ -309,16 +800,21 @@ impl Endless {
             z: h.z,
             curvature,
             kerb: curvature.abs() > 1.0 / KERB_RADIUS,
+            hairpin,
         };
         if let Some(last) = self.pts.back_mut() {
             // Kerbs where either end of a segment is tight (as on circuits).
             last.kerb |= point.kerb;
         }
         self.pts.push_back(point);
+        self.grow_box(h.k, h.x, h.y);
         // Next sample.
         let (nx, ny) = (h.x + dir[0] * STEP, h.y + dir[1] * STEP);
         // Height: steer the grade towards the land's broad shape, limited, and change it gently (rounded crests).
-        let want = ((self.road_target(nx, ny) - h.z) / 60.0).clamp(-MAX_GRADE, MAX_GRADE);
+        // On a flight of hairpins, hold a steady climb or drop instead.
+        let want = flight_grade.unwrap_or_else(|| {
+            ((self.road_target(nx, ny) - h.z) / 60.0).clamp(-MAX_GRADE, MAX_GRADE)
+        });
         let grade = h.grade + (want - h.grade) * (STEP / 40.0);
         self.prev_heading = heading;
         self.head = Head {
@@ -329,6 +825,80 @@ impl Endless {
             z: h.z + grade * STEP,
             grade,
         };
+    }
+
+    fn grow_box(&mut self, k: u64, x: f64, y: f64) {
+        let c = k / BOX;
+        if self.boxes.is_empty() {
+            self.box_first = c;
+        }
+        let grow = |b: &mut [f64; 4]| {
+            b[0] = b[0].min(x);
+            b[1] = b[1].min(y);
+            b[2] = b[2].max(x);
+            b[3] = b[3].max(y);
+        };
+        while self.box_first + (self.boxes.len() as u64) <= c {
+            self.boxes.push_back([x, y, x, y]);
+        }
+        grow(&mut self.boxes[(c - self.box_first) as usize]);
+        // A box's last sample is the next box's first, so every segment lies in one box.
+        if k.is_multiple_of(BOX) && c > self.box_first {
+            grow(&mut self.boxes[(c - 1 - self.box_first) as usize]);
+        }
+    }
+
+    /// Lay the hillside of flight `f`, which is about to start its first hairpin here.
+    fn lay_hill(&mut self, f: &Flight) {
+        // Shape of one hairpin, from laying it out: how far it bulges past its start, how far across it moves.
+        let (mut px, mut py, mut hd) = (0.0f64, 0.0f64, 0.0f64);
+        let mut bulge = 0.0f64;
+        let turn_steps = (f.turn() / STEP).round() as i32;
+        for n in 1..=turn_steps {
+            px += hd.cos() * STEP;
+            py += hd.sin() * STEP;
+            bulge = bulge.max(px);
+            let mid = n as f64 * STEP - STEP / 2.0;
+            let kappa = if mid < FL_RAMP {
+                mid / FL_RAMP
+            } else if mid < FL_RAMP + f.hold {
+                1.0
+            } else {
+                ((f.turn() - mid) / FL_RAMP).max(0.0)
+            };
+            hd += kappa * f.peak() * STEP;
+        }
+        let across = py.abs();
+        let u = [f.theta.cos(), f.theta.sin()];
+        let v = [-u[1] * f.sigma, u[0] * f.sigma];
+        let rise = (f.leg + 0.25 * f.turn()) * FLIGHT_GRADE * f.climb;
+        let first = f.s0 + f.hairpin_start(0);
+        self.hills.push_back(Hill {
+            o: [self.head.x, self.head.y],
+            u,
+            v,
+            z0: self.head.z,
+            gv: rise / across,
+            width: across * f.hairpins as f64,
+            u_lo: -f.leg - bulge - 15.0,
+            u_hi: bulge + 15.0,
+            apexes: (0..f.hairpins)
+                .map(|i| first + i as f64 * (f.turn() + f.leg) + f.turn() / 2.0)
+                .collect(),
+            s_end: f.s0 + f.end(),
+        });
+    }
+
+    /// The broad shape at `(x, y)` with any hillsides laid over it.
+    fn with_hills(&self, x: f64, y: f64, broad: f64) -> f64 {
+        let mut z = broad;
+        for h in &self.hills {
+            let (m, hz) = h.at(x, y);
+            if m > 0.0 {
+                z += m * (hz - z);
+            }
+        }
+        z
     }
 
     /// Where the road wants to head `s` metres along, at `x`: smooth noise, wandering more in twisty biomes.
@@ -398,7 +968,7 @@ impl Endless {
             .iter()
             .map(|(b, w)| b.shape().follow * w)
             .sum();
-        follow * self.broad(x, y)
+        self.with_hills(x, y, follow * self.broad(x, y))
     }
 
     /// The land's broad shape at `(x, y)`, m.
@@ -450,20 +1020,52 @@ impl Endless {
                 };
                 w * h
             })
-            .sum()
+            .sum::<f64>()
+            + self.hill_lift(x, y)
     }
 
-    /// Index range of road samples whose `x` is within `reach` of `x`.
-    fn span(&self, x: f64, reach: f64) -> (usize, usize) {
-        let lo = self.pts.partition_point(|p| p.pos[0] < x - reach);
-        let hi = self.pts.partition_point(|p| p.pos[0] <= x + reach);
-        (lo, hi)
+    /// How much the hillsides of flights of hairpins raise (or lower) the land at `(x, y)`, keeping its detail.
+    fn hill_lift(&self, x: f64, y: f64) -> f64 {
+        if self.hills.iter().all(|h| h.at(x, y).0 == 0.0) {
+            return 0.0;
+        }
+        let broad = self.broad(x, y);
+        self.with_hills(x, y, broad) - broad
+    }
+
+    /// Index ranges (half open) of road samples whose bounding boxes come within `reach` of `(x, y)`, in order.
+    fn spans(&self, x: f64, y: f64, reach: f64, out: &mut Vec<(usize, usize)>) {
+        out.clear();
+        let last = self.first + self.pts.len() as u64;
+        for (i, b) in self.boxes.iter().enumerate() {
+            if x < b[0] - reach || x > b[2] + reach || y < b[1] - reach || y > b[3] + reach {
+                continue;
+            }
+            let c = self.box_first + i as u64;
+            let lo = (c * BOX).max(self.first);
+            let hi = ((c + 1) * BOX + 1).min(last);
+            if hi <= lo {
+                continue;
+            }
+            let (lo, hi) = ((lo - self.first) as usize, (hi - self.first) as usize);
+            match out.last_mut() {
+                Some(r) if r.1 >= lo => r.1 = r.1.max(hi),
+                _ => out.push((lo, hi)),
+            }
+        }
     }
 
     /// The closest point of each separate stretch of road within `reach` of `(x, y)`.
     fn near(&self, x: f64, y: f64, reach: f64, out: &mut Vec<Near>) {
         out.clear();
-        let (lo, hi) = self.span(x, reach + STEP);
+        let mut ranges = Vec::new();
+        self.spans(x, y, reach + STEP, &mut ranges);
+        for (lo, hi) in ranges {
+            self.near_in(x, y, reach, lo, hi, out);
+        }
+    }
+
+    fn near_in(&self, x: f64, y: f64, reach: f64, lo: usize, hi: usize, out: &mut Vec<Near>) {
         if hi <= lo + 1 {
             return;
         }
@@ -548,12 +1150,34 @@ impl Endless {
             .map(|n| (n.d, n.z))
     }
 
+    /// Distance from the closest road within `reach`, and the lowest road height among all the roads that near
+    /// (where the legs of a hairpin flight lie side by side, the lower one).
+    pub fn road_near_low(&self, x: f64, y: f64, reach: f64) -> Option<(f64, f64)> {
+        let mut v = Vec::new();
+        self.near(x, y, reach, &mut v);
+        let d = v.iter().map(|n| n.d).min_by(f64::total_cmp)?;
+        let z = v.iter().map(|n| n.z).min_by(f64::total_cmp)?;
+        Some((d, z))
+    }
+
     /// Distance along the road of the closest road point within `reach` of `(x, y)`.
     pub fn locate(&self, x: f64, y: f64, reach: f64) -> Option<f64> {
         let mut v = Vec::new();
         self.near(x, y, reach, &mut v);
         v.into_iter()
             .min_by(|a, b| a.d.total_cmp(&b.d))
+            .map(|n| n.s)
+    }
+
+    /// Like [`Endless::locate`], but for something that was at `hint` along the road a moment ago: a nearby leg of
+    /// a hairpin flight (far away along the road) only wins when it is clearly closer, so a car that runs wide
+    /// between two legs is still found on its own.
+    pub fn locate_near(&self, x: f64, y: f64, reach: f64, hint: f64) -> Option<f64> {
+        let mut v = Vec::new();
+        self.near(x, y, reach, &mut v);
+        let score = |n: &Near| n.d + 0.1 * (n.s - hint).abs();
+        v.into_iter()
+            .min_by(|a, b| score(a).total_cmp(&score(b)))
             .map(|n| n.s)
     }
 
@@ -574,10 +1198,21 @@ impl Endless {
         }
         let land = self.land(x, y);
         let (mut num, mut den) = (W_GROUND * land, W_GROUND);
-        for n in near {
+        let fade = |n: &Near| (1.0 - (n.d - EDGE).max(1e-6) / SPREAD).max(0.0);
+        for (i, n) in near.iter().enumerate() {
             let beyond = (n.d - EDGE).max(1e-6);
-            let fade = (1.0 - beyond / SPREAD).max(0.0);
-            let w = fade * fade / (beyond * beyond);
+            let f = fade(n);
+            // Inside a bend (above all a hairpin) two minima of the same stretch can lie close together, and the
+            // search finds one or two of them. Such a pair shares one weight, smoothly by how far apart they are
+            // along the road and only as much as both count, so the ground does not jump as they appear or merge.
+            let mut k = 1.0;
+            for m in near.iter().take(i).chain(near.iter().skip(i + 1)) {
+                let gap = (m.s - n.s).abs();
+                if gap < PAIR {
+                    k -= 0.5 * (1.0 - smooth(gap / PAIR)) * f.min(fade(m));
+                }
+            }
+            let w = k.max(0.0) * f * f / (beyond * beyond);
             num += w * n.z;
             den += w;
         }
@@ -703,7 +1338,10 @@ mod tests {
             let pts: Vec<RoadPoint> = e.road().iter().copied().collect();
             let mut biomes = std::collections::HashSet::new();
             for w in pts.windows(3) {
-                assert!(w[1].pos[0] > w[0].pos[0], "x must increase along the road");
+                if w[1].hairpin || w[0].hairpin || w[2].hairpin {
+                    assert!(w[1].curvature.abs() < 1.0 / (HAIRPIN_RADIUS - 1.0));
+                    continue;
+                }
                 let tightest = e
                     .biomes(w[1].pos[0])
                     .iter()
@@ -746,8 +1384,14 @@ mod tests {
                 let o = k as f64 * 0.5;
                 let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
                 let h = e.height(x, y);
+                // The terraces between the legs of a hairpin flight are steeper (as on real ghats).
+                let limit = if e.hills.iter().any(|hl| hl.at(x, y).0 > 0.0) {
+                    1.0
+                } else {
+                    0.6
+                };
                 assert!(
-                    (h - last).abs() < 0.6,
+                    (h - last).abs() < limit,
                     "step of {} m at s {s}, {o} m out ({:?})",
                     h - last,
                     e.biomes(x)
@@ -757,6 +1401,95 @@ mod tests {
             let (_, n) = e.height_normal(p.pos[0], p.pos[1]);
             assert!(n[2] > 0.99, "road should be level across and gently sloped");
         }
+    }
+
+    /// Hairpin flights turn up on ghats and passes, the road never runs into itself, and the legs of a flight
+    /// are far enough apart to drive between them.
+    #[test]
+    fn hairpins_double_back_without_the_road_meeting_itself() {
+        let mut flights = 0;
+        for seed in [1u64, 2, 3, 4, 5, 6, 2024] {
+            let mut e = Endless::new(seed);
+            e.ensure(60_000.0);
+            let pts: Vec<RoadPoint> = e.road().iter().copied().collect();
+            let back = pts.windows(2).filter(|w| w[1].pos[0] < w[0].pos[0]).count();
+            if back > 0 {
+                flights += 1;
+            }
+            // Any two samples more than 120 m apart along the road are at least two road widths apart.
+            for (i, p) in pts.iter().enumerate().step_by(3) {
+                let mut near = Vec::new();
+                e.near(p.pos[0], p.pos[1], 2.0 * EDGE + 6.0, &mut near);
+                for n in near {
+                    assert!(
+                        (n.s - p.s).abs() < 120.0,
+                        "seed {seed}: road at {:.0} comes within {:.1} m of itself at {:.0} ({i})",
+                        p.s,
+                        n.d,
+                        n.s
+                    );
+                }
+            }
+            // The ground at every sample is the road there, even next to another leg.
+            for p in pts.iter().step_by(5) {
+                assert!((e.height(p.pos[0], p.pos[1]) - p.z).abs() < 0.05);
+                assert_eq!(e.patch(p.pos[0], p.pos[1]), Patch::Asphalt);
+            }
+        }
+        assert!(flights >= 4, "only {flights} seeds had hairpins");
+    }
+
+    #[test]
+    fn features_list_the_hairpins_in_order() {
+        let mut e = Endless::new(2024);
+        e.ensure(60_000.0);
+        let f = e.features(0.0, 60_000.0);
+        assert!(f.windows(2).all(|w| w[0].0 <= w[1].0));
+        let pins: Vec<f64> = f
+            .iter()
+            .filter(|(_, k)| *k == Feature::Hairpin)
+            .map(|(s, _)| *s)
+            .collect();
+        assert!(pins.len() >= 4, "{f:?}");
+        for s in pins {
+            assert!(e.at(s).unwrap().hairpin);
+        }
+    }
+
+    #[test]
+    fn places_are_spread_along_the_road_and_off_the_hairpins() {
+        let mut e = Endless::new(2024);
+        e.ensure(42_000.0);
+        let places = e.places(0.0, 40_000.0);
+        let count = |k: Feature| places.iter().filter(|p| p.kind == k).count();
+        eprintln!(
+            "villages {} viewpoints {} stalls {} fuel {} checkpoints {} crossings {}",
+            count(Feature::Village),
+            count(Feature::Viewpoint),
+            count(Feature::Stall),
+            count(Feature::Fuel),
+            count(Feature::Checkpoint),
+            count(Feature::Crossing)
+        );
+        assert!(count(Feature::Village) >= 4);
+        assert!(count(Feature::Viewpoint) >= 2);
+        assert!(count(Feature::Stall) >= 5);
+        assert!(count(Feature::Fuel) >= 5);
+        assert!(count(Feature::Checkpoint) >= 9);
+        assert!(count(Feature::Crossing) >= 1);
+        for p in &places {
+            assert!(!e.at(p.s).unwrap().hairpin, "{p:?} on a hairpin");
+        }
+        // The same places however the road is streamed and whatever window is asked for.
+        let mut f = Endless::new(2024);
+        f.ensure(25_000.0);
+        f.trim(9_000.0);
+        let a: Vec<Place> = places
+            .iter()
+            .copied()
+            .filter(|p| p.s >= 10_000.0 && p.s <= 20_000.0)
+            .collect();
+        assert_eq!(f.places(10_000.0, 20_000.0), a);
     }
 
     #[test]
@@ -812,7 +1545,8 @@ mod biome_tests {
     }
 
     /// Off the road there are no sheer cliffs, for several seeds. Alpine banks already reach about 55 degrees
-    /// where the road cuts deep; the rock cuttings of passes and canyons may go to about 63 degrees (rise/run 2).
+    /// where the road cuts deep; the rock cuttings of passes and canyons, and the terraces between the legs of a
+    /// hairpin flight on ghats and passes, may go to about 63 degrees (rise/run 2).
     #[test]
     fn no_cliffs_beside_the_road_anywhere() {
         let mut worst = [0.0f64; 7];
@@ -837,7 +1571,8 @@ mod biome_tests {
         }
         eprintln!("steepest bank per biome (rise/run): {worst:.2?}");
         for b in Biome::ALL {
-            let limit = if matches!(b, Biome::Pass | Biome::Canyon) {
+            // Ghats and passes also have the terraces between the legs of their hairpin flights.
+            let limit = if matches!(b, Biome::Pass | Biome::Canyon | Biome::Ghat) {
                 2.0
             } else {
                 1.45

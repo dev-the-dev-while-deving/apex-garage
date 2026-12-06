@@ -26,6 +26,8 @@ struct EndlessRun {
     s: f64,
     /// Furthest the car has been along the road, m.
     furthest: f64,
+    /// Cars, vans, lorries, buses and autos on the road.
+    traffic: crate::traffic::Traffic,
 }
 
 /// A session's moving state, to wind it back (online races replay ticks after a collision; see `SimCore::kick`).
@@ -204,6 +206,7 @@ impl Session {
                 road,
                 s: 20.0,
                 furthest: 20.0,
+                traffic: crate::traffic::Traffic::new(seed),
             }),
             race: None,
             assists: None,
@@ -223,19 +226,59 @@ impl Session {
         run.road.read().ok()?.at(s)
     }
 
+    /// Move the endless road's traffic on and bump the car with anything it touches.
+    fn traffic_step(&mut self, dt: f64) {
+        let fp = self.footprint();
+        let Some(run) = self.endless.as_mut() else {
+            return;
+        };
+        let road = run.road.read().unwrap_or_else(|e| e.into_inner());
+        let kick = run
+            .traffic
+            .step(dt, &road, self.world.vehicle(self.car), fp, run.s);
+        drop(road);
+        if let Some(k) = kick {
+            self.apply_kick(&k);
+        }
+    }
+
+    /// Endless mode's traffic for the renderer (see [`crate::traffic::Traffic::state`]); empty on a circuit.
+    pub fn traffic_state(&self) -> Vec<f32> {
+        self.endless.as_ref().map_or(Vec::new(), |run| {
+            let road = run.road.read().unwrap_or_else(|e| e.into_inner());
+            run.traffic.state(&road)
+        })
+    }
+
+    /// Endless mode's traffic (`None` on a circuit).
+    pub fn traffic(&self) -> Option<&crate::traffic::Traffic> {
+        self.endless.as_ref().map(|r| &r.traffic)
+    }
+
+    pub fn traffic_mut(&mut self) -> Option<&mut crate::traffic::Traffic> {
+        self.endless.as_mut().map(|r| &mut r.traffic)
+    }
+
     /// Follow the car along the endless road, generate more ahead of it and forget what is far behind.
     fn endless_progress(&mut self) {
         let p = self.world.vehicle(self.car).body.pos;
         let Some(run) = self.endless.as_mut() else {
             return;
         };
-        let found = run.road.read().ok().and_then(|r| r.locate(p.x, p.y, 200.0));
+        // Near the car's last place on the road, so a car between two legs of a hairpin flight stays on its own.
+        let found = run
+            .road
+            .read()
+            .ok()
+            .and_then(|r| r.locate_near(p.x, p.y, 200.0, run.s));
         if let Some(s) = found {
             run.s = s;
             run.furthest = run.furthest.max(s);
         }
         let mut r = run.road.write().unwrap_or_else(|e| e.into_inner());
         r.ensure(run.furthest + ENDLESS_AHEAD);
+        // Everything that shapes the ground around the car is known (a hairpin flight ahead may double back).
+        r.ensure_x(p.x + 200.0);
         r.trim(run.s.min(run.furthest) - ENDLESS_BEHIND);
     }
 
@@ -310,6 +353,7 @@ impl Session {
         self.feel.update(v, dt);
         if self.endless.is_some() {
             self.endless_progress();
+            self.traffic_step(dt);
         } else {
             self.track_progress();
             if let Some(race) = self.race.as_mut() {
@@ -454,6 +498,10 @@ impl Session {
 
     pub fn centreline(&self) -> &[CentrePoint] {
         &self.line
+    }
+
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
     }
 
     pub fn world(&self) -> &World {

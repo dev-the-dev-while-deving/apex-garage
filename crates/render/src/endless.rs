@@ -18,6 +18,8 @@ use crate::Renderer;
 pub const TILE: f64 = 128.0;
 /// How far around the car land is drawn, m (the camera sees 800 m, fog hides the edge).
 pub const VIEW: f64 = 700.0;
+/// How far past the last chunk in view the road is generated, so the places along it are known, m.
+const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
 const CHUNK: usize = 64;
 
@@ -125,7 +127,7 @@ pub fn land_tile(e: &Endless, ix: i32, iy: i32, cell: f64) -> MeshData {
         .map(|(i, j)| {
             let (x, y) = (x0 + i as f64 * cell, y0 + j as f64 * cell);
             let h = e.height(x, y);
-            match e.road_near(x, y, reach) {
+            match e.road_near_low(x, y, reach) {
                 Some((d, road)) => {
                     let sink = (0.15 + 0.1 * (cell - 4.0))
                         * (1.0 - ((d - EDGE) / (1.5 * cell)).clamp(0.0, 1.0));
@@ -372,12 +374,15 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
     const OUT: f64 = EDGE + 0.9;
     let cube = MeshData::unit_box();
     for (i, p) in pts.iter().enumerate().step_by(2) {
-        let mountain = matches!(e.biome(p.pos[0]), Biome::Ghat | Biome::Pass);
+        let mountain = matches!(e.biome(p.pos[0]), Biome::Ghat | Biome::Pass) || p.hairpin;
         let left = [-p.dir[1], p.dir[0]];
         for side in [-1.0, 1.0] {
-            let at = |o: f64| e.land(p.pos[0] + left[0] * o * side, p.pos[1] + left[1] * o * side);
+            let at =
+                |o: f64| e.height(p.pos[0] + left[0] * o * side, p.pos[1] + left[1] * o * side);
             // Only where the land falls away beyond the road; elsewhere, marker posts.
-            if !mountain || at(14.0) > p.z - 3.0 {
+            // Round the outside of a hairpin too, as on real ghats.
+            let outside_pin = p.hairpin && side * p.curvature < 0.0;
+            if !mountain || (at(14.0) > p.z - 3.0 && !outside_pin) {
                 marker_post(e, p, side, m);
                 continue;
             }
@@ -515,7 +520,7 @@ impl EndlessScene {
         budget: usize,
     ) -> usize {
         let (cx, cy) = (car.x as f64, car.y as f64);
-        if let Some(s) = self.road.locate(cx, cy, 300.0) {
+        if let Some(s) = self.road.locate_near(cx, cy, 300.0, self.s) {
             self.s = s;
         }
         // Road for blending the land up to the far edge of the view, and kept well behind.
@@ -540,7 +545,9 @@ impl EndlessScene {
         }
         // Every chunk in view is generated in full before it is built: a chunk built while the road ahead was
         // still being generated would stay short, leaving a gap in the asphalt.
-        self.road.ensure(((hi + 1) * CHUNK as u64) as f64 * STEP);
+        // Places along a chunk are only known once the road is generated a kilometre past them.
+        self.road
+            .ensure(((hi + 1) * CHUNK as u64) as f64 * STEP + PLACES_AHEAD);
         for k in lo..=hi {
             if self.chunks.contains_key(&k) || k * (CHUNK as u64) < first {
                 continue;
@@ -551,6 +558,7 @@ impl EndlessScene {
             let mut mesh = road_mesh(&pts);
             roadside(&self.road, &pts, &mut mesh);
             crate::landmarks::landmarks(&self.road, k, &pts, &mut mesh);
+            crate::places::places(&self.road, &pts, &mut mesh);
             let id = self.upload(renderer, device, &mesh);
             self.chunks.insert(k, id);
         }

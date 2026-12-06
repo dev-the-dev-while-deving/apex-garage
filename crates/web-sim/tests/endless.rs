@@ -40,6 +40,8 @@ fn robot_drives_kilometres_of_endless_road() {
     let spec = apex_spec::parse_vehicle(MX5).unwrap();
     // Realistic: Fun mode reduces steering lock at speed for keyboards, which this robot doesn't expect.
     let mut s = Session::new_endless(spec, 2024, Mode::Realistic).unwrap();
+    // The road alone: this robot doesn't look out for traffic.
+    s.traffic_mut().unwrap().density = 0.0;
     let start = s.road_distance().unwrap();
     let mut off = 0;
     let mut steps = 0;
@@ -116,4 +118,69 @@ fn flat_out_off_the_road_the_car_crashes_but_never_breaks() {
             assert!(v.speed() < 120.0, "seed {seed}: flung off at step {i}");
         }
     }
+}
+
+#[test]
+fn traffic_drives_its_lanes_and_gives_way() {
+    let spec = apex_spec::parse_vehicle(MX5).unwrap();
+    let mut s = Session::new_endless(spec, 2024, Mode::Realistic).unwrap();
+    let mut most = 0;
+    for _ in 0..(90 * 100) {
+        let c = robot(&s);
+        s.set_controls(c);
+        s.step(0.01);
+        let t = s.traffic().unwrap();
+        most = most.max(t.cars.len());
+        let st = s.traffic_state();
+        for v in st.chunks(apex_web_sim::traffic::STRIDE) {
+            assert!(v.iter().all(|x| x.is_finite()));
+        }
+        // No two vehicles in a lane on top of each other.
+        for (i, a) in t.cars.iter().enumerate() {
+            for b in t.cars.iter().skip(i + 1) {
+                if a.dir == b.dir {
+                    assert!((a.s - b.s).abs() > 4.0, "traffic piled up at {:.0}", a.s);
+                }
+            }
+        }
+    }
+    assert!(most >= 4, "only {most} vehicles");
+    // The robot drives the centreline, between the lanes: it got on fine.
+    assert!(s.road_distance().unwrap() > 1500.0);
+}
+
+#[test]
+fn driving_into_traffic_bumps_both() {
+    use apex_web_sim::traffic::Kind;
+    let spec = apex_spec::parse_vehicle(MX5).unwrap();
+    let mut s = Session::new_endless(spec, 7, Mode::Fun).unwrap();
+    let at = s.road_distance().unwrap();
+    let t = s.traffic_mut().unwrap();
+    t.cars.clear();
+    // A van coming the other way, in the lane ahead of the car (the road's left half).
+    t.place(at + 60.0, -1.0, Kind::Van, 0.0);
+    // Put the car in that lane and drive at it.
+    let p = s.road_point(at).unwrap();
+    let left = [-p.dir[1], p.dir[0]];
+    s.world_mut().place_vehicle(
+        apex_sim::VehicleId(0),
+        p.pos[0] + left[0] * 2.3,
+        p.pos[1] + left[1] * 2.3,
+        p.dir[1].atan2(p.dir[0]),
+    );
+    s.set_controls(Controls {
+        throttle: 1.0,
+        ..Default::default()
+    });
+    let mut hit = false;
+    for _ in 0..800 {
+        s.step(0.01);
+        if s.traffic().unwrap().bumped(0) {
+            hit = true;
+            break;
+        }
+    }
+    assert!(hit, "never reached the van");
+    let v = &s.world().vehicles()[0];
+    assert!(v.body.pos.is_finite() && v.forward_speed() < 15.0);
 }
