@@ -1165,6 +1165,8 @@ pub struct Game {
     /// The coarsest the quality setting lets the world be drawn: the frame uses the larger of this and the
     /// look's own pixel size, so a slow device keeps its frame rate without the player's look changing.
     pixel_floor: u32,
+    /// How many steps coarser than the look's own pixel the world is drawn (the frame-rate governor's lever).
+    pixel_step: u32,
 }
 
 #[wasm_bindgen]
@@ -1236,6 +1238,7 @@ impl Game {
             style: StyleDials::preset("arcade").unwrap_or_default(),
             backend,
             pixel_floor: 1,
+            pixel_step: 0,
         })
     }
 
@@ -1291,6 +1294,12 @@ impl Game {
     /// The smallest pixel size frames are drawn at (1 = the look's own). See `pixel_floor`.
     pub fn set_pixel_floor(&mut self, floor: u32) {
         self.pixel_floor = floor.clamp(1, 16);
+    }
+
+    /// Draw the world `step` pixel sizes coarser than the look asks for (0 = the look's own). Each step always
+    /// costs fewer pixels, whatever the look and the screen size, which a fixed floor did not.
+    pub fn set_pixel_step(&mut self, step: u32) {
+        self.pixel_step = step.min(6);
     }
 
     /// Particle effects: 0 off, 1 low, 2 high.
@@ -1585,9 +1594,13 @@ impl Game {
             &outdoor
         };
         let coarser;
-        let style = if self.pixel_floor > style.pixel_size {
+        let pixel = self
+            .pixel_floor
+            .max(style.pixel_size + self.pixel_step)
+            .min(16);
+        let style = if pixel > style.pixel_size {
             coarser = StyleDials {
-                pixel_size: self.pixel_floor,
+                pixel_size: pixel,
                 ..style.clone()
             };
             &coarser

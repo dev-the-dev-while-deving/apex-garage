@@ -7,25 +7,26 @@
 export type Quality = 'auto' | 'high' | 'low';
 
 export interface Level {
-  /// Most lines of the world drawn, top to bottom (0 = no limit).
-  lines: number;
+  /// How many pixel sizes coarser than the look's own the world is drawn. Each step always draws fewer pixels,
+  /// on any screen and with any look (a fixed line count did nothing on most screens, where the look's pixel is
+  /// already coarser, and AUTO then gave up thinking lowering didn't help).
+  step: number;
   /// Highest particle level allowed: 0 off, 1 low, 2 high.
   effects: number;
 }
 
 export const LEVELS: readonly Level[] = [
-  { lines: 0, effects: 2 },
-  { lines: 360, effects: 1 },
-  { lines: 270, effects: 1 },
-  { lines: 200, effects: 0 },
+  { step: 0, effects: 2 },
+  { step: 0, effects: 1 },
+  { step: 1, effects: 1 },
+  { step: 2, effects: 0 },
+  { step: 3, effects: 0 },
 ];
 export const LOW_LEVEL = 2;
 
-/// The pixel floor for a level at a canvas height: the coarsest pixel that keeps the world to `lines` lines.
-export function pixelFloor(level: number, canvasHeight: number): number {
-  const lines = LEVELS[level]?.lines ?? 0;
-  if (!lines) return 1;
-  return Math.max(1, Math.min(16, Math.ceil(canvasHeight / lines)));
+/// How many pixel sizes coarser than the look the world is drawn at a level.
+export function pixelStep(level: number): number {
+  return LEVELS[level]?.step ?? 0;
 }
 
 export function effectsFor(level: number, chosen: number): number {
@@ -100,7 +101,9 @@ export class Governor {
         // Raising was too much: back down, and stay.
         this.level++;
         this.frozen = true;
-      } else if (this.level > 0 && this.fpsAt[this.level - 1] !== undefined && fps < this.fpsAt[this.level - 1] * MUST_HELP) {
+      } else if (this.level > 0 && LEVELS[this.level].step > LEVELS[this.level - 1].step && this.fpsAt[this.level - 1] !== undefined && fps < this.fpsAt[this.level - 1] * MUST_HELP) {
+        // (Only a step that drew fewer pixels is judged: dropping particles alone often buys little, and the
+        // next step down, a coarser picture, may still be what the device needs.)
         // The last step down bought nothing: the limit is elsewhere. Keep the best-looking level that is about as
         // fast as the fastest seen, and stop.
         const best = Math.max(...this.fpsAt.filter((f) => f !== undefined));

@@ -183,11 +183,13 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     // cells would be smaller than a pixel and shimmer.
     if (grain_ok && n.z > 0.75) {
         let cam_d = distance(i.world, g.camera_pos.xyz);
-        let near = 1.0 - smoothstep(25.0, 70.0, cam_d);
+        // Kept gentle and close: stronger or farther, the palette snaps whole runs of cells to the next colour
+        // and the road shows big pale blotches (most visible in fog and at dusk).
+        let near = 1.0 - smoothstep(14.0, 40.0, cam_d);
         if (near > 0.0) {
             let cell = vec2i(floor(i.world.xy / vec2f(1.1, 0.9)));
             let h = hash2(cell) - 0.5;
-            base_color *= 1.0 + 0.2 * h * near;
+            base_color *= 1.0 + 0.12 * h * near;
         }
     }
     let ndl = max(dot(n, g.sun_dir.xyz), 0.0);
