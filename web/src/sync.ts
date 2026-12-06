@@ -5,6 +5,7 @@
 
 import { cleanProgress, mergeProgress } from './career.ts';
 import { cleanBests, mergeBests } from './daily.ts';
+import { mergeFriends, thisWeek } from './friends.ts';
 
 export interface Store {
   get(key: string): string | null;
@@ -16,7 +17,7 @@ export interface Snapshot { v: 1; keys: Record<string, string> }
 
 /// The keys that travel. Not: the browser's player id, the account itself, or caches the game rebuilds.
 const KEYS = [
-  'apex.assists', 'apex.build', 'apex.car', 'apex.career', 'apex.collection', 'apex.conditions', 'apex.daily',
+  'apex.assists', 'apex.build', 'apex.car', 'apex.career', 'apex.collection', 'apex.conditions', 'apex.daily', 'apex.friends', 'apex.weekly',
   'apex.endless.best', 'apex.nick', 'apex.paint', 'apex.parts', 'apex.race', 'apex.settings', 'apex.style', 'apex.track', 'apex.tracks',
 ];
 const GHOST = 'apex.ghost.';
@@ -80,6 +81,11 @@ const MERGE: Record<string, Merger> = {
     const day = Math.floor(Date.now() / 86_400_000);
     return JSON.stringify(mergeBests(cleanBests(parse(mine, {}), day), cleanBests(parse(theirs, {}), day)));
   },
+  'apex.weekly': (mine, theirs) => {
+    const week = thisWeek();
+    return JSON.stringify(mergeBests(cleanBests(parse(mine, {}), week), cleanBests(parse(theirs, {}), week)));
+  },
+  'apex.friends': (mine, theirs) => JSON.stringify(mergeFriends(parse(mine, []), parse(theirs, []))),
   'apex.endless.best': (mine, theirs) => String(Math.max(Number(parse(mine, 0)) || 0, Number(parse(theirs, 0)) || 0)),
 };
 

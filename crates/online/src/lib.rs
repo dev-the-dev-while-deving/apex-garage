@@ -473,24 +473,51 @@ pub fn vehicle_class(vehicle: &str) -> Result<String, JsError> {
         .map_err(|e| JsError::new(&e))
 }
 
-/// The daily challenge of day `day`, without its car and track files: `{day, track_id, track_name, car_id,
-/// car_name, mode, laps}`.
+/// An event's challenge (`kind` "daily" with a day, "weekly" with a week), without its car and track files:
+/// `{kind, day, week, track_id, track_name, car_id, car_name, mode, laps}`.
 #[wasm_bindgen]
-pub fn daily_info(day: u32) -> String {
-    let mut v = apex_web_sim::daily::challenge(day).to_json();
+pub fn event_info(kind: &str, id: u32) -> Result<String, JsError> {
+    let mut v = apex_web_sim::daily::event(kind, id)
+        .ok_or_else(|| JsError::new("no such event"))?
+        .to_json();
     if let Some(o) = v.as_object_mut() {
         o.remove("track");
         o.remove("vehicle");
     }
-    v.to_string()
+    Ok(v.to_string())
 }
 
-/// Judge a daily run by replaying its packed inputs (see [`apex_web_sim::daily::judge`]): `{ok: true, time, laps}`
-/// or `{ok: false, error}`.
+/// An event run judged a slice at a time (see [`apex_web_sim::daily::Judging`]), so each request to the server
+/// stays within a small CPU allowance.
 #[wasm_bindgen]
-pub fn daily_check(day: u32, inputs: &[u32]) -> String {
-    match apex_web_sim::daily::judge(&apex_web_sim::daily::challenge(day), inputs) {
-        Ok(r) => serde_json::json!({ "ok": true, "time": r.time, "laps": r.laps }).to_string(),
-        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+pub struct RunJudge(apex_web_sim::daily::Judging);
+
+#[wasm_bindgen]
+impl RunJudge {
+    #[wasm_bindgen(constructor)]
+    pub fn new(kind: &str, id: u32, inputs: &[u32]) -> Result<RunJudge, JsError> {
+        let c =
+            apex_web_sim::daily::event(kind, id).ok_or_else(|| JsError::new("no such event"))?;
+        apex_web_sim::daily::Judging::new(&c, inputs.to_vec())
+            .map(RunJudge)
+            .map_err(|e| JsError::new(&e))
+    }
+
+    /// Replay up to `ticks` more ticks: `{done: false, at, of}`, or once judged `{done: true, ok: true, time,
+    /// laps}` / `{done: true, ok: false, error}`.
+    pub fn step(&mut self, ticks: u32) -> String {
+        match self.0.step(ticks as usize) {
+            None => {
+                let (at, of) = self.0.progress();
+                serde_json::json!({ "done": false, "at": at, "of": of }).to_string()
+            }
+            Some(Ok(r)) => {
+                serde_json::json!({ "done": true, "ok": true, "time": r.time, "laps": r.laps })
+                    .to_string()
+            }
+            Some(Err(e)) => {
+                serde_json::json!({ "done": true, "ok": false, "error": e }).to_string()
+            }
+        }
     }
 }

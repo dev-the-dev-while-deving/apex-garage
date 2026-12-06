@@ -6,7 +6,8 @@ import {
   sha256Hex, sameText, cleanName, Limiter, voteRefusal, reportRefusal, hubQuery, buildFingerprint, itemId,
   HIDE_AFTER_REPORTS, PRIOR_STARS, PRIOR_VOTES, type HubPayload,
 } from './community';
-import { KEEP_DAYS, TOP, type DailyBoard } from './daily';
+import { KEEP_DAYS, TOP, KEEP_WEEKS, WEEK_TOP, MAX_QUEUE, DAY_MS, dayOf, judgeLimits, cleanCodes, decodeInputs, type DailyBoard, type WeekBoard, type Ticket } from './daily';
+import { RunJudge } from '../pkg/apex_online.js';
 
 /// Largest saved game, bytes.
 export const MAX_SAVE = 1024 * 1024;
@@ -199,15 +200,33 @@ export class Hub extends DurableObject {
   }
 }
 
-/// The daily challenge's boards: each player's best judged run per day (the routes judge the run first).
+/// The daily challenge's and the weekly event's boards, and the queue of runs waiting to be judged. A run is judged
+/// here a slice at a time (`JUDGE_SLICE` ticks per alarm), so no single request needs more CPU than the free Workers
+/// plan gives; the browser has already timed the run itself, so the wait only holds up its place on the board.
 export class Daily extends DurableObject {
+  /// The run being judged, kept between alarms (if the object is evicted, the run starts again from its inputs).
+  private judging: { ticket: number; judge: RunJudge } | null = null;
+  /// Ticks replayed per alarm, and alarms a day (see `judgeLimits`).
+  private limits: { ticks: number; perDay: number };
+
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
+    this.limits = judgeLimits(env as Record<string, unknown>);
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS runs (
         day INTEGER NOT NULL, pid TEXT NOT NULL, name TEXT NOT NULL, time REAL NOT NULL, laps TEXT NOT NULL,
         at INTEGER NOT NULL, PRIMARY KEY (day, pid));
       CREATE INDEX IF NOT EXISTS runs_board ON runs (day, time);
+      CREATE TABLE IF NOT EXISTS wruns (
+        week INTEGER NOT NULL, pid TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, time REAL NOT NULL,
+        laps TEXT NOT NULL, inputs TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (week, pid));
+      CREATE INDEX IF NOT EXISTS wruns_board ON wruns (week, time);
+      CREATE INDEX IF NOT EXISTS wruns_code ON wruns (week, code);
+      CREATE TABLE IF NOT EXISTS queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ev INTEGER NOT NULL, pid TEXT NOT NULL,
+        code TEXT NOT NULL, name TEXT NOT NULL, inputs TEXT NOT NULL, at INTEGER NOT NULL, ticks INTEGER NOT NULL,
+        result TEXT);
+      CREATE TABLE IF NOT EXISTS budget (day INTEGER PRIMARY KEY, used INTEGER NOT NULL);
     `);
   }
 
@@ -226,31 +245,162 @@ export class Daily extends DurableObject {
     return { day, top, entries, me };
   }
 
+  /// A weekly time's place on its board.
+  private weekRank(week: number, time: number, at: number): number {
+    return Number(this.ctx.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM wruns WHERE week = ? AND (time < ? OR (time = ? AND at < ?))',
+      week, time, time, at).one().n) + 1;
+  }
+
+  private weekBoard(week: number, pid: string, friends: string[]): WeekBoard {
+    const sql = this.ctx.storage.sql;
+    const top = sql.exec<{ name: string; code: string; time: number }>('SELECT name, code, time FROM wruns WHERE week = ? ORDER BY time, at LIMIT ?', week, WEEK_TOP)
+      .toArray().map((r) => ({ name: String(r.name), code: String(r.code), time: Number(r.time) }));
+    const entries = Number(sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM wruns WHERE week = ?', week).one().n);
+    const mine = pid ? sql.exec<{ time: number; at: number; code: string }>('SELECT time, at, code FROM wruns WHERE week = ? AND pid = ?', week, pid).toArray()[0] : undefined;
+    const me = mine ? { time: Number(mine.time), rank: this.weekRank(week, Number(mine.time), Number(mine.at)), code: String(mine.code) } : null;
+    const out: WeekBoard['friends'] = [];
+    for (const code of friends) {
+      const r = sql.exec<{ name: string; time: number; at: number }>('SELECT name, time, at FROM wruns WHERE week = ? AND code = ? ORDER BY time LIMIT 1', week, code).toArray()[0];
+      if (r) out.push({ name: String(r.name), code, time: Number(r.time), rank: this.weekRank(week, Number(r.time), Number(r.at)) });
+    }
+    out.sort((a, b) => a.time - b.time);
+    return { week, top, entries, me, friends: out };
+  }
+
+  /// Keep a judged run if it beats the player's best for its day or week. Answers whether it did, and its place.
+  private keep(q: QueuedRun, time: number, laps: number[]): { better: boolean; rank: number; entries: number } {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    if (q.kind === 'daily') {
+      const old = sql.exec<{ time: number }>('SELECT time FROM runs WHERE day = ? AND pid = ?', q.ev, q.pid).toArray()[0];
+      const better = !old || time < Number(old.time);
+      if (better) {
+        sql.exec('INSERT OR REPLACE INTO runs (day, pid, name, time, laps, at) VALUES (?, ?, ?, ?, ?, ?)', q.ev, q.pid, q.name, time, JSON.stringify(laps), now);
+      } else {
+        sql.exec('UPDATE runs SET name = ? WHERE day = ? AND pid = ?', q.name, q.ev, q.pid);
+      }
+      sql.exec('DELETE FROM runs WHERE day < ?', q.ev - KEEP_DAYS);
+      const b = this.board(q.ev, q.pid);
+      return { better, rank: b.me?.rank ?? 0, entries: b.entries };
+    }
+    const old = sql.exec<{ time: number }>('SELECT time FROM wruns WHERE week = ? AND pid = ?', q.ev, q.pid).toArray()[0];
+    const better = !old || time < Number(old.time);
+    if (better) {
+      sql.exec('INSERT OR REPLACE INTO wruns (week, pid, code, name, time, laps, inputs, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        q.ev, q.pid, q.code, q.name, time, JSON.stringify(laps), q.inputs, now);
+    } else {
+      sql.exec('UPDATE wruns SET name = ? WHERE week = ? AND pid = ?', q.name, q.ev, q.pid);
+    }
+    sql.exec('DELETE FROM wruns WHERE week < ?', q.ev - KEEP_WEEKS);
+    const b = this.weekBoard(q.ev, q.pid, []);
+    return { better, rank: b.me?.rank ?? 0, entries: b.entries };
+  }
+
+  private waiting(): number {
+    return Number(this.ctx.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM queue WHERE result IS NULL').one().n);
+  }
+
+  private ticket(id: number): Ticket {
+    const sql = this.ctx.storage.sql;
+    const q = sql.exec<{ id: number; result: string | null; ticks: number }>('SELECT id, result, ticks FROM queue WHERE id = ?', id).toArray()[0];
+    if (!q) return { state: 'gone' };
+    if (q.result) return JSON.parse(String(q.result)) as Ticket;
+    const ahead = Number(sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM queue WHERE result IS NULL AND id < ?', id).one().n);
+    const at = this.judging?.ticket === id ? JSON.parse(this.judging.judge.step(0)).at ?? 0 : 0;
+    const used = Number(sql.exec<{ used: number }>('SELECT used FROM budget WHERE day = ?', dayOf(Date.now())).toArray()[0]?.used ?? 0);
+    return { state: 'wait', ahead, at, of: Number(q.ticks), tomorrow: used >= this.limits.perDay };
+  }
+
+  /// The player's best for an event so far, s (Infinity if none).
+  private best(kind: string, ev: number, pid: string): number {
+    const r = kind === 'daily'
+      ? this.ctx.storage.sql.exec<{ time: number }>('SELECT time FROM runs WHERE day = ? AND pid = ?', ev, pid).toArray()[0]
+      : this.ctx.storage.sql.exec<{ time: number }>('SELECT time FROM wruns WHERE week = ? AND pid = ?', ev, pid).toArray()[0];
+    return r ? Number(r.time) : Infinity;
+  }
+
+  /// Judge the next slice of the oldest waiting run; come back for the next slice until the queue is empty. Stops
+  /// for the day once the day's alarms are spent (the free plan's requests are shared with the race rooms).
+  async alarm() {
+    const sql = this.ctx.storage.sql;
+    const today = dayOf(Date.now());
+    const used = Number(sql.exec<{ used: number }>('SELECT used FROM budget WHERE day = ?', today).toArray()[0]?.used ?? 0);
+    if (used >= this.limits.perDay) {
+      await this.ctx.storage.setAlarm((today + 1) * DAY_MS + 1000);
+      return;
+    }
+    sql.exec('INSERT INTO budget (day, used) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET used = used + 1', today);
+    sql.exec('DELETE FROM budget WHERE day < ?', today - 2);
+    // Results are kept an hour for browsers to collect.
+    sql.exec('DELETE FROM queue WHERE result IS NOT NULL AND at < ?', Date.now() - 3_600_000);
+    const q = sql.exec('SELECT id, kind, ev, pid, code, name, inputs FROM queue WHERE result IS NULL ORDER BY id LIMIT 1').toArray()[0] as unknown as QueuedRun | undefined;
+    if (!q) { this.judging = null; return; }
+    let result: Ticket | null = null;
+    if (this.judging?.ticket !== Number(q.id)) {
+      this.judging?.judge.free();
+      this.judging = null;
+      const inputs = decodeInputs(String(q.inputs));
+      try {
+        if (!inputs) throw new Error('that run is not readable');
+        this.judging = { ticket: Number(q.id), judge: new RunJudge(String(q.kind), Number(q.ev), inputs) };
+      } catch (e) {
+        result = { state: 'done', ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    } else {
+      const r = JSON.parse(this.judging.judge.step(this.limits.ticks)) as { done: boolean; ok?: boolean; time?: number; laps?: number[]; error?: string };
+      if (r.done) {
+        this.judging.judge.free();
+        this.judging = null;
+        if (r.ok) result = { state: 'done', ok: true, time: r.time!, ...this.keep({ ...q, ev: Number(q.ev) }, r.time!, r.laps ?? []) };
+        else result = { state: 'done', ok: false, error: r.error ?? 'the run did not count' };
+      }
+    }
+    if (result) sql.exec('UPDATE queue SET result = ?, inputs = ?, at = ? WHERE id = ?', JSON.stringify(result), '', Date.now(), q.id);
+    await this.ctx.storage.setAlarm(Date.now());
+  }
+
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
+    const p = url.searchParams;
     switch (url.pathname) {
       case '/board':
-        return json(this.board(Number(url.searchParams.get('day')), url.searchParams.get('pid') ?? ''));
-      case '/put': {
-        const b = (await req.json()) as { day: number; pid: string; name: string; time: number; laps: number[] };
-        const now = Date.now();
-        const old = this.ctx.storage.sql.exec<{ time: number }>('SELECT time FROM runs WHERE day = ? AND pid = ?', b.day, b.pid).toArray()[0];
-        const better = !old || b.time < Number(old.time);
-        if (better) {
-          this.ctx.storage.sql.exec('INSERT OR REPLACE INTO runs (day, pid, name, time, laps, at) VALUES (?, ?, ?, ?, ?, ?)',
-            b.day, b.pid, b.name, b.time, JSON.stringify(b.laps), now);
-        } else {
-          this.ctx.storage.sql.exec('UPDATE runs SET name = ? WHERE day = ? AND pid = ?', b.name, b.day, b.pid);
-        }
-        this.ctx.storage.sql.exec('DELETE FROM runs WHERE day < ?', b.day - KEEP_DAYS);
-        return json({ ...this.board(b.day, b.pid), better });
+        return json(this.board(Number(p.get('day')), p.get('pid') ?? ''));
+      case '/week':
+        return json(this.weekBoard(Number(p.get('week')), p.get('pid') ?? '', cleanCodes(p.get('friends'))));
+      case '/ghost': {
+        // A weekly run's inputs, by friend code (the browser replays them into a ghost).
+        const r = this.ctx.storage.sql.exec<{ name: string; time: number; inputs: string }>(
+          'SELECT name, time, inputs FROM wruns WHERE week = ? AND code = ? ORDER BY time LIMIT 1', Number(p.get('week')), p.get('code') ?? '').toArray()[0];
+        return r ? json({ name: String(r.name), time: Number(r.time), inputs: String(r.inputs) }) : json({ error: 'no such run' }, 404);
       }
+      case '/queue': {
+        const b = (await req.json()) as QueuedRun & { ticks: number; claim: number };
+        // The browser has timed the run itself: one that can't beat the player's best isn't worth replaying here.
+        const best = this.best(b.kind, b.ev, b.pid);
+        if (b.claim > 0 && b.claim >= best) {
+          const rank = b.kind === 'daily' ? this.board(b.ev, b.pid).me : this.weekBoard(b.ev, b.pid, []).me;
+          const entries = b.kind === 'daily' ? this.board(b.ev, '').entries : this.weekBoard(b.ev, '', []).entries;
+          return json({ ticket: 0, state: 'done', ok: true, time: b.claim, better: false, rank: rank?.rank ?? 0, entries });
+        }
+        if (this.waiting() >= MAX_QUEUE) return json({ error: 'Lots of runs are being checked right now. Try again in a minute.' }, 503);
+        const id = Number(this.ctx.storage.sql.exec<{ id: number }>(
+          'INSERT INTO queue (kind, ev, pid, code, name, inputs, at, ticks) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+          b.kind, b.ev, b.pid, b.code, b.name, b.inputs, Date.now(), b.ticks).one().id);
+        if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+        return json({ ticket: id, ...this.ticket(id) });
+      }
+      case '/ticket':
+        return json(this.ticket(Number(p.get('id'))));
       case '/forget': {
         const b = (await req.json()) as { pid: string };
         this.ctx.storage.sql.exec('DELETE FROM runs WHERE pid = ?', b.pid);
+        this.ctx.storage.sql.exec('DELETE FROM wruns WHERE pid = ?', b.pid);
+        this.ctx.storage.sql.exec('DELETE FROM queue WHERE pid = ?', b.pid);
         return json({ ok: true });
       }
     }
     return json({ error: 'not found' }, 404);
   }
 }
+
+interface QueuedRun { id: number; kind: string; ev: number; pid: string; code: string; name: string; inputs: string }
