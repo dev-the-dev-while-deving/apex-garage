@@ -41,6 +41,8 @@ done
 cp index.html style.css "$OUT/"
 # Endless mode's songs (CC0, see music/CREDITS.md): the tape deck streams each only when it plays.
 cp -r music "$OUT/"
+# The part kit's instructions, for the garage's COPY AI PROMPT (the whole kit is the zip below).
+mkdir -p "$OUT/kit" && cp ../kit/AI-INSTRUCTIONS.md ../kit/RANGES.md "$OUT/kit/"
 # Give the WebAssembly modules a folder named after their contents, so a browser that cached an older build can
 # never pair new page code with old modules (vercel.json lets these folders be cached for good).
 HASH=$(cat "$OUT"/pkg/* | sha256sum | cut -c1-10)
