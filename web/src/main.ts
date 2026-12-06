@@ -19,6 +19,7 @@ import {
 } from './career.ts';
 import { today, untilTomorrow, cleanBests, recordBest, encodeInputs, RunRecorder, type Challenge as DailyChallenge, type Board as DailyBoard } from './daily.ts';
 import { TestBench, fmtBench, type BenchResult } from './testbench.ts';
+import { figuresOf, realFor, verdict, goalLine, shortName, type RealFigure } from './proof.ts';
 import { ReplayRecorder, sample, carsAt, tvSpots, mediaName, clipFormat, CAMERAS } from './replay.ts';
 import { CLASSES, classColor } from './classes.ts';
 import { encodeShare, decodeShare as decodeBuildCode, type SharedBuild } from './share.ts';
@@ -145,7 +146,12 @@ function updateMenuAudio() {
   if (!settings.sound) tapeDeck.mute();
 }
 for (const ev of ['pointerdown', 'keydown'] as const) {
-  window.addEventListener(ev, () => { menuAudio.unlock(); driveMusic.attach(menuAudio.context); updateMenuAudio(); }, { capture: true, passive: true });
+  window.addEventListener(ev, () => {
+    menuAudio.unlock();
+    driveMusic.attach(menuAudio.context);
+    updateMenuAudio();
+    if (racing && settings.sound) void audio.start();
+  }, { capture: true, passive: true });
 }
 let hovered: Element | null = null;
 const uiButton = (t: EventTarget | null) => (t instanceof Element ? t.closest('button, .chip-btn, [role="radio"]') : null);
@@ -169,19 +175,49 @@ document.addEventListener('click', (e) => {
 
 // ---------- First run ----------
 
-/// Show the welcome once, on the first visit. Touch players get the touch controls in the drive line.
-function maybeWelcome() {
-  if (localStorage.getItem('apex.onboarded') || new URLSearchParams(location.search).has('test')) return;
+/// A new player's first visit skips the menus: straight into free roam with the stock car in Fun mode, a launch
+/// challenge against the real car's 0-100 on screen. The welcome comes after, the first time they pause.
+let firstDrive = false;
+const firstVisit = () => !localStorage.getItem('apex.onboarded') && !new URLSearchParams(location.search).has('test');
+
+function startFirstDrive() {
+  if (!firstVisit() || screen !== 'title' || racing) return;
+  localStorage.setItem('apex.onboarded', '1');
+  firstDrive = true;
+  // Fun mode for this session only: the saved choice stays as it is.
+  mode = 'fun';
+  pickEndless(false);
+  startRace(true);
+  const car = garage.fittedCar();
+  $('fd-goal-line').textContent = goalLine(car ? figuresOf(car.text) : [], shortName(car?.name ?? 'MX-5').toUpperCase());
+  const keys = settings.touch
+    ? [['RIGHT THUMB', 'GAS AND BRAKE'], ['LEFT THUMB', 'STEER'], ['II', 'MENU']]
+    : [['W / ↑', 'GAS'], ['S / ↓', 'BRAKE'], ['A D', 'STEER'], ['ESC', 'MENU']];
+  $('fd-keys').replaceChildren(...keys.map(([k, what]) => { const sp = el('span', '', ` ${what}`); sp.prepend(el('b', '', k)); return sp; }));
+  $('fd-goal').hidden = false;
+  $('fd-keys').hidden = false;
+  // The goal says what the free roam flash would.
+  $('hud-message').hidden = true;
+  messageUntil = 0;
+}
+
+function hideFirstDriveHints() {
+  $('fd-goal').hidden = true;
+  $('fd-keys').hidden = true;
+}
+
+/// The welcome, shown over the pause the first time a first drive is paused.
+function showWelcome() {
   if (settings.touch) $('w-drive').textContent = 'The pedals and steering are on screen: right thumb for throttle and brake, left for steering. A gamepad works too.';
   const box = $('welcome');
   box.hidden = false;
-  const done = () => {
+  const close = () => {
     box.hidden = true;
-    localStorage.setItem('apex.onboarded', '1');
     window.removeEventListener('keydown', onKey, true);
   };
+  const keepDriving = () => { close(); if (paused) togglePause(); };
   const onKey = (e: KeyboardEvent) => {
-    if (e.code === 'Escape') { e.stopPropagation(); done(); $('title').querySelector<HTMLButtonElement>('.btn.primary')?.focus(); }
+    if (e.code === 'Escape') { e.stopPropagation(); e.preventDefault(); keepDriving(); }
     // Keep Tab inside the dialog.
     if (e.code === 'Tab') {
       const items = Array.from(box.querySelectorAll<HTMLButtonElement>('button'));
@@ -191,8 +227,9 @@ function maybeWelcome() {
     }
   };
   window.addEventListener('keydown', onKey, true);
-  $('w-later').onclick = done;
-  $('w-go').onclick = () => { done(); show('play'); };
+  $('w-later').onclick = keepDriving;
+  $('w-garage').onclick = () => { close(); quit(); garage.mode = mode; garage.open(); showGarageTab(''); show('garage'); };
+  $('w-go').onclick = () => { close(); quit(); pickEndless(false); startRace(); };
   $('w-go').focus();
 }
 
@@ -375,10 +412,10 @@ async function boot() {
     // Start a quiet demo session so the title screen has a car on track behind it.
     worker.postMessage({ type: 'start', wetness: wetness(), mode: 'fun' });
     void initTracks();
-    garage.init().catch((e) => console.warn('garage unavailable:', e));
+    const garageReady = garage.init().catch((e) => console.warn('garage unavailable:', e));
     show('title');
     if (/^#room=/.test(location.hash)) show('online');
-    else maybeWelcome();
+    else if (firstVisit()) void garageReady.then(startFirstDrive);
     requestAnimationFrame(loop);
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
@@ -1132,13 +1169,45 @@ function updateBench(s: Float32Array) {
   if (bench.last && bench.last !== benchShown) {
     benchShown = bench.last;
     const best = bench.best.get(bench.last.id) === bench.last;
-    flash(`${bench.last.label} ${fmtBench(bench.last)}${best ? ' · BEST' : ''}`, 2500);
+    if (!showProof(bench.last)) flash(`${bench.last.label} ${fmtBench(bench.last)}${best ? ' · BEST' : ''}`, 2500);
     fillBench();
   } else {
     // The cornering figure improves without a flash, so the list may not show it yet.
     const lateral = bench.best.get('lateral');
     if (lateral && document.getElementById('hb-lateral')?.textContent !== fmtBench(lateral)) fillBench();
   }
+}
+
+/// The fitted car's published figures, and whether parts change it from the car they were measured on.
+let realCache: { text: string; figures: RealFigure[] } = { text: '', figures: [] };
+function realFigures(): { figures: RealFigure[]; stock: boolean } {
+  const car = garage.fittedCar();
+  if (!car) return { figures: [], stock: false };
+  if (realCache.text !== car.text) realCache = { text: car.text, figures: figuresOf(car.text) };
+  return { figures: realCache.figures, stock: car.stock };
+}
+
+/// A bench result next to the real car's figure for the same test, when the car's file has one. With parts fitted
+/// it compares with the stock car and says so.
+let proofUntil = 0;
+function showProof(r: BenchResult): boolean {
+  const { figures, stock } = realFigures();
+  const real = realFor(r.id, figures);
+  if (!real) return false;
+  $('proof-test').textContent = r.label;
+  $('proof-you').textContent = fmtBench(r);
+  $('proof-real-label').textContent = stock ? 'REAL CAR' : 'STOCK REAL CAR';
+  $('proof-real').textContent = `${real.v} S`;
+  const v = verdict(r.value, real.v);
+  const line = $('proof-verdict');
+  line.textContent = stock ? v.text : 'YOUR BUILD HAS PARTS FITTED';
+  line.classList.toggle('good', stock && v.close);
+  $('proof-src').textContent = `${real.conditions ?? 'Published figure'} Same specs, same physics.`;
+  $('proof').hidden = false;
+  $('hud-message').hidden = true;
+  proofUntil = performance.now() + 6000;
+  hideFirstDriveHints();
+  return true;
 }
 
 function fillBench() {
@@ -1152,6 +1221,12 @@ function fillBench() {
     if (id === 'lateral') v.id = 'hb-lateral';
     li.append(el('span', 'label', r.label), v);
     list.append(li);
+    const real = realFor(id, realFigures().figures);
+    if (real) {
+      const row = el('li', 'kv tight real');
+      row.append(el('span', 'label', realFigures().stock ? 'REAL CAR' : 'STOCK REAL CAR'), el('span', '', `${real.v} S`));
+      list.append(row);
+    }
   }
 }
 
@@ -1481,6 +1556,11 @@ function togglePause() {
     closeDrawers();
     fillPause();
     show('pause');
+    if (firstDrive) {
+      firstDrive = false;
+      hideFirstDriveHints();
+      showWelcome();
+    }
   } else {
     show('hud');
   }
@@ -1488,6 +1568,9 @@ function togglePause() {
 
 function leaveFreeRoam() {
   freeRoam = false;
+  firstDrive = false;
+  hideFirstDriveHints();
+  $('proof').hidden = true;
   $('hud-bench').hidden = true;
 }
 
@@ -1721,6 +1804,7 @@ function updateHud(s: Float32Array, now: number) {
     carDot.setAttribute('cy', y.toFixed(1));
   }
   if (now > messageUntil) $('hud-message').hidden = true;
+  if (now > proofUntil) $('proof').hidden = true;
 }
 
 function fillPause() {
