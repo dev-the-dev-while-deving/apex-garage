@@ -7,7 +7,7 @@
 //! back a camera, a film look and whether this frame is a cut.
 
 use apex_render::{Camera, Film};
-use apex_spec::endless::{Endless, RoadPoint, STEP};
+use apex_spec::endless::{Endless, Feature, RoadPoint, STEP};
 use glam::Vec3;
 
 /// The kinds of shot. Fixed shots stand still and turn to watch the car; the rest travel with it.
@@ -134,7 +134,19 @@ pub fn road_cues(road: &Endless, s: f64, cues: &mut Cues) {
         }
     }
     cues.hairpin = None;
-    if best.0.abs() > HAIRPIN_TURN {
+    // The road's own switchback hairpins and viewpoints come first; the bend scan and the land check below
+    // catch the rest (tight bends and crests the generator doesn't mark).
+    let marked = road.features(s + 30.0, s + 120.0);
+    let apex = marked
+        .iter()
+        .find(|f| f.1 == Feature::Hairpin)
+        .and_then(|f| road.at(f.0));
+    if let Some(p) = apex {
+        let (at, dir) = flat(&p);
+        let right = Vec3::new(dir.y, -dir.x, 0.0);
+        let out = if p.curvature > 0.0 { right } else { -right };
+        cues.hairpin = Some((at, out));
+    } else if best.0.abs() > HAIRPIN_TURN {
         if let Some(p) = pts.get(best.1) {
             let (at, dir) = flat(p);
             let right = Vec3::new(dir.y, -dir.x, 0.0);
@@ -143,20 +155,24 @@ pub fn road_cues(road: &Endless, s: f64, cues: &mut Cues) {
             cues.hairpin = Some((at, out));
         }
     }
-    cues.viewpoint = road.at(s + 30.0).is_some_and(|p| {
-        let (at, dir) = flat(&p);
-        let side = Vec3::new(-dir.y, dir.x, 0.0) * 70.0;
-        let low = [
-            at + side,
-            at - side,
-            at + side + dir * 50.0,
-            at - side + dir * 50.0,
-        ]
+    let view_marked = marked
         .iter()
-        .map(|q| road.height(q.x as f64, q.y as f64) as f32)
-        .fold(f32::MAX, f32::min);
-        at.z - low > VIEW_DROP
-    });
+        .any(|f| f.1 == Feature::Viewpoint && f.0 < s + 90.0);
+    cues.viewpoint = view_marked
+        || road.at(s + 30.0).is_some_and(|p| {
+            let (at, dir) = flat(&p);
+            let side = Vec3::new(-dir.y, dir.x, 0.0) * 70.0;
+            let low = [
+                at + side,
+                at - side,
+                at + side + dir * 50.0,
+                at - side + dir * 50.0,
+            ]
+            .iter()
+            .map(|q| road.height(q.x as f64, q.y as f64) as f32)
+            .fold(f32::MAX, f32::min);
+            at.z - low > VIEW_DROP
+        });
 }
 
 /// A bend counts as a hairpin when the road turns through this much (radians, about 30 degrees) within 40 m.
@@ -284,7 +300,8 @@ impl Director {
 
         // Cues first: a hairpin coming up, then the view, then a low sun.
         if let (Some((apex, out)), true) = (cues.hairpin, settled) {
-            let ahead = (apex - car.pos).dot(car.fwd);
+            // By straight-line distance: on a switchback the apex can sit off to the side, not dead ahead.
+            let ahead = (apex - car.pos).length();
             if !matches!(self.shot, Shot::Roadside { .. }) && ahead > 30.0 && ahead < 120.0 {
                 let eye = apex + out * 11.0 + Vec3::Z * 1.3;
                 self.cut(Shot::Roadside { eye }, "hairpin", 9.0);
@@ -604,6 +621,41 @@ mod tests {
         assert!(hairpins < 300, "{hairpins}: nearly every bend is a hairpin");
         assert!(views > 2, "{views} viewpoint cues");
         assert!(outside_ok);
+    }
+
+    #[test]
+    fn the_roads_own_hairpins_cue_a_roadside_camera_at_their_apex() {
+        let mut road = Endless::new(7);
+        let mut s = 0.0;
+        let mut checked = 0;
+        while s < 40_000.0 && checked < 3 {
+            road.ensure(s + 400.0);
+            let marked: Vec<f64> = road
+                .features(s + 30.0, s + 120.0)
+                .into_iter()
+                .filter(|f| f.1 == Feature::Hairpin)
+                .map(|f| f.0)
+                .collect();
+            if let Some(&apex_s) = marked.first() {
+                let mut cues = Cues::default();
+                road_cues(&road, s, &mut cues);
+                let (apex, out) = cues.hairpin.expect("a marked hairpin is a cue");
+                let p = road.at(apex_s).unwrap();
+                assert!(
+                    (apex - Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32)).length()
+                        < 0.01
+                );
+                // The camera goes on the outside: away from the way the road turns.
+                let left = Vec3::new(-p.dir[1] as f32, p.dir[0] as f32, 0.0);
+                assert_eq!(out.dot(left) > 0.0, p.curvature < 0.0);
+                checked += 1;
+                s = apex_s + 50.0;
+            } else {
+                s += 50.0;
+            }
+            road.trim(s - 600.0);
+        }
+        assert!(checked >= 1, "no marked hairpins in 40 km");
     }
 
     #[test]
