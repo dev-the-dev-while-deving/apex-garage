@@ -339,20 +339,34 @@ pub fn check_track_json(text: &str) -> String {
     check_track(text).to_string()
 }
 
-/// The daily challenge of day `day` (days since 1970-01-01 UTC): see [`daily::challenge`].
+/// An event's challenge: `kind` "daily" with a day number (days since 1970-01-01 UTC), or "weekly" with a week
+/// number. See [`daily::event`].
 #[wasm_bindgen]
-pub fn daily_json(day: u32) -> String {
-    daily::challenge(day).to_json().to_string()
+pub fn event_json(kind: &str, id: u32) -> Result<String, JsError> {
+    daily::event(kind, id)
+        .map(|c| c.to_json().to_string())
+        .ok_or_else(|| JsError::new("no such event"))
 }
 
-/// Time a daily run from its packed inputs exactly as the server will (see [`daily::judge`]):
+/// Time an event run from its packed inputs exactly as the server will (see [`daily::judge`]):
 /// `{ok: true, time, laps}` or `{ok: false, error}`.
 #[wasm_bindgen]
-pub fn daily_judge_json(day: u32, inputs: &[u32]) -> String {
-    match daily::judge(&daily::challenge(day), inputs) {
+pub fn event_judge_json(kind: &str, id: u32, inputs: &[u32]) -> String {
+    let r = daily::event(kind, id)
+        .ok_or_else(|| "no such event".to_string())
+        .and_then(|c| daily::judge(&c, inputs));
+    match r {
         Ok(r) => serde_json::json!({ "ok": true, "time": r.time, "laps": r.laps }).to_string(),
         Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
     }
+}
+
+/// The ghost of an event run, replayed from its packed inputs (see [`daily::run_ghost`]): flat
+/// `[time, x, y, z, qx, qy, qz, qw]` samples.
+#[wasm_bindgen]
+pub fn event_ghost(kind: &str, id: u32, inputs: &[u32]) -> Result<Vec<f32>, JsError> {
+    let c = daily::event(kind, id).ok_or_else(|| JsError::new("no such event"))?;
+    daily::run_ghost(&c, inputs).map_err(|e| JsError::new(&e))
 }
 
 /// The built-in tracks, as a JSON array of track files.

@@ -17,7 +17,8 @@ import {
   TIERS, cleanProgress, starsFor, record as recordStars, totalStars, tierOpen, tierStars, starsBefore, classAllowed, tierOf,
   eventSetup, starText, MAX_STARS, type CareerEvent,
 } from './career.ts';
-import { today, untilTomorrow, cleanBests, recordBest, encodeInputs, RunRecorder, type Challenge as DailyChallenge, type Board as DailyBoard } from './daily.ts';
+import { today, untilTomorrow, cleanBests, recordBest, encodeInputs, decodeInputs, eventId, eventKey, RunRecorder, type Challenge as DailyChallenge, type Board as DailyBoard, type Ticket, type WeekBoard } from './daily.ts';
+import { thisWeek, untilNextWeek, friendCode, readCode, showCode, cleanFriends, addFriend, inviteLink, readInvite, runGhostPose } from './friends.ts';
 import { TestBench, fmtBench, type BenchResult } from './testbench.ts';
 import { ReplayRecorder, sample, carsAt, tvSpots, mediaName, clipFormat, CAMERAS } from './replay.ts';
 import { CLASSES, classColor } from './classes.ts';
@@ -208,17 +209,20 @@ let LAPS = 3;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'play', 'hub', 'replay', 'photo', 'career'];
+const screens = ['loading', 'title', 'setup', 'hud', 'pause', 'results', 'controls', 'garage', 'tracks', 'online', 'play', 'hub', 'replay', 'photo', 'career', 'weekly'];
 let screen = 'loading';
 let controlsReturn = 'title';
 /// Where Escape goes from each menu screen: one step back up the menu tree.
-const ESCAPE_TO: Record<string, string> = { play: 'title', setup: 'play', career: 'play', tracks: 'setup', garage: 'title', results: 'title', controls: 'title', hub: 'online' };
+const ESCAPE_TO: Record<string, string> = { play: 'title', setup: 'play', career: 'play', weekly: 'play', tracks: 'setup', garage: 'title', results: 'title', controls: 'title', hub: 'online' };
 
 /// The Play screen: what QUICK RACE will start, and whether online is on (shown on the title's ONLINE hint).
 function fillPlay() {
   const track = endlessPicked ? trackCard.name : ($('setup-track').textContent ?? '');
   const parts = [FORMATS[raceSetup.format]?.name ?? 'TIME TRIAL', track, `${mode.toUpperCase()} MODE`];
   $('play-last').textContent = parts.filter(Boolean).join(' · ').toUpperCase();
+  void loadWeekly().then((c) => {
+    if (c) $('play-weekly-what').textContent = `${c.car_name} at ${c.track_name}, one lap. Beat your friends' ghosts and climb the week's board.`;
+  });
 }
 
 function show(name: string) {
@@ -364,6 +368,7 @@ async function boot() {
     garage.init().catch((e) => console.warn('garage unavailable:', e));
     show('title');
     if (/^#room=/.test(location.hash)) show('online');
+    else if (/^#friend=/.test(location.hash)) void takeInvite();
     else maybeWelcome();
     requestAnimationFrame(loop);
   } catch (e) {
@@ -906,7 +911,9 @@ function scoreCareer(e: CareerEvent, me: { position: number; finish: number | nu
 let dailyToday: DailyChallenge | null = null;
 let dailyBests = cleanBests(store('apex.daily', {}), today());
 /// A daily run under way (or just finished): its challenge and the inputs of every tick.
-let dailyRun: { c: DailyChallenge; rec: RunRecorder; finishing: boolean } | null = null;
+let dailyRun: { c: DailyChallenge; rec: RunRecorder; finishing: boolean; ghost: RunGhost | null } | null = null;
+/// Someone's weekly run to race, replayed into a ghost (see `pickGhost`).
+interface RunGhost { code: string; name: string; time: number; samples: Float32Array }
 /// True while the daily's car and track stand in for the player's own.
 let dailyOn = false;
 
@@ -914,7 +921,7 @@ async function loadDaily(): Promise<DailyChallenge | null> {
   const d = today();
   if (dailyToday?.day === d) return dailyToday;
   try {
-    dailyToday = JSON.parse(await garageCall('daily', String(d))) as DailyChallenge;
+    dailyToday = JSON.parse(await garageCall('event', `daily:${d}`)) as DailyChallenge;
   } catch (e) {
     console.warn('no daily challenge:', e);
     return null;
@@ -937,7 +944,7 @@ async function fillDaily() {
     el('span', 'small', `${c.mode.toUpperCase()} MODE · STANDING START · ${c.laps} CLEAN LAPS · YOUR BEST ${best ? fmtTime(best) : '-'}`),
   );
   const go = el('button', 'btn primary', 'DRIVE IT');
-  go.onclick = () => void startDaily(c);
+  go.onclick = () => void startEvent(c);
   const board = el('ol', 'stack-4 o-list');
   board.id = 'k-board';
   board.setAttribute('aria-label', "Today's board");
@@ -975,14 +982,15 @@ async function fillDailyBoard(day: number) {
   }
 }
 
-async function startDaily(c: DailyChallenge) {
+async function startEvent(c: DailyChallenge) {
   if (!worker) return;
   if (onlineRace) endOnlineRace();
   endCareer();
   leaveEndless();
   leaveFieldRace();
   leaveFreeRoam();
-  dailyRun = { c, rec: new RunRecorder(), finishing: false };
+  const runGhost = c.kind === 'weekly' && eventGhost?.week === c.week ? eventGhost.g : null;
+  dailyRun = { c, rec: new RunRecorder(), finishing: false, ghost: runGhost };
   dailyOn = true;
   applyConditions();
   mode = c.mode;
@@ -1001,7 +1009,7 @@ async function startDaily(c: DailyChallenge) {
   } catch (e) { console.warn(e); }
   game?.set_ghost(new Float32Array(0));
   $('hud-laps').textContent = `/${LAPS}`;
-  $('hud-mode').textContent = `${mode.toUpperCase()} MODE · DAILY`;
+  $('hud-mode').textContent = `${mode.toUpperCase()} MODE · ${c.kind === 'weekly' ? 'WEEKLY' : 'DAILY'}`;
   $('p-mode').textContent = mode.toUpperCase();
   $('hud-assists').hidden = mode !== 'fun';
   $('hud-delta').textContent = '';
@@ -1011,6 +1019,7 @@ async function startDaily(c: DailyChallenge) {
   worker.postMessage({ type: 'start', wetness: 0, mode: 'fun', vehicle: c.vehicle, track: c.track });
   worker.postMessage({ type: 'pause', paused: true });
   const run = dailyRun;
+  if (runGhost) flash(`RACING ${runGhost.name.toUpperCase()}'S GHOST · ${fmtTime(runGhost.time)}`, 900);
   for (const [i, n] of ['3', '2', '1'].entries()) setTimeout(() => { if (dailyRun === run) flash(n, 900); }, i * 1000);
   setTimeout(() => {
     if (dailyRun !== run) return;
@@ -1029,7 +1038,7 @@ function finishDaily() {
   worker?.postMessage({ type: 'pause', paused: true });
   worker?.postMessage({ type: 'flush' });
   worker?.postMessage({ type: 'telemetry' });
-  $('r-mode').textContent = `DAILY CHALLENGE · ${dailyRun.c.car_name.toUpperCase()} · ${dailyRun.c.mode.toUpperCase()}`;
+  $('r-mode').textContent = `${dailyRun.c.kind === 'weekly' ? 'WEEKLY EVENT' : 'DAILY CHALLENGE'} · ${dailyRun.c.car_name.toUpperCase()} · ${dailyRun.c.mode.toUpperCase()}`;
   $('r-track').textContent = dailyRun.c.track_name.toUpperCase();
   $('r-standings').hidden = true;
   $('r-total').previousElementSibling!.textContent = 'RUN TIME';
@@ -1039,16 +1048,19 @@ function finishDaily() {
   show('results');
 }
 
-/// Time the run here exactly as the server will, keep the best, and send it to the board.
+/// Time the run here exactly as the server will, keep the best, and send it to the board. The server checks it by
+/// replaying it a slice at a time, so this waits on its ticket.
 async function judgeDaily() {
   const run = dailyRun;
   if (!run) return;
   const c = run.c;
+  const weekly = c.kind === 'weekly';
+  const id = eventId(c);
   const line = $('r-career');
   if (run.rec.broken) { line.textContent = "THIS RUN WASN'T RECORDED WHOLE, SO IT CAN'T COUNT"; return; }
   let r: { ok: boolean; time?: number; laps?: number[]; error?: string };
   try {
-    r = JSON.parse(await garageCall('daily-judge', String(c.day), JSON.stringify(run.rec.inputs)));
+    r = JSON.parse(await garageCall('event-judge', eventKey(c), JSON.stringify(run.rec.inputs)));
   } catch (e) {
     r = { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -1058,31 +1070,234 @@ async function judgeDaily() {
     line.textContent = `THIS RUN DOESN'T COUNT: ${String(r.error).toUpperCase()}`;
     return;
   }
-  $('r-total').textContent = fmtTime(r.time);
-  const better = recordBest(dailyBests, c.day, r.time);
+  const time = r.time;
+  $('r-total').textContent = fmtTime(time);
+  const bests = weekly ? weeklyBests : dailyBests;
+  const span = weekly ? 'THIS WEEK' : 'TODAY';
+  const better = recordBest(bests, id, time);
   if (better) {
-    save('apex.daily', dailyBests);
+    save(weekly ? 'apex.weekly' : 'apex.daily', bests);
     scheduleSync();
   }
-  line.textContent = better ? 'NEW PERSONAL BEST TODAY' : `YOUR BEST TODAY ${fmtTime(dailyBests[String(c.day)])}`;
+  let head = better ? `NEW PERSONAL BEST ${span}` : `YOUR BEST ${span} ${fmtTime(bests[String(id)])}`;
+  if (run.ghost) {
+    const gap = Math.abs(time - run.ghost.time).toFixed(2);
+    head += ` · ${time < run.ghost.time ? 'BEAT' : time > run.ghost.time ? 'BEHIND' : 'DEAD LEVEL WITH'} ${run.ghost.name.toUpperCase()}${time === run.ghost.time ? '' : ` BY ${gap} S`}`;
+  }
+  line.textContent = head;
   if (!serverUrl()) return;
-  line.textContent += ' · SENDING TO THE BOARD…';
+  line.textContent = `${head} · SENDING TO THE BOARD…`;
+  const lead = better ? 'NEW PERSONAL BEST · ' : '';
   try {
     const name = store<string>('apex.nick', '') || 'DRIVER';
-    const b = await account.api<DailyBoard & { better: boolean }>('POST', '/daily', {
-      day: c.day, pid: playerId(), name, inputs: encodeInputs(run.rec.inputs),
+    const sent = await account.api<Ticket & { ticket: number }>('POST', weekly ? '/weekly' : '/daily', {
+      [weekly ? 'week' : 'day']: id, pid: playerId(), name, inputs: encodeInputs(run.rec.inputs), claim: time,
     });
+    let t: Ticket = sent;
+    // The server replays the run a slice at a time (the free plan's small CPU allowance per request).
+    while (t.state === 'wait') {
+      if (dailyRun !== run) return;
+      if (t.tomorrow) { line.textContent = `${head} · THE SERVER CHECKS IT TOMORROW (TODAY'S CHECKS ARE USED UP)`; return; }
+      const pct = t.of ? Math.round((100 * t.at) / t.of) : 0;
+      line.textContent = `${head} · SERVER CHECKING ${t.ahead ? `(${t.ahead} AHEAD) ` : `${pct}%`}`;
+      await new Promise((ok) => setTimeout(ok, 2000));
+      t = await account.api<Ticket>('GET', `/run?ticket=${sent.ticket}`);
+    }
     if (dailyRun !== run) return;
-    line.textContent = `${better ? 'NEW PERSONAL BEST · ' : ''}${b.me ? `${ordinal(b.me.rank)} OF ${b.entries} TODAY` : 'SENT'}`;
+    if (t.state === 'done' && t.ok) line.textContent = `${head} · ${t.rank ? `${ordinal(t.rank)} OF ${t.entries} ${span}` : 'SENT'}`;
+    else if (t.state === 'done') line.textContent = `${head} · THE SERVER DIDN'T COUNT IT: ${t.error.toUpperCase()}`;
+    else line.textContent = `${head} · SENT`;
   } catch (e) {
     if (dailyRun !== run) return;
-    line.textContent = `${better ? 'NEW PERSONAL BEST · ' : ''}THE BOARD DIDN'T TAKE IT: ${(e instanceof Error ? e.message : String(e)).toUpperCase()}`;
+    line.textContent = `${lead}THE BOARD DIDN'T TAKE IT: ${(e instanceof Error ? e.message : String(e)).toUpperCase()}`;
   }
 }
 
+// ---------- Weekly event: one car on one real circuit for a week, a shared board, and friends' ghosts ----------
+
+let weeklyNow: DailyChallenge | null = null;
+let weeklyBests = cleanBests(store('apex.weekly', {}), thisWeek());
+let friends = cleanFriends(store('apex.friends', []));
+/// This player's friend code (worked out from their player id, as the server does).
+let myCode = '';
+/// The ghost picked for the next weekly drive.
+let eventGhost: { week: number; g: RunGhost } | null = null;
+
+async function loadWeekly(): Promise<DailyChallenge | null> {
+  const w = thisWeek();
+  if (weeklyNow?.week === w) return weeklyNow;
+  try {
+    weeklyNow = JSON.parse(await garageCall('event', `weekly:${w}`)) as DailyChallenge;
+  } catch (e) {
+    console.warn('no weekly event:', e);
+    return null;
+  }
+  return weeklyNow;
+}
+
+function weeklyMsg(text: string, bad = false) {
+  const m = $('w-msg');
+  m.textContent = text;
+  m.classList.toggle('warn', bad);
+  m.hidden = !text;
+}
+
+async function openWeekly() {
+  show('weekly');
+  weeklyMsg('');
+  myCode ||= await friendCode(playerId());
+  $('w-code').textContent = showCode(myCode);
+  const c = await loadWeekly();
+  if (!c) {
+    $('w-event').replaceChildren(el('p', 'body', "This week's event could not load."));
+    return;
+  }
+  fillWeeklyEvent(c);
+  void fillWeeklyBoards(c);
+}
+
+function fillWeeklyEvent(c: DailyChallenge) {
+  $('w-left').textContent = `NEW EVENT IN ${untilNextWeek()}`;
+  const best = weeklyBests[String(c.week)];
+  const info = el('div', 'stack-4');
+  const g = eventGhost?.week === c.week ? eventGhost.g : null;
+  info.append(
+    el('span', 'eyebrow accent', `THIS WEEK · ${c.mode.toUpperCase()} MODE · STANDING START · ${c.laps} CLEAN LAP${c.laps > 1 ? 'S' : ''}`),
+    el('span', 'h2', `${c.car_name.toUpperCase()} · ${c.track_name.toUpperCase()}`),
+    el('span', 'small', `YOUR BEST ${best ? fmtTime(best) : '-'} · ${g ? `GHOST: ${g.name.toUpperCase()} ${fmtTime(g.time)}` : 'PICK GHOST ON ANY TIME TO RACE IT'}`),
+  );
+  const buttons = el('div', 'row gap-8');
+  const go = el('button', 'btn primary', g ? `RACE ${g.name.toUpperCase()}'S GHOST` : 'DRIVE IT');
+  go.onclick = () => void startEvent(c);
+  buttons.append(go);
+  if (g) {
+    const clear = el('button', 'btn small', 'NO GHOST');
+    clear.onclick = () => { eventGhost = null; fillWeeklyEvent(c); void fillWeeklyBoards(c); };
+    buttons.append(clear);
+  }
+  $('w-event').replaceChildren(info, buttons);
+}
+
+function ghostButton(c: DailyChallenge, code: string, name: string): HTMLElement {
+  const b = el('button', 'btn tiny-btn', eventGhost?.g.code === code ? 'PICKED' : 'GHOST');
+  b.onclick = () => void pickGhost(c, code, name);
+  return b;
+}
+
+async function fillWeeklyBoards(c: DailyChallenge) {
+  const board = $('w-board');
+  const list = $('w-friends');
+  const mine = (code: string) => code === myCode;
+  if (!serverUrl()) {
+    board.replaceChildren(el('li', 'sub', 'The board opens once the game server is switched on. Your best is kept here.'));
+    list.replaceChildren(...friends.map((f) => friendRow(c, f.code, f.name, null)));
+    return;
+  }
+  try {
+    const b = await account.api<WeekBoard>('GET', `/weekly?week=${c.week}&pid=${playerId()}&friends=${friends.map((f) => f.code).join(',')}`);
+    $('w-entries').textContent = `${b.entries} DRIVER${b.entries === 1 ? '' : 'S'}`;
+    const rows = b.top.map((e, i) => {
+      const li = el('li', `${mine(e.code) ? 'me' : ''} ${eventGhost?.g.code === e.code ? 'ghosting' : ''}`);
+      li.append(el('span', '', String(i + 1)), el('span', '', mine(e.code) ? `${e.name} (YOU)` : e.name), el('span', '', fmtTime(e.time)), ghostButton(c, e.code, e.name));
+      return li;
+    });
+    if (b.me && b.me.rank > b.top.length) {
+      const li = el('li', 'me');
+      li.append(el('span', '', String(b.me.rank)), el('span', '', 'YOU'), el('span', '', fmtTime(b.me.time)), ghostButton(c, b.me.code, 'YOU'));
+      rows.push(li);
+    }
+    if (!rows.length) rows.push(el('li', 'sub', 'No times yet this week. Set the first.'));
+    board.replaceChildren(...rows);
+    const times = new Map(b.friends.map((f) => [f.code, f]));
+    const sorted = [...friends].sort((x, y) => (times.get(x.code)?.time ?? Infinity) - (times.get(y.code)?.time ?? Infinity));
+    list.replaceChildren(...sorted.map((f) => friendRow(c, f.code, f.name || times.get(f.code)?.name || showCode(f.code), times.get(f.code) ?? null)));
+  } catch (e) {
+    board.replaceChildren(el('li', 'sub', e instanceof Error ? e.message : "Couldn't load the board."));
+    list.replaceChildren(...friends.map((f) => friendRow(c, f.code, f.name, null)));
+  }
+  if (!friends.length) list.replaceChildren(el('li', 'sub', 'No friends yet. Send them your invite link, or add their code.'));
+}
+
+function friendRow(c: DailyChallenge, code: string, name: string, t: { time: number; rank: number } | null): HTMLElement {
+  const li = el('li', eventGhost?.g.code === code ? 'ghosting' : '');
+  const drop = el('button', 'btn tiny-btn', '✕');
+  drop.setAttribute('aria-label', `Remove ${name}`);
+  drop.onclick = () => {
+    friends = friends.filter((f) => f.code !== code);
+    save('apex.friends', friends);
+    scheduleSync();
+    void fillWeeklyBoards(c);
+  };
+  const right = el('span', 'row gap-6');
+  if (t) right.append(ghostButton(c, code, name));
+  right.append(drop);
+  li.append(el('span', '', t ? String(t.rank) : '-'), el('span', '', name || showCode(code)), el('span', t ? '' : 'sub', t ? fmtTime(t.time) : 'NO TIME YET'), right);
+  return li;
+}
+
+/// Download someone's best run this week and replay it here into a ghost.
+async function pickGhost(c: DailyChallenge, code: string, name: string) {
+  weeklyMsg('LOADING THE GHOST…');
+  try {
+    const g = await account.api<{ name: string; time: number; inputs: string }>('GET', `/weekly/ghost?week=${c.week}&code=${code}`);
+    const inputs = decodeInputs(g.inputs);
+    if (!inputs) throw new Error('that run is not readable');
+    const samples = JSON.parse(await garageCall('event-ghost', eventKey(c), JSON.stringify(Array.from(inputs)))) as number[];
+    eventGhost = { week: c.week, g: { code, name: name === 'YOU' ? 'YOUR BEST' : name || g.name, time: g.time, samples: Float32Array.from(samples) } };
+    weeklyMsg('');
+    fillWeeklyEvent(c);
+    void fillWeeklyBoards(c);
+  } catch (e) {
+    weeklyMsg(`COULDN'T LOAD THAT GHOST: ${(e instanceof Error ? e.message : String(e)).toUpperCase()}`, true);
+  }
+}
+
+function addFriendFrom(codeText: string, name: string): boolean {
+  const code = readCode(codeText);
+  if (!code) { weeklyMsg("THAT ISN'T A FRIEND CODE: IT'S 8 LETTERS AND DIGITS, LIKE ABCD-EF23", true); return false; }
+  if (!addFriend(friends, code, name, myCode)) {
+    weeklyMsg(code === myCode ? "THAT'S YOUR OWN CODE" : 'YOUR FRIENDS LIST IS FULL (50)', true);
+    return false;
+  }
+  save('apex.friends', friends);
+  scheduleSync();
+  weeklyMsg(`ADDED ${(name || showCode(code)).toUpperCase()}`);
+  return true;
+}
+
+$('play-weekly').onclick = () => void openWeekly();
+$('w-add').onclick = () => {
+  if (!addFriendFrom($<HTMLInputElement>('w-friend').value, $<HTMLInputElement>('w-friend-name').value.trim())) return;
+  $<HTMLInputElement>('w-friend').value = '';
+  $<HTMLInputElement>('w-friend-name').value = '';
+  if (weeklyNow) void fillWeeklyBoards(weeklyNow);
+};
+$('w-invite').onclick = async () => {
+  myCode ||= await friendCode(playerId());
+  const link = inviteLink(location.href, myCode, store<string>('apex.nick', '') || '');
+  try {
+    await navigator.clipboard.writeText(link);
+    weeklyMsg('INVITE LINK COPIED. WHOEVER OPENS IT ADDS YOU AS A FRIEND.');
+  } catch {
+    weeklyMsg(link);
+  }
+};
+
+/// Opened from a friend's invite link: add them and show the week's event.
+async function takeInvite() {
+  const f = readInvite(location.hash);
+  if (!f) return;
+  history.replaceState(null, '', `${location.pathname}${location.search}`);
+  myCode ||= await friendCode(playerId());
+  await openWeekly();
+  addFriendFrom(f.code, f.name);
+  if (weeklyNow) void fillWeeklyBoards(weeklyNow);
+}
+
 /// Leave the daily: the player's own car and track come back. Answers whether a daily was on.
-function endDaily(): boolean {
+function endDaily(): false | 'daily' | 'weekly' {
   if (!dailyRun && !dailyOn) return false;
+  const kind = dailyRun?.c.kind === 'weekly' ? 'weekly' : 'daily';
   dailyRun = null;
   dailyOn = false;
   applyConditions();
@@ -1090,7 +1305,7 @@ function endDaily(): boolean {
     game?.set_vehicle(vehicle);
     game?.set_track(trackJson || JSON.stringify(stockTracks[0]));
   } catch (e) { console.warn(e); }
-  return true;
+  return kind;
 }
 
 // ---------- Free roam: no finish, and a test bench that times launches, stops and corners ----------
@@ -1483,6 +1698,10 @@ function quit() {
   if (onlineRace) {
     endOnlineRace();
     show('online');
+    return;
+  }
+  if (fromDaily === 'weekly') {
+    void openWeekly();
     return;
   }
   if (careerEvent || fromDaily) {
@@ -2177,7 +2396,7 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': if (dailyRun) void startDaily(dailyRun.c); else if (endlessSeed !== null) startEndless(); else startRace(freeRoam); break;
+      case 'restart': if (dailyRun) void startEvent(dailyRun.c); else if (endlessSeed !== null) startEndless(); else startRace(freeRoam); break;
       case 'quit': quit(); break;
       case 'look': toggleDrawer('look'); break;
       case 'replay': openViewer(); break;
@@ -2193,7 +2412,7 @@ $('play-quick').onclick = () => { pickEndless(false); startRace(); };
 $('play-endless').onclick = () => { pickEndless(true); startEndless(); };
 $('play-daily').onclick = async () => {
   const c = await loadDaily();
-  if (c) void startDaily(c);
+  if (c) void startEvent(c);
   else { void openCareer(); show('career'); }
 };
 $('setup-more-btn').onclick = () => {
@@ -2872,6 +3091,8 @@ function loop(now: number) {
       game.set_others(framesOthers = room.others(now));
       game.set_ghost(new Float32Array(0));
       if (now - orderAt > 250) { orderAt = now; fillOrder(); }
+    } else if (dailyRun?.ghost && driving) {
+      game.set_ghost(settings.ghost ? runGhostPose(dailyRun.ghost.samples, state[S.simTime]) : new Float32Array(0));
     } else if (driving && state[S.lap] > 0) {
       const t = state[S.lapTime];
       if (!paused) ghost.record(t, state);

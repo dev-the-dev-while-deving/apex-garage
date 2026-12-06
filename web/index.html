@@ -61,6 +61,7 @@
         <span class="stack-12"><span class="play-big">QUICK<br>RACE</span><span class="body">Straight onto the grid with your last setup.</span>
         <span class="play-last" id="play-last"></span></span>
       </button>
+      <button class="play-card wide weekly-card" id="play-weekly"><span class="label good" id="play-weekly-tag">THIS WEEK</span><span class="stack-8"><span class="h2">WEEKLY EVENT</span><span class="body" id="play-weekly-what">One car, one real circuit, one lap. Beat your friends' ghosts and climb the week's board.</span></span></button>
       <button class="play-card" data-go="career"><span class="label" id="play-stars">TIERS OF EVENTS</span><span class="stack-8"><span class="h2">CAREER</span><span class="body">Win stars to open the next tier. Each tier takes cars up to its class.</span></span></button>
       <button class="play-card" id="play-daily"><span class="label good" id="play-daily-tag">NEW EVERY DAY</span><span class="stack-8"><span class="h2">DAILY CHALLENGE</span><span class="body">Same car and track for everyone today, on one shared board.</span></span></button>
       <button class="play-card" id="play-endless"><span class="label">CRUISE AND EXPLORE</span><span class="stack-8"><span class="h2">ENDLESS</span><span class="body">A road that never ends, built as you drive: hills, ghats, passes and canyons.</span></span></button>
@@ -557,6 +558,37 @@
         <ol id="o-board" class="stack-4 o-list"></ol>
         <div id="o-ghosts-box" class="stack-4" hidden><h2 class="label">RACE THE FASTEST GHOSTS</h2><ol id="o-ghosts" class="stack-4 o-list"></ol></div>
         <p class="body muted-text">Every time here was checked by the server, which replays your inputs through the same physics. Best valid lap per driver and build.</p>
+      </section>
+    </div>
+  </div>
+</section>
+
+<!-- Weekly event: one car on one real circuit all week, a shared board, and friends' ghosts to race -->
+<section id="weekly" class="screen solid" hidden>
+  <div class="page">
+    <header class="bar">
+      <button class="btn small" data-go="play">BACK</button>
+      <h1 class="h1">WEEKLY EVENT</h1>
+      <span class="label" id="w-left"></span>
+    </header>
+    <section class="card k-daily" id="w-event" aria-label="This week's event"></section>
+    <div class="grid-2 grow">
+      <section class="card stack-8" aria-label="This week's board">
+        <div class="bar"><h2 class="label">THIS WEEK'S BOARD</h2><span class="label" id="w-entries"></span></div>
+        <ol id="w-board" class="stack-4 o-list w-list"></ol>
+        <p class="body muted-text">Every time here was checked by the server, which replays your run through the same physics. Pick GHOST to race anyone's run.</p>
+      </section>
+      <section class="card stack-8" aria-label="Friends">
+        <h2 class="label">FRIENDS</h2>
+        <div class="kv"><span>YOUR FRIEND CODE</span><span class="strong mono" id="w-code">-</span></div>
+        <button class="btn" id="w-invite">COPY INVITE LINK</button>
+        <div class="row gap-8 w-add">
+          <input id="w-friend" class="text-input grow" maxlength="12" placeholder="FRIEND CODE" aria-label="Friend code" autocomplete="off">
+          <input id="w-friend-name" class="text-input" maxlength="16" placeholder="NAME" aria-label="Friend's name" autocomplete="off">
+          <button class="btn small" id="w-add">ADD</button>
+        </div>
+        <p class="body warn" id="w-msg" aria-live="polite" hidden></p>
+        <ol id="w-friends" class="stack-4 o-list w-list"></ol>
       </section>
     </div>
   </div>

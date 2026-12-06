@@ -407,17 +407,19 @@ button.car-card { background: transparent; border: 0; border-top: 2px solid var(
 button.car-card:hover .accent, button.car-card:focus-visible .accent { text-decoration: underline; }
 
 /* Play */
-.play-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(150px, 1fr)); gap: 16px; }
+.play-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(118px, 1fr)); gap: 16px; }
+.play-card.wide { grid-column: span 2; }
+.play-card.weekly-card { border-color: var(--accent); }
 .play-card { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; padding: 20px; border: 3px solid var(--line-2); background: var(--card); color: var(--text); text-align: left; cursor: pointer; font-size: 15px; }
 .play-card:hover, .play-card:focus-visible { border-color: var(--text); outline: none; }
-.play-card.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); grid-row: span 2; padding: 28px; }
+.play-card.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); grid-row: span 3; padding: 28px; }
 .play-card.primary:hover, .play-card.primary:focus-visible { filter: brightness(1.08); outline: 3px solid var(--text); outline-offset: 2px; }
 .play-card.primary .body, .play-card.primary .label { color: var(--on-accent); }
 .play-big { font-size: 44px; font-weight: 700; line-height: 1; }
 .play-last { font-size: 13px; border-top: 3px solid var(--on-accent); padding-top: 12px; }
 @media (max-width: 800px) {
   .play-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: none; }
-  .play-card.primary { grid-row: auto; grid-column: 1 / -1; }
+  .play-card.primary, .play-card.wide { grid-row: auto; grid-column: 1 / -1; }
   .play-big { font-size: 30px; }
   .g-stats { display: none; }
   .g-dock { width: auto; left: 16px; right: 16px; bottom: 96px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -453,3 +455,12 @@ button.car-card:hover .accent, button.car-card:focus-visible .accent { text-deco
 @keyframes tape-reel { 0% { visibility: visible; } 50% { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { .tape[data-state="play"] .spk-a, .tape[data-state="play"] .spk-b { animation: none; } }
 @media (max-width: 760px) { .tape-art { width: 60px; height: 39px; } .tape-info { width: 110px; } }
+
+/* Weekly event and friends */
+.w-list li { grid-template-columns: 28px minmax(0, 1fr) auto auto; }
+.w-list li button { min-height: 30px; padding: 0 10px; font-size: 11px; }
+.w-list li.ghosting { outline: 2px solid var(--accent); outline-offset: -2px; }
+.w-add .text-input { min-width: 0; }
+.w-add #w-friend-name { width: 120px; }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: 1px; }
+#weekly .grid-2 { align-items: start; }

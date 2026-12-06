@@ -3,7 +3,12 @@
 // online race; its packed inputs go to the server, which replays them and times the run itself.
 
 export interface Challenge {
+  /// "daily" or "weekly".
+  kind: string;
+  /// The day (a weekly event: the Monday it starts).
   day: number;
+  /// The week (weekly events only).
+  week: number;
   track_id: string;
   track_name: string;
   /// The track file.
@@ -67,6 +72,40 @@ export function encodeInputs(inputs: ArrayLike<number>): string {
     bin += String.fromCharCode(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
   }
   return btoa(bin);
+}
+
+/// The server's side of `encodeInputs`, for runs downloaded to make a ghost from. `null` if unreadable.
+export function decodeInputs(b64: string): Uint32Array | null {
+  let bin: string;
+  try { bin = atob(b64); } catch { return null; }
+  if (bin.length % 4 !== 0) return null;
+  const out = new Uint32Array(bin.length / 4);
+  for (let i = 0; i < out.length; i++) {
+    const j = i * 4;
+    out[i] = (bin.charCodeAt(j) | (bin.charCodeAt(j + 1) << 8) | (bin.charCodeAt(j + 2) << 16) | (bin.charCodeAt(j + 3) << 24)) >>> 0;
+  }
+  return out;
+}
+
+/// The event's number: the day for a daily challenge, the week for a weekly event.
+export const eventId = (c: Challenge) => (c.kind === 'weekly' ? c.week : c.day);
+/// How the physics worker names it: "daily:20793", "weekly:2970".
+export const eventKey = (c: Challenge) => `${c.kind}:${eventId(c)}`;
+
+/// A run waiting on the server's check (server/src/daily.ts `Ticket`).
+export type Ticket =
+  | { state: 'wait'; ahead: number; at: number; of: number; tomorrow: boolean }
+  | { state: 'done'; ok: true; time: number; better: boolean; rank: number; entries: number }
+  | { state: 'done'; ok: false; error: string }
+  | { state: 'gone' };
+
+export interface WeekEntry { name: string; code: string; time: number }
+export interface WeekBoard {
+  week: number;
+  top: WeekEntry[];
+  entries: number;
+  me: { time: number; rank: number; code: string } | null;
+  friends: (WeekEntry & { rank: number })[];
 }
 
 /// Collects a run's inputs from the physics worker's batches (each `{from, i}`), refusing gaps.

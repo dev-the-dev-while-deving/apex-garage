@@ -53,3 +53,9 @@ new_sqlite_classes = ["Account", "Hub", "Limits"]
 [[migrations]]
 tag = "v4"
 new_sqlite_classes = ["Daily"]
+
+# How daily and weekly runs are judged (server/src/daily.ts `judgeLimits`): ticks replayed per alarm, and alarms a
+# day. Sized for the free plan; on the paid plan set JUDGE_TICKS = "60000" to judge a run in one go.
+[vars]
+JUDGE_TICKS = "25"
+JUDGE_ALARMS_PER_DAY = "40000"

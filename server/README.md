@@ -42,9 +42,19 @@ Deploying this version adds migration `v3` (the `Account`, `Hub` and `Limits` cl
 ## Daily challenge (v0.12)
 
 - **One challenge a day** for everyone: a stock car, a built-in track and a mode, picked from the UTC day number by `crates/web-sim/src/daily.rs` (the browser and the server run the same code). Two clean laps from a standing start.
-- **Runs are judged here** (`Daily`, SQLite). `POST /daily {day, pid, name, inputs}` sends the run's packed inputs (base64, one per 10 ms tick, at most ten minutes). The referee replays them from the grid (`daily_check`) and keeps the time that gives, never a time the browser claims; a lap off the track or a reset refuses the run. Each player keeps their best per day. Runs are taken for today, and for yesterday's in the first hour after midnight. 30 runs an hour per address. A browser id an account has claimed needs that account's token.
+- **Runs are judged here** (`Daily`, SQLite). `POST /daily {day, pid, name, inputs}` sends the run's packed inputs (base64, one per 10 ms tick, at most ten minutes). The referee replays them from the grid (`RunJudge`) and keeps the time that gives, never a time the browser claims; a lap off the track or a reset refuses the run. Each player keeps their best per day. Runs are taken for today, and for yesterday's in the first hour after midnight. 30 runs an hour per address. A browser id an account has claimed needs that account's token.
 - `GET /daily?day=&pid=` gives the challenge (without the car and track files), the top 20, the number of entries and the player's own place. Boards are kept 30 days; deleting an account deletes its runs.
-- Judging a run costs about a second of CPU (a 2.5-minute run replays 15,000 ticks), so this needs the Workers paid plan's CPU limits, like the race referee.
+- Runs are judged a slice at a time (see below), so `POST /daily` answers a ticket: `GET /run?ticket=` says how far the check has got, then the time and place.
+
+## Weekly event and friends
+
+- **One event a week** (Monday to Sunday, UTC): a stock car on one of the real circuits, one clean standing-start lap, picked from the week number by `crates/web-sim/src/daily.rs` `weekly` (every circuit comes round once in eight weeks, never two weeks running). `GET /weekly?week=&pid=&friends=A,B` gives the event, the top 50, the player's place and their friends' times; `POST /weekly {week, pid, name, inputs, claim}` queues a run.
+- **Friends** are known by a friend code: eight letters and digits from a SHA-256 of the player id (`friendCode`; the browser works out the same in `web/src/friends.ts`). Sharing it never shares the id, which signs runs for a browser with no account. Friends lists stay in the browser (and the synced save); an invite link `#friend=CODE.NAME` adds one.
+- **Friend ghosts.** The best run of each player each week is kept with its inputs. `GET /weekly/ghost?week=&code=` gives them, and the browser replays them through the same physics into a ghost (`event_ghost`), so a ghost can't be faked any more than a time. Eight weeks are kept.
+
+## Judging on the free plan
+
+Replaying a run costs about 0.4 ms of CPU per 10 ms tick in WebAssembly (a 2.5-minute lap is some 6 s of CPU), and the free Workers plan allows about 10 ms of CPU per request. So the `Daily` object judges queued runs a slice at a time on its alarm: `JUDGE_TICKS` ticks per alarm (25), at most `JUDGE_ALARMS_PER_DAY` alarms a day (40,000, leaving most of the free plan's 100,000 Durable Object requests a day to the race rooms); past that, runs wait for the next UTC day. The browser has already timed the run itself and sends that as `claim`: a run that can't beat the player's best isn't replayed. The kept time is always the server's replay. On the paid plan, set `JUDGE_TICKS = "60000"` in `wrangler.toml` and each run is judged in one alarm.
 
 Deploying this version adds migration `v4` (the `Daily` class).
 

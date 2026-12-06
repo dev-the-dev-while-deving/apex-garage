@@ -14,13 +14,13 @@
 // To players: you, room, go, cars, lap, results, rating, board, err. See web/src/online.ts for the other side.
 
 import { DurableObject } from 'cloudflare:workers';
-import { initSync, RaceReferee, track_key, hub_check, vehicle_class, daily_check, daily_info } from '../pkg/apex_online.js';
+import { initSync, RaceReferee, track_key, hub_check, vehicle_class, event_info } from '../pkg/apex_online.js';
 // Wrangler turns .wasm imports into a compiled WebAssembly.Module.
 import wasm from '../pkg/apex_online_bg.wasm';
 import { raceDeltas, pickRoom, isOpen, validPid, checkGhost, START_RATING, type PublicRoom, type GhostLap } from './rank';
 import { bearer, parseToken, cleanName, cleanText, cleanPayload, MessageBudget, CLASS_IDS } from './community';
 import { MAX_SAVE } from './objects';
-import { dayOf, dayOpen, decodeInputs } from './daily';
+import { dayOf, dayOpen, decodeInputs, weekOf, weekOpen, friendCode, validCode, cleanCodes, KEEP_WEEKS } from './daily';
 import { lookOf, type Look } from './look';
 
 export { Account, Hub, Limits, Daily } from './objects';
@@ -115,31 +115,53 @@ async function runner(env: Env, req: Request, b: any): Promise<[string, string] 
   return [b.pid, cleanName(b.name)];
 }
 
-/// The daily challenge: GET /daily?day=&pid= (today's challenge and board), POST /daily {day, pid, name, inputs}.
-/// A run is replayed here from its inputs (crates/web-sim/src/daily.rs) and only the time that gives is kept.
-async function dailyRoutes(req: Request, env: Env, url: URL): Promise<Response | null> {
-  if (url.pathname !== '/daily') return null;
-  const today = dayOf(Date.now());
+/// The daily challenge and the weekly event.
+/// GET /daily?day=&pid=                  today's challenge and board.
+/// GET /weekly?week=&pid=&friends=A,B    this week's event, its board, and the friends' times (by friend code).
+/// POST /daily {day, pid, name, inputs}, POST /weekly {week, pid, name, inputs}: queue a run to be judged. The run
+///   is replayed here from its inputs (crates/web-sim/src/daily.rs) a slice at a time, and only the time that
+///   gives is kept. Answers a ticket; GET /run?ticket= says how it went.
+/// GET /weekly/ghost?week=&code=        a friend's (or any listed player's) best run this week, as inputs.
+async function eventRoutes(req: Request, env: Env, url: URL): Promise<Response | null> {
+  const path = url.pathname;
+  if (!['/daily', '/weekly', '/run', '/weekly/ghost'].includes(path)) return null;
+  const p = url.searchParams;
+  const pid = p.get('pid') ?? '';
+  const me = validPid(pid) ? pid : '';
   if (req.method === 'GET') {
-    const asked = Number(url.searchParams.get('day') ?? today);
-    const day = Number.isInteger(asked) && asked <= today && asked > today - 30 ? asked : today;
-    const pid = url.searchParams.get('pid') ?? '';
-    const board = await (await daily(env).fetch(`https://daily/board?day=${day}&pid=${validPid(pid) ? pid : ''}`)).json() as object;
-    return reply({ challenge: JSON.parse(daily_info(day)), ...board });
+    if (path === '/run') return withCors(await daily(env).fetch(`https://daily/ticket?id=${Number(p.get('ticket')) || 0}`));
+    if (path === '/daily') {
+      const today = dayOf(Date.now());
+      const asked = Number(p.get('day') ?? today);
+      const day = Number.isInteger(asked) && asked <= today && asked > today - 30 ? asked : today;
+      const board = await (await daily(env).fetch(`https://daily/board?day=${day}&pid=${me}`)).json() as object;
+      return reply({ challenge: JSON.parse(event_info('daily', day)), ...board });
+    }
+    const current = weekOf(Date.now());
+    const asked = Number(p.get('week') ?? current);
+    const week = Number.isInteger(asked) && asked <= current && asked > current - KEEP_WEEKS ? asked : current;
+    if (path === '/weekly/ghost') {
+      const code = (p.get('code') ?? '').toUpperCase();
+      if (!validCode(code)) return reply({ error: 'That friend code is not right.' }, 400);
+      return withCors(await daily(env).fetch(`https://daily/ghost?week=${week}&code=${code}`));
+    }
+    const friends = cleanCodes(p.get('friends')).join(',');
+    const board = await (await daily(env).fetch(`https://daily/week?week=${week}&pid=${me}&friends=${friends}`)).json() as object;
+    return reply({ challenge: JSON.parse(event_info('weekly', week)), ...board });
   }
-  if (req.method !== 'POST') return null;
+  if (req.method !== 'POST' || path === '/run' || path === '/weekly/ghost') return null;
   const b = await body(req);
-  const day = Number(b.day);
-  if (!dayOpen(day, Date.now())) return reply({ error: "That day's challenge is closed." }, 400);
+  const weekly = path === '/weekly';
+  const ev = Number(weekly ? b.week : b.day);
+  const open = weekly ? weekOpen(ev, Date.now()) : dayOpen(ev, Date.now());
+  if (!open) return reply({ error: weekly ? "That week's event is closed." : "That day's challenge is closed." }, 400);
   const inputs = decodeInputs(b.inputs);
   if (!inputs) return reply({ error: 'That run is not readable.' }, 400);
   const who = await runner(env, req, b);
   if (!who) return reply({ error: 'Sign in to send runs as this player.' }, 401);
   if (!(await allowed(env, req, 'daily', 30, 3_600_000))) return reply({ error: 'Too many runs sent from here. Try again in a while.' }, 429);
-  const judged = JSON.parse(daily_check(day, inputs)) as { ok: boolean; error?: string; time: number; laps: number[] };
-  if (!judged.ok) return reply({ error: `The run didn't count: ${judged.error}.` }, 422);
-  const r = await daily(env).fetch('https://daily/put', post({ day, pid: who[0], name: who[1], time: judged.time, laps: judged.laps }));
-  return reply({ ...(await r.json() as object), time: judged.time });
+  const run = { kind: weekly ? 'weekly' : 'daily', ev, pid: who[0], code: await friendCode(who[0]), name: who[1], inputs: b.inputs, ticks: inputs.length, claim: Number(b.claim) > 0 ? Number(b.claim) : 0 };
+  return withCors(await daily(env).fetch('https://daily/queue', post(run)));
 }
 
 /// Accounts, saved games and the share hub.
@@ -218,7 +240,7 @@ export default {
       return env.ROOM.get(env.ROOM.idFromName(m[1].toUpperCase())).fetch(req);
     }
     try {
-      const c = (await dailyRoutes(req, env, url)) ?? (await community(req, env, url));
+      const c = (await eventRoutes(req, env, url)) ?? (await community(req, env, url));
       if (c) return c;
     } catch (e) {
       return reply({ error: e instanceof Error && e.message === 'too big' ? 'That is too big.' : 'That request could not be read.' }, 400);
