@@ -21,6 +21,9 @@ pub struct LapClock {
     /// Time the car passed each timing mark since the first crossing, s (mark `k` is `k * MARK` points into the
     /// race distance).
     pub marks: Vec<f64>,
+    /// Backed over the line (a car put back behind it, or reversing): the start of the lap that was undone, so
+    /// crossing again resumes it rather than counting an extra lap.
+    pub rewound: Option<f64>,
 }
 
 /// What a step of the clock saw.
@@ -76,7 +79,11 @@ impl LapClock {
         }
         let mut out = Crossing::None;
         // Crossing the line forwards: the index wraps from the end of the lap to its start.
-        if before > n * 3 / 4 && best < n / 4 {
+        if before > n * 3 / 4 && best < n / 4 && self.rewound.is_some() {
+            // Back over the line after backing over it: the same lap as before, not a new one.
+            self.lap_start = self.rewound.take().unwrap_or(now);
+            self.lap += 1;
+        } else if before > n * 3 / 4 && best < n / 4 {
             let mut done = None;
             if self.lap > 0 {
                 let t = now - self.lap_start;
@@ -93,8 +100,10 @@ impl LapClock {
             self.valid = true;
             out = Crossing::Line(done);
         } else if before < n / 4 && best > n * 3 / 4 && self.lap > 0 {
-            // Reversed over the line: that lap no longer counts.
+            // Reversed over the line: back in the lap before (which no longer counts), until it crosses again.
             self.valid = false;
+            self.lap -= 1;
+            self.rewound = Some(self.lap_start);
         }
         if self.lap > 0 {
             let p = self.progress(n);

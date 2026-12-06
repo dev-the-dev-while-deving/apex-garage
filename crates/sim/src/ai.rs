@@ -366,6 +366,8 @@ pub struct AiDriver {
     /// This lap's pace (the skill's pace with this lap's variation).
     lap_pace: f64,
     stuck: f64,
+    /// Seconds spent crawling (a jam round a stopped car that the cars in it can't sort out).
+    crawl: f64,
     off: f64,
     wrong_way: f64,
     /// Steering held from the last call, for smoothing.
@@ -406,6 +408,7 @@ impl AiDriver {
             bias: 0.0,
             lap_pace: skill.pace,
             stuck: 0.0,
+            crawl: 0.0,
             off: 0.0,
             wrong_way: 0.0,
             steer: 0.0,
@@ -444,6 +447,7 @@ impl AiDriver {
         self.index = index;
         self.bias = 0.0;
         self.stuck = 0.0;
+        self.crawl = 0.0;
         self.off = 0.0;
         self.wrong_way = 0.0;
         self.steer = 0.0;
@@ -491,7 +495,12 @@ impl AiDriver {
         } else {
             0.0
         };
-        if self.off > 3.0 || self.stuck > 4.0 || self.wrong_way > 2.5 {
+        self.crawl = if v < 3.0 && self.pit.is_none() && self.lane.is_none() {
+            self.crawl + dt
+        } else {
+            0.0
+        };
+        if self.off > 3.0 || self.stuck > 4.0 || self.wrong_way > 2.5 || self.crawl > 8.0 {
             return (Controls::default(), true);
         }
 
@@ -679,6 +688,7 @@ impl AiDriver {
             .collect();
         ahead.sort_by(|a, b| a.gap.abs().total_cmp(&b.gap.abs()));
         let mut passing = self.attack > 0.0 && lead.is_some();
+        let mut alongside: Vec<(f64, f64)> = Vec::new();
         for r in &ahead {
             let closing = v - r.speed;
             if r.gap > 2.0 {
@@ -691,8 +701,8 @@ impl AiDriver {
                 let horizon = 10.0 + closing.max(0.0) * (2.5 + 1.5 * self.skill.aggression);
                 // A stopped or crawling car (spun, broken down, parked on the grid) is always gone round, even
                 // once we have slowed to its speed behind it: waiting for it to move could take for ever. (But not
-                // off the grid, where everyone is stopped and about to go: only once we have waited a second.)
-                let blocking = r.speed < 2.0 && (v > 4.0 || self.stuck > 1.0);
+                // off the grid, where everyone is stopped and about to go.)
+                let blocking = r.speed < 2.0 && self.lane.is_none();
                 // (Not by swerving out under hard braking, which spins a car: moves start before the braking zone.)
                 if !passing
                     && (overlap_planned || overlap_now)
@@ -732,16 +742,20 @@ impl AiDriver {
                     if passing && r.gap > 4.5 {
                         // Edging out round a slow or stopped car: keep rolling so the wheels can steer us clear.
                         cap = cap.max(2.5);
+                    } else if passing && r.gap > 2.5 && (r.lateral - my_lat).abs() > 0.8 {
+                        // Nose to their corner: creep, steering out, rather than stop where we can't.
+                        cap = cap.max(1.2);
                     }
                     target_v = target_v.min(cap);
                 }
             } else {
-                // Alongside: keep a car's width apart.
+                // Alongside: keep at least a car's width apart (on top of whatever else we want: passing a third
+                // car may take us further out still).
                 let sep = my_lat - r.lateral;
-                if sep.abs() < ABREAST + 0.3 {
+                // (A car only just overlapping from behind gives way: it is the one that has to fit in.)
+                if sep.abs() < ABREAST + 0.3 && r.gap > -3.0 {
                     let away = if sep >= 0.0 { 1.0 } else { -1.0 };
-                    want_bias = r.lateral + away * (ABREAST + 0.2) - line_lat;
-                    passing = true;
+                    alongside.push((r.lateral + away * (ABREAST + 0.2), away));
                     self.defend = 0.0;
                     // On the outside of a car that is ahead into a corner: a cautious driver gives it up and tucks
                     // in behind rather than be squeezed off.
@@ -753,8 +767,16 @@ impl AiDriver {
                 }
             }
         }
+        for &(bound, away) in &alongside {
+            let lat = line_lat + want_bias;
+            want_bias = if away > 0.0 {
+                lat.max(bound)
+            } else {
+                lat.min(bound)
+            } - line_lat;
+        }
         // Never move across into a car that overlaps us lengthwise: hold the line we have beside it.
-        for r in rivals.iter().filter(|r| r.gap > -6.0 && r.gap < 5.0) {
+        for r in rivals.iter().filter(|r| r.gap > -3.5 && r.gap < 5.0) {
             let side = r.lateral - my_lat;
             if side.abs() < 0.8 {
                 continue; // nose to tail: the rules above deal with it
