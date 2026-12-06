@@ -13,6 +13,7 @@
 // Messages are JSON. From a player: join, setup (host), start (host), in (inputs), lobby (host), ghost.
 // To players: you, room, go, cars, lap, results, rating, board, err. See web/src/online.ts for the other side.
 
+import { isLimit, troubleBody } from './status';
 import { DurableObject } from 'cloudflare:workers';
 import { initSync, RaceReferee, track_key, hub_check, vehicle_class, event_info } from '../pkg/apex_online.js';
 // Wrangler turns .wasm imports into a compiled WebAssembly.Module.
@@ -233,36 +234,45 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    const url = new URL(req.url);
-    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-    const m = url.pathname.match(/^\/room\/([A-Za-z0-9]{4,12})$/);
-    if (m) {
-      if (req.headers.get('upgrade') !== 'websocket') return new Response('expected a WebSocket', { status: 426, headers: cors });
-      if (!(await allowed(env, req, 'room', CONNECTS_PER_10_MIN, 600_000))) return new Response('too many connections from here', { status: 429, headers: cors });
-      return env.ROOM.get(env.ROOM.idFromName(m[1].toUpperCase())).fetch(req);
-    }
     try {
-      const c = (await eventRoutes(req, env, url)) ?? (await community(req, env, url));
-      if (c) return c;
+      return await route(req, env);
     } catch (e) {
-      return reply({ error: e instanceof Error && e.message === 'too big' ? 'That is too big.' : 'That request could not be read.' }, 400);
+      return reply(troubleBody(e), 503);
     }
-    if (req.method !== 'GET') return new Response('not found', { status: 404, headers: cors });
-    if (url.pathname === '/rooms' || url.pathname === '/match') {
-      return withCors(await lobby(env).fetch(`https://lobby${url.pathname}${url.search}`));
-    }
-    if (url.pathname === '/rating') {
-      return withCors(await ratings(env).fetch(`https://ratings/${url.search}`));
-    }
-    const g = url.pathname.match(/^\/(ghost|board)\/([0-9a-f]{16})$/);
-    if (g) {
-      const board = env.BOARD.get(env.BOARD.idFromName(g[2]));
-      return withCors(await board.fetch(`https://board/${g[1] === 'ghost' ? 'ghost' : ''}${url.search}`));
-    }
-    if (url.pathname === '/') return new Response('Apex Garage online server', { headers: cors });
-    return new Response('not found', { status: 404, headers: cors });
   },
 };
+
+async function route(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  const m = url.pathname.match(/^\/room\/([A-Za-z0-9]{4,12})$/);
+  if (m) {
+    if (req.headers.get('upgrade') !== 'websocket') return new Response('expected a WebSocket', { status: 426, headers: cors });
+    if (!(await allowed(env, req, 'room', CONNECTS_PER_10_MIN, 600_000))) return new Response('too many connections from here', { status: 429, headers: cors });
+    return env.ROOM.get(env.ROOM.idFromName(m[1].toUpperCase())).fetch(req);
+  }
+  try {
+    const c = (await eventRoutes(req, env, url)) ?? (await community(req, env, url));
+    if (c) return c;
+  } catch (e) {
+    if (isLimit(e)) throw e;
+    return reply({ error: e instanceof Error && e.message === 'too big' ? 'That is too big.' : 'That request could not be read.' }, 400);
+  }
+  if (req.method !== 'GET') return new Response('not found', { status: 404, headers: cors });
+  if (url.pathname === '/rooms' || url.pathname === '/match') {
+    return withCors(await lobby(env).fetch(`https://lobby${url.pathname}${url.search}`));
+  }
+  if (url.pathname === '/rating') {
+    return withCors(await ratings(env).fetch(`https://ratings/${url.search}`));
+  }
+  const g = url.pathname.match(/^\/(ghost|board)\/([0-9a-f]{16})$/);
+  if (g) {
+    const board = env.BOARD.get(env.BOARD.idFromName(g[2]));
+    return withCors(await board.fetch(`https://board/${g[1] === 'ghost' ? 'ghost' : ''}${url.search}`));
+  }
+  if (url.pathname === '/') return new Response('Apex Garage online server', { headers: cors });
+  return new Response('not found', { status: 404, headers: cors });
+}
 
 type Phase = 'lobby' | 'countdown' | 'race' | 'results';
 
