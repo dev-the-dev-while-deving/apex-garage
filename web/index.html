@@ -70,24 +70,25 @@
   </div>
 </section>
 
-<!-- First run: what the game is and how to drive, once -->
+<!-- After the first drive: what the game is and where to go next, once -->
 <div id="welcome" class="welcome" role="dialog" aria-modal="true" aria-labelledby="w-title" hidden>
   <div class="panel welcome-box">
-    <p class="eyebrow accent">WELCOME TO</p>
-    <h2 class="h1" id="w-title">APEX GARAGE</h2>
-    <p class="body">Every car here is built from parts with real, sourced specs, and the physics is checked against published figures. Change a part and the car really changes.</p>
+    <p class="eyebrow accent">NICE DRIVE · WELCOME TO APEX GARAGE</p>
+    <h2 class="h1" id="w-title">EVERY CAR HERE IS BUILT FROM REAL PARTS</h2>
+    <p class="body">That drive came from sourced specs: engine, gearing, tyres, weight. The physics is checked against the real cars' published figures. Change a part and the car really changes.</p>
     <div class="grid-3 welcome-steps">
-      <div class="card stack-8"><span class="label accent">1 · DRIVE</span>
+      <div class="card stack-8"><span class="label accent">DRIVE</span>
         <span class="body" id="w-drive">W A S D or the arrows. SPACE handbrake, E and Q shift, V camera, R back on track, ESC pause. A gamepad or wheel works too.</span></div>
-      <div class="card stack-8"><span class="label accent">2 · BUILD</span>
+      <div class="card stack-8"><span class="label accent">BUILD</span>
         <span class="body">In the GARAGE swap engines, tyres and more, paint it, and put it on the dyno or the fuel cycle.</span></div>
-      <div class="card stack-8"><span class="label accent">3 · PROVE IT</span>
+      <div class="card stack-8"><span class="label accent">PROVE IT</span>
         <span class="body">Race the CAREER tiers and the DAILY challenge, set laps for the boards, share builds.</span></div>
     </div>
-    <p class="small muted-text">FUN mode helps with grip, ABS and automatic gears. REALISTIC is the car as built. Pick in DRIVE.</p>
-    <div class="row gap-10 end">
-      <button class="btn" id="w-later">LOOK AROUND</button>
-      <button class="btn primary" id="w-go">DRIVE NOW</button>
+    <p class="small muted-text">You're in FUN mode: more grip, ABS and automatic gears. REALISTIC is the car as built. Pick in PLAY › CUSTOM RACE.</p>
+    <div class="row gap-10 end wrap">
+      <button class="btn" id="w-later">KEEP DRIVING</button>
+      <button class="btn" id="w-garage">GARAGE</button>
+      <button class="btn primary" id="w-go">RACE NOW</button>
     </div>
   </div>
 </div>
@@ -247,6 +248,22 @@
     <span class="label" id="hud-rpm-text">RPM</span>
   </div>
   <div class="hud-tm" id="hud-message" hidden></div>
+  <div class="fd-goal box" id="fd-goal" hidden>
+    <span class="fd-chip tiny">FIRST DRIVE · FUN MODE</span>
+    <span class="h2">LAUNCH CHALLENGE</span>
+    <span class="small">STOP, THEN FLOOR IT.</span>
+    <span class="small" id="fd-goal-line"></span>
+  </div>
+  <p class="fd-keys box small" id="fd-keys" hidden></p>
+  <div class="proof box" id="proof" role="status" hidden>
+    <span class="label" id="proof-test">0-100 KM/H</span>
+    <div class="proof-cols">
+      <div class="stack-4"><span class="label">YOU</span><span class="num-l" id="proof-you">-</span></div>
+      <div class="stack-4"><span class="label" id="proof-real-label">REAL CAR</span><span class="num-l accent" id="proof-real">-</span></div>
+    </div>
+    <span class="small" id="proof-verdict"></span>
+    <span class="tiny muted-text" id="proof-src"></span>
+  </div>
   <p class="fps" id="fps" hidden></p>
   <div class="touch" id="touch" hidden>
     <div class="row gap-6"><button class="tbtn" data-touch="left" aria-label="Steer left">◀</button><button class="tbtn" data-touch="right" aria-label="Steer right">▶</button></div>
