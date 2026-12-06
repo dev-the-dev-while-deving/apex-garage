@@ -10,6 +10,7 @@ import {
   looksLikeWheel, rumble, playRumble, wheelForce, hidAvailable,
 } from './input';
 import { Garage, type Fitted } from './garage';
+import { aiPrompt, extractPart } from './byo.ts';
 import { PATTERNS, SWATCHES, DEFAULT_PAINT, cleanPaint, hexToRgb, liveryJson, swatchCss, type Paint } from './livery';
 import { LapTraces, chartSvg, deltaTrace, type Trace } from './telemetry';
 import { Collection, type SavedBuild } from './collection';
@@ -311,6 +312,8 @@ const ghost = new Ghost();
 let buildId = 'stock';
 /// The fitted car's vehicle file; empty until the garage has built it (the worker then uses the standard car).
 let vehicle = '';
+/// The fitted car uses the player's own (imported) parts: online it races unrated and off the leaderboards.
+let customCar = false;
 
 // The engine sound is baked from the car in its own worker, whenever the car changes.
 let soundWorker: Worker | null = null;
@@ -337,6 +340,7 @@ const garage = new Garage(garageCall, (f: Fitted) => {
   if (changed) traces.clear();
   vehicle = f.vehicle;
   buildId = f.buildId;
+  customCar = f.custom;
   $('car-name').textContent = f.name;
   $('car-line').textContent = f.summary;
   $('setup-car').textContent = f.buildId === 'stock' ? 'MX-5 (ND) 2.0' : 'MX-5 (ND) MODIFIED';
@@ -2557,6 +2561,32 @@ fileInput.onchange = () => {
   if (fileInput.files?.length) void garage.import(fileInput.files);
   fileInput.value = '';
 };
+// Bring your own AI: the prompt for any AI tool, and its answer pasted back (see byo.ts).
+const byoMsg = (t: string) => { $('g-byo-msg').textContent = t; };
+let kitText: Promise<[string, string]> | null = null;
+$('g-prompt').onclick = async () => {
+  try {
+    kitText ??= Promise.all(['kit/AI-INSTRUCTIONS.md', 'kit/RANGES.md'].map(async (f) => {
+      const r = await fetch(f);
+      if (!r.ok) throw new Error(`${f}: ${r.status}`);
+      return r.text();
+    })) as Promise<[string, string]>;
+    const [instructions, ranges] = await kitText;
+    const prompt = aiPrompt(instructions, ranges, garage.promptCar(), $<HTMLInputElement>('g-ask').value);
+    await navigator.clipboard.writeText(prompt);
+    byoMsg('Prompt copied. Paste it into any AI, then paste its answer below.');
+  } catch (e) {
+    kitText = null;
+    byoMsg(`Couldn't copy the prompt (${e instanceof Error ? e.message : e}). The PART KIT has the same instructions.`);
+  }
+};
+$('g-check').onclick = async () => {
+  const box = $<HTMLTextAreaElement>('g-paste');
+  const text = extractPart(box.value);
+  if (!text) return byoMsg("There's no part file in that answer. Paste the whole reply, with its JSON block.");
+  byoMsg('');
+  if (await garage.check([{ name: 'Pasted part', text }])) box.value = '';
+};
 $('pause-btn').onclick = togglePause;
 
 // ---------- Tracks: pick, edit, save and share ----------
@@ -2868,9 +2898,9 @@ function joinRoom(code: string, makePublic = false, classCap = '') {
     fillLobby();
   };
   r.connect({ name, vehicle, look: { paint: hexToRgb(paint.paint), livery: liveryJson(paint) }, build: buildId, track: trackJson, trackName: current, mode, laps: 3, public: makePublic,
-    classCap, token: account.token() });
+    classCap, token: account.token(), custom: customCar });
   history.replaceState(null, '', `${location.pathname}${location.search}#room=${r.code}`);
-  setOnlineStatus(`Joining room ${r.code}…`);
+  setOnlineStatus(`Joining room ${r.code}…${customCar ? ' Your car has your own parts, so it races unrated and its laps stay off the leaderboard.' : ''}`);
 }
 
 function leaveRoom() {

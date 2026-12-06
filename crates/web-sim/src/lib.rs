@@ -415,6 +415,18 @@ pub fn check_part_json(text: &str) -> String {
     garage::check_part(text).to_string()
 }
 
+/// The upload checker's test drive: fit one part to a vehicle (empty means the standard car), drive both, and
+/// check the physics still holds. See [`garage::test_drive`].
+#[wasm_bindgen]
+pub fn test_drive_json(vehicle: &str, part: &str) -> String {
+    let base = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    garage::test_drive(base, part).to_string()
+}
+
 /// Fit parts (a JSON array of part files) to a vehicle (empty means the standard car) and answer the finished
 /// vehicle file as JSON.
 #[wasm_bindgen]

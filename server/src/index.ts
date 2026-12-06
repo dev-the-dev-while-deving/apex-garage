@@ -215,6 +215,8 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
       ok: boolean; error?: string; car: string; class: string; pi: number; l_per_100km: number; mj_per_km: number;
     };
     if (!check.ok) return reply({ error: `That build does not pass: ${check.error}` }, 422);
+    // Builds with the player's own parts are shared and rated, but kept off the MOST EFFICIENT board.
+    if (Object.keys(payload.parts).length) { delete (check as Partial<typeof check>).l_per_100km; delete (check as Partial<typeof check>).mj_per_km; }
     return withCors(await hub(env).fetch('https://hub/publish', post({ author: who.id, authorName: who.name, payload, check })));
   }
   const item = path.match(/^\/hub\/([a-z0-9]{10})(\/rate|\/report)?$/);
@@ -283,6 +285,8 @@ interface Player {
   /// The car's performance index and class, measured here from its vehicle file (null: it could not be measured).
   pi: number | null;
   cls: string;
+  /// Built with the player's own (imported) parts: races unrated, and its laps stay off the leaderboards.
+  custom: boolean;
 }
 
 /// Room settings the host chooses.
@@ -391,7 +395,8 @@ export class Room extends DurableObject<Env> {
     if (!p) {
       if (m.t === 'join' && !this.joining.has(id)) {
         this.joining.add(id);
-        void this.identify(m)
+        // A car with the player's own parts races unrated (the browser says so; see web/src/garage.ts).
+        void (m.custom === true ? Promise.resolve('') : this.identify(m))
           .then((pid) => this.join(id, ws, m, pid))
           .catch((err) => send(ws, { t: 'err', msg: err instanceof Error ? err.message : String(err) }))
           .finally(() => this.joining.delete(id));
@@ -452,6 +457,7 @@ export class Room extends DurableObject<Env> {
     const p: Player = {
       id, ws, pid, rating: START_RATING, name: clean(m.name), car: '', build: label(m.build, 'stock'),
       vehicle: String(m.vehicle ?? ''), look: lookOf(m.look), racing: false, verified: [], pi: null, cls: '',
+      custom: m.custom === true,
     };
     measure(p);
     if (this.players.length === 0) {
@@ -595,8 +601,10 @@ export class Room extends DurableObject<Env> {
       if (!who) continue;
       this.broadcast({ t: 'lap', id: who.id, name: who.name, lap: l.lap, time: l.time, valid: l.valid, finished: l.finished });
       if (l.valid) {
-        who.verified.push(l.time);
-        void this.record(who, l.time);
+        if (!who.custom) {
+          who.verified.push(l.time);
+          void this.record(who, l.time);
+        }
       }
       if (l.finished && !this.firstFinish) this.firstFinish = Date.now();
     }
@@ -746,7 +754,7 @@ export class Room extends DurableObject<Env> {
       trackKey: this.trackKey,
       players: this.players.map((p) => ({
         id: p.id, name: p.name, car: p.car, build: p.build, racing: p.racing, rating: p.pid ? p.rating : null,
-        cls: p.cls, pi: p.pi,
+        cls: p.cls, pi: p.pi, custom: p.custom,
       })),
     });
     this.list();

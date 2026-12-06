@@ -222,7 +222,7 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .g-panel { display: flex; flex-direction: column; gap: 14px; }
 .g-panel[hidden] { display: none; }
 .g-panel .card { padding: 16px; }
-.g-import-row { gap: 8px; }
+.g-byo .grid-2 { gap: 8px; }
 .g-car-pick { display: none; }
 /* Upgrade menu: one row per thing to change; opening one moves the camera in on that part */
 .g-menu-row { min-height: 64px; padding: 10px 16px; font-weight: 700; }
