@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Governor, pixelFloor, effectsFor, LOW_LEVEL } from '../src/quality.ts';
+import { Governor, pixelStep, effectsFor, LEVELS, LOW_LEVEL } from '../src/quality.ts';
 
 /// Feed `seconds` of frames at `fps` and answer the level afterwards.
 function run(g: Governor, fps: number, seconds: number): number {
@@ -8,11 +8,13 @@ function run(g: Governor, fps: number, seconds: number): number {
   return g.level;
 }
 
-test('the pixel floor keeps the world to the level lines', () => {
-  assert.equal(pixelFloor(0, 1080), 1);
-  assert.equal(pixelFloor(1, 1080), 3);
-  assert.equal(pixelFloor(2, 1080), 4);
-  assert.equal(pixelFloor(3, 720), 4);
+test('each level down draws no more pixels than the one above, and the bottom is coarser than the top', () => {
+  assert.equal(pixelStep(0), 0);
+  for (let l = 1; l < LEVELS.length; l++) {
+    assert.ok(pixelStep(l) >= pixelStep(l - 1));
+    assert.ok(pixelStep(l) > pixelStep(l - 1) || LEVELS[l].effects < LEVELS[l - 1].effects, `level ${l} changes nothing`);
+  }
+  assert.ok(pixelStep(LEVELS.length - 1) >= 2);
   assert.equal(effectsFor(0, 2), 2);
   assert.equal(effectsFor(1, 2), 1);
   assert.equal(effectsFor(3, 2), 0);
@@ -37,6 +39,10 @@ test('when lowering buys nothing it goes back to full quality and stops', () => 
   const g = new Governor('auto');
   run(g, 30, 2.1);
   assert.equal(g.level, 1);
+  // Fewer particles alone isn't judged: it goes on to a coarser picture before deciding.
+  run(g, 30, 2.1);
+  assert.equal(g.level, 2);
+  assert.ok(!g.frozen);
   run(g, 30, 2.1);
   assert.equal(g.level, 0);
   assert.ok(g.frozen);
@@ -57,6 +63,6 @@ test('fixed settings never move, and long gaps are ignored', () => {
   const g = new Governor('auto');
   for (let i = 0; i < 20; i++) g.frame(0.5);
   assert.equal(g.level, 0);
-  assert.equal(new Governor('auto', 99).level, 3);
+  assert.equal(new Governor('auto', 99).level, LEVELS.length - 1);
   assert.equal(new Governor('auto', 'x' as unknown as number).level, 0);
 });

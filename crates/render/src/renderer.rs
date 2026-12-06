@@ -8,7 +8,7 @@
 //! so the same renderer runs on WebGPU and the WebGL2 fallback.
 
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::mesh::{MeshData, Vertex};
@@ -69,6 +69,47 @@ struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
+    /// A sphere around every vertex (centre, radius), in the mesh's own space: for skipping what is off screen.
+    bounds: (Vec3, f32),
+}
+
+/// A sphere holding every vertex: the middle of the box around them, out to the farthest one.
+fn bounding_sphere(vertices: &[Vertex]) -> (Vec3, f32) {
+    if vertices.is_empty() {
+        return (Vec3::ZERO, 0.0);
+    }
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for v in vertices {
+        let p = Vec3::from(v.pos);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    let c = (lo + hi) * 0.5;
+    let r = vertices
+        .iter()
+        .map(|v| Vec3::from(v.pos).distance_squared(c))
+        .fold(0.0f32, f32::max)
+        .sqrt();
+    (c, r)
+}
+
+/// Whether a sphere (world space) is at least partly inside the view: tested against the four side planes and
+/// the far plane of `view_proj` (the near plane is left out: a car right at the lens still has to draw).
+pub fn sphere_in_view(view_proj: &Mat4, centre: Vec3, radius: f32) -> bool {
+    let r = view_proj.row(3);
+    let planes = [
+        r + view_proj.row(0),
+        r - view_proj.row(0),
+        r + view_proj.row(1),
+        r - view_proj.row(1),
+        // Reversed depth: the far plane is where clip z reaches 0.
+        view_proj.row(2),
+    ];
+    let p = centre.extend(1.0);
+    planes.iter().all(|pl| {
+        let len = pl.truncate().length();
+        len <= 0.0 || pl.dot(p) / len >= -radius
+    })
 }
 
 struct Targets {
@@ -245,7 +286,7 @@ impl Renderer {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -346,6 +387,7 @@ impl Renderer {
             vertices,
             indices,
             count: data.indices.len() as u32,
+            bounds: bounding_sphere(&data.vertices),
         });
         MeshId(self.meshes.len() as u32 - 1)
     }
@@ -558,8 +600,25 @@ impl Renderer {
         );
 
         // Instances, grouped by mesh so each mesh is one draw call.
+        // Off-screen instances are skipped: on a track lined with trees, posts and grandstands most of them are
+        // behind or beside the camera, and each one costs a matrix inverse here and its triangles on the GPU.
+        let meshes = &self.meshes;
         let mut order: Vec<usize> = (0..scene.items.len())
-            .filter(|&i| (scene.items[i].mesh.0 as usize) < self.meshes.len())
+            .filter(|&i| {
+                let it = &scene.items[i];
+                let Some(m) = meshes.get(it.mesh.0 as usize) else {
+                    return false;
+                };
+                let (c, r) = m.bounds;
+                let scale = it
+                    .model
+                    .x_axis
+                    .truncate()
+                    .length()
+                    .max(it.model.y_axis.truncate().length())
+                    .max(it.model.z_axis.truncate().length());
+                sphere_in_view(&view_proj, it.model.transform_point3(c), r * scale + 0.5)
+            })
             .collect();
         order.sort_by_key(|&i| scene.items[i].mesh);
         let data: Vec<Instance> = order
@@ -630,7 +689,9 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        // Reversed depth (near = 1, far = 0): float depth keeps its precision far away, so
+                        // kerbs, lines and the road edge don't flicker against the ground in the distance.
+                        load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -694,5 +755,51 @@ impl Renderer {
             draw_calls: ranges.len() as u32 + 2,
             instances: data.len() as u32,
         }
+    }
+}
+
+#[cfg(test)]
+mod cull_tests {
+    use super::*;
+    use crate::scene::Camera;
+
+    #[test]
+    fn only_what_the_camera_can_see_is_drawn() {
+        let cam = Camera {
+            eye: Vec3::new(0.0, 0.0, 1.5),
+            target: Vec3::new(10.0, 0.0, 1.5),
+            ..Camera::default()
+        };
+        let vp = cam.view_proj(16.0 / 9.0, 60.0);
+        // Ahead: drawn. Behind, far off to the side or past the far plane: skipped.
+        assert!(sphere_in_view(&vp, Vec3::new(30.0, 0.0, 0.0), 1.0));
+        assert!(!sphere_in_view(&vp, Vec3::new(-30.0, 0.0, 0.0), 1.0));
+        assert!(!sphere_in_view(&vp, Vec3::new(5.0, 60.0, 0.0), 1.0));
+        assert!(!sphere_in_view(
+            &vp,
+            Vec3::new(cam.far + 50.0, 0.0, 0.0),
+            1.0
+        ));
+        // A big object whose middle is behind the camera but which reaches into view still draws.
+        assert!(sphere_in_view(&vp, Vec3::new(-5.0, 0.0, 0.0), 20.0));
+        // Right at the lens (the near plane is not tested).
+        assert!(sphere_in_view(&vp, Vec3::new(0.05, 0.0, 1.5), 0.01));
+    }
+
+    #[test]
+    fn depth_is_reversed() {
+        let cam = Camera {
+            eye: Vec3::ZERO,
+            target: Vec3::X,
+            ..Camera::default()
+        };
+        let vp = cam.view_proj(1.0, 60.0);
+        let depth = |x: f32| {
+            let c = vp * Vec3::new(x, 0.0, 0.0).extend(1.0);
+            c.z / c.w
+        };
+        assert!((depth(cam.near) - 1.0).abs() < 1e-4);
+        assert!(depth(cam.far).abs() < 1e-4);
+        assert!(depth(10.0) > depth(100.0));
     }
 }
