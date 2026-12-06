@@ -116,8 +116,9 @@ fn renders_chunky_pixels_in_the_palette() {
     let (px, info) = gpu.render(w, h, &scene, &style);
     assert_eq!(px.len(), (w * h * 4) as usize);
     assert_eq!(info.low_res, (80, 45));
-    // Instanced: one draw per mesh (box, wheel, body, trim, lamps) plus the two full-screen passes.
-    assert_eq!(info.draw_calls, 7);
+    // Instanced: one draw per mesh (box, wheel, body, trim, lamps, bonnet and its trim) plus the two
+    // full-screen passes.
+    assert_eq!(info.draw_calls, 9);
 
     // Every 4x4 block is one colour.
     let at = |x: u32, y: u32| {
