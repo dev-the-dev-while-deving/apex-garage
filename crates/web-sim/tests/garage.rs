@@ -475,3 +475,30 @@ fn a_turbo_kit_adds_power_on_boost_with_lag() {
         );
     }
 }
+
+#[test]
+fn the_test_drive_passes_built_in_parts_and_catches_a_broken_car() {
+    let r = garage::test_drive(MX5, part("engine-v8-5000-crossplane"));
+    assert_eq!(r["ok"], true, "{r}");
+    let figs = r["figures"].as_array().unwrap();
+    assert_eq!(figs.len(), 4);
+    let t = &figs[0];
+    assert!(
+        t["after"].as_f64().unwrap() < t["before"].as_f64().unwrap(),
+        "{t}"
+    );
+
+    // No built-in part is refused on the standard car or the F1 car (every stock car passes; this keeps it quick).
+    let cars = apex_web_sim::STOCK_CARS;
+    for car in [MX5, cars[cars.len() - 1]] {
+        for text in garage::CATALOGUE {
+            let r = garage::test_drive(car, text);
+            assert_eq!(r["ok"], true, "{r}");
+        }
+    }
+
+    // A part that doesn't fit at all is an error, not a crash.
+    let r = garage::test_drive(MX5, "{\"format\": \"apex-part/0.2\"}");
+    assert_eq!(r["ok"], false);
+    assert!(!r["errors"].as_array().unwrap().is_empty());
+}

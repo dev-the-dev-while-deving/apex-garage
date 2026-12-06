@@ -119,6 +119,22 @@ interface CheckReport {
   estimated: number;
 }
 
+/// The upload checker's test drive (`test_drive` in crates/web-sim/src/garage.rs).
+interface DriveReport {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+  figures: { key: string; before: number | null; after: number | null }[];
+}
+
+/// The test drive's figures as the report shows them: label and format.
+const DRIVE_FIGURES: Record<string, [string, (v: number) => string]> = {
+  zero_to_100_kmh_s: ['0-100 KM/H', (v) => `${v.toFixed(1)} s`],
+  top_speed_kmh: ['TOP SPEED', (v) => `${v.toFixed(0)} km/h`],
+  braking_100_0_m: ['100-0 KM/H', (v) => `${v.toFixed(1)} m`],
+  max_lateral_g: ['CORNERING', (v) => `${v.toFixed(2)} g`],
+};
+
 /// Slot name for a part: its type, plus the axle for per-axle parts (matches `Component::slot` in Rust).
 export const slotOf = (p: PartFile) => (p.component.axle ? `${p.component.type}.${p.component.axle}` : p.component.type);
 
@@ -208,6 +224,8 @@ export interface Fitted {
   buildId: string;
   summary: string; // one line for the title screen
   name: string;
+  /// Uses the player's own (imported) parts: the car races unrated online and stays off leaderboards.
+  custom: boolean;
 }
 
 export class Garage {
@@ -322,6 +340,7 @@ export class Garage {
       vehicle,
       buildId: await this.idFor(this.fitted),
       name: this.carName(this.car).toUpperCase() + (Object.keys(this.fitted).length ? ' · MODIFIED' : ''),
+      custom: this.usesImported(this.fitted),
       summary: `${ps} PS · ${Math.round(p.peak_torque_nm)} Nm · ${Math.round(p.mass_kg).toLocaleString('en')} kg · ${this.nameOf(this.fitted)}`,
     });
   }
@@ -682,39 +701,95 @@ export class Garage {
     this.render();
   }
 
-  /// Import part files: each is checked by the validator; the ones that pass are kept in this browser and put
-  /// on the car (not yet fitted) so their effect shows straight away.
+  /// The car on the garage floor, for the AI prompt: its id, name and file.
+  promptCar(): { id: string; name: string; text: string } {
+    const id = this.pendingCar || this.car;
+    return { id, name: this.carName(id), text: this.carText(id) };
+  }
+
+  /// Import part files (see `check`).
   async import(files: FileList | File[]) {
+    const items = [];
+    for (const file of Array.from(files)) items.push({ name: file.name, text: await file.text() });
+    await this.check(items);
+  }
+
+  /// Check parts in three stages and keep the ones that pass in this browser, put on the car (not yet fitted) so
+  /// their effect shows straight away: 1 the format (the file reads as a part), 2 the physical limits (the
+  /// validator's ranges and provenance), 3 a test drive (the robot driver drives the car with the part, and the
+  /// physics must still hold: see `test_drive` in crates/web-sim/src/garage.rs). Answers how many were added.
+  async check(items: { name: string; text: string }[]): Promise<number> {
     const box = document.getElementById('g-report')!;
     box.hidden = false;
-    box.replaceChildren(el('h2', 'label', 'IMPORT REPORT'));
-    for (const file of Array.from(files)) {
-      const text = await file.text();
+    box.replaceChildren(el('h2', 'label', 'PART CHECK'));
+    let added = 0;
+    for (const { name, text } of items) {
       const r = JSON.parse(await this.call('check', text)) as CheckReport;
       const head = el('div', 'kv tight');
-      head.append(el('span', 'strong', r.name ?? file.name), el('span', r.ok ? 'good' : 'issue err', r.ok ? 'ACCEPTED' : 'REJECTED'));
+      const verdict = el('span', 'label', 'CHECKING…');
+      head.append(el('span', 'strong', r.name ?? name), verdict);
       box.append(head);
-      if (r.ok) {
-        box.append(el('p', 'body', `Fits the ${(SLOT_LABELS[r.slot!] ?? r.slot!).toLowerCase()} slot. ` +
-          `${r.published} published, ${r.measured} measured and ${r.estimated} estimated values.`));
+      const stage = (n: number, label: string, ok: boolean | null, note = '') => {
+        const row = el('div', 'kv tight');
+        row.append(el('span', 'body', `${n} ${label}`), el('span', ok === null ? 'label' : ok ? 'good' : 'issue err', ok === null ? '—' : ok ? '✓ ' + note : '✗'));
+        box.append(row);
+      };
+      const reject = (why = 'REJECTED') => { verdict.className = 'issue err'; verdict.textContent = why; };
+      const readable = r.id !== undefined;
+      stage(1, 'FORMAT', readable);
+      if (!readable) {
+        stage(2, 'PHYSICAL LIMITS', null);
+        stage(3, 'TEST DRIVE', null);
+      } else {
+        stage(2, 'PHYSICAL LIMITS', r.ok, r.ok ? `${r.published} published · ${r.measured} measured · ${r.estimated} estimated` : '');
       }
       for (const e of r.errors) box.append(el('p', 'issue err', `${e.path ? e.path + ': ' : ''}${e.message}`));
       for (const w of r.warnings) box.append(el('p', 'issue warn', `${w.path}: ${w.message}`));
-      if (!r.ok || !r.id || !r.slot) continue;
-      const part = JSON.parse(text) as PartFile;
-      const builtIn = this.entries.get(r.id);
-      if (builtIn && !builtIn.imported) {
-        box.append(el('p', 'issue err', `A built-in part already uses the id "${r.id}". Give yours a different id.`));
+      if (!r.ok || !r.id || !r.slot) {
+        if (readable) stage(3, 'TEST DRIVE', null);
+        reject();
         continue;
       }
-      this.entries.set(r.id, { part, text, imported: true });
+      const builtIn = this.entries.get(r.id);
+      if (builtIn && !builtIn.imported) {
+        stage(3, 'TEST DRIVE', null);
+        box.append(el('p', 'issue err', `A built-in part already uses the id "${r.id}". Give yours a different id.`));
+        reject();
+        continue;
+      }
+      const car = this.pendingCar || this.car;
+      const d = JSON.parse(await this.call('drive', this.carText(car), text)) as DriveReport;
+      stage(3, 'TEST DRIVE', d.ok, d.ok ? `on the ${this.carName(car)}` : '');
+      for (const f of d.figures) {
+        const fmt = DRIVE_FIGURES[f.key];
+        if (!fmt) continue;
+        const row = el('div', 'kv tight');
+        const show = (v: number | null) => (v === null ? '—' : fmt[1](v));
+        row.append(el('span', 'body', fmt[0]), el('span', 'body', `${show(f.before)} → ${show(f.after)}`));
+        box.append(row);
+      }
+      for (const e of d.errors) box.append(el('p', 'issue err', e));
+      for (const w of d.warnings) box.append(el('p', 'issue warn', w));
+      if (!d.ok) { reject(); continue; }
+      verdict.className = 'good';
+      verdict.textContent = 'ACCEPTED';
+      box.append(el('p', 'body', `Fits the ${(SLOT_LABELS[r.slot] ?? r.slot).toLowerCase()} slot. It is on the car now: press FIT PARTS to keep it. ` +
+        'Your parts (★) work in every offline mode and in unrated online rooms; they never count for ratings or leaderboards.'));
+      this.entries.set(r.id, { part: JSON.parse(text) as PartFile, text, imported: true });
       const saved = load<Record<string, string>>('apex.parts', {});
       saved[r.id] = text;
       keep('apex.parts', saved);
       // Forget cached figures that used an older file with this id.
       for (const k of [...this.vehicles.keys()]) if (k.includes(`"${r.id}"`)) { this.vehicles.delete(k); this.perf.delete(k); }
       this.pending[r.slot] = r.id;
+      added++;
     }
     this.render();
+    return added;
+  }
+
+  /// Whether a build uses any of the player's own (imported) parts: such a car races unrated online.
+  usesImported(build: Build): boolean {
+    return Object.keys(this.importedTexts(build)).length > 0;
   }
 }

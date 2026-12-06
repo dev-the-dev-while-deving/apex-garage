@@ -126,11 +126,12 @@ export class OnlineRoom {
   get connected() { return this.ws?.readyState === WebSocket.OPEN; }
   get isHost() { return this.room?.host === this.me; }
 
-  connect(join: { name: string; vehicle: string; look: CarLookMsg; build: string; track: string; trackName: string; mode: string; laps: number; public: boolean; classCap: string; token: string | null }) {
+  connect(join: { name: string; vehicle: string; look: CarLookMsg; build: string; track: string; trackName: string; mode: string; laps: number; public: boolean; classCap: string; token: string | null; custom: boolean }) {
     const base = serverUrl().replace(/^http/, 'ws');
     const ws = new WebSocket(`${base}/room/${this.code}`);
     this.ws = ws;
-    ws.onopen = () => this.send({ t: 'join', pid: playerId(), ...join });
+    // A car with the player's own parts races unrated: no browser id, no account.
+    ws.onopen = () => this.send({ t: 'join', pid: join.custom ? '' : playerId(), ...join, token: join.custom ? null : join.token });
     ws.onclose = () => { if (this.ws === ws) { this.ws = null; this.onClose(); } };
     ws.onerror = () => this.onError("Couldn't reach the game server.");
     ws.onmessage = (e) => this.message(JSON.parse(e.data));

@@ -21,16 +21,36 @@ estimate with its reasoning.
 
 ## Make a part with an AI tool
 
-1. Open any AI chat (Claude, ChatGPT, Gemini, a local model, ...).
-2. Paste the whole of `AI-INSTRUCTIONS.md`, and attach or paste `examples/` files close to what you want.
-3. Describe the part: "a turbocharged 2.5 L flat-four", "softer road coilovers", "a 7-speed dual-clutch".
-4. Save the JSON it gives you as `my-part.json`.
-5. In the game, open **GARAGE**, choose **IMPORT PART** and pick the file.
+The quick way, all in the game:
 
-The game checks the file with the same validator the built-in parts pass. You'll see a report: errors (the part
-is rejected, with the field and the reason) and warnings (accepted, but unusual for a road car). Paste errors back
-into the AI chat and ask it to fix them. An accepted part goes on the car straight away so you can compare it,
-before and after, against what is fitted; press **FIT PARTS** to keep it. Imported parts are kept in your browser.
+1. Open **GARAGE**, then **UPGRADES**. Under **DESIGN A PART WITH ANY AI**, say what you want ("a turbocharged
+   2.5 L flat-four", "softer road coilovers", "a 7-speed dual-clutch") and press **COPY AI PROMPT**. The prompt
+   holds `AI-INSTRUCTIONS.md`, `RANGES.md` and the file of the car you are looking at.
+2. Paste it into any AI chat (Claude, ChatGPT, Gemini, a local model, ...).
+3. Copy the AI's whole answer, paste it into **PASTE THE AI'S ANSWER** and press **CHECK AND ADD**. The game finds
+   the JSON in the answer by itself.
+
+Or with the files: paste `AI-INSTRUCTIONS.md` into the chat yourself, save the JSON it gives you as
+`my-part.json`, and choose **IMPORT FILE**.
+
+The game checks every part in three stages:
+
+1. **Format**: the file reads as an `apex-part/0.2` part.
+2. **Physical limits**: the same validator the built-in parts pass, with every range in `RANGES.md` and every
+   value's provenance. Errors reject the part (with the field and the reason); warnings mean unusual for a road
+   car.
+3. **Test drive**: the robot driver drives your car with the part (a standing start, a stop from 100 km/h and a
+   steady corner) and the physics must still hold: every figure finite, the energy books closing, and nothing a
+   car can't do (0-100 km/h under 1.2 s, over 450 km/h, a stop under 15 m, over 6 g). You see 0-100, top speed,
+   braking and cornering before and after.
+
+Paste errors back into the AI chat and ask it to fix them. An accepted part goes on the car straight away so you
+can compare it against what is fitted; press **FIT PARTS** to keep it. Your parts are kept in your browser.
+
+**Where your parts count.** They work in every offline mode (quick race, career, endless, free roam, time trial)
+and online in unrated rooms: a car with any of your own parts races without a rating, and its laps and ghosts stay
+off the online leaderboards. Builds with your parts can be shared on the hub and rated, but are kept off its
+MOST EFFICIENT board.
 
 ## Make a part by hand
 
