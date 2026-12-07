@@ -517,10 +517,8 @@ function configureRenderer(g: Game) {
   g.set_effects(settings.effects);
   applyConditions();
   applyPaint();
-  const saved = loadString('apex.style', '');
-  if (saved) {
-    try { g.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
-  }
+  // The game is always the Night Run look (Dev, 2026-12-07): no look or time-of-day choices.
+  try { g.set_style(Game.preset('nightrun') ?? ''); } catch { /* keeps the built-in default, also Night Run */ }
   floorFor.level = -1;
 }
 
@@ -719,7 +717,7 @@ window.addEventListener('keydown', (e) => {
       if (k === 'KeyQ') shiftDown = true;
       if (k === 'KeyV') cycleView();
       if (k === 'KeyR') resetCar();
-      if (k === 'KeyL') toggleDrawer('look');
+
       if (k === 'KeyT') toggleDrawer('telemetry');
       if (endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
       if (endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
@@ -813,7 +811,7 @@ function readControls(dt: number) {
     if (edge(pressed(4), 'down')) shiftDown = true;
     if (edge(pressed(3), 'view')) cycleView();
     if (edge(pressed(9), 'pause')) togglePause();
-    if (edge(pressed(8), 'look')) toggleDrawer('look');
+
   }
   const out = { type: 'controls', throttle, brake, steer: clamp(steerOut, -1, 1), handbrake, clutch, shiftUp, shiftDown };
   shiftUp = shiftDown = false;
@@ -1750,7 +1748,8 @@ function wetness(): number {
 /// Show the chosen conditions (online races are drawn clear, as they are raced dry).
 function applyConditions() {
   // NIGHT RUN (-2) is a look with its own clock: the game follows the look's hour.
-  const hour = conditions.hour === NIGHT_RUN ? -1 : conditions.hour;
+  // Always night: the Night Run look keeps its own clock, so the game gets no hour of its own.
+  const hour = -1;
   game?.set_conditions(hour, onlineRace || dailyOn ? 'clear' : conditions.weather);
 }
 /// The NIGHT RUN time chip: switches to the Night Run look (and back to the arcade look when another time is picked).
@@ -3194,7 +3193,7 @@ $('setup-more-btn').onclick = () => {
   const box = $('setup-more');
   box.hidden = !box.hidden;
   $('setup-more-btn').setAttribute('aria-expanded', String(!box.hidden));
-  $('setup-more-hint').textContent = box.hidden ? 'START · TIME · WEATHER · ASSISTS ▾' : 'HIDE ▴';
+  $('setup-more-hint').textContent = box.hidden ? 'START · WEATHER · ASSISTS ▾' : 'HIDE ▴';
 };
 
 function wireTablist(root: Element | null, onPick: (tab: HTMLElement) => void) {
@@ -4993,6 +4992,7 @@ if (new URLSearchParams(location.search).has('test')) {
     cine: () => game?.cinematic_shot() ?? '',
     title: (biome: number, news: string) => regionTitle(biome, news),
     hour: (h: number) => { journey.hour = h; },
+    style: (json: string) => game?.set_style(json),
   };
 }
 

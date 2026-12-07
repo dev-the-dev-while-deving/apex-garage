@@ -222,7 +222,7 @@ fn wet_streak(uv: vec2f) -> vec3f {
         let w = 1.0 - f / 17.0;
         sum += textureSampleLevel(bloom_tex, bloom_smp, uv - vec2f(0.0, f * dy), 0.0).rgb * w;
     }
-    return sum * 0.55;
+    return sum * 0.4;
 }
 
 // Light trails: lights smear back along the way the camera has moved them across the screen.

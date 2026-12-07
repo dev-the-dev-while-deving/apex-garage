@@ -170,7 +170,7 @@
         <div class="row gap-12 dial" id="setup-laps-row"><label for="setup-laps-in" class="w112">LAPS</label><input id="setup-laps-in" type="range" min="1" max="30" step="1"><span class="w90 right" id="setup-laps-v"></span></div>
         <div class="kv"><span>CAR</span><span id="setup-car">MX-5 (ND) 2.0</span></div>
         <div class="kv"><span>GEARBOX</span><span id="setup-gearbox">AUTOMATIC</span></div>
-        <button class="btn small more-btn" id="setup-more-btn" aria-expanded="false" aria-controls="setup-more"><span>MORE OPTIONS</span><span class="hint" id="setup-more-hint">START · TIME · WEATHER · ASSISTS ▾</span></button>
+        <button class="btn small more-btn" id="setup-more-btn" aria-expanded="false" aria-controls="setup-more"><span>MORE OPTIONS</span><span class="hint" id="setup-more-hint">START · WEATHER · ASSISTS ▾</span></button>
         <div class="stack-8" id="setup-more" hidden>
         <div class="row gap-12" id="setup-grid-row"><span class="label w112">START</span>
           <div class="row gap-6" role="radiogroup" aria-label="Starting place">
@@ -179,7 +179,7 @@
             <button class="chip-btn" role="radio" data-grid="pole">POLE</button>
           </div>
         </div>
-        <div class="row gap-12" id="setup-time-row"><span class="label w112">TIME</span>
+        <div class="row gap-12" id="setup-time-row" hidden><span class="label w112">TIME</span>
           <div class="row gap-6 wrap" role="radiogroup" aria-label="Time of day">
             <button class="chip-btn" role="radio" data-hour="-1">PRESET</button>
             <button class="chip-btn" role="radio" data-hour="6.8">DAWN</button>
@@ -349,7 +349,7 @@
       <h1 class="h1" id="pause-title">PAUSED</h1>
       <button class="btn primary" data-action="resume">RESUME</button>
       <button class="btn" data-action="restart">RESTART</button>
-      <button class="btn" data-action="look">LOOK</button>
+      <button class="btn" data-action="look" hidden>LOOK</button>
       <button class="btn" data-action="telemetry">TELEMETRY</button>
       <div class="grid-2"><button class="btn" data-action="replay">REPLAY</button><button class="btn" data-action="photo">PHOTO MODE</button></div>
       <button class="btn" data-go="controls">CONTROLS</button>
@@ -410,7 +410,7 @@
     <button class="btn small" id="ph-prev" aria-label="Previous car">◀</button>
     <span class="label" id="ph-car">YOUR CAR</span>
     <button class="btn small" id="ph-next" aria-label="Next car">▶</button>
-    <button class="btn small" data-action="look">LOOK</button>
+    <button class="btn small" data-action="look" hidden>LOOK</button>
     <button class="btn small primary" id="ph-save">SAVE PHOTO</button>
     <button class="btn small" id="ph-done">DONE</button>
     <p class="body muted-text small">Drag to move round the car · wheel or pinch to zoom · H hides this bar</p>
@@ -815,7 +815,7 @@
         <button class="chip-btn" role="tab" id="stab-sound" data-stab="sound" aria-controls="spanel-sound" aria-selected="false" tabindex="-1">SOUND</button>
         <button class="chip-btn" role="tab" id="stab-ghosts" data-stab="ghosts" aria-controls="spanel-ghosts" aria-selected="false" tabindex="-1">GHOSTS &amp; AIDS</button>
       </div>
-      <button class="chip-btn" data-go="look-menu">LOOK · STYLE DIALS</button>
+      <button class="chip-btn" data-go="look-menu" hidden>LOOK · STYLE DIALS</button>
     </div>
     <div class="set-panels grow">
       <section class="card stack-12" id="spanel-controls" data-spanel="controls" role="tabpanel" aria-labelledby="stab-controls">

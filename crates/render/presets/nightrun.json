@@ -29,7 +29,7 @@
   "hour": 23.5,
   "wet": 0.75,
   "street_lamps": 1.0,
-  "streaks": 0.9,
+  "streaks": 0.6,
   "trails": 0.7,
   "grain": 0.25,
   "vignette": 0.45

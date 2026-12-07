@@ -370,15 +370,15 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
 
     // Brake-light road bounce: casts vivid warm crimson glow onto asphalt & rear bodywork.
     if (mat_kind != 0u && mat_kind != 2u) {
-        let night_boost = 0.55 + 0.85 * g.extra.y + 0.45 * g.extra.x;
+        let night_boost = 0.55 + 0.4 * g.extra.y + 0.15 * g.extra.x;
         for (var bi = 0u; bi < 4u; bi++) {
             let bg = g.brake_glow[bi];
             if (bg.w > 0.0) {
                 let d = length(i.world - bg.xyz);
-                let att = clamp(1.0 - d / 7.5, 0.0, 1.0);
+                let att = clamp(1.0 - d / 4.5, 0.0, 1.0);
                 let facing = 0.35 + 0.65 * max(n.z, 0.0);
                 let bounce = att * att * bg.w * facing * night_boost;
-                c += vec3f(1.0, 0.12, 0.07) * bounce * 0.65;
+                c += vec3f(1.0, 0.12, 0.07) * bounce * 0.32;
             }
         }
     }
