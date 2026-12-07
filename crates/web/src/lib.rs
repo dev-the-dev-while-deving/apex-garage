@@ -1684,7 +1684,7 @@ impl Game {
             queue,
             renderer,
             world,
-            style: StyleDials::preset("arcade").unwrap_or_default(),
+            style: StyleDials::preset("nightrun").unwrap_or_default(),
             backend,
             pixel_floor: 1,
             pixel_step: 0,
