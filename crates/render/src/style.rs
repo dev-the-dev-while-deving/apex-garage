@@ -39,6 +39,21 @@ pub struct StyleDials {
     pub contrast: f32,
     /// Vertical field of view, degrees.
     pub fov_deg: f32,
+    /// A fixed clock for the look (hours, 0-24): a night look keeps its night whatever the race's time of day.
+    /// None follows the race's clock.
+    pub hour: Option<f32>,
+    /// Least wetness of the road, 0 dry to 1 soaked: a wet sheen whatever the weather (looks only, no grip change).
+    pub wet: f32,
+    /// Streetlights along the road after dark, 0 off to 1 full: lamp posts and orange sodium pools of light.
+    pub street_lamps: f32,
+    /// Lights smeared into long streaks on wet tarmac, 0 off to 1.
+    pub streaks: f32,
+    /// Light trails: lights streak across the screen as the camera moves fast, 0 off to 1.
+    pub trails: f32,
+    /// Film grain, 0 off to 1.
+    pub grain: f32,
+    /// Darkened corners, 0 off to 1.
+    pub vignette: f32,
 }
 
 /// Plain values used for any dial a preset file leaves out: full colour, soft outlines, stepped light.
@@ -64,16 +79,24 @@ impl Default for StyleDials {
             saturation: 1.0,
             contrast: 1.0,
             fov_deg: 55.0,
+            hour: None,
+            wet: 0.0,
+            street_lamps: 0.0,
+            streaks: 0.0,
+            trails: 0.0,
+            grain: 0.0,
+            vignette: 0.0,
         }
     }
 }
 
 /// Built-in presets, as editable JSON files in `crates/render/presets/`.
-pub const PRESETS: [(&str, &str); 4] = [
+pub const PRESETS: [(&str, &str); 5] = [
     ("arcade", include_str!("../presets/arcade.json")),
     ("handheld", include_str!("../presets/handheld.json")),
     ("sunset", include_str!("../presets/sunset.json")),
     ("clean", include_str!("../presets/clean.json")),
+    ("nightrun", include_str!("../presets/nightrun.json")),
 ];
 
 impl StyleDials {
@@ -125,6 +148,17 @@ impl StyleDials {
         s.saturation = s.saturation.clamp(0.0, 3.0);
         s.contrast = s.contrast.clamp(0.2, 3.0);
         s.fov_deg = s.fov_deg.clamp(20.0, 110.0);
+        s.hour = s.hour.filter(|h| h.is_finite()).map(|h| h.rem_euclid(24.0));
+        for v in [
+            &mut s.wet,
+            &mut s.street_lamps,
+            &mut s.streaks,
+            &mut s.trails,
+            &mut s.grain,
+            &mut s.vignette,
+        ] {
+            *v = v.clamp(0.0, 1.0);
+        }
         s
     }
 }

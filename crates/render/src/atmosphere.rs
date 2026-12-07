@@ -83,6 +83,8 @@ pub struct Atmosphere {
     pub step_dither: f32,
     /// Procedural sky cloud density, 0 clear to 1 overcast.
     pub cloud_cover: f32,
+    /// How brightly the streetlights burn, 0 off to 1: the look's streetlight dial, lit as the sky darkens.
+    pub street: f32,
 }
 
 impl Default for Atmosphere {
@@ -98,6 +100,7 @@ impl Default for Atmosphere {
             lamps: 0.0,
             step_dither: 0.0,
             cloud_cover: 0.25,
+            street: 0.0,
         }
     }
 }
@@ -303,7 +306,8 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
     // How far from the look's own day the clock has taken the sky (0 midday colours, 1 night), and how dark it is.
     let (mut dusk, mut dark) = (0.0, 0.0);
 
-    if let Some(hour) = c.hour {
+    // A look with its own clock (a night look) keeps it, whatever the race's time of day.
+    if let Some(hour) = base.hour.or(c.hour) {
         let e = sun_elevation(hour);
         let (t, h, l, amb) = sky_at(e, (day.top, day.horizon, day.light, base.ambient));
         (day.top, day.horizon, day.ambient) = (t, h, amb);
@@ -346,12 +350,24 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
     } else {
         now
     };
-    a.wet = sky.wet;
+    a.wet = sky.wet.max(base.wet.clamp(0.0, 1.0));
     a.rain = sky.rain;
     a.disc = sky.disc;
     a.cloud_cover = sky.cloud_cover;
     a.lamps = sky.lamps.max(day.lamps);
     a.headlights = a.lamps > 0.02;
+    // Streetlights come on with the headlights, and a lit city hazes the horizon orange-purple.
+    a.street = base.street_lamps.clamp(0.0, 1.0) * a.lamps;
+    let haze = 0.55 * a.street * a.night;
+    let sky = Sky {
+        horizon: mix(sky.horizon, parse_hex("#3b2442").unwrap_or([0.0; 3]), haze),
+        top: mix(
+            sky.top,
+            parse_hex("#0a0a1c").unwrap_or([0.0; 3]),
+            haze * 0.6,
+        ),
+        ..sky
+    };
     // Stars, only through a clear sky.
     a.stars = a.night * (1.0 - sky.cloud);
     s.sky_top = to_hex(sky.top);
