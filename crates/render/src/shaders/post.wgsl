@@ -211,14 +211,16 @@ fn screen_motion(frag: vec2f, d: f32) -> vec2f {
     return frag - was;
 }
 
+// (Explicit-level samples: these run in per-pixel branches, where implicit-derivative samples are invalid WGSL
+// and strict compilers such as Safari's reject the whole shader.)
 // Wet tarmac mirrors the lights above it as long vertical streaks: gather the glow straight up the screen.
 fn wet_streak(uv: vec2f) -> vec3f {
-    let step = 3.0 / p.info.z;
+    let dy = 3.0 / p.info.z;
     var sum = vec3f(0.0);
     for (var k = 1; k <= 16; k++) {
         let f = f32(k);
         let w = 1.0 - f / 17.0;
-        sum += textureSample(bloom_tex, bloom_smp, uv - vec2f(0.0, f * step)).rgb * w;
+        sum += textureSampleLevel(bloom_tex, bloom_smp, uv - vec2f(0.0, f * dy), 0.0).rgb * w;
     }
     return sum * 0.55;
 }
@@ -235,7 +237,7 @@ fn light_trail(frag: vec2f, d: f32, uv: vec2f) -> vec3f {
     var sum = vec3f(0.0);
     for (var k = 1; k <= 6; k++) {
         let t = f32(k) / 6.0;
-        sum += textureSample(bloom_tex, bloom_smp, uv + v * t / size).rgb * (1.1 - t);
+        sum += textureSampleLevel(bloom_tex, bloom_smp, uv + v * t / size, 0.0).rgb * (1.1 - t);
     }
     return sum * 0.22;
 }
