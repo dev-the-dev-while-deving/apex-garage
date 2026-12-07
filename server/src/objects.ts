@@ -3,10 +3,10 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
-  sha256Hex, sameText, cleanName, Limiter, voteRefusal, reportRefusal, hubQuery, buildFingerprint, itemId,
+  sha256Hex, sameText, cleanName, Limiter, escapeLike, voteRefusal, reportRefusal, hubQuery, buildFingerprint, itemId,
   HIDE_AFTER_REPORTS, PRIOR_STARS, PRIOR_VOTES, type HubPayload,
 } from './community';
-import { KEEP_DAYS, TOP, KEEP_WEEKS, WEEK_TOP, MAX_QUEUE, DAY_MS, dayOf, judgeLimits, cleanCodes, decodeInputs, type DailyBoard, type WeekBoard, type Ticket } from './daily';
+import { KEEP_DAYS, TOP, KEEP_WEEKS, WEEK_TOP, MAX_QUEUE, MAX_PENDING_PER_PLAYER, DAY_MS, dayOf, judgeLimits, cleanCodes, decodeInputs, type DailyBoard, type WeekBoard, type Ticket } from './daily';
 import { RunJudge } from '../pkg/apex_online.js';
 
 /// Largest saved game, bytes.
@@ -97,6 +97,8 @@ export class Hub extends DurableObject {
         hidden INTEGER NOT NULL DEFAULT 0, l_per_100km REAL, mj_per_km REAL);
       CREATE INDEX IF NOT EXISTS items_author ON items (author, created);
       CREATE INDEX IF NOT EXISTS items_efficient ON items (class, mj_per_km);
+      CREATE INDEX IF NOT EXISTS items_downloads ON items (hidden, downloads DESC, created DESC);
+      CREATE INDEX IF NOT EXISTS items_created ON items (hidden, created DESC);
       CREATE TABLE IF NOT EXISTS votes (item TEXT NOT NULL, voter TEXT NOT NULL, stars INTEGER NOT NULL, PRIMARY KEY (item, voter));
       CREATE TABLE IF NOT EXISTS reports (item TEXT NOT NULL, reporter TEXT NOT NULL, PRIMARY KEY (item, reporter));
     `);
@@ -116,7 +118,11 @@ export class Hub extends DurableObject {
         const args: SqlStorageValue[] = [];
         if (q.cls) { where.push('class = ?'); args.push(q.cls); }
         if (q.car) { where.push('car = ?'); args.push(q.car); }
-        if (q.q) { where.push('(name LIKE ? OR author_name LIKE ?)'); args.push(`%${q.q}%`, `%${q.q}%`); }
+        if (q.q) {
+          const pat = `%${escapeLike(q.q)}%`;
+          where.push("(name LIKE ? ESCAPE '\\' OR author_name LIKE ? ESCAPE '\\')");
+          args.push(pat, pat);
+        }
         const author = url.searchParams.get('author');
         if (author && /^[0-9a-f]{32}$/.test(author)) { where.push('author = ?'); args.push(author); }
         if (q.sort === 'efficient') where.push('mj_per_km IS NOT NULL');
@@ -134,6 +140,16 @@ export class Hub extends DurableObject {
         if (url.searchParams.get('get') === '1') this.sql('UPDATE items SET downloads = downloads + 1 WHERE id = ?', row.id);
         const { payload, ...rest } = row;
         return json({ ...rest, payload: JSON.parse(String(payload)) });
+      }
+      case '/precheck': {
+        // Fast check before running synchronous WASM hub_check: daily quota and duplicate fingerprint.
+        const b = (await req.json()) as { author: string; fingerprint: string };
+        const now = Date.now();
+        const today = this.sql<{ n: number }>('SELECT COUNT(*) AS n FROM items WHERE author = ? AND created > ?', b.author, now - 86_400_000)[0].n;
+        if (today >= UPLOADS_PER_DAY) return json({ error: `You can share ${UPLOADS_PER_DAY} builds a day. Try again tomorrow.` }, 429);
+        const same = this.sql<{ id: string }>('SELECT id FROM items WHERE fingerprint = ?', b.fingerprint)[0];
+        if (same) return json({ error: 'That build is already in the hub.', id: same.id }, 409);
+        return json({ ok: true });
       }
       case '/publish': {
         const b = (await req.json()) as { author: string; authorName: string; payload: HubPayload; check: { car: string; class: string; pi: number; l_per_100km?: number; mj_per_km?: number } };
@@ -184,7 +200,7 @@ export class Hub extends DurableObject {
         return json({ ok: true });
       }
       case '/forget': {
-        // An account was deleted: its builds and votes go with it.
+        // An account was deleted: its builds, votes and reports go with it.
         const b = (await req.json()) as { author: string };
         const items = this.sql<{ id: string }>('DELETE FROM items WHERE author = ? RETURNING id', b.author);
         for (const i of items) { this.sql('DELETE FROM votes WHERE item = ?', i.id); this.sql('DELETE FROM reports WHERE item = ?', i.id); }
@@ -192,6 +208,11 @@ export class Hub extends DurableObject {
         for (const v of voted) {
           const t = this.sql<{ s: number; n: number }>('SELECT COALESCE(SUM(stars), 0) AS s, COUNT(*) AS n FROM votes WHERE item = ?', v.item)[0];
           this.sql('UPDATE items SET star_sum = ?, votes = ? WHERE id = ?', t.s, t.n, v.item);
+        }
+        const reported = this.sql<{ item: string }>('DELETE FROM reports WHERE reporter = ? RETURNING item', b.author);
+        for (const r of reported) {
+          const n = this.sql<{ n: number }>('SELECT COUNT(*) AS n FROM reports WHERE item = ?', r.item)[0].n;
+          this.sql('UPDATE items SET reports = ?, hidden = ? WHERE id = ?', n, n >= HIDE_AFTER_REPORTS ? 1 : 0, r.item);
         }
         return json({ ok: true });
       }
@@ -206,8 +227,10 @@ export class Hub extends DurableObject {
 export class Daily extends DurableObject {
   /// The run being judged, kept between alarms (if the object is evicted, the run starts again from its inputs).
   private judging: { ticket: number; judge: RunJudge } | null = null;
-  /// Ticks replayed per alarm, and alarms a day (see `judgeLimits`).
-  private limits: { ticks: number; perDay: number };
+  /// Ticks replayed per alarm, and alarms a day (global and per player; see `judgeLimits`).
+  private limits: { ticks: number; perDay: number; perPlayer: number };
+  /// Last time finished queue entries were pruned.
+  private lastPrune = 0;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
@@ -226,8 +249,17 @@ export class Daily extends DurableObject {
         id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ev INTEGER NOT NULL, pid TEXT NOT NULL,
         code TEXT NOT NULL, name TEXT NOT NULL, inputs TEXT NOT NULL, at INTEGER NOT NULL, ticks INTEGER NOT NULL,
         result TEXT);
+      CREATE INDEX IF NOT EXISTS queue_pending ON queue (pid, result);
       CREATE TABLE IF NOT EXISTS budget (day INTEGER PRIMARY KEY, used INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS player_budget (day INTEGER NOT NULL, pid TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (day, pid));
     `);
+  }
+
+  private pruneFinished(now = Date.now(), force = false) {
+    if (!force && now - this.lastPrune < 60_000) return;
+    this.lastPrune = now;
+    // Results are kept an hour for browsers to collect.
+    this.ctx.storage.sql.exec('DELETE FROM queue WHERE result IS NOT NULL AND at < ?', now - 3_600_000);
   }
 
   private board(day: number, pid: string): DailyBoard {
@@ -300,13 +332,25 @@ export class Daily extends DurableObject {
     return Number(this.ctx.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM queue WHERE result IS NULL').one().n);
   }
 
+  private playerUsed(day: number, pid: string): number {
+    return Number(this.ctx.storage.sql.exec<{ used: number }>('SELECT used FROM player_budget WHERE day = ? AND pid = ?', day, pid).toArray()[0]?.used ?? 0);
+  }
+
   private ticket(id: number): Ticket {
+    this.pruneFinished();
     const sql = this.ctx.storage.sql;
     const q = sql.exec<{ id: number; result: string | null; ticks: number }>('SELECT id, result, ticks FROM queue WHERE id = ?', id).toArray()[0];
     if (!q) return { state: 'gone' };
     if (q.result) return JSON.parse(String(q.result)) as Ticket;
     const ahead = Number(sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM queue WHERE result IS NULL AND id < ?', id).one().n);
-    const at = this.judging?.ticket === id ? JSON.parse(this.judging.judge.step(0)).at ?? 0 : 0;
+    let at = 0;
+    if (this.judging?.ticket === id) {
+      try {
+        at = JSON.parse(this.judging.judge.step(0)).at ?? 0;
+      } catch {
+        at = 0;
+      }
+    }
     const used = Number(sql.exec<{ used: number }>('SELECT used FROM budget WHERE day = ?', dayOf(Date.now())).toArray()[0]?.used ?? 0);
     return { state: 'wait', ahead, at, of: Number(q.ticks), tomorrow: used >= this.limits.perDay };
   }
@@ -323,7 +367,8 @@ export class Daily extends DurableObject {
   /// for the day once the day's alarms are spent (the free plan's requests are shared with the race rooms).
   async alarm() {
     const sql = this.ctx.storage.sql;
-    const today = dayOf(Date.now());
+    const now = Date.now();
+    const today = dayOf(now);
     const used = Number(sql.exec<{ used: number }>('SELECT used FROM budget WHERE day = ?', today).toArray()[0]?.used ?? 0);
     if (used >= this.limits.perDay) {
       await this.ctx.storage.setAlarm((today + 1) * DAY_MS + 1000);
@@ -331,13 +376,28 @@ export class Daily extends DurableObject {
     }
     sql.exec('INSERT INTO budget (day, used) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET used = used + 1', today);
     sql.exec('DELETE FROM budget WHERE day < ?', today - 2);
-    // Results are kept an hour for browsers to collect.
-    sql.exec('DELETE FROM queue WHERE result IS NOT NULL AND at < ?', Date.now() - 3_600_000);
+    sql.exec('DELETE FROM player_budget WHERE day < ?', today - 2);
+    this.pruneFinished(now, true);
     const q = sql.exec('SELECT id, kind, ev, pid, code, name, inputs FROM queue WHERE result IS NULL ORDER BY id LIMIT 1').toArray()[0] as unknown as QueuedRun | undefined;
-    if (!q) { this.judging = null; return; }
+    if (!q) {
+      this.judging?.judge.free();
+      this.judging = null;
+      return;
+    }
+    if (this.playerUsed(today, String(q.pid)) >= this.limits.perPlayer) {
+      if (this.judging?.ticket === Number(q.id)) {
+        try { this.judging.judge.free(); } catch { /* poisoned */ }
+        this.judging = null;
+      }
+      const fail: Ticket = { state: 'done', ok: false, error: 'You have used your daily run-checking allowance. Try again tomorrow.' };
+      sql.exec('UPDATE queue SET result = ?, inputs = ?, at = ? WHERE id = ?', JSON.stringify(fail), '', Date.now(), q.id);
+      if (this.waiting() > 0) await this.ctx.storage.setAlarm(Date.now());
+      return;
+    }
+    sql.exec('INSERT INTO player_budget (day, pid, used) VALUES (?, ?, 1) ON CONFLICT (day, pid) DO UPDATE SET used = used + 1', today, String(q.pid));
     let result: Ticket | null = null;
     if (this.judging?.ticket !== Number(q.id)) {
-      this.judging?.judge.free();
+      try { this.judging?.judge.free(); } catch { /* poisoned */ }
       this.judging = null;
       const inputs = decodeInputs(String(q.inputs));
       try {
@@ -346,17 +406,25 @@ export class Daily extends DurableObject {
       } catch (e) {
         result = { state: 'done', ok: false, error: e instanceof Error ? e.message : String(e) };
       }
-    } else {
-      const r = JSON.parse(this.judging.judge.step(this.limits.ticks)) as { done: boolean; ok?: boolean; time?: number; laps?: number[]; error?: string };
-      if (r.done) {
-        this.judging.judge.free();
+    }
+    // Step the first slice right away during the creation alarm (and every subsequent alarm).
+    if (!result && this.judging) {
+      try {
+        const r = JSON.parse(this.judging.judge.step(this.limits.ticks)) as { done: boolean; ok?: boolean; time?: number; laps?: number[]; error?: string };
+        if (r.done) {
+          this.judging.judge.free();
+          this.judging = null;
+          if (r.ok) result = { state: 'done', ok: true, time: r.time!, ...this.keep({ ...q, ev: Number(q.ev) }, r.time!, r.laps ?? []) };
+          else result = { state: 'done', ok: false, error: r.error ?? 'the run did not count' };
+        }
+      } catch (e) {
+        try { this.judging?.judge.free(); } catch { /* poisoned */ }
         this.judging = null;
-        if (r.ok) result = { state: 'done', ok: true, time: r.time!, ...this.keep({ ...q, ev: Number(q.ev) }, r.time!, r.laps ?? []) };
-        else result = { state: 'done', ok: false, error: r.error ?? 'the run did not count' };
+        result = { state: 'done', ok: false, error: e instanceof Error ? e.message : 'that run could not be judged' };
       }
     }
     if (result) sql.exec('UPDATE queue SET result = ?, inputs = ?, at = ? WHERE id = ?', JSON.stringify(result), '', Date.now(), q.id);
-    await this.ctx.storage.setAlarm(Date.now());
+    if (!result || this.waiting() > 0) await this.ctx.storage.setAlarm(Date.now());
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -375,6 +443,8 @@ export class Daily extends DurableObject {
       }
       case '/queue': {
         const b = (await req.json()) as QueuedRun & { ticks: number; claim: number };
+        const now = Date.now();
+        this.pruneFinished(now);
         // The browser has timed the run itself: one that can't beat the player's best isn't worth replaying here.
         const best = this.best(b.kind, b.ev, b.pid);
         if (b.claim > 0 && b.claim >= best) {
@@ -382,11 +452,19 @@ export class Daily extends DurableObject {
           const entries = b.kind === 'daily' ? this.board(b.ev, '').entries : this.weekBoard(b.ev, '', []).entries;
           return json({ ticket: 0, state: 'done', ok: true, time: b.claim, better: false, rank: rank?.rank ?? 0, entries });
         }
+        const pendingMine = Number(this.ctx.storage.sql.exec<{ n: number }>(
+          'SELECT COUNT(*) AS n FROM queue WHERE pid = ? AND result IS NULL', b.pid).one().n);
+        if (pendingMine >= MAX_PENDING_PER_PLAYER) {
+          return json({ error: 'You already have runs waiting to be checked. Wait for them to finish.' }, 429);
+        }
+        if (this.playerUsed(dayOf(now), b.pid) >= this.limits.perPlayer) {
+          return json({ error: 'You have used your daily run-checking allowance. Try again tomorrow.' }, 429);
+        }
         if (this.waiting() >= MAX_QUEUE) return json({ error: 'Lots of runs are being checked right now. Try again in a minute.' }, 503);
         const id = Number(this.ctx.storage.sql.exec<{ id: number }>(
           'INSERT INTO queue (kind, ev, pid, code, name, inputs, at, ticks) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
-          b.kind, b.ev, b.pid, b.code, b.name, b.inputs, Date.now(), b.ticks).one().id);
-        if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+          b.kind, b.ev, b.pid, b.code, b.name, b.inputs, now, b.ticks).one().id);
+        if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now);
         return json({ ticket: id, ...this.ticket(id) });
       }
       case '/ticket':
@@ -396,6 +474,7 @@ export class Daily extends DurableObject {
         this.ctx.storage.sql.exec('DELETE FROM runs WHERE pid = ?', b.pid);
         this.ctx.storage.sql.exec('DELETE FROM wruns WHERE pid = ?', b.pid);
         this.ctx.storage.sql.exec('DELETE FROM queue WHERE pid = ?', b.pid);
+        this.ctx.storage.sql.exec('DELETE FROM player_budget WHERE pid = ?', b.pid);
         return json({ ok: true });
       }
     }

@@ -10,7 +10,12 @@ const cache = new Map<string, Float32Array>();
 ctx.onmessage = async (e: MessageEvent<{ id: number; vehicle: string }>) => {
   const { id, vehicle } = e.data;
   try {
-    ready ??= init({ module_or_path: new URL('./pkg/apex_web_sim_bg.wasm', ctx.location.href) });
+    if (!ready) {
+      ready = init({ module_or_path: new URL('./pkg/apex_web_sim_bg.wasm', ctx.location.href) }).catch((err) => {
+        ready = null;
+        throw err;
+      });
+    }
     await ready;
     let data = cache.get(vehicle);
     if (!data) {

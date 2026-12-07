@@ -342,10 +342,10 @@
 </section>
 
 <!-- 5. Pause -->
-<section id="pause" class="screen center dim-bg" hidden>
+<section id="pause" class="screen center dim-bg" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
   <div class="panel two-col">
     <nav class="stack-10 pad" aria-label="Pause menu">
-      <h1 class="h1">PAUSED</h1>
+      <h1 class="h1" id="pause-title">PAUSED</h1>
       <button class="btn primary" data-action="resume">RESUME</button>
       <button class="btn" data-action="restart">RESTART</button>
       <button class="btn" data-action="look">LOOK</button>
@@ -417,9 +417,9 @@
 </section>
 
 <!-- 4. Look: style dials -->
-<aside id="look" class="drawer" hidden aria-label="Look">
+<aside id="look" class="drawer" role="dialog" aria-modal="true" aria-labelledby="look-title" hidden>
   <div class="bar">
-    <h1 class="h1">LOOK</h1>
+    <h1 class="h1" id="look-title">LOOK</h1>
     <span class="label" id="look-res"></span>
     <button class="btn small" id="look-close" aria-label="Close look panel">CLOSE</button>
   </div>
@@ -434,9 +434,9 @@
 </aside>
 
 <!-- 6. Telemetry -->
-<aside id="telemetry" class="drawer wide" hidden aria-label="Telemetry">
+<aside id="telemetry" class="drawer wide" role="dialog" aria-modal="true" aria-labelledby="tele-title" hidden>
   <div class="bar">
-    <h1 class="h1">TELEMETRY</h1>
+    <h1 class="h1" id="tele-title">TELEMETRY</h1>
     <button class="btn small" id="tele-close">CLOSE</button>
   </div>
   <h2 class="label" id="tele-g">WHEELS</h2>
@@ -517,15 +517,15 @@
     <button class="g-tile" data-gtab="builds"><span>MY BUILDS</span><span class="label">SAVED CARS</span></button>
     <button class="btn primary big" id="g-drive">DRIVE</button>
   </nav>
-  <aside class="g-sheet" id="g-sheet" hidden aria-labelledby="g-sheet-title">
+  <aside class="g-sheet" id="g-sheet" role="dialog" aria-modal="true" hidden aria-labelledby="g-sheet-title">
     <div class="bar"><h2 class="h1" id="g-sheet-title">UPGRADES</h2><button class="btn small" id="g-sheet-close">DONE</button></div>
-    <div class="row gap-6" role="tablist" aria-label="Garage">
-      <button class="chip-btn" role="tab" data-gtab="parts" aria-selected="false">UPGRADES</button>
-      <button class="chip-btn" role="tab" data-gtab="paint" aria-selected="false">PAINT</button>
-      <button class="chip-btn" role="tab" data-gtab="dyno" aria-selected="false">DYNO</button>
-      <button class="chip-btn" role="tab" data-gtab="builds" aria-selected="false">BUILDS</button>
+    <div class="row gap-6" role="tablist" aria-label="Garage" id="g-tablist">
+      <button class="chip-btn" role="tab" id="gtab-parts" data-gtab="parts" aria-controls="gpanel-parts" aria-selected="false" tabindex="-1">UPGRADES</button>
+      <button class="chip-btn" role="tab" id="gtab-paint" data-gtab="paint" aria-controls="gpanel-paint" aria-selected="false" tabindex="-1">PAINT</button>
+      <button class="chip-btn" role="tab" id="gtab-dyno" data-gtab="dyno" aria-controls="gpanel-dyno" aria-selected="false" tabindex="-1">DYNO</button>
+      <button class="chip-btn" role="tab" id="gtab-builds" data-gtab="builds" aria-controls="gpanel-builds" aria-selected="false" tabindex="-1">BUILDS</button>
     </div>
-      <div class="g-panel" data-gpanel="paint" role="tabpanel" hidden>
+      <div class="g-panel" id="gpanel-paint" data-gpanel="paint" role="tabpanel" aria-labelledby="gtab-paint" hidden>
         <section class="card stack-12" aria-label="Paint and pattern">
           <h2 class="label">PAINT</h2>
           <div class="row gap-6 wrap swatches" id="p-paint" role="radiogroup" aria-label="Paint colour"></div>
@@ -545,7 +545,7 @@
           <button class="btn" id="p-reset">PLAIN RED</button>
         </section>
       </div>
-      <div class="g-panel" data-gpanel="dyno" role="tabpanel" hidden>
+      <div class="g-panel" id="gpanel-dyno" data-gpanel="dyno" role="tabpanel" aria-labelledby="gtab-dyno" hidden>
         <section class="card stack-8" aria-label="Dyno chart">
           <div class="bar"><h2 class="label">DYNO</h2><span class="label" id="d-status"></span></div>
           <div id="d-chart" class="d-chart"></div>
@@ -560,7 +560,7 @@
           <p class="body muted-text">A robot drives the European NEDC test cycle (20 minutes, 11 km of town and open road) on flat ground, shifting for economy. The same run, repeated on the server, ranks builds on the share hub's MOST EFFICIENT board.</p>
         </section>
       </div>
-      <div class="g-panel" data-gpanel="builds" role="tabpanel" hidden>
+      <div class="g-panel" id="gpanel-builds" data-gpanel="builds" role="tabpanel" aria-labelledby="gtab-builds" hidden>
         <div class="bar"><span class="label" id="c-count"></span><span class="label" id="g-saved" aria-live="polite"></span></div>
         <button class="btn primary" id="g-save">SAVE THIS BUILD</button>
         <p class="body muted-text">Cars you saved from the garage. Put one on to drive it: its paint, ghosts and best laps come with it. SHARE gives a build code anyone can paste here.</p>
@@ -572,7 +572,7 @@
         <div id="c-list" class="stack-14"></div>
         <p class="body muted-text" id="c-empty" hidden>Nothing saved yet. In the garage, fit some parts, paint the car and press SAVE THIS BUILD.</p>
       </div>
-      <div class="g-panel garage" data-gpanel="parts" role="tabpanel" hidden>
+      <div class="g-panel garage" id="gpanel-parts" data-gpanel="parts" role="tabpanel" aria-labelledby="gtab-parts" hidden>
         <section class="card stack-8 g-byo" aria-label="Design a part with any AI">
           <h2 class="label">DESIGN A PART WITH ANY AI</h2>
           <p class="body muted-text">Say what you want, copy the prompt into ChatGPT, Claude, Gemini or any AI, then paste its answer here. The game checks the format and the physical limits, then test-drives your car with the part.</p>
@@ -807,15 +807,17 @@
       <h1 class="h1">SETTINGS</h1>
       <span class="w90"></span>
     </header>
-    <div class="row gap-6 wrap" role="tablist" aria-label="Settings">
-      <button class="chip-btn" role="tab" data-stab="controls" aria-selected="true">CONTROLS</button>
-      <button class="chip-btn" role="tab" data-stab="display" aria-selected="false">DISPLAY</button>
-      <button class="chip-btn" role="tab" data-stab="sound" aria-selected="false">SOUND</button>
-      <button class="chip-btn" role="tab" data-stab="ghosts" aria-selected="false">GHOSTS &amp; AIDS</button>
+    <div class="row gap-6 wrap">
+      <div class="row gap-6 wrap" role="tablist" aria-label="Settings" id="s-tablist">
+        <button class="chip-btn" role="tab" id="stab-controls" data-stab="controls" aria-controls="spanel-controls" aria-selected="true" tabindex="0">CONTROLS</button>
+        <button class="chip-btn" role="tab" id="stab-display" data-stab="display" aria-controls="spanel-display" aria-selected="false" tabindex="-1">DISPLAY</button>
+        <button class="chip-btn" role="tab" id="stab-sound" data-stab="sound" aria-controls="spanel-sound" aria-selected="false" tabindex="-1">SOUND</button>
+        <button class="chip-btn" role="tab" id="stab-ghosts" data-stab="ghosts" aria-controls="spanel-ghosts" aria-selected="false" tabindex="-1">GHOSTS &amp; AIDS</button>
+      </div>
       <button class="chip-btn" data-go="look-menu">LOOK · STYLE DIALS</button>
     </div>
     <div class="set-panels grow">
-      <section class="card stack-12" aria-label="Controls" data-spanel="controls" role="tabpanel">
+      <section class="card stack-12" id="spanel-controls" data-spanel="controls" role="tabpanel" aria-labelledby="stab-controls">
         <div class="row gap-8" role="group" aria-label="Device">
           <button class="chip-btn" data-device="keyboard" aria-pressed="true">KEYBOARD</button>
           <button class="chip-btn" data-device="gamepad" aria-pressed="false">GAMEPAD</button>
@@ -848,10 +850,10 @@
         </div>
         <div class="row gap-12 dial"><label for="set-steer" class="w160">STEERING SPEED</label><input id="set-steer" type="range" min="0.5" max="2" step="0.05"><span class="w48 right" id="set-steer-v"></span></div>
         <label class="kv check"><span>TOUCH CONTROLS</span><input type="checkbox" id="set-touch"></label>
-        <div class="row gap-12 dial" id="set-tsteer-row"><span class="w160">TOUCH STEERING</span><div class="row gap-6" role="radiogroup" aria-label="Touch steering"><button class="btn small" data-tsteer="slide" aria-pressed="true">SLIDE</button><button class="btn small" data-tsteer="tilt" aria-pressed="false">TILT</button><button class="btn small" data-tsteer="buttons" aria-pressed="false">BUTTONS</button></div></div>
+        <div class="row gap-12 dial" id="set-tsteer-row"><span class="w160">TOUCH STEERING</span><div class="row gap-6" role="radiogroup" aria-label="Touch steering"><button class="btn small" role="radio" data-tsteer="slide" aria-checked="true">SLIDE</button><button class="btn small" role="radio" data-tsteer="tilt" aria-checked="false">TILT</button><button class="btn small" role="radio" data-tsteer="buttons" aria-checked="false">BUTTONS</button></div></div>
         <p class="body muted-text push">Realistic and Sandbox use an automatic clutch unless you hold the clutch key. Fun mode always shifts for you.</p>
       </section>
-      <section class="card stack-14" aria-label="Display" data-spanel="display" role="tabpanel" hidden>
+      <section class="card stack-14" id="spanel-display" data-spanel="display" role="tabpanel" aria-labelledby="stab-display" hidden>
         <div class="stack-8">
           <span class="label">CAMERA</span>
           <div class="grid-4 cams" role="group" aria-label="Camera">
@@ -863,24 +865,24 @@
         </div>
         <div class="row gap-12"><span class="label w160">QUALITY</span>
           <div class="row gap-6" role="radiogroup" aria-label="Picture quality">
-            <button class="chip-btn" role="radio" data-quality="auto" title="Draws coarser when the frame rate drops, finer when there is room">AUTO</button>
-            <button class="chip-btn" role="radio" data-quality="high">HIGH</button>
-            <button class="chip-btn" role="radio" data-quality="low">LOW</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Draws coarser when the frame rate drops, finer when there is room">AUTO</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-quality="high">HIGH</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-quality="low">LOW</button>
           </div>
         </div>
         <div class="row gap-12"><span class="label w160">EFFECTS</span>
           <div class="row gap-6" role="radiogroup" aria-label="Smoke, dust, spray and rain">
-            <button class="chip-btn" role="radio" data-effects="0">OFF</button>
-            <button class="chip-btn" role="radio" data-effects="1">LOW</button>
-            <button class="chip-btn" role="radio" data-effects="2">HIGH</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-effects="0">OFF</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-effects="1">LOW</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-effects="2">HIGH</button>
           </div>
         </div>
         <div class="row gap-12"><span class="label w160">ENDLESS TRAFFIC</span>
           <div class="row gap-6" role="radiogroup" aria-label="Traffic on the endless road">
-            <button class="chip-btn" role="radio" data-traffic="0">OFF</button>
-            <button class="chip-btn" role="radio" data-traffic="0.5">LIGHT</button>
-            <button class="chip-btn" role="radio" data-traffic="1">NORMAL</button>
-            <button class="chip-btn" role="radio" data-traffic="1.6">BUSY</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-traffic="0">OFF</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-traffic="0.5">LIGHT</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-traffic="1">NORMAL</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-traffic="1.6">BUSY</button>
           </div>
         </div>
         <div class="row gap-12 dial"><label for="set-shake" class="w160">CAMERA SHAKE</label><input id="set-shake" type="range" min="0" max="1" step="0.05"><span class="w48 right" id="set-shake-v"></span></div>
@@ -888,12 +890,12 @@
         <label class="kv check"><span>SPEED IN MPH</span><input type="checkbox" id="set-mph"></label>
         <label class="kv check"><span>SHOW FRAME RATE</span><input type="checkbox" id="set-fps"></label>
       </section>
-      <section class="card stack-14" aria-label="Sound" data-spanel="sound" role="tabpanel" hidden>
+      <section class="card stack-14" id="spanel-sound" data-spanel="sound" role="tabpanel" aria-labelledby="stab-sound" hidden>
         <label class="kv check"><span>SOUND</span><input type="checkbox" id="set-sound"></label>
         <div class="row gap-12 dial"><label for="set-volume" class="w160">ENGINE VOLUME</label><input id="set-volume" type="range" min="0" max="1.5" step="0.05"></div>
         <div class="row gap-12 dial"><label for="set-music" class="w160">MENU MUSIC</label><input id="set-music" type="range" min="0" max="1" step="0.05"></div>
       </section>
-      <section class="card stack-14" aria-label="Ghosts and driving aids" data-spanel="ghosts" role="tabpanel" hidden>
+      <section class="card stack-14" id="spanel-ghosts" data-spanel="ghosts" role="tabpanel" aria-labelledby="stab-ghosts" hidden>
         <label class="kv check"><span>GHOST OF YOUR BEST LAP</span><input type="checkbox" id="set-ghost"></label>
         <label class="kv check"><span>RACING LINE (GREEN GO · AMBER HOLD · RED BRAKE)</span><input type="checkbox" id="set-line"></label>
         <label class="kv check"><span>SHARE MY FASTEST ONLINE GHOSTS</span><input type="checkbox" id="set-share"></label>

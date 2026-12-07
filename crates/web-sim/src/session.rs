@@ -373,6 +373,9 @@ impl Session {
     /// Move the car to its place on a starting grid (online races): two abreast, staggered, 8 m between rows,
     /// slot 0 at the front on the left. Call before the first step.
     pub fn grid_slot(&mut self, slot: usize) {
+        if self.line.is_empty() {
+            return;
+        }
         let (x, y, heading, index) = grid_pose(&self.line, self.half_width, slot);
         self.world.place_vehicle(self.car, x, y, heading);
         self.clock.index = index;
@@ -389,7 +392,10 @@ impl Session {
             }
             return;
         }
-        let c = self.line[self.clock.index];
+        if self.line.is_empty() {
+            return;
+        }
+        let c = self.line[self.clock.index % self.line.len()];
         self.world
             .place_vehicle_at(self.car, c.pos[0], c.pos[1], c.z, c.dir[1].atan2(c.dir[0]));
         self.clock.valid = false;
@@ -618,7 +624,7 @@ impl Session {
             let w = &v.wheels[i];
             let centre =
                 b.to_world(c.mount - apex_sim::DVec3::Z * (c.suspension.travel - w.compression));
-            let hit = self.world.ground.sample(centre.x, centre.y);
+            let hit = self.world.ground.sample_at(centre.x, centre.y, centre.z);
             s[60 + i] = match hit.surface.rolling {
                 r if r < 1.2 => 0.0,
                 r if r < 2.0 => 1.0,
@@ -637,5 +643,48 @@ impl Session {
             s[56 + i] = (w.omega * c.tyre.radius - v_long).hypot(v_lat) as f32;
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_slot_on_endless_session_is_a_safe_noop() {
+        let spec = apex_spec::parse_vehicle(crate::MX5).unwrap();
+        let mut session = Session::new_endless(spec, 42, Mode::Fun).unwrap();
+        let before = session.world().vehicles()[0].body.pos;
+        session.grid_slot(0);
+        session.grid_slot(7);
+        session.step(1.0 / 60.0);
+        let after = session.world().vehicles()[0].body.pos;
+        assert!(after.is_finite());
+        assert!((after - before).length() < 1.0);
+    }
+
+    #[test]
+    fn suzuka_bridge_surface_uses_3d_height() {
+        let suzuka = apex_spec::parse_track(include_str!("../../../tracks/suzuka.json")).unwrap();
+        let line = suzuka.centreline(2.0);
+        let top = line
+            .iter()
+            .max_by(|a, b| a.z.total_cmp(&b.z))
+            .expect("suzuka has a bridge");
+        let spec = apex_spec::parse_vehicle(crate::MX5).unwrap();
+        let mut session = Session::new(spec, &suzuka, Mode::Realistic).unwrap();
+        let heading = top.dir[1].atan2(top.dir[0]);
+        let car = session.car;
+        session
+            .world_mut()
+            .place_vehicle_at(car, top.pos[0], top.pos[1], top.z, heading);
+        let st = session.state();
+        for i in 0..4 {
+            assert_eq!(
+                st[60 + i],
+                0.0,
+                "wheel {i} on bridge deck should see asphalt"
+            );
+        }
     }
 }

@@ -31,8 +31,9 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 | `rigid` | 6-degree-of-freedom rigid body, semi-implicit Euler. | Shared by any vehicle kind. |
 | `params` | Converts a spec into the numbers the physics reads. Sandbox mode edits these live. | A new component type in the spec gets a params struct here. |
 | `vehicle` | The car: suspension, tyres, powertrain, brakes, steering, aero, assists. | See "Adding to the model" below. |
-| `tyre` | Magic-formula tyre with load sensitivity, a friction ellipse for combined slip, separate cornering and braking/traction grip, relaxation lengths, and camber thrust. | Temperature and wear behind the same `forces` call. |
-| `powertrain` | Engine, clutch and gearbox state. | Electric motors and hybrids become another power source feeding the same clutch/gearbox interface. |
+| `tyre` | Magic-formula tyre with load sensitivity, a friction ellipse for combined slip, separate cornering and braking/traction grip, relaxation lengths, and camber thrust. | Pressure and aligning torque behind the same `forces` call. |
+| `condition` | Per-tyre tread temperature (slip heating and air cooling around an 85 °C optimum), progressive tread wear, lock-up flat spots, contact damage, and fuel remaining (off in stock validation runs; enabled in races). | Carcass temperature layers and pit-stop tyre changes. |
+| `powertrain` | Engine (including first-order turbo lag via `boost_share` and `spool_s`), clutch and gearbox state. | Electric motors and hybrids become another power source feeding the same clutch/gearbox interface. |
 | `energy` | The energy ledger. | New loss types are new fields; the balance check catches any that are missed. |
 | `mode` | Realistic, Fun and Sandbox, and the assists each turns on. | New modes are new `ModeSettings`. |
 | `validation` | Robot-driver test runs and the report. | New reference metrics in the spec get a test run here. |
@@ -109,7 +110,7 @@ rolling resistance, aero drag, work against aero lift, brakes and dampers, plus 
 car-to-car contact (`contact.rs`) added or took away. The vehicle's mechanical energy is motion (including the
 spinning wheels and engine), height, and energy stored in springs and anti-roll bars. It must change by exactly
 crank work minus losses. `Vehicle::energy_balance_error` reports the difference. The validation runs close
-within 0.15%, and the tests fail above 0.5%.
+within 0.02%, and the tests fail above 0.5%.
 
 The bookkeeping is written to be exact for the integrator: each wheel's work uses the same mid-step speed the
 integrator uses, and the brake's share is whatever remains, which is precisely the brake's work. This matters
@@ -166,9 +167,9 @@ These live in code and should become spec fields when a car needs different valu
 
 - **Wheel and unsprung mass.** Wheels are massless apart from spin inertia, and their mass is part of the body. Wheel hop isn't modelled.
 - **Suspension geometry.** Roll centres, anti-dive and anti-squat are fixed values, not worked out from link positions, so they don't move as the suspension travels. Camber follows body roll linearly; bump camber, toe change and bump steer aren't modelled.
-- **Tyres.** No temperature, wear, pressure or aligning torque yet. Camber adds thrust but doesn't yet change peak grip.
-- **Rolling resistance** doesn't rise with speed. Aero has no yaw sensitivity.
-- **Engine.** No turbo lag or thermal model. Fuel use is a single efficiency map shape.
+- **Tyres.** Tread temperature, progressive wear and lock-up flat spots are modelled in `condition.rs` (active in races, kept off in stock validation runs so reference runs measure fresh tyres at working temperature). Tyre pressure, separate carcass/surface temperature layers, and self-aligning torque are not modelled yet, and camber adds thrust without changing peak grip.
+- **Aero & rolling resistance.** Rolling resistance rises quadratically with speed (`ROLLING_SPEED_COEFF = 1.5e-4`), but does not yet depend on tyre pressure or temperature. Aero has no yaw sensitivity.
+- **Engine.** First-order turbo lag (`boost_share` and rpm-scaled `spool_s`) is modelled for turbocharged engines and upgrades. There is no engine thermal/cooling model yet, and fuel use still scales a single efficiency map shape rather than a full 2D BSFC map.
 - **Hybrid.** The F1 car's MGU-K is folded into its torque curve and assumed always available: no energy store,
   deployment limits or regenerative braking yet.
 - **Aero.** Downforce is split between the axles in fixed shares, with no pitch sensitivity beyond each axle's

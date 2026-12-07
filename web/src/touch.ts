@@ -64,6 +64,9 @@ export class TouchControls {
   private down = false;
   /// Last pedal touched, for a small buzz when a thumb lands on a different pedal.
   private lastPedal: 'gas' | 'brake' | null = null;
+  /// Cached bounding rects measured on pointerdown and resize so pointermove causes zero reflows.
+  private pedalRects: { kind: 'gas' | 'brake'; rect: DOMRect }[] = [];
+  private steerRect: DOMRect | null = null;
 
   constructor(root: HTMLElement) {
     this.steerZone = root.querySelector<HTMLElement>('.t-steer')!;
@@ -87,6 +90,21 @@ export class TouchControls {
       });
     }
     for (const el of [z, p, ...qa<HTMLElement>(root, '[data-shift]')]) el.addEventListener('contextmenu', (e) => e.preventDefault());
+    const onResize = () => {
+      this.measurePedals();
+      this.steerRect = this.steerZone.getBoundingClientRect?.() ?? null;
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', onResize);
+      window.addEventListener('orientationchange', onResize);
+    }
+  }
+
+  private measurePedals() {
+    this.pedalRects = qa<HTMLElement>(this.pedals, '[data-pedal]').map((el) => ({
+      kind: el.dataset.pedal as 'gas' | 'brake',
+      rect: el.getBoundingClientRect(),
+    }));
   }
 
   setMode(mode: TouchSteer) {
@@ -162,6 +180,7 @@ export class TouchControls {
       const side = (e.target as HTMLElement).closest<HTMLElement>('[data-arrow]')?.dataset.arrow as 'left' | 'right' | undefined;
       if (!side) return;
       this.arrows.set(e.pointerId, side);
+      try { this.steerZone.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
       this.markArrows();
       return;
     }
@@ -173,10 +192,11 @@ export class TouchControls {
     }
     if (this.steerId !== null) return;
     this.steerId = e.pointerId;
-    this.steerZone.setPointerCapture?.(e.pointerId);
+    try { this.steerZone.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
     this.anchor = e.clientX;
     this.slide = 0;
     const r = this.steerZone.getBoundingClientRect();
+    this.steerRect = r;
     this.ring.hidden = false;
     // The ring is as wide as full lock either way, so the knob reaches its edge at full lock.
     const size = `${Math.round(slideRange() * 2 + 56)}px`;
@@ -195,7 +215,7 @@ export class TouchControls {
     let dx = e.clientX - this.anchor;
     if (Math.abs(dx) > range) {
       this.anchor += dx - Math.sign(dx) * range;
-      const r = this.steerZone.getBoundingClientRect();
+      const r = this.steerRect ?? this.steerZone.getBoundingClientRect();
       this.ring.style.left = `${this.anchor - r.left}px`;
       dx = e.clientX - this.anchor;
     }
@@ -206,7 +226,6 @@ export class TouchControls {
   private steerUp(e: PointerEvent) {
     if (this.arrows.delete(e.pointerId)) {
       this.markArrows();
-      return;
     }
     if (e.pointerId !== this.steerId) return;
     this.steerId = null;
@@ -224,20 +243,22 @@ export class TouchControls {
   private pedalAt(e: PointerEvent, first: boolean) {
     if (first) {
       e.preventDefault();
-      this.pedals.setPointerCapture?.(e.pointerId);
+      try { this.pedals.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
+      this.measurePedals();
     } else if (!this.feet.has(e.pointerId)) {
       return;
+    } else if (this.pedalRects.length === 0) {
+      this.measurePedals();
     }
     let pick: 'gas' | 'brake' | null = null;
     let best = Infinity;
-    for (const el of qa<HTMLElement>(this.pedals, '[data-pedal]')) {
-      const r = el.getBoundingClientRect();
+    for (const { kind, rect: r } of this.pedalRects) {
       const dx = Math.max(r.left - e.clientX, 0, e.clientX - r.right);
       const dy = Math.max(r.top - e.clientY, 0, e.clientY - r.bottom);
       const d = Math.hypot(dx, dy);
       if (d < best) {
         best = d;
-        pick = el.dataset.pedal as 'gas' | 'brake';
+        pick = kind;
       }
     }
     // A thumb that wanders well off the pads is resting, not pressing.

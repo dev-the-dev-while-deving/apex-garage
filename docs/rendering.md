@@ -25,27 +25,36 @@ let info = r.render(&device, &queue, &target_view, width, height, &Scene { camer
 
 `headless::Headless` renders without a window and returns RGBA bytes. Tests and the sample-frame tool use it.
 
-## The three passes
+## The five passes
 
+0. **Shadow map (directional depth).** A `1024x1024` `Depth32Float` directional shadow pass with a texel-snapped
+   orthographic frustum (`58 m` radius) following the camera, skipped in the garage showroom or when disabled.
 1. **Scene, at low resolution.** The world is drawn at screen size divided by `pixel_size` (a 1280x720
-   screen with 4-pixel pixels draws 320x180). Lighting is a sun with stepped brightness (`light_steps`),
-   ambient light and distance fog. The pass writes colour, the surface normal and linear depth.
-2. **Pixel pass, still at low resolution.** Sky gradient and sun disc where nothing was drawn. Outlines on
-   silhouettes (where depth jumps) and creases (where the surface normal turns sharply); outlines fade into
-   the fog. Saturation and contrast. Then every pixel snaps to the palette, with ordered (Bayer) dithering
-   between neighbouring palette colours.
-3. **Upscale.** Nearest-pixel scaling to the screen, so every game pixel is a crisp square.
+   screen with 2-pixel pixels draws 640x360). Lighting combines directional PCF shadows (cool-indigo shadow
+   tint against warm sunlight), hemisphere sky/ground bounce, stepped cel brightness (`light_steps`), stylized
+   glossy clearcoat car paint and smoked reflective glass, liveries (stripes and racing numbers), dynamic
+   headlight cones and rear brake-light asphalt bounce, wet-road reflections, ambient light and distance fog.
+   The pass writes colour, surface normal and encoded view-space depth into an 8-bit G-buffer plus `Depth32Float`.
+2. **Half-res emissive bloom.** Extracts bright lamps and sun glints at half low-resolution and runs a
+   separable Gaussian blur pass.
+3. **Pixel pass, still at low resolution.** Sky dome with drifting procedural pixel clouds, solar halo, and
+   night stars/moon (or studio showroom backdrop). Dark-indigo ink outlines from view-space depth jumps and
+   normal creases, fading smoothly into fog. Additive bloom composite. Optional cinema film look (`Film`:
+   lift/gain colour grade, sun lens flare, depth of field and camera motion blur, skipped at zero cost when
+   off). Saturation and contrast. Finally, every pixel snaps to the palette via a `32^3` perceptual OKLab
+   palette LUT with ordered (Bayer) dithering.
+4. **Upscale.** Nearest-pixel scaling to the screen, so every game pixel is a crisp square.
 
 Each mesh is drawn once per frame with all its copies instanced, so the whole test track with the car, 260
-trees and the stands is 6 draw calls. Only features that also exist in WebGL2 are used: no compute shaders,
-no storage buffers, 8-bit render targets.
+trees and the stands is a handful of draw calls. Only features that also exist in WebGL2 are used: no compute
+shaders, no storage buffers, 8-bit colour targets and `Depth32Float`.
 
 ## Style dials
 
 | Dial | What it does |
 |---|---|
 | `pixel_size` | Size of one game pixel in screen pixels, 1 to 16. |
-| `palette` | Colours every pixel snaps to, as `#rrggbb`, up to 64. Empty means full colour. |
+| `palette` | Colours every pixel snaps to, as `#rrggbb`, up to 64 (baked into the `32^3` OKLab LUT). Empty means full colour. |
 | `dither`, `dither_size` | Strength (0 to 1) and pattern size (4 or 8) of the dithering between palette colours. |
 | `outline`, `outline_strength` | Outline thickness (0 to 2 game pixels) and darkness. |
 | `light_steps`, `ambient` | Brightness steps on lit surfaces (0 is smooth) and light on the shadow side. |
@@ -61,10 +70,10 @@ range the renderer supports, so a hand-edited or player-made preset can't break 
 
 In `crates/render/presets/`:
 
-- **arcade**: the default game look. 35 colours, 4-pixel pixels, light dithering, outlines.
-- **handheld**: four shades of green, 5-pixel pixels, heavy dithering.
-- **sunset**: 16 warm colours and a low sun.
-- **clean**: no palette, 3-pixel pixels, smooth light. Closest to the raw 3D render.
+- **arcade**: the default game look. 64 colours, `pixel_size: 2`, light dithering (`0.2`), 5 light steps, crisp outlines.
+- **handheld**: four shades of green, `pixel_size: 4`, heavy dithering (`0.6`), strong outlines.
+- **sunset**: 32 warm-to-indigo colours, `pixel_size: 2`, low golden sun (`9°`).
+- **clean**: no palette (full colour), `pixel_size: 1`, smooth lighting (`light_steps: 0`), subtle outlines.
 
 ## Sample frames
 
@@ -76,26 +85,29 @@ The physics engine drives the MX-5 round `tracks/test-loop.json` (a robot driver
 centreline), and the renderer draws it in every preset. It writes stills for each preset and a clip of the
 lap (`lap.gif`). On a machine without a GPU, a software Vulkan driver (Mesa's lavapipe) works.
 
-## The car
+## The car & effects
 
-`CarMeshes::new` lofts the body from cross-sections taken along the real MX-5's side and plan profile (low pointed
-nose, wings rising over the wheels, long bonnet, short cockpit, rear haunches, short tail), scaled to the spec's
-length, width, height and wheelbase, with round arches cut over each axle. A second mesh holds the trim:
-windscreen, soft top, rear window, grille and floor. `car_items` adds lamps, diffuser, tailpipes and the four
-wheels, and poses it all from the physics: body position and rotation (so squat, dive, roll and aero ride-height
-changes show), each wheel's suspension travel, spin and steering angle.
+Stock road cars (MX-5, GTI hot hatch, RX-8 rotary, Cayman GT4 flat-six, AMG GT V8, LFA V10) use dedicated
+per-car body meshes (`crates/render/src/bodies.rs`, exported binary `assets/*.mesh`) split into painted
+bodywork, trim/glass, head/accent lamps and dynamic tail/brake lamps, with per-car rim styles and opening
+engine bays (`engines.rs`) for the garage showroom. Other vehicles and custom builds fall back to `BodyStyle`
+lofted profiles (including open-wheel Formula bodies with staggered front/rear tyres), scaled to the spec's
+length, width, height and wheelbase. `car_items` adds fitted aero/exhaust parts and poses the body and all four
+wheels from physics (squat, dive, roll, aero ride-height, suspension travel, spin and steering).
 
 A `CarLook` with `ghost: true` draws the car as a checkerboard dither (the scene shader discards every other
 pixel), which reads as see-through in the pixel style without blending. The game uses it for the best-lap ghost.
+
+In `apex-web` (`crates/web/src/particles.rs`), driving also emits tyre smoke, off-road dust, wet spray and
+rain streaks, and records persistent ring-buffered tyre skid marks and gravel/grass ruts on the surface.
 
 `cargo run --release -p apex-render --example car_shots -- <out-dir>` renders the car from the front, side, rear
 and three-quarter view, plus a ghost next to a solid car.
 
 ## Not yet
 
-- Real shadows (cars and trees have a ground blob).
-- Per-car body shapes: every car uses the MX-5 profile, scaled to its dimensions. A body-shape field in the spec
-  would let each car carry its own profile.
-- Effects: tyre smoke, skid marks, motion lines, rain.
-- Surface and texture detail on the track.
+- Cascaded shadow maps for very distant hills (the single `1024x1024` shadow map covers a `58 m` radius around the camera).
+- Planar or screen-space reflections beyond wet-asphalt sheen and stylized clearcoat highlights.
+- Textured road/terrain materials beyond vertex-shaded 3D kerbs, rubbered racing groove, and procedural scenery.
+- Custom user-uploaded 3D car meshes (custom vehicles currently select a `BodyStyle` profile).
 - Browser integration is done: see `web/README.md`.

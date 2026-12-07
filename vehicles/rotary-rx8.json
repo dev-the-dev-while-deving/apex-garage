@@ -445,12 +445,12 @@
     {
       "type": "aero",
       "drag_coefficient": {
-        "v": 0.31,
-        "est": "Reported drag coefficient about 0.30-0.31; lift typical for a coupe. Needs a primary source."
+        "v": 0.33,
+        "est": "Wind-tunnel cooling and tyre drag for the 231 PS high-power car with dual oil coolers (reported 0.31-0.34); tuned within that range toward the published 235 km/h top speed. Needs a primary source."
       },
       "frontal_area_m2": {
-        "v": 1.94,
-        "est": "Width x height x 0.82."
+        "v": 2.04,
+        "est": "Four-seat coupe frontal area (width x height x 0.86, matching typical ~2.04 m² wind-tunnel measurements)."
       },
       "lift_area_front_m2": {
         "v": 0.06,

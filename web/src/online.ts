@@ -182,7 +182,16 @@ export class OnlineRoom {
     ws.onopen = () => this.send({ t: 'join', pid: join.custom ? '' : playerId(), ...join, token: join.custom ? null : join.token });
     ws.onclose = () => { if (this.ws === ws) { this.ws = null; this.stopPings(); this.onClose(); } };
     ws.onerror = () => this.onError("Couldn't reach the game server.");
-    ws.onmessage = (e) => this.message(JSON.parse(e.data));
+    ws.onmessage = (e) => {
+      let msg: unknown;
+      try {
+        msg = JSON.parse(String(e.data));
+      } catch (err) {
+        console.warn('ignoring malformed server message:', err);
+        return;
+      }
+      if (msg && typeof msg === 'object') this.message(msg);
+    };
   }
 
   leave() {

@@ -90,3 +90,41 @@ test('matchmaking only offers rooms the car is allowed in', async () => {
   assert.equal(pickRoom([room('ONLYB', 'B')], { mode: 'fun', rating: 1500, cls: 'S1' }, now), null);
   assert.equal(pickRoom([room('ONLYB', 'B'), room('ANY', '')], { mode: 'fun', rating: 1500, cls: 'S1' }, now)?.code, 'ANY');
 });
+
+test('board entries and ghosts key by stable driver id so shared names do not collide', async () => {
+  const { recordBoardLap, planGhostKeep, ghostStorageKey, publicBoard, publicGhosts } = await import('../src/rank.ts');
+  const pidA = 'a'.repeat(32);
+  const pidB = 'b'.repeat(32);
+
+  let board = recordBoardLap([], { driver: pidA, name: 'DRIVER', car: 'MX-5 (C)', build: 'stock', time: 52.0 }, 20, 1).list;
+  board = recordBoardLap(board, { driver: pidB, name: 'DRIVER', car: 'MX-5 (C)', build: 'stock', time: 51.0 }, 20, 2).list;
+  assert.equal(board.length, 2, 'two DRIVERs with different pids both stay on the board');
+  assert.equal(board[0].time, 51.0);
+  assert.equal(board[1].time, 52.0);
+
+  // Same driver improving their lap updates in place, even after renaming.
+  const improved = recordBoardLap(board, { driver: pidA, name: 'FAST', car: 'MX-5 (C)', build: 'stock', time: 50.5 }, 20, 3);
+  assert.equal(improved.changed, true);
+  assert.equal(improved.list.length, 2);
+  assert.equal(improved.list[0].name, 'FAST');
+  assert.equal(improved.list[0].time, 50.5);
+
+  // Public board response keeps exact shape and strips internal driver key.
+  const pub = publicBoard({ fun: improved.list });
+  assert.deepEqual(Object.keys(pub.fun[0]).sort(), ['at', 'build', 'car', 'name', 'time']);
+
+  // Ghosts for two DRIVERs with different pids keep distinct storage keys and don't overwrite each other.
+  const g1 = planGhostKeep([], { driver: pidA, name: 'DRIVER', build: 'stock', car: 'MX-5 (C)', time: 52.0 }, 3, 1);
+  assert.equal(g1.kept, true);
+  const g2 = planGhostKeep(g1.list, { driver: pidB, name: 'DRIVER', build: 'stock', car: 'MX-5 (C)', time: 51.0 }, 3, 2);
+  assert.equal(g2.kept, true);
+  assert.equal(g2.list.length, 2);
+  assert.notEqual(ghostStorageKey('fun', g2.list[0]), ghostStorageKey('fun', g2.list[1]));
+
+  // Legacy ghost without `key` falls back to name.
+  assert.equal(ghostStorageKey('fun', { name: 'LEGACY', build: 'stock' }), 'ghost:fun:LEGACY:stock');
+
+  // Public ghost metadata strips internal driver key.
+  const pubG = publicGhosts({ fun: g2.list });
+  assert.deepEqual(Object.keys(pubG.fun[0]).sort(), ['at', 'build', 'car', 'name', 'time']);
+});

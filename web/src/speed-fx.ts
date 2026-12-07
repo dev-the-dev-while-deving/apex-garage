@@ -7,6 +7,8 @@ const FROM = 22; // about 80 km/h
 const FULL = 70; // about 250 km/h
 const MAX_STREAKS = 70;
 
+const BANDS = 4;
+
 interface Streak { a: number; r: number; len: number; }
 
 export class SpeedLines {
@@ -15,9 +17,31 @@ export class SpeedLines {
   private shown = false;
   private limit = 0;
   private edge: CanvasGradient | null = null;
+  private viewW = 320;
+  private viewH = 180;
+  /// Pre-allocated per-alpha-band line segments ([x0, y0, x1, y1, ...]) to batch strokes with zero GC churn.
+  private bandSegs: Float32Array[] = Array.from({ length: BANDS }, () => new Float32Array(MAX_STREAKS * 4));
+  private bandLen = new Int32Array(BANDS);
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d');
+    const winW = () => (typeof window !== 'undefined' ? window.innerWidth : 320);
+    const winH = () => (typeof window !== 'undefined' ? window.innerHeight : 180);
+    const setSize = (cw: number, ch: number) => {
+      this.viewW = 320;
+      this.viewH = Math.max(120, Math.round(320 * Math.max(1, ch) / Math.max(1, cw)));
+    };
+    setSize(canvas.clientWidth || winW(), canvas.clientHeight || winH());
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.target === canvas) setSize(entry.contentRect.width, entry.contentRect.height);
+        }
+      });
+      ro.observe(canvas);
+    } else if (typeof window !== 'undefined') {
+      window.addEventListener('resize', () => setSize(winW(), winH()));
+    }
   }
 
   /// Once per frame. `speed` in m/s; `on` false clears the overlay (menus, pause, effects off). `limit` (0 to 1,
@@ -34,8 +58,8 @@ export class SpeedLines {
       if (this.shown) { ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); this.shown = false; }
       return;
     }
-    // A low-resolution canvas the shape of the window.
-    const w = 320, h = Math.max(120, Math.round(320 * innerHeight / Math.max(1, innerWidth)));
+    // A low-resolution canvas the shape of the window (dimensions updated by ResizeObserver).
+    const w = this.viewW, h = this.viewH;
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; this.edge = null; }
     ctx.clearRect(0, 0, w, h);
     this.shown = true;
@@ -43,22 +67,42 @@ export class SpeedLines {
     const want = Math.round(MAX_STREAKS * t);
     while (this.streaks.length < want) this.streaks.push(spawn(true));
     if (this.streaks.length > want) this.streaks.length = want;
+    if (!this.streaks.length) return;
     // The vanishing point, a little above the middle (where the road meets the horizon in the chase view).
     const cx = w / 2, cy = h * 0.44, reach = Math.hypot(cx, cy) * 1.1;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1;
+    const sqrtT = Math.sqrt(t);
+    this.bandLen.fill(0);
     for (let i = 0; i < this.streaks.length; i++) {
       const s = this.streaks[i];
       // Out from the middle faster the further out it is, as scenery does in perspective.
       s.r += s.r * (0.6 + 2.4 * t) * dt * (speed / 30);
       if (s.r > 1.15) { this.streaks[i] = spawn(false); continue; }
+      const alpha = Math.min(1, Math.max(0, (s.r - 0.3) * 2));
+      if (alpha <= 0) continue;
+      const band = Math.min(BANDS - 1, Math.floor(alpha * BANDS));
       const r0 = s.r * reach, r1 = s.r * (1 + s.len * (0.5 + t)) * reach;
       const dx = Math.cos(s.a), dy = Math.sin(s.a);
+      const buf = this.bandSegs[band];
+      const off = this.bandLen[band];
+      buf[off] = Math.round(cx + dx * r0) + 0.5;
+      buf[off + 1] = Math.round(cy + dy * r0) + 0.5;
+      buf[off + 2] = Math.round(cx + dx * r1) + 0.5;
+      buf[off + 3] = Math.round(cy + dy * r1) + 0.5;
+      this.bandLen[band] = off + 4;
+    }
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    for (let b = 0; b < BANDS; b++) {
+      const len = this.bandLen[b];
+      if (!len) continue;
+      const buf = this.bandSegs[b];
       // Stronger towards the edges, where real motion blur is too.
-      ctx.globalAlpha = Math.min(1, (s.r - 0.3) * 2) * 0.5 * Math.sqrt(t);
+      ctx.globalAlpha = ((b + 0.5) / BANDS) * 0.5 * sqrtT;
       ctx.beginPath();
-      ctx.moveTo(Math.round(cx + dx * r0) + 0.5, Math.round(cy + dy * r0) + 0.5);
-      ctx.lineTo(Math.round(cx + dx * r1) + 0.5, Math.round(cy + dy * r1) + 0.5);
+      for (let k = 0; k < len; k += 4) {
+        ctx.moveTo(buf[k], buf[k + 1]);
+        ctx.lineTo(buf[k + 2], buf[k + 3]);
+      }
       ctx.stroke();
     }
     ctx.globalAlpha = 1;

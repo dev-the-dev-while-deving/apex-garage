@@ -49,3 +49,14 @@ test('friend codes are fixed by the player id and well formed', async () => {
   const many = Array.from({ length: 80 }, (_, i) => `ABCDEF${'23456789'[i % 8]}${'ABCDEFGHJK'[Math.floor(i / 8)]}`);
   assert.equal(cleanCodes(many.join(',')).length, MAX_FRIENDS);
 });
+
+test('judgeLimits enforces global and per-player daily alarm budgets', async () => {
+  const { judgeLimits, MAX_PENDING_PER_PLAYER } = await import('../src/daily.ts');
+  assert.equal(MAX_PENDING_PER_PLAYER, 2);
+  const d = judgeLimits({});
+  assert.equal(d.ticks, 25);
+  assert.equal(d.perDay, 40_000);
+  assert.equal(d.perPlayer, 4_000);
+  const custom = judgeLimits({ JUDGE_TICKS: '100', JUDGE_ALARMS_PER_DAY: '500', JUDGE_ALARMS_PER_PLAYER: '9999' });
+  assert.deepEqual(custom, { ticks: 100, perDay: 500, perPlayer: 500 });
+});

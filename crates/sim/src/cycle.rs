@@ -140,8 +140,10 @@ pub struct CycleRun {
     pub energy: EnergyLedger,
 }
 
-/// Highest engine speed the robot shifts up at when it can, rpm above idle.
+/// Highest engine speed the robot shifts up at when it can, rpm above idle (6-speed and fewer).
 const UPSHIFT_ABOVE_IDLE: f64 = 1_300.0;
+/// Lower cruise upshift threshold for 7+ speed gearboxes (modern 7-speed DCT/auto economy shift maps), rpm above idle.
+const UPSHIFT_ABOVE_IDLE_MULTI_GEAR: f64 = 650.0;
 /// Lowest engine speed it lets the engine lug at before shifting down, rpm above idle.
 const DOWNSHIFT_ABOVE_IDLE: f64 = 300.0;
 
@@ -173,7 +175,7 @@ pub fn drive(spec: &Spec, mode: Mode, trace: &Trace) -> Result<CycleRun, ParamsE
         let err = target - speed;
         // Speed control: feed forward the trace's acceleration, plus proportional and integral terms.
         integral = (integral + err * dt).clamp(-2.0, 2.0);
-        let u = 0.12 * accel + 0.35 * err + 0.15 * integral + cruise_pedal(v, speed);
+        let u = 0.12 * accel + 0.35 * err + 0.15 * integral + cruise_pedal(v, &env, speed);
         let stopped = target < 0.05 && ahead < 0.05;
         pedal = if stopped {
             -0.3
@@ -201,10 +203,15 @@ pub fn drive(spec: &Spec, mode: Mode, trace: &Trace) -> Result<CycleRun, ParamsE
             let tr = &p.transmission;
             let up_rpm = (g < tr.top_gear()).then(|| rpm * tr.ratio(g + 1) / tr.ratio(g));
             let down_rpm = (g > 1).then(|| rpm * tr.ratio(g - 1) / tr.ratio(g));
+            let upshift_margin = if tr.top_gear() >= 7 {
+                UPSHIFT_ABOVE_IDLE_MULTI_GEAR
+            } else {
+                UPSHIFT_ABOVE_IDLE
+            };
             if pt.clutch_locked
                 && accel > -0.1
                 && throttle < 0.7
-                && up_rpm.is_some_and(|r| r > idle + UPSHIFT_ABOVE_IDLE)
+                && up_rpm.is_some_and(|r| r > idle + upshift_margin)
             {
                 shift_up = true;
             } else if down_rpm.is_some_and(|r| r < p.engine.redline_rpm - 1000.0)
@@ -261,14 +268,24 @@ pub fn drive(spec: &Spec, mode: Mode, trace: &Trace) -> Result<CycleRun, ParamsE
 
 /// A rough pedal that holds `speed` (for the feed forward): drag and rolling resistance over what the engine
 /// can give in this gear. The integral term trims what it gets wrong.
-fn cruise_pedal(v: &crate::vehicle::Vehicle, speed: f64) -> f64 {
+fn cruise_pedal(v: &crate::vehicle::Vehicle, env: &Environment, speed: f64) -> f64 {
     let p = &v.params;
-    let resist = 0.5 * 1.2 * p.aero.drag_area * speed * speed + 0.012 * p.mass * 9.81;
+    let front_share = (p.cg_to_rear / p.wheelbase).clamp(0.0, 1.0);
+    let c_rr = front_share * p.corners[0].tyre.rolling_resistance
+        + (1.0 - front_share) * p.corners[2].tyre.rolling_resistance;
+    let resist =
+        0.5 * env.air_density * p.aero.drag_area * speed * speed + c_rr * p.mass * env.gravity;
     let rpm = v.gearbox_input_rpm().max(p.engine.idle_rpm);
+    let driven_radius = p
+        .corners
+        .iter()
+        .find(|c| c.driven)
+        .map_or(p.corners[0].tyre.radius, |c| c.tyre.radius)
+        .max(0.1);
     let wheel_force_full = p.engine.full_torque(rpm)
         * p.transmission.ratio(v.powertrain.gear.max(1))
         * p.transmission.efficiency
-        / p.corners[0].tyre.radius.max(0.1);
+        / driven_radius;
     if wheel_force_full <= 0.0 {
         return 0.0;
     }

@@ -47,7 +47,9 @@ pub fn check_build(payload: &Value) -> Result<Value, String> {
     let carried = payload["parts"].as_object();
     let mut texts = Vec::new();
     for slot in build.keys() {
-        if !SLOT_ORDER.contains(&slot.as_str()) {
+        if !SLOT_ORDER.contains(&slot.as_str())
+            && !slot.strip_prefix("up.").is_some_and(|g| !g.is_empty())
+        {
             return Err(format!("there is no slot \"{slot}\""));
         }
     }
@@ -88,8 +90,39 @@ pub fn check_build(payload: &Value) -> Result<Value, String> {
         }
         texts.push(text);
     }
+    // Per-car upgrades apply after part swaps, matching the garage's build order.
+    let mut up_slots: Vec<(&str, &str)> = build
+        .keys()
+        .filter_map(|s| s.strip_prefix("up.").map(|g| (s.as_str(), g)))
+        .collect();
+    up_slots.sort_unstable();
+    for (slot, group) in up_slots {
+        let Some(id) = build.get(slot).and_then(Value::as_str) else {
+            continue;
+        };
+        let text = garage::UPGRADES
+            .iter()
+            .copied()
+            .find(|t| id_of(t).as_deref() == Some(id))
+            .ok_or_else(|| format!("upgrade \"{id}\" is not built in"))?;
+        let u: apex_spec::Upgrade =
+            serde_json::from_str(text).map_err(|e| format!("upgrade \"{id}\": {e}"))?;
+        if u.group != group {
+            return Err(format!("upgrade \"{id}\" does not fit the {slot} slot"));
+        }
+        if !u.fits.is_empty() && !u.fits.iter().any(|c| c == car_id) {
+            return Err(format!("upgrade \"{id}\" does not fit \"{car_id}\""));
+        }
+        texts.push(text.to_string());
+    }
     let car = garage::build_vehicle(base, &format!("[{}]", texts.join(",")))?;
     let class = garage::class_of(&car).map_err(|e| e.to_string())?;
+    // Builds with custom imported parts are kept off the efficiency board, so skip the NEDC run.
+    if carried.is_some_and(|p| !p.is_empty()) {
+        return Ok(json!({
+            "car": car_id, "pi": class["pi"], "class": class["class"], "parts": texts.len(),
+        }));
+    }
     // Its efficiency on the NEDC cycle, driven here: the hub's efficiency boards rank by this.
     let eff = garage::efficiency(&car)?;
     Ok(json!({

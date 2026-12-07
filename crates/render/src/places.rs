@@ -204,7 +204,7 @@ fn village(e: &Endless, p: &Place, s0: f64, s1: f64, h: u64, m: &mut MeshData) {
     while s <= start + p.len {
         if s >= s0 && s < s1 {
             let r = unit(h, i * 7);
-            let side = if i % 2 == 0 { 1.0 } else { -1.0 } * p.side;
+            let side = if i.is_multiple_of(2) { 1.0 } else { -1.0 } * p.side;
             let away = EDGE + 9.0 + r as f64 * 4.0;
             if let Some(mut k) = beside(e, m, s, side, away, 5.0) {
                 if i == 5 && biome == Biome::Ghat {

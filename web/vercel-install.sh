@@ -27,4 +27,6 @@ if ! "$TOOLS/wasm-opt" --version 2>/dev/null | grep -q "version $BINARYEN"; then
     echo "binaryen download failed; building without wasm-opt" >&2
   fi
 fi
-cd "$(dirname "$0")" && npm ci
+if [ "${SKIP_WEB_NPM:-0}" != "1" ]; then
+  cd "$(dirname "$0")" && npm ci
+fi

@@ -477,20 +477,29 @@ impl Vehicle {
     /// positions and masses), and words and choices are taken from the part. A list of a different length from
     /// the reference car's (gear ratios on a car with more gears) is left as this car has it. On the reference car
     /// itself this gives exactly the part's values. Parts without `relative_to` come back unchanged.
-    pub fn adapt_part(&self, part: &Part, reference: &Vehicle) -> Part {
+    ///
+    /// Returns an error if adapting produces a non-finite number or an invalid component shape.
+    pub fn try_adapt_part(&self, part: &Part, reference: &Vehicle) -> Result<Part, String> {
         let slot = part.component.slot();
         let (Some(car), Some(refc)) = (self.component(&slot), reference.component(&slot)) else {
-            return part.clone();
+            return Ok(part.clone());
         };
         if part.relative_to.is_none() {
-            return part.clone();
+            return Ok(part.clone());
         }
-        let to = |c: &Component| serde_json::to_value(c).expect("component serializes");
-        let (pv, cv, rv) = (to(&part.component), to(car), to(refc));
+        let to = |c: &Component| {
+            serde_json::to_value(c).map_err(|e| format!("part serialization failed: {e}"))
+        };
+        let (pv, cv, rv) = (to(&part.component)?, to(car)?, to(refc)?);
         // Start from this car's component, so fields the part doesn't mention stay as the car has them.
         let mut out = cv.clone();
-        let o = out.as_object_mut().expect("component is an object");
-        for (k, p) in pv.as_object().expect("object") {
+        let o = out
+            .as_object_mut()
+            .ok_or_else(|| "component is not an object".to_string())?;
+        let p_obj = pv
+            .as_object()
+            .ok_or_else(|| "part component is not an object".to_string())?;
+        for (k, p) in p_obj {
             o.insert(k.clone(), p.clone());
             let (Some(c), Some(r)) = (cv.get(k), rv.get(k)) else {
                 continue;
@@ -520,15 +529,20 @@ impl Vehicle {
                     serde_json::Value::Number(c),
                     serde_json::Value::Number(r),
                 ) => {
-                    let (p, c, r) = (
-                        p.as_f64().unwrap(),
-                        c.as_f64().unwrap(),
-                        r.as_f64().unwrap(),
-                    );
+                    let (Some(p), Some(c), Some(r)) = (p.as_f64(), c.as_f64(), r.as_f64()) else {
+                        continue;
+                    };
                     if (p - r).abs() < 1e-12 {
                         cn.clone()
                     } else {
-                        serde_json::json!(one(p, c, r))
+                        let adapted = one(p, c, r);
+                        if !adapted.is_finite() {
+                            return Err(format!(
+                                "{}: adapting {slot}.{k} produced a non-finite number",
+                                part.id
+                            ));
+                        }
+                        serde_json::json!(adapted)
                     }
                 }
                 (
@@ -541,12 +555,18 @@ impl Vehicle {
                     };
                     match (nums(p), nums(c), nums(r)) {
                         (Some(p), Some(c), Some(r)) if p.len() == r.len() && c.len() == r.len() => {
-                            serde_json::json!(p
-                                .iter()
-                                .zip(&c)
-                                .zip(&r)
-                                .map(|((p, c), r)| one(*p, *c, *r))
-                                .collect::<Vec<_>>())
+                            let mut adapted = Vec::with_capacity(p.len());
+                            for ((&p, &c), &r) in p.iter().zip(&c).zip(&r) {
+                                let val = one(p, c, r);
+                                if !val.is_finite() {
+                                    return Err(format!(
+                                        "{}: adapting {slot}.{k} produced a non-finite number",
+                                        part.id
+                                    ));
+                                }
+                                adapted.push(val);
+                            }
+                            serde_json::json!(adapted)
                         }
                         _ => cn.clone(),
                     }
@@ -569,8 +589,15 @@ impl Vehicle {
             o.insert(k.clone(), serde_json::json!({ "v": v, "est": why }));
         }
         let mut adapted = part.clone();
-        adapted.component = serde_json::from_value(out).expect("adapted component keeps its shape");
-        adapted
+        adapted.component = serde_json::from_value(out)
+            .map_err(|e| format!("{}: adapted component is invalid: {e}", part.id))?;
+        Ok(adapted)
+    }
+
+    /// Infallible wrapper over [`Vehicle::try_adapt_part`]: returns the original part unchanged if adapting fails.
+    pub fn adapt_part(&self, part: &Part, reference: &Vehicle) -> Part {
+        self.try_adapt_part(part, reference)
+            .unwrap_or_else(|_| part.clone())
     }
 
     /// The component in a slot, if present.
@@ -656,4 +683,67 @@ const ADD_FIELDS: &[&str] = &[
 ];
 
 /// Fields an upgrade never changes: they describe the car, not the part.
-const KEEP_FIELDS: &[&str] = &["driven_axle", "axle", "type"];
+const KEEP_FIELDS: &[&str] = &[
+    "driven_axle",
+    "axle",
+    "type",
+    "cylinders",
+    "firing_order",
+    "left_bank",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MX5: &str = include_str!("../../../vehicles/mx5-nd2.json");
+    const LFA: &str = include_str!("../../../vehicles/v10-supercar-lfa.json");
+
+    #[test]
+    fn try_adapt_part_handles_engine_integer_fields_and_overflow_without_panicking() {
+        let mx5 = crate::parse_vehicle(MX5).unwrap();
+        let lfa = crate::parse_vehicle(LFA).unwrap();
+
+        // Engine part relative to MX-5 (4 cyl) fitted to LFA (10 cyl): must not panic trying to
+        // write a float into integer fields like cylinders / firing_order / left_bank.
+        let engine_comp = mx5.component("engine").unwrap().clone();
+        let engine_part = Part {
+            format: crate::PART_FORMAT.into(),
+            id: "test-engine-upgrade".into(),
+            name: "Test engine upgrade".into(),
+            description: String::new(),
+            component: engine_comp,
+            relative_to: Some(mx5.id.clone()),
+            sources: mx5.sources.clone(),
+        };
+        let adapted = lfa.try_adapt_part(&engine_part, &mx5).unwrap();
+        if let Component::Engine { cylinders, .. } = &adapted.component {
+            assert_eq!(cylinders.as_ref().map(|c| c.v), Some(10));
+        } else {
+            panic!("expected engine component");
+        }
+
+        // Overflowing numeric scaling must return Err cleanly instead of panicking on from_value.
+        let mut huge_spring = mx5.component("suspension.front").unwrap().clone();
+        if let Component::Suspension {
+            spring_rate_n_per_m,
+            ..
+        } = &mut huge_spring
+        {
+            spring_rate_n_per_m.v = f64::MAX;
+        }
+        let bad_part = Part {
+            format: crate::PART_FORMAT.into(),
+            id: "overflow-springs".into(),
+            name: "Overflow springs".into(),
+            description: String::new(),
+            component: huge_spring,
+            relative_to: Some(mx5.id.clone()),
+            sources: vec![],
+        };
+        assert!(lfa.try_adapt_part(&bad_part, &mx5).is_err());
+        // Infallible wrapper falls back cleanly without panicking.
+        let fallback = lfa.adapt_part(&bad_part, &mx5);
+        assert_eq!(fallback.id, bad_part.id);
+    }
+}

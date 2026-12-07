@@ -53,6 +53,7 @@ import {
 } from './race-ui';
 import { notify, diagnose, watchNetwork, backAt } from './notice.ts';
 import { Nudge, localEpoch } from './netcode.ts';
+import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -65,6 +66,27 @@ const all = <T extends Element = HTMLElement>(sel: string, root: ParentNode = do
   Array.from(root.querySelectorAll(sel)) as T[];
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const SVG = 'http://www.w3.org/2000/svg';
+const EMPTY = new Float32Array(0);
+const CACHE_CAP = 24;
+
+function lruGet<V>(map: Map<string, V>, k: string): V | undefined {
+  const v = map.get(k);
+  if (v !== undefined) {
+    map.delete(k);
+    map.set(k, v);
+  }
+  return v;
+}
+
+function lruSet<V>(map: Map<string, V>, k: string, v: V) {
+  if (map.has(k)) map.delete(k);
+  map.set(k, v);
+  while (map.size > CACHE_CAP) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 function fmtTime(s: number): string {
   if (!(s >= 0)) return '-';
@@ -73,20 +95,37 @@ function fmtTime(s: number): string {
   return `${m}:${rest.toFixed(2).padStart(5, '0')}`;
 }
 
-function store<T>(key: string, fallback: T): T {
-  try {
-    const v = localStorage.getItem(key);
-    return v ? { ...fallback, ...JSON.parse(v) } : fallback;
-  } catch {
-    return fallback;
+// ---------- Modal dialog focus trap & restoration ----------
+
+const FOCUSABLE = 'button:not([disabled]):not([hidden]), a[href], input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])';
+const dialogStack: { el: HTMLElement; opener: HTMLElement | null }[] = [];
+
+function visibleFocusables(root: HTMLElement): HTMLElement[] {
+  return all<HTMLElement>(FOCUSABLE, root).filter((el) => !el.closest('[hidden]') && el.offsetParent !== null);
+}
+
+function pushDialog(el: HTMLElement, focusEl?: HTMLElement | null) {
+  const existing = dialogStack.findIndex((d) => d.el === el);
+  if (existing >= 0) {
+    const [entry] = dialogStack.splice(existing, 1);
+    dialogStack.push(entry);
+  } else {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogStack.push({ el, opener });
+  }
+  if (!isTouch) {
+    const target = (focusEl && !focusEl.closest('[hidden]') && !(focusEl as HTMLButtonElement).disabled ? focusEl : null)
+      ?? visibleFocusables(el)[0];
+    target?.focus({ preventScroll: true });
   }
 }
 
-function save(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
-  } catch {
-    /* private mode: settings just won't persist */
+function popDialog(el: HTMLElement, restoreFocus = true) {
+  const idx = dialogStack.findIndex((d) => d.el === el);
+  if (idx < 0) return;
+  const [removed] = dialogStack.splice(idx, 1);
+  if (restoreFocus && !isTouch && removed.opener && removed.opener.isConnected && !removed.opener.closest('[hidden]')) {
+    removed.opener.focus({ preventScroll: true });
   }
 }
 
@@ -133,14 +172,14 @@ function txt(id: string, value: string) {
 let rpmLit = -1;
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
-const settings: Settings = store('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
+const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, ghost: true, line: true, shareGhosts: true,
   curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1 });
 if (typeof settings.traffic !== 'number') settings.traffic = 1;
 if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
 if (!['slide', 'tilt', 'buttons'].includes(settings.touchSteer)) settings.touchSteer = 'slide';
 settings.curves = { ...DEFAULT_CURVES, ...settings.curves };
 if (typeof settings.music !== 'number') settings.music = 0.4;
-const saveSettings = () => save('apex.settings', settings);
+const saveSettings = () => saveValue('apex.settings', settings);
 
 // ---------- Menu sound ----------
 
@@ -148,11 +187,11 @@ const menuAudio = new MenuAudio();
 /// Endless mode's adaptive music (shares the menu sound's audio context).
 const driveMusic = new DriveMusic();
 /// The endless road's tape deck (top right): CC0 songs and the generated score, play/pause, next, stop.
-const tapeDeck = new TapeDeck(driveMusic, $('hud-tape'), (t) => save('apex.tape', t));
+const tapeDeck = new TapeDeck(driveMusic, $('hud-tape'), (t) => saveValue('apex.tape', t));
 /// Endless mode's cinematic camera (F or the FILM button), letterbox and region titles.
 const cinema = new CinemaUi($('cine'));
 let titleTimer = 0;
-tapeDeck.tape.load(store('apex.tape', {}));
+tapeDeck.tape.load(loadObject('apex.tape', {}));
 /// Screens where the menu music plays: everywhere but on track.
 const QUIET = new Set(['loading', 'hud', 'pause', 'replay', 'photo']);
 function updateMenuAudio() {
@@ -163,14 +202,23 @@ function updateMenuAudio() {
   tapeDeck.duck(screen !== 'hud');
   if (!settings.sound) tapeDeck.mute();
 }
-for (const ev of ['pointerdown', 'keydown'] as const) {
-  window.addEventListener(ev, () => {
+const detachAudioUnlock = () => {
+  window.removeEventListener('pointerdown', onAudioUnlock, true);
+  window.removeEventListener('keydown', onAudioUnlock, true);
+};
+const onAudioUnlock = () => {
+  if (!menuAudio.context || menuAudio.context.state !== 'running') {
     menuAudio.unlock();
     driveMusic.attach(menuAudio.context);
     updateMenuAudio();
-    if (racing && settings.sound) void audio.start();
-  }, { capture: true, passive: true });
-}
+  }
+  if (racing && settings.sound && !audio.started) void audio.start();
+  if (menuAudio.context?.state === 'running' && (!racing || !settings.sound || audio.started)) {
+    detachAudioUnlock();
+  }
+};
+window.addEventListener('pointerdown', onAudioUnlock, { capture: true, passive: true });
+window.addEventListener('keydown', onAudioUnlock, { capture: true, passive: true });
 let hovered: Element | null = null;
 const uiButton = (t: EventTarget | null) => (t instanceof Element ? t.closest('button, .chip-btn, [role="radio"]') : null);
 document.addEventListener('pointerover', (e) => {
@@ -196,11 +244,11 @@ document.addEventListener('click', (e) => {
 /// A new player's first visit skips the menus: straight into free roam with the stock car in Fun mode, a launch
 /// challenge against the real car's 0-100 on screen. The welcome comes after, the first time they pause.
 let firstDrive = false;
-const firstVisit = () => !localStorage.getItem('apex.onboarded') && !new URLSearchParams(location.search).has('test');
+const firstVisit = () => !loadString('apex.onboarded', '') && !new URLSearchParams(location.search).has('test');
 
 function startFirstDrive() {
   if (!firstVisit() || screen !== 'title' || racing) return;
-  localStorage.setItem('apex.onboarded', '1');
+  saveValue('apex.onboarded', '1');
   firstDrive = true;
   // Fun mode for this session only: the saved choice stays as it is.
   mode = 'fun';
@@ -246,14 +294,14 @@ function showWelcome() {
   };
   window.addEventListener('keydown', onKey, true);
   $('w-later').onclick = keepDriving;
-  $('w-garage').onclick = () => { close(); quit(); garage.mode = mode; garage.open(); showGarageTab(''); show('garage'); };
+  $('w-garage').onclick = () => { close(); quit(); garage.mode = mode; garage.open(); showGarageTab('', false); show('garage'); };
   $('w-go').onclick = () => { close(); quit(); pickEndless(false); startRace(); };
   $('w-go').focus();
 }
 
 // ---------- Quality ----------
 
-const governor = new Governor(settings.quality, store<number>('apex.qlevel', 0));
+const governor = new Governor(settings.quality, loadNumber('apex.qlevel', 0));
 let floorFor = { level: -1, h: 0 };
 /// Push the governor's level to the renderer: the pixel floor for this canvas height, and the particle cap.
 function applyQuality(h: number) {
@@ -261,7 +309,7 @@ function applyQuality(h: number) {
   floorFor = { level: governor.level, h };
   game.set_pixel_step(pixelStep(governor.level));
   game.set_effects(effectsFor(governor.level, settings.effects));
-  if (settings.quality === 'auto') save('apex.qlevel', governor.level);
+  if (settings.quality === 'auto') saveValue('apex.qlevel', governor.level);
 }
 
 // ---------- State layout from the worker (see crates/web-sim/src/session.rs) ----------
@@ -296,23 +344,28 @@ function fillPlay() {
 }
 
 function show(name: string) {
-  if (screen === 'tracks' && name !== 'tracks') leaveTracks();
+  const prev = screen;
+  if (prev === 'tracks' && name !== 'tracks') leaveTracks();
+  if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
+  if (prev === 'garage' && name !== 'garage') popDialog($('g-sheet'), false);
   // Back at the title after changing things: keep a signed-in player's other devices in step.
-  if (name === 'title' && screen !== 'title' && screen !== 'loading') scheduleSync();
-  const opening = name === 'tracks' && screen !== 'tracks';
+  if (name === 'title' && prev !== 'title' && prev !== 'loading') scheduleSync();
+  const opening = name === 'tracks' && prev !== 'tracks';
   if (name === 'garage') showPreview();
-  else if (screen === 'garage') game?.clear_showroom();
+  else if (prev === 'garage') game?.clear_showroom();
   screen = name;
   updateMenuAudio();
   for (const id of screens) $(id).hidden = id !== name && !(name === 'pause' && id === 'hud');
-  // After unhiding, so the editor can measure its canvas to frame the track.
+  // After unhiding, so the editor and showroom can measure their layout once.
+  if (name === 'garage') updatePreviewRect();
   if (opening) openTracks();
   if (name === 'online' && !room) openOnline();
   if (name === 'play') fillPlay();
-  if (name !== 'hud' && name !== 'pause') closeDrawers();
+  if (name !== 'hud' && name !== 'pause' && name !== 'photo') closeDrawers(false);
   // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
   const first = $(name).querySelector<HTMLElement>('.primary:not([disabled]):not([hidden])') ?? $(name).querySelector<HTMLElement>('button:not([disabled])');
-  if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
+  if (name === 'pause') pushDialog($('pause'), first);
+  else if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
 }
 
 // ---------- Engine start-up ----------
@@ -324,6 +377,9 @@ let centreline: number[] = [];
 let racing = false;
 let paused = false;
 let finished = false;
+let contextLost = false;
+let renderFault = false;
+let audioOn = false;
 const audio = new EngineAudio();
 const ghost = new Ghost();
 /// Identifies the car build, so each build keeps its own ghost. The garage changes it.
@@ -347,6 +403,7 @@ function bakeSound(v: string) {
 let garageSeq = 0;
 const garageWaiting = new Map<number, { ok: (s: string) => void; fail: (e: Error) => void }>();
 function garageCall(op: string, a = '', b = ''): Promise<string> {
+  if (!worker) return Promise.reject(new Error('The physics worker is not running.'));
   return new Promise((ok, fail) => {
     const id = ++garageSeq;
     garageWaiting.set(id, { ok, fail });
@@ -361,7 +418,7 @@ const garage = new Garage(garageCall, (f: Fitted) => {
   customCar = f.custom;
   $('car-name').textContent = f.name;
   $('car-line').textContent = f.summary;
-  $('setup-car').textContent = f.buildId === 'stock' ? 'MX-5 (ND) 2.0' : 'MX-5 (ND) MODIFIED';
+  $('setup-car').textContent = f.name;
   try { game?.set_vehicle(vehicle); } catch (e) { console.warn('could not show this build:', e); }
   // Restart the demo car with the new build so its sound and behaviour match.
   if (changed && !racing) worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
@@ -384,11 +441,55 @@ function showPreview() {
   if (!game || !previewCar) return;
   try { game.set_showroom(previewCar); } catch (e) { console.warn('could not show this car:', e); }
 }
-function framePreview() {
-  const r = $('g-frame').getBoundingClientRect();
-  const W = canvas.clientWidth || 1, H = canvas.clientHeight || 1;
-  game?.frame_showroom((r.left + r.width / 2) / W, (r.top + r.height / 2) / H, r.width / W, r.height / H);
+
+// Cached canvas & showroom frame geometry kept fresh via ResizeObserver (no per-frame layout reflows).
+let viewSize: [number, number] = [Math.max(1, Math.round(canvas.clientWidth || innerWidth)), Math.max(1, Math.round(canvas.clientHeight || innerHeight))];
+let frameRect: { left: number; top: number; width: number; height: number } | null = null;
+let previewFrameDirty = true;
+
+function updateViewSize(cw?: number, ch?: number) {
+  const w = Math.max(1, Math.round(cw ?? (canvas.clientWidth || innerWidth)));
+  const h = Math.max(1, Math.round(ch ?? (canvas.clientHeight || innerHeight)));
+  viewSize = [w, h];
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  previewFrameDirty = true;
 }
+
+function updatePreviewRect() {
+  const r = $('g-frame').getBoundingClientRect();
+  if (r.width > 0 && r.height > 0) {
+    frameRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    previewFrameDirty = true;
+  }
+}
+
+function framePreview() {
+  if (!frameRect) updatePreviewRect();
+  const r = frameRect;
+  if (!r || !game) return;
+  const [W, H] = viewSize;
+  game.frame_showroom((r.left + r.width / 2) / Math.max(1, W), (r.top + r.height / 2) / Math.max(1, H), r.width / Math.max(1, W), r.height / Math.max(1, H));
+  previewFrameDirty = false;
+}
+
+if (typeof ResizeObserver !== 'undefined') {
+  const ro = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.target === canvas) updateViewSize(entry.contentRect.width, entry.contentRect.height);
+      else if (entry.target === $('g-frame')) updatePreviewRect();
+    }
+  });
+  ro.observe(canvas);
+  ro.observe($('g-frame'));
+}
+window.addEventListener('resize', () => {
+  updateViewSize();
+  if (screen === 'garage') updatePreviewRect();
+});
+
 {
   const show = $('g-show');
   let drag: { x: number; y: number } | null = null;
@@ -410,30 +511,75 @@ function framePreview() {
   }
 }
 
+function configureRenderer(g: Game) {
+  g.set_view(settings.view);
+  g.set_camera_fx(settings.shake, settings.fovKick);
+  g.set_effects(settings.effects);
+  applyConditions();
+  applyPaint();
+  const saved = loadString('apex.style', '');
+  if (saved) {
+    try { g.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
+  }
+  floorFor.level = -1;
+}
+
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  contextLost = true;
+  if (racing && !paused) togglePause();
+  notify('warn', 'GRAPHICS PAUSED', 'The browser reset the graphics context. Waiting to restore…', { key: 'webgl', ms: 0 });
+});
+
+canvas.addEventListener('webglcontextrestored', () => {
+  contextLost = false;
+  void (async () => {
+    try {
+      game?.free();
+      game = null;
+      const g = await Game.create(canvas);
+      game = g;
+      configureRenderer(g);
+      if (vehicle) { try { g.set_vehicle(vehicle); } catch { /* fallback stock */ } }
+      if (endlessSeed !== null) g.set_endless(endlessSeed);
+      else if (trackJson) { try { g.set_track(trackJson); } catch { /* fallback stock */ } }
+      if (liveLine) g.set_racing_line(liveLine.points);
+      if (screen === 'garage') { showPreview(); updatePreviewRect(); }
+      renderFault = false;
+      notify('good', 'GRAPHICS RESTORED', 'Renderer recovered.', { key: 'webgl', ms: 3000 });
+    } catch (err) {
+      renderFault = true;
+      console.error('could not restore graphics context:', err);
+      fail('The graphics context was lost and could not be restored. Reload the page to continue.');
+    }
+  })();
+});
+
 async function boot() {
   const text = $('loading-text');
   try {
     await init();
-    sizeCanvas();
+    updateViewSize();
     game = await Game.create(canvas);
-    game.set_view(settings.view);
-    game.set_camera_fx(settings.shake, settings.fovKick);
-    game.set_effects(settings.effects);
-    applyConditions();
-    applyPaint();
-    const saved = localStorage.getItem('apex.style');
-    if (saved) {
-      try { game.set_style(saved); } catch { /* a bad saved style falls back to the default */ }
-    }
+    configureRenderer(game);
     $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
     if (!serverUrl()) $('title-online-hint').textContent = 'RACE PEOPLE · COMING SOON';
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
-    worker.onerror = (e) => fail(`The physics worker stopped: ${e.message}`);
+    worker.onerror = (e) => {
+      const err = new Error(`The physics worker stopped: ${e.message || 'unknown error'}`);
+      for (const w of garageWaiting.values()) w.fail(err);
+      garageWaiting.clear();
+      fail(err.message);
+    };
     soundWorker = new Worker(new URL('./sound-worker.js', import.meta.url), { type: 'module' });
     soundWorker.onmessage = (e) => {
       if (e.data.error) console.warn('engine sound bake failed:', e.data.error);
       else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
+    };
+    soundWorker.onerror = (e) => {
+      console.warn('sound worker failed:', e.message || e);
+      bakedFor = null;
     };
     // Start a quiet demo session so the title screen has a car on track behind it.
     worker.postMessage({ type: 'start', wetness: wetness(), mode: 'fun' });
@@ -519,9 +665,51 @@ let lastShiftPad = { up: false, down: false, view: false, pause: false, look: fa
 const isDriving = () => screen === 'hud' && racing && !paused;
 
 window.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement && e.target.type === 'range') return;
+  if (e.defaultPrevented) return;
   const k = e.code;
-  if (k === 'Escape' && (!$('look').hidden || !$('telemetry').hidden)) { closeDrawers(); return; }
+  // Trap Tab inside the topmost open modal dialog (#pause, #look, #telemetry, #g-sheet).
+  if (k === 'Tab' && dialogStack.length) {
+    while (dialogStack.length && dialogStack[dialogStack.length - 1].el.hidden) dialogStack.pop();
+    const top = dialogStack[dialogStack.length - 1];
+    if (top) {
+      const items = visibleFocusables(top.el);
+      if (items.length) {
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        e.preventDefault();
+        if (i < 0) items[e.shiftKey ? items.length - 1 : 0].focus();
+        else items[(i + (e.shiftKey ? items.length - 1 : 1)) % items.length].focus();
+        return;
+      }
+    }
+  }
+  const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+  if (e.target instanceof HTMLInputElement && e.target.type === 'range' && k !== 'Escape') return;
+  // Closing a drawer always takes precedence over screen navigation or Photo Mode exit.
+  if (k === 'Escape' && (!$('look').hidden || !$('telemetry').hidden)) {
+    e.preventDefault();
+    closeDrawers();
+    return;
+  }
+  if (inInput) return;
+  if (screen === 'photo') {
+    if (k === 'KeyH') $('ph-bar').hidden = !$('ph-bar').hidden;
+    else if (k === 'Escape') { e.preventDefault(); closePhoto(); }
+    else if (k === 'BracketLeft') photoCar(-1);
+    else if (k === 'BracketRight') photoCar(1);
+    return;
+  }
+  if (screen === 'replay' && viewer) {
+    switch (k) {
+      case 'Space': e.preventDefault(); $('rp-play').click(); break;
+      case 'ArrowLeft': viewerSeek(viewer.t - 5); break;
+      case 'ArrowRight': viewerSeek(viewer.t + 5); break;
+      case 'KeyC': $('rp-camera').click(); break;
+      case 'BracketLeft': viewerCar(-1); break;
+      case 'BracketRight': viewerCar(1); break;
+      case 'Escape': e.preventDefault(); closeViewer(); break;
+    }
+    return;
+  }
   if (screen === 'hud' || screen === 'pause') {
     if (k === 'Escape' || k === 'KeyP') { e.preventDefault(); togglePause(); return; }
   }
@@ -541,11 +729,13 @@ window.addEventListener('keydown', (e) => {
     keys.add(k);
   } else if (screen === 'title' && k === 'Enter' && document.activeElement === document.body) {
     show('play');
-  } else if (screen === 'tracks' && (k === 'Delete' || k === 'Backspace') && !(e.target instanceof HTMLInputElement)) {
+  } else if (screen === 'tracks' && (k === 'Delete' || k === 'Backspace')) {
     editor.removeSelected();
   } else if (k === 'Escape' && screen === 'garage' && garageTab) {
+    e.preventDefault();
     $('g-sheet-close').click();
   } else if (k === 'Escape' && screen in ESCAPE_TO) {
+    e.preventDefault();
     if (screen === 'controls') $('controls-back').click();
     else {
       // Press the screen's own BACK so its side effects run too.
@@ -680,7 +870,7 @@ let endlessPicked = false;
 /// The endless road being driven: its seed, or null on a circuit.
 let endlessSeed: number | null = null;
 /// Furthest anyone has driven on an endless road in this browser, m.
-let endlessBest = store<number>('apex.endless.best', 0);
+let endlessBest = loadNumber('apex.endless.best', 0);
 let endlessRecordShown = false;
 /// The biome the car was last in (index into the generator's biome list), to announce a new one.
 let endlessBiome = 0;
@@ -730,7 +920,7 @@ function startEndless() {
   leaveFieldRace();
   if (settings.sound) void audio.start();
   endlessSeed = (Math.random() * 0xffffffff) >>> 0;
-  game?.set_ghost(new Float32Array(0));
+  game?.set_ghost(EMPTY);
   game?.set_endless(endlessSeed);
   endlessBiome = 0;
   endlessTrail = [0];
@@ -805,7 +995,7 @@ function updateEndlessHud(s: Float32Array) {
   if (furthest > endlessBest) {
     endlessBest = furthest;
     if (!endlessRecordShown) { endlessRecordShown = true; flash('NEW RECORD! KEEP GOING', 2500); }
-    if (++hudTick % 60 === 0) save('apex.endless.best', endlessBest);
+    if (++hudTick % 60 === 0) saveValue('apex.endless.best', endlessBest);
   }
   txt('hud-best', `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`);
   const biome = game?.endless_biome() ?? -1;
@@ -896,7 +1086,7 @@ function startRace(free = false) {
   if (settings.sound) void audio.start();
   ghost.use(buildId, mode, trackKey);
   ghostClock = { lap: 0, lastT: 0, base: 0, start: 0 };
-  game?.set_ghost(new Float32Array(0));
+  game?.set_ghost(EMPTY);
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, track: trackJson, assists: assistsJson() });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
@@ -910,7 +1100,7 @@ function startRace(free = false) {
 
 // ---------- Career: tiers of races by class, stars for results ----------
 
-let career = cleanProgress(store('apex.career', null));
+let career = cleanProgress(loadObject('apex.career', {}));
 /// The career event being raced (its setup stands in for the player's own until it ends).
 let careerEvent: CareerEvent | null = null;
 let careerScored = false;
@@ -918,7 +1108,7 @@ let careerScored = false;
 let trackBeforeCareer = '';
 
 async function openCareer() {
-  career = cleanProgress(store('apex.career', null));
+  career = cleanProgress(loadObject('apex.career', {}));
   $('k-stars').textContent = `${totalStars(career)} / ${MAX_STARS} ★`;
   $('k-msg').hidden = true;
   fillDaily();
@@ -990,7 +1180,7 @@ async function startCareerEvent(e: CareerEvent) {
 function endCareer() {
   if (!careerEvent) return;
   careerEvent = null;
-  raceSetup = store('apex.race', DEFAULT_SETUP);
+  raceSetup = loadObject('apex.race', DEFAULT_SETUP);
   if (!(raceSetup.format in FORMATS)) raceSetup = { ...DEFAULT_SETUP };
   const back = [...savedTracks, ...stockTracks].find((t) => t.id === trackBeforeCareer) ?? stockTracks[0];
   if (back) void useTrack(back);
@@ -1005,7 +1195,7 @@ function scoreCareer(e: CareerEvent, me: { position: number; finish: number | nu
   const stars = me ? starsFor(me.position, me.finish !== null || me.out !== null) : 0;
   const better = recordStars(career, e.id, stars);
   if (better) {
-    save('apex.career', career);
+    saveValue('apex.career', career);
     scheduleSync();
   }
   let line = `${e.name} · ${starText(stars)}${better ? ' · NEW BEST' : ''}`;
@@ -1017,7 +1207,7 @@ function scoreCareer(e: CareerEvent, me: { position: number; finish: number | nu
 // ---------- Daily challenge: today's car, track and mode for everyone; runs judged by the server ----------
 
 let dailyToday: DailyChallenge | null = null;
-let dailyBests = cleanBests(store('apex.daily', {}), today());
+let dailyBests = cleanBests(loadObject('apex.daily', {}), today());
 /// A daily run under way (or just finished): its challenge and the inputs of every tick.
 let dailyRun: { c: DailyChallenge; rec: RunRecorder; finishing: boolean; ghost: RunGhost | null } | null = null;
 /// Someone's weekly run to race, replayed into a ghost (see `pickGhost`).
@@ -1115,7 +1305,7 @@ async function startEvent(c: DailyChallenge) {
     game?.set_track(c.track);
     game?.set_vehicle(c.vehicle);
   } catch (e) { console.warn(e); }
-  game?.set_ghost(new Float32Array(0));
+  game?.set_ghost(EMPTY);
   txt('hud-laps', `/${LAPS}`);
   txt('hud-mode', `${mode.toUpperCase()} MODE · ${c.kind === 'weekly' ? 'WEEKLY' : 'DAILY'}`);
   $('p-mode').textContent = mode.toUpperCase();
@@ -1184,7 +1374,7 @@ async function judgeDaily() {
   const span = weekly ? 'THIS WEEK' : 'TODAY';
   const better = recordBest(bests, id, time);
   if (better) {
-    save(weekly ? 'apex.weekly' : 'apex.daily', bests);
+    saveValue(weekly ? 'apex.weekly' : 'apex.daily', bests);
     scheduleSync();
   }
   let head = better ? `NEW PERSONAL BEST ${span}` : `YOUR BEST ${span} ${fmtTime(bests[String(id)])}`;
@@ -1197,7 +1387,7 @@ async function judgeDaily() {
   line.textContent = `${head} · SENDING TO THE BOARD…`;
   const lead = better ? 'NEW PERSONAL BEST · ' : '';
   try {
-    const name = store<string>('apex.nick', '') || 'DRIVER';
+    const name = loadString('apex.nick', '') || 'DRIVER';
     const sent = await account.api<Ticket & { ticket: number }>('POST', weekly ? '/weekly' : '/daily', {
       [weekly ? 'week' : 'day']: id, pid: playerId(), name, inputs: encodeInputs(run.rec.inputs), claim: time,
     });
@@ -1247,8 +1437,8 @@ async function judgeDaily() {
 // ---------- Weekly event: one car on one real circuit for a week, a shared board, and friends' ghosts ----------
 
 let weeklyNow: DailyChallenge | null = null;
-let weeklyBests = cleanBests(store('apex.weekly', {}), thisWeek());
-let friends = cleanFriends(store('apex.friends', []));
+let weeklyBests = cleanBests(loadObject('apex.weekly', {}), thisWeek());
+let friends = cleanFriends(loadArray('apex.friends', []));
 /// This player's friend code (worked out from their player id, as the server does).
 let myCode = '';
 /// The ghost picked for the next weekly drive.
@@ -1355,7 +1545,7 @@ function friendRow(c: DailyChallenge, code: string, name: string, t: { time: num
   drop.setAttribute('aria-label', `Remove ${name}`);
   drop.onclick = () => {
     friends = friends.filter((f) => f.code !== code);
-    save('apex.friends', friends);
+    saveValue('apex.friends', friends);
     scheduleSync();
     void fillWeeklyBoards(c);
   };
@@ -1390,7 +1580,7 @@ function addFriendFrom(codeText: string, name: string): boolean {
     weeklyMsg(code === myCode ? "THAT'S YOUR OWN CODE" : 'YOUR FRIENDS LIST IS FULL (50)', true);
     return false;
   }
-  save('apex.friends', friends);
+  saveValue('apex.friends', friends);
   scheduleSync();
   weeklyMsg(`ADDED ${(name || showCode(code)).toUpperCase()}`);
   return true;
@@ -1405,7 +1595,7 @@ $('w-add').onclick = () => {
 };
 $('w-invite').onclick = async () => {
   myCode ||= await friendCode(playerId());
-  const link = inviteLink(location.href, myCode, store<string>('apex.nick', '') || '');
+  const link = inviteLink(location.href, myCode, loadString('apex.nick', ''));
   try {
     await navigator.clipboard.writeText(link);
     weeklyMsg('INVITE LINK COPIED. WHOEVER OPENS IT ADDS YOU AS A FRIEND.');
@@ -1525,15 +1715,16 @@ function fillBench() {
 // ---------- Races against the field ----------
 
 const learned = new LearnedCache();
-let raceSetup: RaceSetup = store('apex.race', DEFAULT_SETUP);
+let raceSetup: RaceSetup = loadObject('apex.race', DEFAULT_SETUP);
 if (!(raceSetup.format in FORMATS)) raceSetup = { ...DEFAULT_SETUP };
 /// The assists you chose per mode; a mode missing here uses its own.
-const assistsByMode: Record<string, Assists> = store('apex.assists', {});
+const assistsByMode: Record<string, Assists> = loadObject('apex.assists', {});
 /// A race against the field is under way (or just finished).
 let raceOn = false;
 let raceState: Float32Array | null = null;
 let standings: Standings | null = null;
 let lightsShown = -1;
+let lightsTimer = 0;
 let racePhase = 0;
 let raceMsg = '';
 
@@ -1545,7 +1736,7 @@ const learnedKey = () => `${buildId}|${trackKey || 'stock'}|${mode}${wetness() >
 // ---------- Time of day and weather ----------
 
 interface Weather { hour: number; weather: 'clear' | 'cloudy' | 'rain' | 'fog' }
-const conditions: Weather = store('apex.conditions', { hour: -1, weather: 'clear' });
+const conditions: Weather = loadObject('apex.conditions', { hour: -1, weather: 'clear' });
 const WEATHER_LINES: Record<Weather['weather'], string> = {
   clear: 'Dry track.',
   cloudy: 'Grey skies, soft light. Dry track.',
@@ -1564,7 +1755,7 @@ function fillConditions() {
   for (const b of all('[data-hour]')) b.setAttribute('aria-checked', String(Number(b.dataset.hour) === conditions.hour));
   for (const b of all('[data-weather]')) b.setAttribute('aria-checked', String(b.dataset.weather === conditions.weather));
   $('setup-weather-line').textContent = WEATHER_LINES[conditions.weather];
-  save('apex.conditions', conditions);
+  saveValue('apex.conditions', conditions);
   applyConditions();
 }
 for (const b of all('[data-hour]')) b.onclick = () => { conditions.hour = Number(b.dataset.hour); fillConditions(); };
@@ -1614,7 +1805,7 @@ function fillSetup() {
   for (const b of all('[data-assist]')) b.setAttribute('aria-pressed', String(a[b.dataset.assist as keyof Assists]));
   $('setup-assists-reset').hidden = !assistsByMode[mode];
   $('setup-gearbox').textContent = a.auto_shift ? 'AUTOMATIC' : 'MANUAL (E / Q)';
-  save('apex.race', s);
+  saveValue('apex.race', s);
   fillConditions();
 }
 
@@ -1629,12 +1820,12 @@ for (const b of all('[data-assist]')) b.onclick = () => {
   a[k] = !a[k];
   if (sameAssists(a, modeAssists(mode))) delete assistsByMode[mode];
   else assistsByMode[mode] = a;
-  save('apex.assists', assistsByMode);
+  saveValue('apex.assists', assistsByMode);
   fillSetup();
 };
 $('setup-assists-reset').onclick = () => {
   delete assistsByMode[mode];
-  save('apex.assists', assistsByMode);
+  saveValue('apex.assists', assistsByMode);
   fillSetup();
 };
 
@@ -1647,6 +1838,8 @@ function startFieldRace() {
   if (!worker) return;
   if (onlineRace) endOnlineRace();
   leaveEndless();
+  clearTimeout(lightsTimer);
+  lightsTimer = 0;
   finished = false;
   paused = false;
   racing = true;
@@ -1665,7 +1858,7 @@ function startFieldRace() {
   LAPS = plannedLaps(raceSetup);
   txt('hud-laps', `/${LAPS}`);
   if (settings.sound) void audio.start();
-  game?.set_ghost(new Float32Array(0));
+  game?.set_ghost(EMPTY);
   const seed = (Math.random() * 0x7fffffff) >>> 0;
   const known = learned.get(learnedKey());
   worker.postMessage({
@@ -1690,6 +1883,8 @@ function startFieldRace() {
 
 /// Back from a race to driving alone.
 function leaveFieldRace() {
+  clearTimeout(lightsTimer);
+  lightsTimer = 0;
   if (!raceOn && $('hud-pos-box').hidden) return;
   raceOn = false;
   raceState = null;
@@ -1698,7 +1893,7 @@ function leaveFieldRace() {
   $('hud-cond').hidden = true;
   $('hud-lights').hidden = true;
   if (!onlineRace) $('hud-order').hidden = true;
-  game?.set_others(new Float32Array(0));
+  game?.set_others(EMPTY);
   rivalDots?.replaceChildren();
 }
 
@@ -1712,6 +1907,8 @@ function updateRaceHud(r: Float32Array) {
   if (phase === PHASE.countdown) {
     const lit = Math.max(0, Math.min(5, Math.floor(5 - r[R.countdown] + 1)));
     if (lit !== lightsShown) {
+      clearTimeout(lightsTimer);
+      lightsTimer = 0;
       lightsShown = lit;
       lights.hidden = false;
       lights.classList.remove('go');
@@ -1720,7 +1917,8 @@ function updateRaceHud(r: Float32Array) {
   } else if (racePhase === PHASE.countdown && phase === PHASE.green) {
     lights.classList.add('go');
     all('i', lights).forEach((el) => el.classList.remove('on'));
-    setTimeout(() => { lights.hidden = true; }, 900);
+    clearTimeout(lightsTimer);
+    lightsTimer = window.setTimeout(() => { lightsTimer = 0; lights.hidden = true; }, 900);
   }
   if (phase === PHASE.finished && racePhase !== PHASE.finished && racing) finishRace();
   racePhase = phase;
@@ -1846,7 +2044,7 @@ function togglePause() {
   // An online race can't be paused: the menu opens and the car brakes, but the clock keeps running.
   if (!onlineRace) worker?.postMessage({ type: 'pause', paused });
   if (paused) {
-    closeDrawers();
+    closeDrawers(false);
     fillPause();
     show('pause');
     if (firstDrive) {
@@ -1870,7 +2068,7 @@ function leaveFreeRoam() {
 // ---------- Drag strip: a christmas tree, two lanes, and a timeslip (drag.ts) ----------
 
 interface DragSetup { distance: Distance; opp: 'stock' | 'build' | 'best' | 'friend' }
-let dragSetup: DragSetup = store('apex.dragsetup', { distance: 'quarter', opp: 'stock' } as DragSetup);
+let dragSetup: DragSetup = loadObject('apex.dragsetup', { distance: 'quarter', opp: 'stock' } as DragSetup);
 /// A friend's run from a link, to race (this visit only).
 let dragFriend: DragRun | null = null;
 /// The computer driver's runs, by car file, mode and distance (they take a moment to work out).
@@ -1907,19 +2105,19 @@ const kmhText = (kmh: number | null) => (kmh === null ? '-' : settings.mph ? `${
 /// A speed for the slip's table (the unit is in the row's label).
 const speedNum = (kmh: number | null) => (kmh === null ? '-' : (settings.mph ? kmh * 0.621371 : kmh).toFixed(1));
 const dragBestKey = (d: Distance) => `apex.drag.${buildId}.${mode}.${d}`;
-const dragBest = (d: Distance): DragRun | null => readRun(store<unknown>(dragBestKey(d), null));
+const dragBest = (d: Distance): DragRun | null => readRun(loadObject<Record<string, unknown>>(dragBestKey(d), {}));
 
 function robotRun(text: string, carName: string, d: Distance): Promise<DragRun> {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
   const key = `${h >>> 0}|${text.length}|${mode}|${d}`;
-  let p = robotRuns.get(key);
+  let p = lruGet(robotRuns, key);
   if (!p) {
     p = garageCall('drag', text, `${mode}|${LENGTH[d] + 30}`).then((j) => ({
       name: 'COMPUTER', car: carName, mode, distance: d, lead: 0, path: pathOf(JSON.parse(j) as number[]),
     }));
     p.catch(() => robotRuns.delete(key));
-    robotRuns.set(key, p);
+    lruSet(robotRuns, key, p);
   }
   return p;
 }
@@ -1974,8 +2172,8 @@ async function fillRobot() {
   }
 }
 
-for (const b of all('.dg-dist')) b.addEventListener('click', () => { dragSetup.distance = b.dataset.dist as Distance; save('apex.dragsetup', dragSetup); fillDragSetup(); });
-for (const b of all('.dg-opp')) b.addEventListener('click', () => { dragSetup.opp = b.dataset.opp as DragSetup['opp']; save('apex.dragsetup', dragSetup); fillDragSetup(); });
+for (const b of all('.dg-dist')) b.addEventListener('click', () => { dragSetup.distance = b.dataset.dist as Distance; saveValue('apex.dragsetup', dragSetup); fillDragSetup(); });
+for (const b of all('.dg-opp')) b.addEventListener('click', () => { dragSetup.opp = b.dataset.opp as DragSetup['opp']; saveValue('apex.dragsetup', dragSetup); fillDragSetup(); });
 $('play-drag').onclick = openDrag;
 $('dg-start').onclick = () => void startDrag();
 $('dg-again').onclick = () => void startDrag();
@@ -1985,7 +2183,7 @@ $('dg-slip-share').onclick = () => void shareDrag(dragBest(drag?.distance ?? dra
 
 async function shareDrag(run: DragRun | null, msg: HTMLElement) {
   if (!run) return;
-  const named = { ...run, name: (store<string>('apex.nick', '') || 'A FRIEND').toUpperCase() };
+  const named = { ...run, name: (loadString('apex.nick', '') || 'A FRIEND').toUpperCase() };
   const link = `${location.origin}${location.pathname}#drag=${encodeRun(named)}`;
   msg.hidden = false;
   try {
@@ -2048,7 +2246,7 @@ async function startDrag() {
   replays.clear();
   steer = 0;
   if (settings.sound) void audio.start();
-  game?.set_ghost(new Float32Array(0));
+  game?.set_ghost(EMPTY);
   worker.postMessage({ type: 'start', wetness: 0, mode, vehicle, track: JSON.stringify(DRAG_STRIP), slot: 0, assists: assistsJson() });
   txt('hud-mode', `${mode.toUpperCase()} MODE`);
   showAssistChips();
@@ -2069,8 +2267,8 @@ function leaveDrag() {
   $('hud-drag').hidden = true;
   $('dg-slip').hidden = true;
   game?.clear_other_cars();
-  game?.set_others(new Float32Array(0));
-  game?.set_ghost(new Float32Array(0));
+  game?.set_others(EMPTY);
+  game?.set_ghost(EMPTY);
   otherCarsKey = '';
   try { game?.set_track(trackJson || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
 }
@@ -2145,7 +2343,7 @@ function keepDragBest(g: DragLive) {
   if (old && (runSlip(old).et ?? 1e9) <= g.mine.et) return;
   const car = garage.fittedCar();
   const run: DragRun = { name: 'YOU', car: car ? shortName(car.name) : '', mode, distance: g.distance, lead: 0, path: trimPath(g.path, g.distance) };
-  save(dragBestKey(g.distance), run);
+  saveValue(dragBestKey(g.distance), run);
   g.newBest = true;
 }
 
@@ -2191,8 +2389,8 @@ function showSlip(g: DragLive) {
 function dragFrame() {
   const g = drag!;
   if (!g.opp || !g.base || g.treeT === null || !state) {
-    game?.set_others(new Float32Array(0));
-    game?.set_ghost(new Float32Array(0));
+    game?.set_others(EMPTY);
+    game?.set_ghost(EMPTY);
     return;
   }
   const since = state[S.simTime] - g.treeT - greenAt(g.hold);
@@ -2202,9 +2400,9 @@ function dragFrame() {
   const pose = [g.base[0] + d, g.base[1] - lane, g.base[2], g.base[3], g.base[4], g.base[5], g.base[6]];
   if (g.solid) {
     game?.set_others(Float32Array.from([...pose, 0.92, 0.93, 0.95]));
-    game?.set_ghost(new Float32Array(0));
+    game?.set_ghost(EMPTY);
   } else {
-    game?.set_others(new Float32Array(0));
+    game?.set_others(EMPTY);
     game?.set_ghost(Float32Array.from(pose));
   }
 }
@@ -2216,7 +2414,7 @@ function quit() {
   const fromDaily = endDaily();
   paused = false;
   finished = false;
-  if (endlessSeed !== null) save('apex.endless.best', endlessBest);
+  if (endlessSeed !== null) saveValue('apex.endless.best', endlessBest);
   leaveEndless();
   leaveFieldRace();
   worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle, track: trackJson });
@@ -2583,7 +2781,7 @@ let teleTimer = 0;
 function toggleDrawer(name: 'look' | 'telemetry') {
   const d = $(name);
   const open = d.hidden;
-  closeDrawers();
+  closeDrawers(false);
   if (!open) return;
   d.hidden = false;
   if (name === 'look') fillLook();
@@ -2592,16 +2790,21 @@ function toggleDrawer(name: 'look' | 'telemetry') {
     worker?.postMessage({ type: 'telemetry' });
     teleTimer = window.setInterval(() => worker?.postMessage({ type: 'telemetry' }), 250);
   }
+  pushDialog(d, name === 'look' ? $('look-close') : $('tele-close'));
 }
 
-function closeDrawers() {
+function closeDrawers(restoreFocus = true) {
+  const lookWasOpen = !$('look').hidden;
+  const teleWasOpen = !$('telemetry').hidden;
   $('look').hidden = true;
   $('telemetry').hidden = true;
   clearInterval(teleTimer);
+  if (lookWasOpen) popDialog($('look'), restoreFocus);
+  if (teleWasOpen) popDialog($('telemetry'), restoreFocus);
 }
 
-$('look-close').onclick = closeDrawers;
-$('tele-close').onclick = closeDrawers;
+$('look-close').onclick = () => closeDrawers(true);
+$('tele-close').onclick = () => closeDrawers(true);
 
 type Dial = [key: string, label: string, min: number, max: number, step: number];
 const DIALS: Dial[] = [
@@ -2625,7 +2828,7 @@ function applyStyle() {
   if (!game) return;
   try {
     game.set_style(JSON.stringify(style));
-    save('apex.style', game.style_json());
+    saveValue('apex.style', game.style_json());
   } catch (e) {
     console.warn('style rejected', e);
   }
@@ -2725,7 +2928,7 @@ function syncSettings() {
   $('fps').hidden = !settings.fps;
   $('touch').hidden = !settings.touch;
   $('set-tsteer-row').hidden = !settings.touch;
-  for (const b of all('[data-tsteer]')) b.setAttribute('aria-pressed', String(b.dataset.tsteer === settings.touchSteer));
+  for (const b of all('[data-tsteer]')) b.setAttribute('aria-checked', String(b.dataset.tsteer === settings.touchSteer));
   $<HTMLInputElement>('set-sound').checked = settings.sound;
   $<HTMLInputElement>('set-ghost').checked = settings.ghost;
   $<HTMLInputElement>('set-line').checked = settings.line;
@@ -2902,7 +3105,7 @@ $('wheel-ffb').onclick = async () => {
 };
 $('export-ghost').onclick = () => {
   ghost.use(buildId, mode, trackKey);
-  const f = ghost.exportFile({ name: store<string>('apex.nick', '') || 'DRIVER', build: buildId, mode, track: trackJson });
+  const f = ghost.exportFile({ name: loadString('apex.nick', '') || 'DRIVER', build: buildId, mode, track: trackJson });
   if (!f) { $('export-ghost').textContent = 'NO GHOST YET ON THIS TRACK'; return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(f)], { type: 'application/json' }));
@@ -2937,7 +3140,7 @@ for (const b of all('[data-go]')) {
     if (to === 'controls') controlsReturn = screen === 'pause' ? 'pause' : 'title';
     if (to === 'setup' && finished) quit();
     if (to === 'setup' && screen === 'play') pickEndless(false);
-    if (to === 'garage') { garage.mode = mode; garage.open(); showGarageTab(''); }
+    if (to === 'garage') { garage.mode = mode; garage.open(); showGarageTab('', false); }
     if (to === 'hub') openHub();
     if (to === 'career') void openCareer();
     if (to === 'title' || to === 'play' || to === 'setup') endCareer();
@@ -2973,11 +3176,33 @@ $('setup-more-btn').onclick = () => {
   $('setup-more-btn').setAttribute('aria-expanded', String(!box.hidden));
   $('setup-more-hint').textContent = box.hidden ? 'START · TIME · WEATHER · ASSISTS ▾' : 'HIDE ▴';
 };
+
+function wireTablist(root: Element | null, onPick: (tab: HTMLElement) => void) {
+  if (!root) return;
+  root.addEventListener('keydown', (e) => {
+    const ke = e as KeyboardEvent;
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ke.key)) return;
+    const tabs = all<HTMLElement>('[role="tab"]', root);
+    const i = tabs.indexOf(document.activeElement as HTMLElement);
+    if (i < 0 || !tabs.length) return;
+    ke.preventDefault();
+    const next = ke.key === 'Home' ? 0 : ke.key === 'End' ? tabs.length - 1
+      : (i + (ke.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    onPick(tabs[next]);
+    tabs[next].focus();
+  });
+}
+
 function showSettingsTab(tab: string) {
-  for (const b of all('[data-stab]')) b.setAttribute('aria-selected', String(b.dataset.stab === tab));
+  for (const b of all<HTMLElement>('[role="tab"][data-stab]')) {
+    const on = b.dataset.stab === tab;
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
   for (const p of all('[data-spanel]')) p.hidden = p.dataset.spanel !== tab;
 }
-for (const b of all('[data-stab]')) b.onclick = () => showSettingsTab(b.dataset.stab!);
+for (const b of all<HTMLElement>('[role="tab"][data-stab]')) b.onclick = () => showSettingsTab(b.dataset.stab!);
+wireTablist($('s-tablist'), (tab) => showSettingsTab(tab.dataset.stab!));
 $('g-fit').onclick = () => void garage.fit();
 $('g-stock').onclick = () => garage.stock();
 const fileInput = $<HTMLInputElement>('g-file');
@@ -3030,7 +3255,7 @@ let tracksDirty = false;
 const editor = new TrackEditor($<HTMLCanvasElement>('t-canvas'));
 
 const isStock = (t: TrackFile) => stockTracks.some((s) => s.id === t.id);
-const currentId = () => store<string>('apex.track', '');
+const currentId = () => loadString('apex.track', '');
 
 async function checkTrack(t: TrackFile): Promise<{ ok: boolean; problems: string[]; length_m: number }> {
   return JSON.parse(await garageCall('track-check', JSON.stringify(t)));
@@ -3044,7 +3269,7 @@ async function useTrack(t: TrackFile) {
   const stock = stockTracks[0] && t.id === stockTracks[0].id;
   trackJson = stock ? '' : JSON.stringify(t);
   trackKey = stock ? '' : shapeKey(t);
-  save('apex.track', t.id);
+  saveValue('apex.track', t.id);
   try { game?.set_track(JSON.stringify(t)); } catch (e) { console.warn('could not draw this track:', e); }
   $('setup-track').textContent = t.name.toUpperCase();
   $('setup-track-line').textContent = stock
@@ -3120,7 +3345,7 @@ function fillTrackList() {
   for (const t of [...stockTracks, ...savedTracks]) {
     const b = el('button', 'chip-btn', t.name.toUpperCase() + (isStock(t) ? ' · BUILT IN' : ''));
     b.setAttribute('role', 'radio');
-    b.setAttribute('aria-pressed', String(t === editing));
+    b.setAttribute('aria-checked', String(t === editing));
     b.onclick = () => openInEditor(t);
     list.append(b);
   }
@@ -3256,10 +3481,19 @@ function li(cells: [string, string, string], cls = ''): HTMLElement {
   return item;
 }
 
+let onlineCountTimer = 0;
+let onlineGoTimer = 0;
+
+function clearOnlineTimers() {
+  clearTimeout(onlineCountTimer);
+  clearTimeout(onlineGoTimer);
+  onlineCountTimer = onlineGoTimer = 0;
+}
+
 function openOnline() {
   const code = location.hash.match(/^#room=([A-Za-z0-9]{4,12})$/)?.[1];
   if (code) $<HTMLInputElement>('o-code').value = code.toUpperCase();
-  $<HTMLInputElement>('o-name').value = store<string>('apex.nick', '');
+  $<HTMLInputElement>('o-name').value = loadString('apex.nick', '');
   if (!serverUrl()) setOnlineStatus('Online racing is not switched on for this copy of the game yet (no server is set up).', true);
   for (const id of ['o-match', 'o-create', 'o-join-btn', 'o-refresh']) $<HTMLButtonElement>(id).disabled = !serverUrl();
   fillLobby();
@@ -3287,7 +3521,7 @@ function joinRoom(code: string, makePublic = false, classCap = '') {
   if (!serverUrl()) return;
   const name = $<HTMLInputElement>('o-name').value.trim();
   if (!name) { setOnlineStatus('Pick a nickname first.', true); $('o-name').focus(); return; }
-  save('apex.nick', name);
+  saveValue('apex.nick', name);
   room?.leave();
   const r = new OnlineRoom(code.toUpperCase());
   room = r;
@@ -3352,6 +3586,7 @@ function joinRoom(code: string, makePublic = false, classCap = '') {
 }
 
 function leaveRoom() {
+  clearOnlineTimers();
   rejoinTries = 0;
   room?.leave();
   room = null;
@@ -3362,6 +3597,7 @@ function leaveRoom() {
 
 /// The race starts in `inMs`: lay out the room's track, then start the physics on the dot.
 async function goOnline(startEpoch: number, grid: number[]) {
+  clearOnlineTimers();
   const inMs = Math.max(0, startEpoch - localEpoch());
   leaveFieldRace();
   leaveFreeRoam();
@@ -3394,13 +3630,19 @@ async function goOnline(startEpoch: number, grid: number[]) {
   show('hud');
   if (settings.sound) void audio.start();
   const t0 = performance.now();
+  const validPhase = () => room === r && onlineRace && (r.room?.phase === 'countdown' || r.room?.phase === 'race');
   const count = () => {
+    if (!validPhase()) return;
     const left = Math.ceil((inMs - (performance.now() - t0)) / 1000);
-    if (left > 0) { flash(String(left), 900); setTimeout(count, 250); }
+    if (left > 0) {
+      flash(String(left), 900);
+      onlineCountTimer = window.setTimeout(count, 250);
+    }
   };
   count();
-  setTimeout(() => {
-    if (room !== r || !onlineRace) return;
+  onlineGoTimer = window.setTimeout(() => {
+    onlineGoTimer = 0;
+    if (!validPhase()) return;
     racing = true;
     governor.reset();
     const slot = Math.max(0, grid.indexOf(r.me));
@@ -3412,10 +3654,11 @@ async function goOnline(startEpoch: number, grid: number[]) {
 }
 
 function endOnlineRace() {
+  clearOnlineTimers();
   onlineRace = false;
   applyConditions();
   $('hud-order').hidden = true;
-  game?.set_others(new Float32Array(0));
+  game?.set_others(EMPTY);
   // Back to the player's own track for everything else.
   try { game?.set_track(trackJson || JSON.stringify(stockTracks[0])); } catch (e) { console.warn(e); }
 }
@@ -3606,14 +3849,8 @@ $('o-invite').onclick = async () => {
 
 // ---------- Frame loop ----------
 
-function sizeCanvas() {
-  const w = Math.max(1, Math.round(canvas.clientWidth));
-  const h = Math.max(1, Math.round(canvas.clientHeight));
-  if (canvas.width !== w || canvas.height !== h) {
-    canvas.width = w;
-    canvas.height = h;
-  }
-  return [w, h];
+function sizeCanvas(): [number, number] {
+  return viewSize;
 }
 
 let lastFrame = performance.now();
@@ -3663,7 +3900,7 @@ function loop(now: number) {
   feedback(now);
   if (calibration) pollCalibration();
 
-  if (!game) return;
+  if (!game || contextLost || renderFault) return;
   if (viewer) {
     syncOtherCars(null);
     stepViewer(dt);
@@ -3686,11 +3923,19 @@ function loop(now: number) {
     const feel = state.length >= 64;
     const grip = state.subarray(S.grip, S.grip + 4), slide = state.subarray(S.slide, S.slide + 4), surf = state.subarray(S.surface, S.surface + 4);
     const live = driving && !paused;
-    audio.update(state[S.rpm], state[S.throttle], live && settings.sound, mps, feel ? tyreVoice(grip, slide, surf, mps) : undefined);
+    const wantAudio = live && settings.sound;
+    if (wantAudio) {
+      audioOn = true;
+      audio.update(state[S.rpm], state[S.throttle], true, mps, feel ? tyreVoice(grip, slide, surf, mps) : undefined);
+    } else if (audioOn) {
+      audioOn = false;
+      audio.update(0, 0, false);
+    }
     const gear = state[S.gear];
-    if (live && settings.sound) audio.shift(shiftOf(lastGear, gear));
+    if (wantAudio) audio.shift(shiftOf(lastGear, gear));
     lastGear = gear;
-    speedLines.update(mps, Math.min(dt, 0.1), live && screen === 'hud' && settings.effects >= 1, feel ? limitCue(grip, slide, surf, mps) : 0);
+    const showFx = live && screen === 'hud' && settings.effects >= 1;
+    speedLines.update(mps, Math.min(dt, 0.1), showFx, showFx && feel ? limitCue(grip, slide, surf, mps) : 0);
     game.show_racing_line(settings.line && racing && !drag);
     // Recolour the line ahead about ten times a second as your speed changes.
     if (settings.line && driving && liveLine && now - lineAt > 100) {
@@ -3701,7 +3946,7 @@ function loop(now: number) {
     if (raceOn && raceState) {
       syncOtherCars(null);
       game.set_others(framesOthers = othersFrom(raceState));
-      game.set_ghost(new Float32Array(0));
+      game.set_ghost(EMPTY);
       updateRaceDots(raceState);
     } else if (drag) {
       dragFrame();
@@ -3709,30 +3954,40 @@ function loop(now: number) {
       if (racing && !paused) lapRec.record(state[S.lap], state[S.lapTime], state);
       syncOtherCars(room);
       game.set_others(framesOthers = room.others(now));
-      game.set_ghost(new Float32Array(0));
+      game.set_ghost(EMPTY);
       if (now - orderAt > 250) {
         orderAt = now;
         fillOrder();
         txt('hud-mode', `${mode.toUpperCase()} MODE · ONLINE${room.ping ? ` · ${room.ping} MS` : ''}`);
       }
     } else if (dailyRun?.ghost && driving) {
-      game.set_ghost(settings.ghost ? runGhostPose(dailyRun.ghost.samples, state[S.simTime]) : new Float32Array(0));
+      game.set_ghost(settings.ghost ? runGhostPose(dailyRun.ghost.samples, state[S.simTime]) : EMPTY);
     } else if (driving && state[S.lap] > 0) {
       const t = state[S.lapTime];
       if (!paused) ghost.record(t, state);
-      game.set_ghost(settings.ghost ? ghost.pose(ghostTime(state[S.lap], t)) : new Float32Array(0));
+      game.set_ghost(settings.ghost ? ghost.pose(ghostTime(state[S.lap], t)) : EMPTY);
     } else {
-      game.set_ghost(new Float32Array(0));
+      game.set_ghost(EMPTY);
     }
   }
   if (state && racing && !paused && !finished && !viewer && !photo) replays.record(dt, state, framesOthers);
   if (screen === 'online' && !room && now - roomsAt > 8000) void fillPublicRooms();
   const [w, h] = sizeCanvas();
-  if (screen === 'garage') framePreview();
+  if (screen === 'garage' && previewFrameDirty) framePreview();
   const frozen = paused || !!photo || (viewer !== null && !viewer.playing);
   if (screen === 'hud' && racing && !paused && !viewer && !photo) governor.frame(gap);
   applyQuality(h);
-  const res = game.frame(w, h, frozen ? 0 : dt * (viewer?.speed ?? 1));
+  let res: ReturnType<Game['frame']>;
+  try {
+    res = game.frame(w, h, frozen ? 0 : dt * (viewer?.speed ?? 1));
+  } catch (e) {
+    renderFault = true;
+    console.error('renderer frame failed:', e);
+    if (racing && !paused) togglePause();
+    notify('bad', 'GRAPHICS STOPPED', 'The renderer hit an error. Reload the page to continue.', { key: 'webgl', ms: 0 });
+    fail('The renderer stopped unexpectedly. Reload the page to continue.');
+    return;
+  }
   if (photoShot) { photoShot = false; savePhoto(); }
 
   fpsCount++;
@@ -3772,7 +4027,7 @@ function syncOtherCars(r: OnlineRoom | null) {
   });
 }
 
-let paint: Paint = cleanPaint(store<Partial<Paint>>('apex.paint', DEFAULT_PAINT));
+let paint: Paint = cleanPaint(loadObject<Partial<Paint>>('apex.paint', DEFAULT_PAINT));
 
 function applyPaint() {
   if (!game) return;
@@ -3794,7 +4049,7 @@ function swatchRow(host: string, value: string, label: string, pick: (hex: strin
   // Any colour: the browser's own picker, under a rainbow swatch.
   const any = el('label', 'swatch pick');
   any.title = 'Any colour';
-  any.setAttribute('aria-checked', String(!SWATCHES.includes(value)));
+  any.classList.toggle('checked', !SWATCHES.includes(value));
   const input = document.createElement('input');
   input.type = 'color';
   input.value = value;
@@ -3807,7 +4062,7 @@ function swatchRow(host: string, value: string, label: string, pick: (hex: strin
 function fillPaint() {
   const set = (p: Partial<Paint>) => {
     paint = cleanPaint({ ...paint, ...p });
-    save('apex.paint', paint);
+    saveValue('apex.paint', paint);
     applyPaint();
     fillPaint();
   };
@@ -3843,12 +4098,17 @@ function fillPaint() {
 let garageTab = '';
 const SHEET_TITLES: Record<string, string> = { parts: 'UPGRADES', paint: 'PAINT', dyno: 'DYNO', builds: 'MY BUILDS' };
 /// Open a garage side panel ('' closes it, leaving the car alone on the showroom floor).
-function showGarageTab(tab: string) {
+function showGarageTab(tab: string, restoreFocus = true) {
+  const wasOpen = !!garageTab;
   garageTab = tab;
   $('g-sheet').hidden = !tab;
   $('garage').classList.toggle('sheet-open', !!tab);
   if (tab) $('g-sheet-title').textContent = SHEET_TITLES[tab] ?? tab.toUpperCase();
-  for (const b of all('[data-gtab]')) b.setAttribute('aria-selected', String(b.dataset.gtab === tab));
+  for (const b of all<HTMLElement>('[role="tab"][data-gtab]')) {
+    const on = b.dataset.gtab === tab;
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
   for (const p of all('[data-gpanel]')) p.hidden = p.dataset.gpanel !== tab;
   $('g-saved').textContent = '';
   // Leaving the upgrades closes any part that was open, so the camera backs out to the whole car.
@@ -3856,9 +4116,20 @@ function showGarageTab(tab: string) {
   if (tab === 'paint') fillPaint();
   if (tab === 'dyno') void refreshDyno();
   if (tab === 'builds') fillCollection();
+  if (screen === 'garage') updatePreviewRect();
+  if (tab && !wasOpen) {
+    const activeTab = document.querySelector<HTMLElement>(`#g-tablist [role="tab"][data-gtab="${tab}"]`);
+    pushDialog($('g-sheet'), activeTab ?? $('g-sheet-close'));
+  } else if (!tab && wasOpen) {
+    popDialog($('g-sheet'), restoreFocus);
+  }
 }
 for (const b of all('[data-gtab]')) b.onclick = () => showGarageTab(b.dataset.gtab!);
-$('g-sheet-close').onclick = () => { showGarageTab(''); document.querySelector<HTMLButtonElement>('.g-tile')?.focus(); };
+wireTablist($('g-tablist'), (tab) => showGarageTab(tab.dataset.gtab!));
+$('g-sheet-close').onclick = () => {
+  showGarageTab('', true);
+  if (!isTouch && document.activeElement === document.body) document.querySelector<HTMLButtonElement>('.g-tile')?.focus();
+};
 $('g-prev').onclick = () => garage.stepCar(-1);
 $('g-next').onclick = () => garage.stepCar(1);
 // DRIVE takes what is on show: the car and parts being looked at are fitted first.
@@ -3901,10 +4172,10 @@ interface Dyno {
 }
 const dynoCache = new Map<string, Promise<Dyno>>();
 function dynoOf(v: string): Promise<Dyno> {
-  let d = dynoCache.get(v);
+  let d = lruGet(dynoCache, v);
   if (!d) {
     d = garageCall('dyno', v).then((t) => JSON.parse(t) as Dyno);
-    dynoCache.set(v, d);
+    lruSet(dynoCache, v, d);
     d.catch(() => dynoCache.delete(v));
   }
   return d;
@@ -3953,10 +4224,10 @@ interface CycleSheet {
 }
 const cycleCache = new Map<string, Promise<CycleSheet>>();
 function cycleOf(v: string): Promise<CycleSheet> {
-  let c = cycleCache.get(v);
+  let c = lruGet(cycleCache, v);
   if (!c) {
     c = garageCall('cycle', v).then((t) => JSON.parse(t) as CycleSheet);
-    cycleCache.set(v, c);
+    lruSet(cycleCache, v, c);
     c.catch(() => cycleCache.delete(v));
   }
   return c;
@@ -4028,7 +4299,7 @@ function fillCollection() {
     wear.disabled = on;
     wear.onclick = async () => {
       paint = cleanPaint(b.paint);
-      save('apex.paint', paint);
+      saveValue('apex.paint', paint);
       applyPaint();
       try {
         await garage.load(b.car, b.build);
@@ -4160,7 +4431,7 @@ function fillAccount() {
   $('a-in').hidden = !inside;
   $('h-who').textContent = inside && me ? me.name.toUpperCase() : '';
   if (inside && me) $<HTMLInputElement>('a-name').value = me.name;
-  if (!inside) $<HTMLInputElement>('a-name-new').value ||= store<string>('apex.nick', '');
+  if (!inside) $<HTMLInputElement>('a-name-new').value ||= loadString('apex.nick', '');
   $('a-code-box').hidden = true;
   $('h-mine').hidden = !inside;
 }
@@ -4352,7 +4623,6 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------- Replays, clips and photo mode ----------
 
-const EMPTY = new Float32Array(0);
 const replays = new ReplayRecorder();
 /// The other cars drawn this frame, for the replay.
 let framesOthers: Float32Array = EMPTY;
@@ -4387,9 +4657,10 @@ function aimRig() {
 
 function openViewer() {
   if (replays.frames.length < 2) { flash('NOTHING RECORDED YET', 1500); return; }
-  closeDrawers();
+  closeDrawers(false);
   viewer = { t: replays.start, playing: true, speed: 1, cam: 0, car: 0, inT: null, outT: null, back: screen };
   game?.set_tv_spots(Float32Array.from(tvSpots(centreline)));
+  audioOn = false;
   audio.update(0, 0, false);
   fillViewer();
   aimRig();
@@ -4543,7 +4814,7 @@ function download(blob: Blob, name: string) {
 
 function openPhoto(back: 'pause' | 'replay') {
   if (back === 'pause' && !paused) return;
-  closeDrawers();
+  closeDrawers(false);
   const car = viewer?.car ?? 0;
   if (viewer) viewer.playing = false;
   // Start from behind the car, a little above, like the chase view.
@@ -4646,27 +4917,6 @@ $('ph-save').onclick = () => { $('ph-bar').hidden = true; photoShot = true; };
     aimRig();
   }, { passive: false });
 }
-
-window.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-  if (screen === 'photo') {
-    if (e.code === 'KeyH') $('ph-bar').hidden = !$('ph-bar').hidden;
-    else if (e.code === 'Escape') closePhoto();
-    else if (e.code === 'BracketLeft') photoCar(-1);
-    else if (e.code === 'BracketRight') photoCar(1);
-    return;
-  }
-  if (screen !== 'replay' || !viewer) return;
-  switch (e.code) {
-    case 'Space': e.preventDefault(); $('rp-play').click(); break;
-    case 'ArrowLeft': viewerSeek(viewer.t - 5); break;
-    case 'ArrowRight': viewerSeek(viewer.t + 5); break;
-    case 'KeyC': $('rp-camera').click(); break;
-    case 'BracketLeft': viewerCar(-1); break;
-    case 'BracketRight': viewerCar(1); break;
-    case 'Escape': closeViewer(); break;
-  }
-});
 
 // ---------- Lap traces ----------
 

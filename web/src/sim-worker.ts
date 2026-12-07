@@ -114,13 +114,13 @@ function stepOnline() {
   }
 }
 
-function tick() {
+/// Render-state posting cadence (~120 Hz): avoids flooding the main thread at 250 Hz while keeping motion silky.
+const POST_MS = 8;
+let lastPost = 0;
+
+function postState(now: number) {
   if (!core) return;
-  const now = performance.now();
-  const dt = Math.min((now - last) / 1000, 0.1);
-  last = now;
-  if (online) stepOnline();
-  else if (!paused) core.step(dt);
+  lastPost = now;
   const state = core.state();
   if (inRace) {
     const race = new Float32Array(core.race_state());
@@ -135,16 +135,45 @@ function tick() {
   } else {
     ctx.postMessage({ type: 'state', state }, [state.buffer]);
   }
-  timer = setTimeout(tick, 4) as unknown as number;
+}
+
+function tick() {
+  timer = 0;
+  if (!core || paused) return;
+  const now = performance.now();
+  const dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  if (online) stepOnline();
+  else core.step(dt);
+  if (lastPost === 0 || now - lastPost >= POST_MS) postState(now);
+  // Online stays on a 4 ms wake cadence to keep 10 ms referee ticks crisp; offline steps at the 8 ms post cadence.
+  timer = setTimeout(tick, online ? 4 : POST_MS) as unknown as number;
+}
+
+async function ensureReady(): Promise<void> {
+  if (!ready) {
+    ready = init({ module_or_path: new URL('./pkg/apex_web_sim_bg.wasm', ctx.location.href) }).catch((err) => {
+      ready = null;
+      throw err;
+    });
+  }
+  await ready;
 }
 
 ctx.onmessage = async (e: MessageEvent<In>) => {
   const m = e.data;
-  ready ??= init({ module_or_path: new URL('./pkg/apex_web_sim_bg.wasm', ctx.location.href) });
-  await ready;
+  try {
+    await ensureReady();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (m.type === 'garage') ctx.postMessage({ type: 'garage', id: m.id, error: message });
+    else ctx.postMessage({ type: 'error', message });
+    return;
+  }
   switch (m.type) {
     case 'start':
       clearTimeout(timer);
+      timer = 0;
       core?.free();
       core = null;
       inRace = false;
@@ -182,6 +211,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       }
       paused = false;
       last = performance.now();
+      lastPost = 0;
       ctx.postMessage({ type: 'ready', centreline: core.centreline(), sound: core.sound_profile_json(), racingLine: core.racing_line() });
       tick();
       break;
@@ -229,13 +259,25 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       if (!online) core?.set_wetness(m.value);
       break;
     case 'pause':
+      if (paused === m.paused) break;
       paused = m.paused;
       last = performance.now();
+      if (paused) {
+        clearTimeout(timer);
+        timer = 0;
+      } else {
+        if (online) onlineStart = last - onlineTick * TICK_MS;
+        lastPost = 0;
+        if (core && !timer) tick();
+      }
       break;
     case 'reset':
       // Online, the reset travels with the next tick's input so the server's copy resets too.
       if (online) resetCar = true;
-      else core?.reset_to_track();
+      else {
+        core?.reset_to_track();
+        if (paused) postState(performance.now());
+      }
       break;
     case 'mode':
       core?.set_mode(m.mode);
@@ -264,6 +306,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       online = false;
       inRace = false;
       clearTimeout(timer);
+      timer = 0;
       core?.free();
       core = null;
       break;
