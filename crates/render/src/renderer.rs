@@ -29,6 +29,7 @@ const LUT_HEIGHT: u32 = LUT_DIM;
 /// Maximum headlights (player + extra_lamps) and brake bounce glows supported per frame.
 const MAX_LAMPS: usize = 6;
 const MAX_BRAKE_GLOWS: usize = 4;
+use crate::street::MAX_STREET_LIGHTS;
 
 /// Headlight brightness on a surface they face, at the lamp (fading to nothing at [`LAMP_RANGE`] m).
 const LAMP_STRENGTH: f32 = 1.4;
@@ -54,6 +55,8 @@ struct Globals {
     lamp_pos: [[f32; 4]; MAX_LAMPS],
     lamp_dir: [[f32; 4]; MAX_LAMPS],
     brake_glow: [[f32; 4]; MAX_BRAKE_GLOWS],
+    street_pos: [[f32; 4]; MAX_STREET_LIGHTS],
+    street_col: [[f32; 4]; MAX_STREET_LIGHTS],
     liveries: [crate::livery::LiveryGpu; crate::livery::MAX_LIVERIES],
 }
 
@@ -94,6 +97,8 @@ struct PostUniform {
     lift: [f32; 4],
     gain: [f32; 4],
     sun_px: [f32; 4],
+    /// Night look: wet streaks, light trails, film grain, vignette.
+    night: [f32; 4],
 }
 
 #[repr(C)]
@@ -1207,6 +1212,20 @@ impl Renderer {
             lamp_pos,
             lamp_dir,
             brake_glow,
+            street_pos: {
+                let mut a = [[0.0; 4]; MAX_STREET_LIGHTS];
+                for (dst, l) in a.iter_mut().zip(&scene.street_lights) {
+                    *dst = l.position;
+                }
+                a
+            },
+            street_col: {
+                let mut a = [[0.0, 0.0, 0.0, 1.0]; MAX_STREET_LIGHTS];
+                for (dst, l) in a.iter_mut().zip(&scene.street_lights) {
+                    *dst = l.color;
+                }
+                a
+            },
             liveries: {
                 let mut l = [[[0.0; 4]; 5]; crate::livery::MAX_LIVERIES];
                 for (dst, src) in l.iter_mut().zip(&scene.liveries) {
@@ -1279,6 +1298,12 @@ impl Renderer {
             ],
             lift: [self.film.lift[0], self.film.lift[1], self.film.lift[2], 0.0],
             gain: [self.film.gain[0], self.film.gain[1], self.film.gain[2], 0.0],
+            night: [
+                style.streaks.clamp(0.0, 1.0) * atmo.wet,
+                style.trails.clamp(0.0, 1.0),
+                style.grain.clamp(0.0, 1.0),
+                style.vignette.clamp(0.0, 1.0),
+            ],
             sun_px: {
                 // Where the sun's disc lands on the low-res image (w 1 when it is in front of the camera).
                 let far = cam.eye + Vec3::from(sun) * cam.far * 0.5;

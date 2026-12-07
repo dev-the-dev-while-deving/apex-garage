@@ -20,6 +20,8 @@ struct Post {
     lift: vec4f,   // grade: shadows lifted towards this
     gain: vec4f,   // grade: highlights multiplied by this
     sun_px: vec4f, // the sun's place on the low-res image (xy), w = 1 when it is in front of the camera
+    // Night look: x = wet streaks, y = light trails, z = film grain, w = vignette (all 0 = off).
+    night: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> p: Post;
@@ -192,6 +194,52 @@ fn scene_at(c: vec2i) -> vec3f {
     return textureLoad(color_tex, q, 0).rgb;
 }
 
+// Where a point `d` m along this pixel's ray was on screen last frame, as a move in low-res pixels.
+fn screen_motion(frag: vec2f, d: f32) -> vec2f {
+    let size = vec2f(p.info.y, p.info.z);
+    let ndc = vec2f(frag.x / size.x * 2.0 - 1.0, 1.0 - frag.y / size.y * 2.0);
+    let w = p.inv_view_proj * vec4f(ndc, 1.0, 1.0);
+    let dir = normalize(w.xyz / w.w - p.camera_pos.xyz);
+    let mid = p.inv_view_proj * vec4f(0.0, 0.0, 1.0, 1.0);
+    let ahead = normalize(mid.xyz / mid.w - p.camera_pos.xyz);
+    let world = p.camera_pos.xyz + dir * (d / max(dot(dir, ahead), 0.1));
+    let prev = p.prev_view_proj * vec4f(world, 1.0);
+    if (prev.w <= 0.0) {
+        return vec2f(0.0);
+    }
+    let was = vec2f((prev.x / prev.w * 0.5 + 0.5) * size.x, (0.5 - prev.y / prev.w * 0.5) * size.y);
+    return frag - was;
+}
+
+// Wet tarmac mirrors the lights above it as long vertical streaks: gather the glow straight up the screen.
+fn wet_streak(uv: vec2f) -> vec3f {
+    let step = 3.0 / p.info.z;
+    var sum = vec3f(0.0);
+    for (var k = 1; k <= 16; k++) {
+        let f = f32(k);
+        let w = 1.0 - f / 17.0;
+        sum += textureSample(bloom_tex, bloom_smp, uv - vec2f(0.0, f * step)).rgb * w;
+    }
+    return sum * 0.55;
+}
+
+// Light trails: lights smear back along the way the camera has moved them across the screen.
+fn light_trail(frag: vec2f, d: f32, uv: vec2f) -> vec3f {
+    var v = screen_motion(frag, min(d, 25.0)) * 1.6;
+    let len = length(v);
+    if (len < 1.0) {
+        return vec3f(0.0);
+    }
+    v = v * min(1.0, 16.0 / len);
+    let size = vec2f(p.info.y, p.info.z);
+    var sum = vec3f(0.0);
+    for (var k = 1; k <= 6; k++) {
+        let t = f32(k) / 6.0;
+        sum += textureSample(bloom_tex, bloom_smp, uv + v * t / size).rgb * (1.1 - t);
+    }
+    return sum * 0.22;
+}
+
 // Motion blur: where this pixel was on screen last frame, if the world held still and only the camera moved.
 // Things at the focus distance (the car the camera follows) stay sharp: they moved with the camera.
 fn motion_blur(pc: vec2i, frag: vec2f, d: f32, c: vec3f) -> vec3f {
@@ -322,6 +370,14 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let bloom = textureSample(bloom_tex, bloom_smp, uv).rgb;
     c = clamp(c + bloom * p.bloom_info.x, vec3f(0.0), vec3f(1.0));
 
+    // Night look: wet streaks under the lights and light trails at speed, added like the bloom.
+    if (p.night.x > 0.0 && !is_sky && normal_at(pc).z > 0.8) {
+        c = clamp(c + wet_streak(uv) * p.night.x, vec3f(0.0), vec3f(1.0));
+    }
+    if (p.night.y > 0.0) {
+        c = clamp(c + light_trail(frag.xy, select(dc_raw, 60.0, is_sky), uv) * p.night.y, vec3f(0.0), vec3f(1.0));
+    }
+
     // Film look: blur, flare and grade before the palette, so they snap to its colours like everything else.
     if (p.film.w > 0.0 && !is_sky) {
         c = motion_blur(pc, frag.xy, dc_raw, c);
@@ -338,6 +394,17 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let l = dot(c, vec3f(0.299, 0.587, 0.114));
     c = mix(vec3f(l), c, p.grade.x);
     c = clamp((c - 0.5) * p.grade.y + 0.5, vec3f(0.0), vec3f(1.0));
+
+    // Vignette and film grain (grain changes every frame; the palette's dither turns it into pixel noise).
+    if (p.night.w > 0.0) {
+        let q = frag.xy / vec2f(p.info.y, p.info.z) - 0.5;
+        c *= 1.0 - p.night.w * smoothstep(0.25, 0.75, length(q * vec2f(1.0, 0.8)));
+    }
+    if (p.night.z > 0.0) {
+        let frame = i32(p.camera_pos.w * 24.0);
+        let n = hash2(pc + vec2i(frame * 37, frame * 101)) - 0.5;
+        c = clamp(c + n * p.night.z * 0.12, vec3f(0.0), vec3f(1.0));
+    }
 
     // 32^3 Perceptual OKLab Palette LUT lookup with ordered Bayer dithering.
     let count = i32(p.info.x);

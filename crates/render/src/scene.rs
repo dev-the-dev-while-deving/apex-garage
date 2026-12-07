@@ -88,6 +88,8 @@ pub struct Scene {
     pub extra_lamps: Vec<Lamp>,
     /// World-space brake/tail light bounce emitters: (xyz, intensity 0..1).
     pub brake_glows: Vec<([f32; 3], f32)>,
+    /// Streetlights lighting the scene (the nearest few, see [`crate::street`]); empty in the day.
+    pub street_lights: Vec<crate::street::StreetLight>,
     /// Liveries the cars' looks point into (at most [`crate::MAX_LIVERIES`]).
     pub liveries: Vec<crate::livery::LiveryGpu>,
     /// Elapsed time in seconds, driving cloud drift and subtle animation.
@@ -107,6 +109,7 @@ impl Default for Scene {
             lamp: None,
             extra_lamps: Vec::new(),
             brake_glows: Vec::new(),
+            street_lights: Vec::new(),
             liveries: Vec::new(),
             time_s: 0.0,
             shadows: true,

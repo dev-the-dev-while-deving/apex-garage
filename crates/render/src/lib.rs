@@ -7,6 +7,7 @@
 pub mod atmosphere;
 pub mod bodies;
 pub mod car;
+pub mod city;
 pub mod endless;
 pub mod engines;
 pub mod film;
@@ -17,6 +18,7 @@ pub mod mesh;
 pub mod places;
 pub mod renderer;
 pub mod scene;
+pub mod street;
 pub mod style;
 pub mod track;
 pub mod traffic;
@@ -36,6 +38,7 @@ pub use livery::{Livery, LiveryGpu, Pattern, MAX_LIVERIES};
 pub use mesh::{MeshData, Rim, Vertex};
 pub use renderer::{FrameInfo, Renderer};
 pub use scene::{Camera, DrawItem, Lamp, MeshId, Scene};
+pub use street::{StreetLamp, StreetLight};
 pub use style::{StyleDials, MAX_PALETTE, PRESETS};
 pub use track::{racing_line_mesh, scenery_items, track_mesh};
 

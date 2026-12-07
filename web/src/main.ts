@@ -1749,7 +1749,27 @@ function wetness(): number {
 }
 /// Show the chosen conditions (online races are drawn clear, as they are raced dry).
 function applyConditions() {
-  game?.set_conditions(conditions.hour, onlineRace || dailyOn ? 'clear' : conditions.weather);
+  // NIGHT RUN (-2) is a look with its own clock: the game follows the look's hour.
+  const hour = conditions.hour === NIGHT_RUN ? -1 : conditions.hour;
+  game?.set_conditions(hour, onlineRace || dailyOn ? 'clear' : conditions.weather);
+}
+/// The NIGHT RUN time chip: switches to the Night Run look (and back to the arcade look when another time is picked).
+const NIGHT_RUN = -2;
+function isNightRunLook() {
+  const name = game ? JSON.parse(game.style_json()).name : style?.name;
+  return String(name ?? '').replace(/\s/g, '').toLowerCase() === 'nightrun';
+}
+function pickHour(hour: number) {
+  const was = conditions.hour;
+  conditions.hour = hour;
+  if (hour === NIGHT_RUN && !isNightRunLook()) {
+    style = JSON.parse(Game.preset('nightrun') ?? '{}');
+    applyStyle();
+  } else if (hour !== NIGHT_RUN && was === NIGHT_RUN && isNightRunLook()) {
+    style = JSON.parse(Game.preset('arcade') ?? '{}');
+    applyStyle();
+  }
+  fillConditions();
 }
 function fillConditions() {
   for (const b of all('[data-hour]')) b.setAttribute('aria-checked', String(Number(b.dataset.hour) === conditions.hour));
@@ -1758,7 +1778,7 @@ function fillConditions() {
   saveValue('apex.conditions', conditions);
   applyConditions();
 }
-for (const b of all('[data-hour]')) b.onclick = () => { conditions.hour = Number(b.dataset.hour); fillConditions(); };
+for (const b of all('[data-hour]')) b.onclick = () => pickHour(Number(b.dataset.hour));
 for (const b of all('[data-weather]')) b.onclick = () => {
   const wasWet = wetness() > 0;
   conditions.weather = b.dataset.weather as Weather['weather'];
@@ -2839,8 +2859,8 @@ function fillLook() {
   style = JSON.parse(game.style_json());
   const presets = Game.preset_names();
   $('look-presets').replaceChildren(...presets.map((name) => {
-    const b = el('button', 'chip-btn', name.toUpperCase()) as HTMLButtonElement;
-    b.setAttribute('aria-pressed', String(String(style.name).toLowerCase() === name));
+    const b = el('button', 'chip-btn', name === 'nightrun' ? 'NIGHT RUN' : name.toUpperCase()) as HTMLButtonElement;
+    b.setAttribute('aria-pressed', String(String(style.name).replace(/\s/g, '').toLowerCase() === name));
     b.onclick = () => {
       const json = Game.preset(name);
       if (!json) return;
