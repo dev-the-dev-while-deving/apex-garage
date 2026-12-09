@@ -3,6 +3,7 @@
 
 pub mod bake;
 pub mod daily;
+pub mod events;
 pub mod garage;
 pub mod laps;
 pub mod online;
@@ -188,6 +189,11 @@ impl SimCore {
         if let Some(t) = self.session.traffic_mut() {
             t.density = density.clamp(0.0, 2.0);
         }
+    }
+
+    /// Something just set up on the endless road ahead ("COWS ON THE ROAD AHEAD"...), once; "" when nothing new.
+    pub fn take_news(&mut self) -> String {
+        self.session.take_news().unwrap_or("").to_string()
     }
 
     /// Endless mode's road traffic for the renderer (see [`traffic::Traffic::state`]); empty on a circuit.

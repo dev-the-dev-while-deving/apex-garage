@@ -12,7 +12,10 @@ use crate::Renderer;
 /// Numbers per vehicle in the traffic state.
 pub const STRIDE: usize = 8;
 /// Kinds of vehicle (hatch, van, truck, bus, auto-rickshaw) and paints.
-const KINDS: usize = 5;
+/// Five vehicles, then a cow, a fallen rock, a locomotive and a wagon (Endless mode's roadside events).
+const KINDS: usize = 9;
+/// Kinds from here on are not vehicles: no brake lights or hazards.
+const VEHICLES: usize = 5;
 const PAINTS: usize = 8;
 
 const PAINT: [[f32; 3]; PAINTS] = [
@@ -30,7 +33,7 @@ const TYRE: [f32; 3] = [0.07, 0.07, 0.07];
 const LAMP: [f32; 3] = [0.95, 0.92, 0.8];
 
 /// Half length of each kind, m (matching the physics footprint), for placing the rear lamps.
-const HALF_LENGTH: [f32; KINDS] = [2.0, 2.4, 3.8, 5.5, 1.4];
+const HALF_LENGTH: [f32; KINDS] = [2.0, 2.4, 3.8, 5.5, 1.4, 1.0, 0.8, 7.0, 7.0];
 
 fn wheels(m: &mut MeshData, xs: &[f32], half_track: f32, r: f32) {
     for &x in xs {
@@ -99,7 +102,82 @@ pub fn vehicle_mesh(kind: usize, paint: [f32; 3]) -> MeshData {
             wheels(&mut m, &[3.8, -3.3], 1.05, 0.52);
         }
         // Auto-rickshaw: yellow-green body, black canopy, one front wheel.
-        _ => {
+        5 => {
+            // A cow: white or brown by paint.
+            let hide = if paint[0] > 0.6 && paint[1] > 0.6 {
+                [0.92, 0.90, 0.86]
+            } else {
+                [0.50, 0.33, 0.22]
+            };
+            b(&mut m, [1.9, 0.7, 0.75], [0.0, 0.0, 1.02], hide);
+            for (x, y) in [(-0.7, -0.25), (-0.7, 0.25), (0.7, -0.25), (0.7, 0.25)] {
+                b(&mut m, [0.14, 0.14, 0.65], [x, y, 0.33], hide);
+            }
+            b(&mut m, [0.5, 0.4, 0.45], [1.1, 0.0, 1.27], hide);
+            b(
+                &mut m,
+                [0.06, 0.5, 0.06],
+                [1.2, 0.0, 1.53],
+                [0.85, 0.8, 0.7],
+            );
+        }
+        6 => {
+            // A fallen rock, sized by paint.
+            let r = 1.1 + 0.4 * (paint[2] * 2.0).min(2.0);
+            let stone = [0.46, 0.43, 0.40];
+            m.push_box(
+                Vec3::new(r, r * 0.9, r * 0.75),
+                Quat::from_rotation_z(0.4),
+                Vec3::new(0.0, 0.0, r * 0.35),
+                stone,
+            );
+            m.push_box(
+                Vec3::new(r * 0.7, r * 0.8, r * 0.5),
+                Quat::from_rotation_z(-0.3),
+                Vec3::new(0.1, 0.1, r * 0.75),
+                [0.52, 0.49, 0.45],
+            );
+        }
+        7 => {
+            // A diesel locomotive in railway blue and cream.
+            b(&mut m, [13.6, 2.9, 2.6], [0.0, 0.0, 2.3], [0.16, 0.3, 0.6]);
+            b(
+                &mut m,
+                [13.62, 2.92, 0.45],
+                [0.0, 0.0, 2.1],
+                [0.92, 0.86, 0.66],
+            );
+            b(&mut m, [1.6, 2.94, 0.8], [5.6, 0.0, 3.1], GLASS);
+            b(
+                &mut m,
+                [13.0, 2.4, 0.9],
+                [0.0, 0.0, 0.6],
+                [0.12, 0.12, 0.12],
+            );
+            b(&mut m, [0.1, 0.6, 0.3], [6.85, 0.0, 3.3], LAMP);
+        }
+        8 => {
+            // A covered goods wagon in rust red.
+            b(
+                &mut m,
+                [13.6, 2.9, 2.9],
+                [0.0, 0.0, 2.45],
+                [0.5, 0.18, 0.12],
+            );
+            b(
+                &mut m,
+                [13.65, 2.95, 0.2],
+                [0.0, 0.0, 3.95],
+                [0.35, 0.35, 0.36],
+            );
+            b(
+                &mut m,
+                [13.0, 2.2, 0.8],
+                [0.0, 0.0, 0.6],
+                [0.12, 0.12, 0.12],
+            );
+        }
+        4 => {
             b(&mut m, [2.6, 1.3, 0.8], [0.0, 0.0, 0.65], [0.25, 0.55, 0.2]);
             b(&mut m, [0.5, 1.2, 0.9], [1.05, 0.0, 1.2], [0.95, 0.8, 0.15]);
             b(
@@ -125,6 +203,7 @@ pub fn vehicle_mesh(kind: usize, paint: [f32; 3]) -> MeshData {
             wheels(&mut m, &[-0.8], 0.55, 0.25);
             wheels(&mut m, &[1.0], 0.0, 0.25);
         }
+        _ => {}
     }
     m
 }
@@ -187,7 +266,7 @@ impl TrafficView {
                 color: [1.0; 4],
             });
             let hazard = c[7] > 0.5 && (self.time * 1.6).fract() < 0.5;
-            if c[6] > 0.5 || hazard {
+            if kind < VEHICLES && (c[6] > 0.5 || hazard) {
                 let len = HALF_LENGTH[kind] * 2.0 + 0.1;
                 let width = if kind == 4 { 1.2 } else { 2.0 };
                 let model = place

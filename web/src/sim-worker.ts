@@ -131,7 +131,8 @@ function postState(now: number) {
     }
   } else if (inEndless) {
     const traffic = new Float32Array(core.traffic_state());
-    ctx.postMessage({ type: 'state', state, traffic }, [state.buffer, traffic.buffer]);
+    const news = core.take_news();
+    ctx.postMessage({ type: 'state', state, traffic, news }, [state.buffer, traffic.buffer]);
   } else {
     ctx.postMessage({ type: 'state', state }, [state.buffer]);
   }

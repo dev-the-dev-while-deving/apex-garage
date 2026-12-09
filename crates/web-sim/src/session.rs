@@ -28,6 +28,8 @@ struct EndlessRun {
     furthest: f64,
     /// Cars, vans, lorries, buses and autos on the road.
     traffic: crate::traffic::Traffic,
+    /// Cows, rockfall and trains.
+    events: crate::events::Events,
 }
 
 /// A session's moving state, to wind it back (online races replay ticks after a collision; see `SimCore::kick`).
@@ -207,6 +209,7 @@ impl Session {
                 s: 20.0,
                 furthest: 20.0,
                 traffic: crate::traffic::Traffic::new(seed),
+                events: crate::events::Events::new(seed),
             }),
             race: None,
             assists: None,
@@ -233,11 +236,12 @@ impl Session {
             return;
         };
         let road = run.road.read().unwrap_or_else(|e| e.into_inner());
-        let kick = run
-            .traffic
-            .step(dt, &road, self.world.vehicle(self.car), fp, run.s);
+        let car = self.world.vehicle(self.car);
+        let bump = run.events.step(dt, &road, car, fp, run.s);
+        run.traffic.blocks = run.events.blocks();
+        let kick = run.traffic.step(dt, &road, car, fp, run.s);
         drop(road);
-        if let Some(k) = kick {
+        for k in [bump, kick].into_iter().flatten() {
             self.apply_kick(&k);
         }
     }
@@ -246,8 +250,20 @@ impl Session {
     pub fn traffic_state(&self) -> Vec<f32> {
         self.endless.as_ref().map_or(Vec::new(), |run| {
             let road = run.road.read().unwrap_or_else(|e| e.into_inner());
-            run.traffic.state(&road)
+            let mut out = run.traffic.state(&road);
+            out.extend(run.events.state(&road));
+            out
         })
+    }
+
+    /// Endless mode's roadside events (cows, rockfall, trains); `None` on a circuit.
+    pub fn events_mut(&mut self) -> Option<&mut crate::events::Events> {
+        self.endless.as_mut().map(|r| &mut r.events)
+    }
+
+    /// Something that has just come up on the road ahead, to tell the driver once.
+    pub fn take_news(&mut self) -> Option<&'static str> {
+        self.endless.as_mut().and_then(|r| r.events.take_news())
     }
 
     /// Endless mode's traffic (`None` on a circuit).
