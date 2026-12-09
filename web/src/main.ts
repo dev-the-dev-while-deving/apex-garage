@@ -611,6 +611,8 @@ function onWorker(e: MessageEvent) {
     state = m.state as Float32Array;
     raceState = (m.race as Float32Array | undefined) ?? null;
     if (m.traffic) game?.set_traffic(m.traffic as Float32Array);
+    // Cows, rockfall or a train just set up on the road ahead.
+    if (m.news && endlessSeed !== null) flash(m.news as string, 3500);
   } else if (m.type === 'standings') {
     standings = JSON.parse(m.json) as Standings | null;
     if (finished && raceOn) fillRaceResults();
