@@ -1937,6 +1937,29 @@ impl Game {
             .map_or(Vec::new(), |p| vec![p.pos[0] as f32, p.pos[1] as f32])
     }
 
+    /// Endless mode: the places along the road from `s_from` to `s_to` m (villages, viewpoints, stalls, fuel,
+    /// checkpoints, crossings), 5 numbers each: distance along the road, kind (`apex_spec::Feature` number), side
+    /// (1 left, -1 right), length, and the biome index there. Empty off Endless mode.
+    pub fn endless_places(&self, s_from: f32, s_to: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        let r = &e.road;
+        r.places(s_from as f64, s_to as f64)
+            .into_iter()
+            .flat_map(|p| {
+                let biome = r.at(p.s).map_or(0, |q| r.biome(q.pos[0]) as u8);
+                [
+                    p.s as f32,
+                    p.kind as u8 as f32,
+                    p.side as f32,
+                    p.len as f32,
+                    biome as f32,
+                ]
+            })
+            .collect()
+    }
+
     /// Name of a biome by index, for the HUD.
     pub fn biome_name(index: u32) -> String {
         apex_spec::Biome::ALL

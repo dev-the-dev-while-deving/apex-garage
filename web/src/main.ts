@@ -52,6 +52,7 @@ import {
   modeAssists, sameAssists, difficultyName, plannedLaps, hasField, raceConfig, othersFrom, tyreClass, ordinal,
 } from './race-ui';
 import { notify, diagnose, watchNetwork, backAt } from './notice.ts';
+import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE } from './roadside.ts';
 import { Nudge, localEpoch } from './netcode.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
 
@@ -721,6 +722,7 @@ window.addEventListener('keydown', (e) => {
       if (k === 'KeyT') toggleDrawer('telemetry');
       if (endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
       if (endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
+      if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
@@ -813,6 +815,8 @@ function readControls(dt: number) {
     if (edge(pressed(9), 'pause')) togglePause();
 
   }
+  // Endless mode with a dry tank: the car limps on at part throttle to the next filling station.
+  if (endlessSeed !== null && roadside.dry) throttle = Math.min(throttle, LIMP_THROTTLE);
   const out = { type: 'controls', throttle, brake, steer: clamp(steerOut, -1, 1), handbrake, clutch, shiftUp, shiftDown };
   shiftUp = shiftDown = false;
   return out;
@@ -879,6 +883,13 @@ let endlessMilestone = 5000;
 /// rolling in over (since `changedAt`), and the water on the road sent to the physics.
 const journey = { hour: 12, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0 };
 let trackCard = { name: '', line: '' };
+/// Postcards stamped on endless runs (all runs, this browser), and the run's roadside stops, fuel and checkpoints.
+let postcards = new Set<string>(loadArray<unknown>('apex.postcards').filter((k): k is string => typeof k === 'string'));
+let roadside = new Roadside(postcards);
+/// Where the places were last looked up, m along the road, and when the roadside last ticked.
+let placesAt = -1e9;
+let roadsideAt = 0;
+let wasPanning = false;
 
 function pickEndless(on: boolean) {
   if (on && !endlessPicked) trackCard = { name: $('setup-track').textContent ?? '', line: $('setup-track-line').textContent ?? '' };
@@ -890,7 +901,8 @@ function pickEndless(on: boolean) {
   if (on) {
     $('setup-track').textContent = 'ENDLESS ROAD';
     $('setup-track-line').textContent = 'A new road every run, built as you drive: meadows, forest hills, desert and mountain passes. '
-      + (endlessBest > 0 ? `Your furthest: ${(endlessBest / 1000).toFixed(1)} km.` : 'How far can you go?');
+      + (endlessBest > 0 ? `Your furthest: ${(endlessBest / 1000).toFixed(1)} km.` : 'How far can you go?')
+      + ` Postcards: ${albumKeys().filter((k) => postcards.has(k)).length} of ${albumKeys().length} (stop at chai stalls, viewpoints and villages; B on the road shows the album).`;
   }
   ($('setup-map') as unknown as SVGElement).style.visibility = on ? 'hidden' : '';
   $('setup-type').textContent = on ? 'ENDLESS' : 'TIME TRIAL';
@@ -923,6 +935,10 @@ function startEndless() {
   endlessBiome = 0;
   endlessTrail = [0];
   endlessMilestone = 5000;
+  roadside = new Roadside(postcards);
+  placesAt = -1e9;
+  roadsideAt = 0;
+  wasPanning = false;
   journey.hour = conditions.hour >= 0 ? conditions.hour : new Date().getHours() + new Date().getMinutes() / 60;
   journey.road = 0;
   journey.sky = conditions.weather;
@@ -971,6 +987,7 @@ function regionTitle(biome: number, news: string) {
 function leaveEndless() {
   if (endlessSeed === null) return;
   endlessSeed = null;
+  showAlbum(false);
   tapeDeck.eject();
   clearTimeout(titleTimer);
   game?.set_cinematic(false, 0);
@@ -997,6 +1014,7 @@ function updateEndlessHud(s: Float32Array) {
   }
   txt('hud-best', `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`);
   const biome = game?.endless_biome() ?? -1;
+  let flashed = true;
   if (biome >= 0 && biome !== endlessBiome) {
     endlessBiome = biome;
     endlessTrail.push(biome);
@@ -1011,10 +1029,56 @@ function updateEndlessHud(s: Float32Array) {
   } else if (s[S.road] >= endlessMilestone) {
     flash(`${endlessMilestone / 1000} KM · KEEP GOING`, 2000);
     endlessMilestone += 5000;
+  } else {
+    flashed = false;
   }
   tapeDeck.update(Math.abs(s[S.speed]), endlessBiome);
+  updateRoadside(s, flashed);
   updateJourney(s);
 }
+
+/// The roadside: places ahead, stops with the camera panning round, postcards, fuel and checkpoints.
+function updateRoadside(s: Float32Array, flashed: boolean) {
+  if (!game) return;
+  const road = s[S.road];
+  if (Math.abs(road - placesAt) > 150) {
+    placesAt = road;
+    roadside.setPlaces(parsePlaces(game.endless_places(road - 200, road + 1500)));
+  }
+  const now = performance.now();
+  const dt = roadsideAt > 0 ? Math.min(0.25, (now - roadsideAt) / 1000) : 0;
+  roadsideAt = now;
+  const said = roadside.update({ s: road, speed: s[S.speed], burnt: s[S.fuel], dt, biome: endlessBiome });
+  if (said.flash && !flashed) flash(said.flash, 3000);
+  if (said.stamp) saveValue('apex.postcards', [...postcards]);
+  const fuel = roadside.fuel;
+  const ahead = roadside.ahead(road, Kind.Fuel);
+  txt('hud-delta', `FUEL ${fuel.toFixed(1)} L${ahead !== null && fuel < TANK_L * 0.6 ? ` · STATION ${(ahead / 1000).toFixed(1)} KM` : ''}${roadside.checkpoints > 0 ? ` · CP ${roadside.checkpoints}` : ''}`);
+  $('hud-delta').className = fuel < LOW_L ? 'warn small' : 'good small';
+  // Stopped at a stall, viewpoint or village: the camera swings slowly round the car and the view.
+  if (roadside.panning && !photo && !viewer && !cinema.on) {
+    game.set_camera_rig(4, 0, 2.2 + roadside.panT * 0.16, 0.18, 13);
+    wasPanning = true;
+  } else if (wasPanning) {
+    wasPanning = false;
+    aimRig();
+  }
+}
+
+/// The postcard album (B on the endless road, and from the setup card).
+function showAlbum(on: boolean) {
+  const el = $('album');
+  el.hidden = !on;
+  if (!on) return;
+  const keys = albumKeys();
+  const extra = [...postcards].filter((k) => !keys.includes(k));
+  $('album-count').textContent = `${keys.filter((k) => postcards.has(k)).length} OF ${keys.length}`;
+  $('album-grid').innerHTML = [...keys, ...extra].map((k) => {
+    const got = postcards.has(k);
+    return `<div class="postcard${got ? ' got' : ''}">${got ? '' : '? '}${stampLabel(k)}</div>`;
+  }).join('');
+}
+$('album-close').onclick = () => showAlbum(false);
 
 const SKY_NEWS: Record<Sky, string> = { clear: ' · SKIES CLEARING', cloudy: ' · CLOUD ROLLING IN', rain: ' · RAIN AHEAD', fog: ' · MIST AHEAD' };
 
