@@ -150,6 +150,9 @@ pub fn condition_for(mode: Mode, wear: f64) -> ConditionModel {
 /// row 6 m behind the line. Answers x, y, heading and the nearest centreline point.
 pub fn grid_pose(line: &[CentrePoint], half_width: f64, slot: usize) -> (f64, f64, f64, usize) {
     let n = line.len();
+    if n == 0 {
+        return (0.0, 0.0, 0.0, 0);
+    }
     let s = line[0];
     let back = 6.0 + 8.0 * (slot / 2) as f64 + 4.0 * (slot % 2) as f64;
     let side = if slot.is_multiple_of(2) { 1.0 } else { -1.0 } * half_width * 0.45;

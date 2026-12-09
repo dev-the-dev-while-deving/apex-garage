@@ -92,12 +92,13 @@ pub fn check_part(text: &str) -> Value {
     };
     let r = apex_spec::validate_part(&part);
     let mut v = report_json(&r);
-    let o = v.as_object_mut().expect("object");
-    o.insert("ok".into(), (r.errors().count() == 0).into());
-    o.insert("id".into(), part.id.clone().into());
-    o.insert("name".into(), part.name.clone().into());
-    o.insert("description".into(), part.description.clone().into());
-    o.insert("slot".into(), part.component.slot().into());
+    if let Some(o) = v.as_object_mut() {
+        o.insert("ok".into(), (r.errors().count() == 0).into());
+        o.insert("id".into(), part.id.clone().into());
+        o.insert("name".into(), part.name.clone().into());
+        o.insert("description".into(), part.description.clone().into());
+        o.insert("slot".into(), part.component.slot().into());
+    }
     v
 }
 
@@ -113,15 +114,15 @@ pub fn part_changes(base: &str, part: &str) -> Result<Value, String> {
     }
     let part: Part = apex_spec::parse_part(part).map_err(|e| e.to_string())?;
     let part = match part.relative_to.as_deref().and_then(stock_car) {
-        Some(reference) => car.adapt_part(&part, &reference),
+        Some(reference) => car.try_adapt_part(&part, &reference)?,
         None => part,
     };
     let slot = part.component.slot();
-    let before = car
-        .component(&slot)
-        .map(|c| serde_json::to_value(c).expect("serializes"))
-        .unwrap_or(Value::Null);
-    let after = serde_json::to_value(&part.component).expect("serializes");
+    let before = match car.component(&slot) {
+        Some(c) => serde_json::to_value(c).map_err(|e| e.to_string())?,
+        None => Value::Null,
+    };
+    let after = serde_json::to_value(&part.component).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     let Some(fields) = after.as_object() else {
         return Ok(json!(out));
@@ -163,11 +164,11 @@ fn upgrade_changes(car: &Vehicle, v: Value) -> Result<Value, String> {
     let mut out = Vec::new();
     for c in &after.components {
         let slot = c.slot();
-        let a = serde_json::to_value(c).expect("serializes");
-        let b = car
-            .component(&slot)
-            .map(|c| serde_json::to_value(c).expect("serializes"))
-            .unwrap_or(Value::Null);
+        let a = serde_json::to_value(c).map_err(|e| e.to_string())?;
+        let b = match car.component(&slot) {
+            Some(c) => serde_json::to_value(c).map_err(|e| e.to_string())?,
+            None => Value::Null,
+        };
         let Some(fields) = a.as_object() else {
             continue;
         };
@@ -220,7 +221,7 @@ pub fn build_vehicle(base: &str, parts: &str) -> Result<Vehicle, String> {
         }
         // An upgrade written for another car makes the same change to this car's own component.
         let part = match part.relative_to.as_deref().and_then(stock_car) {
-            Some(reference) => car.adapt_part(&part, &reference),
+            Some(reference) => car.try_adapt_part(&part, &reference)?,
             None => part,
         };
         car.fit(&part);
@@ -316,12 +317,13 @@ pub fn performance_index(lap_s: f64, length_m: f64) -> u32 {
     (420.0 + 52.0 * (v - 34.75)).round().clamp(100.0, 999.0) as u32
 }
 
-/// A car's class: its estimated flying lap of the class circuit from the racing line its limits allow, and the
-/// index and class that lap gives. The same for every player, so online rooms can limit cars by it.
-pub fn class_of(car: &Vehicle) -> Result<Value, ParamsError> {
-    let track = apex_spec::parse_track(CLASS_TRACK).expect("the class circuit loads");
-    let limits = apex_sim::racing_line::CarLimits::from_spec(car)?;
-    let line = apex_sim::racing_line::racing_line(&track, &limits);
+fn class_track() -> &'static apex_spec::Track {
+    static TRACK: std::sync::OnceLock<apex_spec::Track> = std::sync::OnceLock::new();
+    TRACK.get_or_init(|| apex_spec::parse_track(CLASS_TRACK).expect("the class circuit loads"))
+}
+
+fn class_from_limits(limits: &apex_sim::racing_line::CarLimits) -> Value {
+    let line = apex_sim::racing_line::racing_line(class_track(), limits);
     let lap = apex_sim::racing_line::lap_time(&line);
     let length: f64 = (0..line.len())
         .map(|i| {
@@ -330,16 +332,62 @@ pub fn class_of(car: &Vehicle) -> Result<Value, ParamsError> {
         })
         .sum();
     let pi = performance_index(lap, length);
-    Ok(json!({ "lap_s": lap, "pi": pi, "class": class_name(pi) }))
+    json!({ "lap_s": lap, "pi": pi, "class": class_name(pi) })
+}
+
+/// Build [`apex_sim::racing_line::CarLimits`] from already-completed braking and cornering runs, matching
+/// [`apex_sim::racing_line::CarLimits::from_spec`] identically without re-running the tests.
+fn limits_from_runs(
+    p: &VehicleParams,
+    brake: &validation::BrakingRun,
+    corner: &validation::CorneringRun,
+) -> apex_sim::racing_line::CarLimits {
+    const G: f64 = 9.81;
+    let v0: f64 = 100.0 / 3.6;
+    let e = &p.engine;
+    let mut peak: f64 = 0.0;
+    let mut rpm = e.idle_rpm;
+    while rpm <= e.redline_rpm {
+        peak = peak.max(e.full_torque(rpm) * rpm * std::f64::consts::TAU / 60.0);
+        rpm += 50.0;
+    }
+    let front_share = p.cg_to_rear / p.wheelbase;
+    let (driven_share, k) = match p.transmission.driven_axle {
+        apex_spec::Axle::Front => (front_share, -1.0),
+        apex_spec::Axle::Rear => (1.0 - front_share, 1.0),
+    };
+    let lateral = corner.max_lateral_g * G;
+    let mu = lateral / G * 1.1;
+    let transfer = (1.0 - k * mu * p.cg_height / p.wheelbase).max(0.5);
+    apex_sim::racing_line::CarLimits {
+        mass: p.mass,
+        lateral,
+        braking: (v0 * v0 / (2.0 * brake.distance_m.max(1.0))).max(lateral * 0.7),
+        wheel_power: peak * p.transmission.efficiency,
+        traction: mu * G * driven_share / transfer,
+        drag_area: p.aero.drag_area,
+        downforce_area: -(p.aero.lift_area_front + p.aero.lift_area_rear),
+    }
+}
+
+/// A car's class: its estimated flying lap of the class circuit from the racing line its limits allow, and the
+/// index and class that lap gives. The same for every player, so online rooms can limit cars by it.
+pub fn class_of(car: &Vehicle) -> Result<Value, ParamsError> {
+    let limits = apex_sim::racing_line::CarLimits::from_spec(car)?;
+    Ok(class_from_limits(&limits))
 }
 
 /// The figures the garage compares: the car's make-up and the robot driver's test runs, all in realistic mode
-/// (the same runs `docs/validation.md` reports).
+/// (the same runs `docs/validation.md` reports). Runs acceleration, braking and cornering once each and reuses
+/// braking and cornering to score the performance class, skipping the 1,180 s NEDC cycle (see [`efficiency`]).
 pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
     let p = VehicleParams::from_spec(car)?;
     let (kw, kw_rpm) = peak_power(&p);
-    let r = validation::run(car)?;
-    let class = class_of(car)?;
+    let acceleration = validation::acceleration(car, apex_sim::Mode::Realistic, 120.0)?;
+    let braking = validation::braking(car, apex_sim::Mode::Realistic)?;
+    let cornering = validation::cornering(car, apex_sim::Mode::Realistic, 60.0, 2)?;
+    let limits = limits_from_runs(&p, &braking, &cornering);
+    let class = class_from_limits(&limits);
     Ok(json!({
         "pi": class["pi"],
         "lap_s": class["lap_s"],
@@ -352,15 +400,15 @@ pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
         "peak_torque_rpm": p.engine.peak_torque_rpm(),
         "redline_rpm": p.engine.redline_rpm,
         "kw_per_tonne": kw / p.mass * 1000.0,
-        "zero_to_100_kmh_s": r.acceleration.zero_to_100_kmh_s,
-        "quarter_mile_s": r.acceleration.quarter_mile_s,
-        "top_speed_kmh": r.acceleration.top_speed_kmh,
-        "braking_100_0_m": r.braking.distance_m,
-        "max_lateral_g": r.cornering.max_lateral_g,
-        "roll_deg_per_g": r.cornering.roll_gradient_deg_per_g,
-        "understeer_deg_per_g": r.cornering.understeer_gradient_deg_per_g,
-        "max_squat_deg": r.acceleration.max_squat_deg,
-        "max_dive_deg": r.braking.max_dive_deg,
+        "zero_to_100_kmh_s": acceleration.zero_to_100_kmh_s,
+        "quarter_mile_s": acceleration.quarter_mile_s,
+        "top_speed_kmh": acceleration.top_speed_kmh,
+        "braking_100_0_m": braking.distance_m,
+        "max_lateral_g": cornering.max_lateral_g,
+        "roll_deg_per_g": cornering.roll_gradient_deg_per_g,
+        "understeer_deg_per_g": cornering.understeer_gradient_deg_per_g,
+        "max_squat_deg": acceleration.max_squat_deg,
+        "max_dive_deg": braking.max_dive_deg,
     }))
 }
 
@@ -525,4 +573,29 @@ pub fn test_drive(base: &str, part: &str) -> Value {
         .map(|(i, k)| json!({ "key": k, "before": num(before[i]), "after": num(after[i]) }))
         .collect();
     json!({ "ok": errors.is_empty(), "errors": errors, "warnings": warnings, "figures": figures })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_custom_part_adaptation_returns_error_without_panicking() {
+        let mut mx5_part: Value = serde_json::from_str(
+            CATALOGUE
+                .iter()
+                .find(|p| p.contains("\"id\": \"coilovers-front\""))
+                .unwrap(),
+        )
+        .unwrap();
+        // Force a massive value that overflows f64 when scaled onto a stiffer-sprung car.
+        mx5_part["component"]["spring_rate_n_per_m"]["v"] = json!(1.0e308);
+        let bad_json = mx5_part.to_string();
+        let lfa = crate::STOCK_CARS
+            .iter()
+            .find(|t| t.contains("\"id\": \"v10-supercar-lfa\""))
+            .unwrap();
+        assert!(part_changes(lfa, &bad_json).is_err());
+        assert!(build_vehicle(lfa, &format!("[{bad_json}]")).is_err());
+    }
 }

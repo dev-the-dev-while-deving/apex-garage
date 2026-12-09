@@ -10,19 +10,28 @@
 // Ratings:      one Ratings object keeps every player's Elo rating, by the id their browser made up
 //               (GET /rating?pid=). Finished races update it. There are no accounts yet, so ratings are per browser.
 //
-// Messages are JSON. From a player: join, setup (host), start (host), in (inputs), lobby (host), ghost.
-// To players: you, room, go, cars, lap, results, rating, board, err. See web/src/online.ts for the other side.
+// Messages are JSON. From a player: join, setup (host), start (host), in (inputs, and where their car is now), lobby
+// (host), ghost, ping. To players: you, room, go, cars, pose, lap, results, rating, board, pong, err. See
+// web/src/online.ts and web/src/netcode.ts for the other side.
+// Timing: browsers read the server's clock with pings, and `go` says when the race starts by it, so every player's
+// tick N happens at the same moment. Each player's pose is passed on to the others the moment it comes (relay.ts),
+// so nobody's car is drawn late because someone else's inputs are.
 
 import { isLimit, troubleBody } from './status';
 import { DurableObject } from 'cloudflare:workers';
 import { initSync, RaceReferee, track_key, hub_check, vehicle_class, event_info } from '../pkg/apex_online.js';
 // Wrangler turns .wasm imports into a compiled WebAssembly.Module.
 import wasm from '../pkg/apex_online_bg.wasm';
-import { raceDeltas, pickRoom, isOpen, validPid, checkGhost, START_RATING, type PublicRoom, type GhostLap } from './rank';
-import { bearer, parseToken, cleanName, cleanText, cleanPayload, MessageBudget, CLASS_IDS } from './community';
+import {
+  raceDeltas, pickRoom, isOpen, validPid, checkGhost, START_RATING,
+  recordBoardLap, planGhostKeep, publicBoard, publicGhosts, ghostStorageKey,
+  type PublicRoom, type GhostLap, type BoardEntry, type StoredGhostMeta,
+} from './rank';
+import { bearer, parseToken, cleanName, cleanText, cleanPayload, buildFingerprint, MessageBudget, CLASS_IDS } from './community';
 import { MAX_SAVE } from './objects';
 import { dayOf, dayOpen, decodeInputs, weekOf, weekOpen, friendCode, validCode, cleanCodes, KEEP_WEEKS } from './daily';
 import { lookOf, type Look } from './look';
+import { checkPose, type RefPos } from './relay';
 
 export { Account, Hub, Limits, Daily } from './objects';
 
@@ -46,6 +55,8 @@ const FINISH_GRACE_MS = 60_000;
 const MAX_RACE_MS = 20 * 60_000;
 const RESULTS_MS = 15_000;
 const MAX_MESSAGE = 256 * 1024;
+/// Ghost uploads can hold up to GHOST_MAX_SAMPLES (12,000 samples ≈ 840 KB JSON); cap at 1 MiB.
+const MAX_GHOST_MESSAGE = 1024 * 1024;
 /// Open connections one room accepts (8 players, and a few joining or watching).
 const MAX_SOCKETS = 12;
 /// A connection that hasn't joined by then is closed.
@@ -178,8 +189,14 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
   }
   const isHubRead = m === 'GET' && (path === '/hub' || /^\/hub\/[a-z0-9]{10}$/.test(path));
   if (isHubRead) {
-    if (path === '/hub') return withCors(await hub(env).fetch(`https://hub/list${url.search}`));
-    return withCors(await hub(env).fetch(`https://hub/item?id=${path.slice(5)}&get=${url.searchParams.get('get') === '1' ? 1 : 0}`));
+    if (path === '/hub') {
+      if (!(await allowed(env, req, 'hub-list', 120, 60_000))) return reply({ error: 'Too many requests from here. Try again in a moment.' }, 429);
+      return withCors(await hub(env).fetch(`https://hub/list${url.search}`));
+    }
+    if (!(await allowed(env, req, 'hub-item', 120, 60_000))) return reply({ error: 'Too many requests from here. Try again in a moment.' }, 429);
+    const id = path.slice(5);
+    const countDl = url.searchParams.get('get') === '1' && (await allowed(env, req, `hub-dl:${id}`, 1, 86_400_000));
+    return withCors(await hub(env).fetch(`https://hub/item?id=${id}&get=${countDl ? 1 : 0}`));
   }
   if (!['/account', '/account/name', '/save', '/hub'].includes(path) && !path.startsWith('/hub/')) return null;
   const who = await signedIn(env, bearer(req));
@@ -188,6 +205,7 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
   if (path === '/account') {
     if (m === 'GET') return reply({ id: who.id, name: who.name, created: who.created });
     if (m === 'DELETE') {
+      if (!(await allowed(env, req, 'account-del', 5, 3_600_000))) return reply({ error: 'Too many requests from here. Try again later.' }, 429);
       await hub(env).fetch('https://hub/forget', post({ author: who.id }));
       await ratings(env).fetch('https://ratings/forget', post({ pid: who.id }));
       await daily(env).fetch('https://daily/forget', post({ pid: who.id }));
@@ -195,12 +213,14 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
     }
   }
   if (path === '/account/name' && m === 'POST') {
+    if (!(await allowed(env, req, 'account-name', 10, 3_600_000))) return reply({ error: 'Too many name changes from here. Try again later.' }, 429);
     const b = await body(req);
     return withCors(await acct.fetch('https://account/name', post({ secret: who.secret, name: b.name })));
   }
   if (path === '/save') {
     if (m === 'GET') return withCors(await acct.fetch('https://account/save-get', post({ secret: who.secret })));
     if (m === 'PUT') {
+      if (!(await allowed(env, req, 'save', 30, 60_000))) return reply({ error: 'Saving too often. Try again in a moment.' }, 429);
       const b = await body(req);
       return withCors(await acct.fetch('https://account/save-put', post({ secret: who.secret, rev: b.rev, body: String(b.body ?? '') })));
     }
@@ -211,23 +231,34 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
     const payload = cleanPayload(b.payload);
     if (!payload) return reply({ error: 'That is not a build.' }, 400);
     if (!(await allowed(env, req, 'hub', 30, 86_400_000))) return reply({ error: 'Too many builds shared from here today.' }, 429);
+    // Pre-check per-account quota and duplicate build fingerprint before running expensive synchronous WASM.
+    const fingerprint = await buildFingerprint(payload);
+    const pre = await hub(env).fetch('https://hub/precheck', post({ author: who.id, fingerprint }));
+    if (!pre.ok) return withCors(pre);
     // Rebuilt and measured here: the class and the drive-cycle efficiency shown in the hub are the server's.
     const check = JSON.parse(hub_check(JSON.stringify(payload))) as {
-      ok: boolean; error?: string; car: string; class: string; pi: number; l_per_100km: number; mj_per_km: number;
+      ok: boolean; error?: string; car: string; class: string; pi: number; l_per_100km?: number; mj_per_km?: number;
     };
     if (!check.ok) return reply({ error: `That build does not pass: ${check.error}` }, 422);
     // Builds with the player's own parts are shared and rated, but kept off the MOST EFFICIENT board.
-    if (Object.keys(payload.parts).length) { delete (check as Partial<typeof check>).l_per_100km; delete (check as Partial<typeof check>).mj_per_km; }
+    if (Object.keys(payload.parts).length) { delete check.l_per_100km; delete check.mj_per_km; }
     return withCors(await hub(env).fetch('https://hub/publish', post({ author: who.id, authorName: who.name, payload, check })));
   }
   const item = path.match(/^\/hub\/([a-z0-9]{10})(\/rate|\/report)?$/);
   if (item) {
-    if (m === 'DELETE' && !item[2]) return withCors(await hub(env).fetch('https://hub/remove', post({ author: who.id, item: item[1] })));
+    if (m === 'DELETE' && !item[2]) {
+      if (!(await allowed(env, req, 'hub-del', 30, 3_600_000))) return reply({ error: 'Too many requests from here. Try again later.' }, 429);
+      return withCors(await hub(env).fetch('https://hub/remove', post({ author: who.id, item: item[1] })));
+    }
     if (m === 'POST' && item[2] === '/rate') {
+      if (!(await allowed(env, req, 'hub-rate', 60, 3_600_000))) return reply({ error: 'Too many ratings from here. Try again later.' }, 429);
       const b = await body(req);
       return withCors(await hub(env).fetch('https://hub/rate', post({ voter: who.id, created: who.created, item: item[1], stars: b.stars })));
     }
-    if (m === 'POST' && item[2] === '/report') return withCors(await hub(env).fetch('https://hub/report', post({ reporter: who.id, created: who.created, item: item[1] })));
+    if (m === 'POST' && item[2] === '/report') {
+      if (!(await allowed(env, req, 'hub-report', 10, 3_600_000))) return reply({ error: 'Too many reports from here. Try again later.' }, 429);
+      return withCors(await hub(env).fetch('https://hub/report', post({ reporter: who.id, created: who.created, item: item[1] })));
+    }
   }
   return reply({ error: 'not found' }, 404);
 }
@@ -351,11 +382,16 @@ export class Room extends DurableObject<Env> {
   private startAt = 0;
   private firstFinish = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private resultsTimer: ReturnType<typeof setTimeout> | null = null;
   private board: unknown = null;
   /// Open connections, joined or not.
   private sockets = 0;
+  /// Ids of sockets currently open (so a disconnect during async `identify()` cannot add a zombie player).
+  private openSockets = new Set<number>();
   /// When the host last changed the settings (each change rebuilds the referee, so it is rate limited).
   private lastSetup = 0;
+  /// The referee's latest copy of each car (from the last snapshot), to check the poses players send.
+  private refPos = new Map<number, RefPos>();
 
   async fetch(req: Request): Promise<Response> {
     this.code ||= new URL(req.url).pathname.split('/').pop()!.toUpperCase();
@@ -369,6 +405,7 @@ export class Room extends DurableObject<Env> {
     }
     this.sockets++;
     const id = this.nextId++;
+    this.openSockets.add(id);
     const budget = new MessageBudget();
     // Connections that never join don't get to hold the room open.
     const joinBy = setTimeout(() => {
@@ -381,8 +418,10 @@ export class Room extends DurableObject<Env> {
       }
       try {
         const text = typeof e.data === 'string' ? e.data : '';
-        if (text.length > MAX_MESSAGE) throw new Error('message too large');
-        this.onMessage(id, server, JSON.parse(text));
+        if (text.length > MAX_GHOST_MESSAGE) throw new Error('message too large');
+        const m = JSON.parse(text);
+        if (m?.t !== 'ghost' && text.length > MAX_MESSAGE) throw new Error('message too large');
+        this.onMessage(id, server, m);
       } catch (err) {
         send(server, { t: 'err', msg: err instanceof Error ? err.message : String(err) });
       }
@@ -392,6 +431,7 @@ export class Room extends DurableObject<Env> {
       if (closed) return;
       closed = true;
       clearTimeout(joinBy);
+      this.openSockets.delete(id);
       this.sockets--;
       this.leave(id);
     };
@@ -407,8 +447,13 @@ export class Room extends DurableObject<Env> {
         this.joining.add(id);
         // A car with the player's own parts races unrated (the browser says so; see web/src/garage.ts).
         void (m.custom === true ? Promise.resolve('') : this.identify(m))
-          .then((pid) => this.join(id, ws, m, pid))
-          .catch((err) => send(ws, { t: 'err', msg: err instanceof Error ? err.message : String(err) }))
+          .then((pid) => {
+            if (!this.openSockets.has(id)) return;
+            this.join(id, ws, m, pid);
+          })
+          .catch((err) => {
+            if (this.openSockets.has(id)) send(ws, { t: 'err', msg: err instanceof Error ? err.message : String(err) });
+          })
           .finally(() => this.joining.delete(id));
       }
       return;
@@ -440,6 +485,10 @@ export class Room extends DurableObject<Env> {
       case 'ghost':
         void this.shareGhost(p, m);
         break;
+      case 'ping':
+        // For the browser's reading of our clock (see web/src/netcode.ts).
+        send(ws, { t: 'pong', c: Number(m.c) || 0, s: Date.now() });
+        break;
     }
   }
 
@@ -462,6 +511,7 @@ export class Room extends DurableObject<Env> {
   }
 
   private join(id: number, ws: WebSocket, m: any, claimed: string) {
+    if (!this.openSockets.has(id)) return;
     if (this.players.length >= 8) throw new Error('the room is full (8 players)');
     const pid = claimed && !this.players.some((q) => q.pid === claimed) ? claimed : '';
     const p: Player = {
@@ -471,18 +521,36 @@ export class Room extends DurableObject<Env> {
     };
     measure(p);
     if (this.players.length === 0) {
-      // The first player opens the room with their track and mode.
-      this.host = id;
-      this.configure({
+      // The first player opens the room: validate car and track atomically before committing room state.
+      const nextSetup: Setup = {
         track: String(m.track ?? ''),
         trackName: trackTitle(m.trackName, 'Custom track'),
         mode: MODES.includes(m.mode) ? m.mode : 'fun',
         laps: Math.max(1, Math.min(20, Math.floor(Number(m.laps) || 3))),
         public: !!m.public,
         classCap: capOf(m.classCap),
-      });
-    }
-    if (this.phase === 'lobby') {
+      };
+      const refused = this.refusal(p, nextSetup.classCap);
+      if (refused) throw new Error(refused);
+      const ref = new RaceReferee(nextSetup.track, nextSetup.mode, nextSetup.laps);
+      try {
+        p.car = label(ref.join(id, p.name, p.vehicle), 'Custom car');
+        p.racing = true;
+        const key = track_key(nextSetup.track);
+        this.host = id;
+        this.phase = 'lobby';
+        this.referee?.free();
+        this.referee = ref;
+        this.setup = nextSetup;
+        this.trackKey = key;
+        this.board = null;
+        this.ghosts = null;
+      } catch (e) {
+        ref.free();
+        throw e;
+      }
+      void this.loadBoard();
+    } else if (this.phase === 'lobby') {
       const refused = this.refusal(p);
       if (refused) throw new Error(refused);
       p.car = label(this.referee!.join(id, p.name, p.vehicle), 'Custom car');
@@ -504,6 +572,7 @@ export class Room extends DurableObject<Env> {
   private async loadRating(p: Player) {
     try {
       const r = (await (await ratings(this.env).fetch(`https://ratings/?pid=${p.pid}`)).json()) as { rating: number; races: number };
+      if (!this.players.includes(p)) return;
       p.rating = r.rating;
       send(p.ws, { t: 'rating', rating: r.rating, races: r.races });
       this.broadcastRoom();
@@ -517,6 +586,7 @@ export class Room extends DurableObject<Env> {
     this.referee?.leave(id);
     if (this.players.length === 0) {
       this.stopTimer();
+      this.clearResultsTimer();
       this.phase = 'lobby';
       this.referee?.free();
       this.referee = null;
@@ -531,17 +601,21 @@ export class Room extends DurableObject<Env> {
   /// New settings: a fresh referee for the lobby, with every player's car checked against it.
   private configure(s: Setup) {
     const ref = new RaceReferee(s.track, s.mode, s.laps); // throws on a broken track
+    const nextKey = track_key(s.track);
     this.referee?.free();
     this.referee = ref;
     this.setup = s;
-    this.trackKey = track_key(s.track);
+    if (nextKey !== this.trackKey) {
+      this.board = null;
+      this.ghosts = null;
+    }
+    this.trackKey = nextKey;
     for (const p of this.players) this.enter(p);
     void this.loadBoard();
   }
 
   /// Why a car can't race in this room's class, or '' when it can.
-  private refusal(p: Player): string {
-    const cap = this.setup.classCap;
+  private refusal(p: Player, cap = this.setup.classCap): string {
     if (!cap) return '';
     if (p.pi === null) return 'your car could not be measured for its class';
     const allowed = CLASS_IDS.indexOf(cap);
@@ -563,13 +637,16 @@ export class Room extends DurableObject<Env> {
 
   private countdown() {
     if (!this.players.some((p) => p.racing)) return;
+    this.clearResultsTimer();
     this.referee!.start();
     this.phase = 'countdown';
     this.startAt = Date.now() + COUNTDOWN_MS;
     this.firstFinish = 0;
     for (const p of this.players) p.verified = [];
     // Grid order: each browser starts its car in the same place the referee does.
-    this.broadcast({ t: 'go', in: COUNTDOWN_MS, grid: Array.from(this.referee!.grid()) });
+    this.refPos.clear();
+    // `at` is the start by our clock (browsers that have read it start then); `in` for those that haven't.
+    this.broadcast({ t: 'go', in: COUNTDOWN_MS, at: this.startAt, grid: Array.from(this.referee!.grid()) });
     this.broadcastRoom();
     this.stopTimer();
     this.timer = setInterval(() => this.tick(), 100);
@@ -583,7 +660,9 @@ export class Room extends DurableObject<Env> {
       this.broadcastRoom();
     }
     if (this.phase !== 'race' || !this.referee) return;
-    this.broadcast({ t: 'cars', c: Array.from(this.referee.snapshot()), order: JSON.parse(this.referee.standings_json()) });
+    const c = Array.from(this.referee.snapshot());
+    for (let i = 0; i + 13 <= c.length; i += 13) this.refPos.set(c[i], { tick: c[i + 1], x: c[i + 2], y: c[i + 3], z: c[i + 4] });
+    this.broadcast({ t: 'cars', c, order: JSON.parse(this.referee.standings_json()) });
     const late = this.firstFinish && now - this.firstFinish > FINISH_GRACE_MS;
     if (late || now - this.startAt > MAX_RACE_MS) this.finish();
   }
@@ -592,6 +671,9 @@ export class Room extends DurableObject<Env> {
     if (this.phase !== 'race' && this.phase !== 'countdown') return;
     if (!p.racing || !this.referee) return;
     const from = Number(m.from);
+    if (!Number.isSafeInteger(from) || from < 0 || from > 0xffff_ffff) {
+      return send(p.ws, { t: 'err', msg: 'invalid tick' });
+    }
     const list = Array.isArray(m.i) ? m.i.slice(0, 500).map((v: unknown) => Number(v) >>> 0) : [];
     // Nobody can drive faster than the clock: allow half a second of slack for jittery connections.
     const maxTick = Math.max(0, Math.floor((Date.now() - this.startAt) / TICK_MS) + 50);
@@ -601,6 +683,12 @@ export class Room extends DurableObject<Env> {
       laps: { id: number; lap: number; time: number; valid: boolean; finished: boolean }[];
       kicks: { id: number; tick: number; k: number[] }[];
     };
+    // Pass the car's pose on at once (for drawing; checked against the referee's copy first).
+    const pose = m.p === undefined ? null : checkPose(m.p, Number(m.k), this.refPos.get(p.id));
+    if (pose && Number(m.k) === from + list.length) {
+      const text = JSON.stringify({ t: 'pose', id: p.id, k: Number(m.k), p: pose });
+      for (const q of this.players) if (q !== p) try { q.ws.send(text); } catch { /* closing */ }
+    }
     for (const k of out.kicks) {
       const who = this.players.find((q) => q.id === k.id);
       if (who) send(who.ws, { t: 'kick', tick: k.tick, k: k.k });
@@ -629,10 +717,15 @@ export class Room extends DurableObject<Env> {
     this.broadcast({ t: 'results', order });
     this.broadcastRoom();
     void this.rate(order);
-    setTimeout(() => { if (this.phase === 'results') this.toLobby(); }, RESULTS_MS);
+    this.clearResultsTimer();
+    this.resultsTimer = setTimeout(() => {
+      this.resultsTimer = null;
+      if (this.phase === 'results') this.toLobby();
+    }, RESULTS_MS);
   }
 
   private toLobby() {
+    this.clearResultsTimer();
     this.phase = 'lobby';
     // A fresh referee, so players who joined during the race are in the next one.
     this.configure(this.setup);
@@ -668,12 +761,14 @@ export class Room extends DurableObject<Env> {
     const ghost = checkGhost(m.ghost, lap);
     if (!ghost) return send(p.ws, { t: 'err', msg: 'That ghost could not be read.' });
     p.verified = p.verified.filter((t) => t !== lap);
+    const key = this.trackKey;
     try {
       const r = await this.boardStub().fetch('https://board/ghost', {
         method: 'POST',
-        body: JSON.stringify({ name: p.name, build: p.build, car: boardCar(p), mode: this.setup.mode, ghost }),
+        body: JSON.stringify({ driver: p.pid || p.name, name: p.name, build: p.build, car: boardCar(p), mode: this.setup.mode, ghost }),
       });
       const b = (await r.json()) as { top: unknown; ghosts: unknown; kept: boolean };
+      if (this.trackKey !== key) return;
       this.board = b.top;
       this.ghosts = b.ghosts;
       if (b.kept) {
@@ -722,14 +817,21 @@ export class Room extends DurableObject<Env> {
     this.timer = null;
   }
 
+  private clearResultsTimer() {
+    if (this.resultsTimer) clearTimeout(this.resultsTimer);
+    this.resultsTimer = null;
+  }
+
   private boardStub() {
     return this.env.BOARD.get(this.env.BOARD.idFromName(this.trackKey));
   }
 
   private async loadBoard() {
+    const key = this.trackKey;
     try {
       const r = await this.boardStub().fetch('https://board/');
       const b = (await r.json()) as { top: unknown; ghosts: unknown };
+      if (this.trackKey !== key) return;
       this.board = b.top;
       this.ghosts = b.ghosts;
       this.broadcast({ t: 'board', top: this.board, ghosts: this.ghosts });
@@ -737,12 +839,14 @@ export class Room extends DurableObject<Env> {
   }
 
   private async record(p: Player, time: number) {
+    const key = this.trackKey;
     try {
       const r = await this.boardStub().fetch('https://board/', {
         method: 'POST',
-        body: JSON.stringify({ name: p.name, car: boardCar(p), build: p.build, mode: this.setup.mode, time }),
+        body: JSON.stringify({ driver: p.pid || p.name, name: p.name, car: boardCar(p), build: p.build, mode: this.setup.mode, time }),
       });
       const b = (await r.json()) as { top: unknown; ghosts: unknown };
+      if (this.trackKey !== key) return;
       this.board = b.top;
       this.ghosts = b.ghosts;
       this.broadcast({ t: 'board', top: this.board, ghosts: this.ghosts });
@@ -787,69 +891,63 @@ function send(ws: WebSocket, m: unknown) {
   try { ws.send(JSON.stringify(m)); } catch { /* closing */ }
 }
 
-interface Entry { name: string; car: string; build: string; time: number; at: number }
 const KEEP = 20;
 /// Ghosts kept per mode: the fastest few, so a player can race the best laps on a track.
 const KEEP_GHOSTS = 3;
-interface StoredGhost { name: string; build: string; car: string; time: number; at: number }
 
 /// The best referee-verified laps on one track layout, per mode, and the ghosts of the fastest. Only Room objects
 /// write here; anyone may read.
 export class Board extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    const top = (await this.ctx.storage.get<Record<string, Entry[]>>('top')) ?? {};
-    const ghosts = (await this.ctx.storage.get<Record<string, StoredGhost[]>>('ghosts')) ?? {};
+    const top = (await this.ctx.storage.get<Record<string, BoardEntry[]>>('top')) ?? {};
+    const ghosts = (await this.ctx.storage.get<Record<string, StoredGhostMeta[]>>('ghosts')) ?? {};
     if (url.pathname === '/ghost') {
       if (req.method === 'POST') return this.keepGhost(top, ghosts, await req.json());
       // One ghost's samples: ?mode=&i= (0 is the fastest).
       const mode = url.searchParams.get('mode') ?? 'fun';
       const i = Math.max(0, Math.floor(Number(url.searchParams.get('i')) || 0));
       const g = ghosts[mode]?.[i];
-      const laps = g && (await this.ctx.storage.get<GhostLap>(`ghost:${mode}:${g.name}:${g.build}`));
+      const laps = g && (await this.ctx.storage.get<GhostLap>(ghostStorageKey(mode, g)));
       if (!g || !laps) return Response.json({ error: 'no such ghost' }, { status: 404 });
-      return Response.json({ ...g, mode, samples: laps.samples });
+      const { key: _key, ...pub } = g;
+      return Response.json({ ...pub, mode, samples: laps.samples });
     }
     if (req.method === 'POST') {
-      const b = (await req.json()) as { name: string; car: string; build: string; mode: string; time: number };
-      if (!MODES.includes(b.mode) || !(b.time > 0)) return Response.json({ top, ghosts });
-      const list = top[b.mode] ?? [];
-      // One entry per driver and build: keep their best.
-      const same = list.find((e) => e.name === b.name && e.build === b.build);
-      if (same) {
-        if (b.time >= same.time) return Response.json({ top, ghosts });
-        same.time = b.time; same.car = b.car; same.at = Date.now();
-      } else {
-        list.push({ name: b.name, car: b.car, build: b.build, time: b.time, at: Date.now() });
+      const b = (await req.json()) as { driver?: string; name: string; car: string; build: string; mode: string; time: number };
+      if (!MODES.includes(b.mode) || !(b.time > 0)) {
+        return Response.json({ top: publicBoard(top), ghosts: publicGhosts(ghosts) });
       }
-      list.sort((x, y) => x.time - y.time);
-      top[b.mode] = list.slice(0, KEEP);
-      await this.ctx.storage.put('top', top);
+      const res = recordBoardLap(top[b.mode] ?? [], b, KEEP);
+      if (res.changed) {
+        top[b.mode] = res.list;
+        await this.ctx.storage.put('top', top);
+      }
     }
-    return Response.json({ top, ghosts });
+    return Response.json({ top: publicBoard(top), ghosts: publicGhosts(ghosts) });
   }
 
   /// Keep a checked ghost if it is among the fastest few for its mode (one per driver and build).
-  private async keepGhost(top: Record<string, Entry[]>, ghosts: Record<string, StoredGhost[]>, b: any): Promise<Response> {
+  private async keepGhost(top: Record<string, BoardEntry[]>, ghosts: Record<string, StoredGhostMeta[]>, b: any): Promise<Response> {
     const mode = String(b.mode);
     const g = b.ghost as GhostLap;
-    if (!MODES.includes(mode) || !g || !(g.time > 0)) return Response.json({ top, ghosts, kept: false });
-    const list = ghosts[mode] ?? [];
-    const name = String(b.name).slice(0, 16);
-    const build = String(b.build).slice(0, 40);
-    const same = list.find((e) => e.name === name && e.build === build);
-    if (same && same.time <= g.time) return Response.json({ top, ghosts, kept: false });
-    const next = list.filter((e) => e !== same);
-    next.push({ name, build, car: String(b.car).slice(0, 60), time: g.time, at: Date.now() });
-    next.sort((x, y) => x.time - y.time);
-    const kept = next.slice(0, KEEP_GHOSTS);
-    if (!kept.some((e) => e.name === name && e.build === build)) return Response.json({ top, ghosts, kept: false });
+    if (!MODES.includes(mode) || !g || !(g.time > 0)) {
+      return Response.json({ top: publicBoard(top), ghosts: publicGhosts(ghosts), kept: false });
+    }
+    const plan = planGhostKeep(
+      ghosts[mode] ?? [],
+      { driver: b.driver, name: b.name, build: b.build, car: b.car, time: g.time },
+      KEEP_GHOSTS,
+    );
+    if (!plan.kept) {
+      return Response.json({ top: publicBoard(top), ghosts: publicGhosts(ghosts), kept: false });
+    }
     // Ghosts that fell off the list go too.
-    for (const e of next.slice(KEEP_GHOSTS)) await this.ctx.storage.delete(`ghost:${mode}:${e.name}:${e.build}`);
-    await this.ctx.storage.put(`ghost:${mode}:${name}:${build}`, { time: g.time, samples: g.samples });
-    ghosts[mode] = kept;
+    for (const e of plan.evicted) await this.ctx.storage.delete(ghostStorageKey(mode, e));
+    await this.ctx.storage.put(ghostStorageKey(mode, plan.entry), { time: g.time, samples: g.samples });
+    ghosts[mode] = plan.list;
     await this.ctx.storage.put('ghosts', ghosts);
-    return Response.json({ top, ghosts, kept: true });
+    return Response.json({ top: publicBoard(top), ghosts: publicGhosts(ghosts), kept: true });
   }
 }
 

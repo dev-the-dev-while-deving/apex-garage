@@ -170,7 +170,7 @@
         "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
       },
       "peak_mu_long": {
-        "v": 1.35,
+        "v": 1.25,
         "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
       },
       "rolling_resistance": {
@@ -235,7 +235,7 @@
         "est": "Typical dry grip for a performance summer tyre of this size and car class. Needs tyre test data."
       },
       "peak_mu_long": {
-        "v": 1.35,
+        "v": 1.25,
         "est": "Braking and traction grip; high-performance tyres on cars of this class brake at 1.2-1.4 g. Tuned within that range toward the published 0-100 km/h time. Needs tyre test data."
       },
       "rolling_resistance": {

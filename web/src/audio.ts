@@ -30,8 +30,10 @@ export const WORKLET = String.raw`
 const TAU = Math.PI * 2;
 
 class Biquad {
-  constructor() { this.b0 = 0; this.b1 = 0; this.b2 = 0; this.a1 = 0; this.a2 = 0; this.z1 = 0; this.z2 = 0; }
+  constructor() { this.b0 = 0; this.b1 = 0; this.b2 = 0; this.a1 = 0; this.a2 = 0; this.z1 = 0; this.z2 = 0; this.lf = -1; this.lq = -1; }
   bandpass(f, q, sr) {
+    if (this.lf === f && this.lq === q) return;
+    this.lf = f; this.lq = q;
     const w = TAU * Math.min(f, sr * 0.45) / sr, a = Math.sin(w) / (2 * q), c = Math.cos(w), n = 1 + a;
     this.b0 = a / n; this.b1 = 0; this.b2 = -a / n; this.a1 = -2 * c / n; this.a2 = (1 - a) / n;
   }
@@ -43,15 +45,15 @@ class Biquad {
   }
 }
 
-// Where a value sits on a grid: the index below it and how far towards the next, clamped to the ends.
-function place(grid, v, log) {
+// Where a value sits on a grid: writes [index below, fraction towards next] into out, clamped to the ends.
+function place(grid, v, log, out) {
   const n = grid.length;
-  if (v <= grid[0]) return [0, 0];
-  if (v >= grid[n - 1]) return [n - 2, 1];
+  if (v <= grid[0]) { out[0] = 0; out[1] = 0; return; }
+  if (v >= grid[n - 1]) { out[0] = n - 2; out[1] = 1; return; }
   let i = 0;
   while (grid[i + 1] < v) i++;
-  const f = log ? Math.log(v / grid[i]) / Math.log(grid[i + 1] / grid[i]) : (v - grid[i]) / (grid[i + 1] - grid[i]);
-  return [i, f];
+  out[0] = i;
+  out[1] = log ? Math.log(v / grid[i]) / Math.log(grid[i + 1] / grid[i]) : (v - grid[i]) / (grid[i + 1] - grid[i]);
 }
 
 // Overall level, and the most the output may ever reach (about -10 dBFS): loud enough over the speakers of a
@@ -78,9 +80,11 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.phase = 0; // 0 to 1 through the current cycle
     this.cur = 0; this.prev = 0; this.fade = 0; this.fadeLen = 1;
     this.pop = 0; this.popTarget = 0; this.popTone = new Biquad();
+    this.popTone.bandpass(900, 0.8, sampleRate);
     // A turbo kit: boost builds behind the throttle (as the physics models it), the turbine whistles with it, and
     // the blow-off valve hisses when the throttle snaps shut on boost.
     this.boost = 0; this.whistle = 0; this.bov = 0; this.bovA = 0; this.bovTone = new Biquad(); this.lastThrottle = 0;
+    this.bovTone.bandpass(2800, 0.7, sampleRate);
     this.seed = 12345;
     // Wind and tyre roar from the car's speed: shaped noise that rises with the square of speed (wind) and with
     // speed (the road), so pace is heard as well as seen. Separate noise each side, for width.
@@ -94,11 +98,21 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.sqAL = 0; this.sqAR = 0; this.kerbA = 0; this.dirtA = 0;
     this.sqToneL = new Biquad(); this.sqToneR = new Biquad(); this.sqHarmL = new Biquad(); this.sqHarmR = new Biquad();
     this.sqOsc = 0; this.sqWob = 0; this.sqWobRate = 7; this.kerbPhase = 0; this.kerbTone = new Biquad();
+    this.kerbTone.bandpass(95, 1.2, sampleRate);
     this.dirtTone = new Biquad();
     // A gear change: the dog rings engaging (a low thud) and the lever's click.
     this.clunkPeak = 0; this.clunkAge = 1e9; this.clunkPhase = 0; this.clunkHz = 70;
     // The master limiter (see limit()): a short look-ahead delay so it turns down a peak before it is heard.
     this.lim = 1; this.limEnv = 0; this.dl = new Float32Array(256); this.dr = new Float32Array(256); this.dAt = 0;
+    this.limRel = 1 - Math.exp(-1 / (0.25 * sampleRate));
+    this.limAtt = 1 - Math.exp(-1 / (0.0008 * sampleRate));
+    this.tyreUp = 1 - Math.exp(-1 / (0.12 * sampleRate));
+    this.tyreDown = 1 - Math.exp(-1 / (0.3 * sampleRate));
+    // Pre-allocated scratch buffers so process() performs zero per-quantum heap allocations.
+    this.pRpm = [0, 0];
+    this.pLoad = [0, 0];
+    this.vCell = [null, null, null, null];
+    this.vWeight = new Float64Array(4);
     this.port.onmessage = (e) => {
       const m = e.data;
       if (m.bank) this.bank = this.unpack(m.bank);
@@ -140,11 +154,10 @@ class EngineProcessor extends AudioWorkletProcessor {
     const read = (this.dAt - LOOKAHEAD + size) % size;
     this.dAt = (this.dAt + 1) % size;
     const peak = Math.max(Math.abs(xl), Math.abs(xr));
-    const rel = 1 - Math.exp(-1 / (0.25 * sampleRate));
+    const rel = this.limRel;
     this.limEnv = peak > this.limEnv ? peak : this.limEnv + (peak - this.limEnv) * rel;
     const want = this.limEnv > CEILING * 0.85 ? CEILING * 0.85 / this.limEnv : 1;
-    const att = 1 - Math.exp(-1 / (0.0008 * sampleRate));
-    this.lim += (want - this.lim) * (want < this.lim ? att : rel);
+    this.lim += (want - this.lim) * (want < this.lim ? this.limAtt : rel);
     left[s] = clip(dl[read] * this.lim);
     right[s] = clip(dr[read] * this.lim);
   }
@@ -165,21 +178,26 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.on += (this.targetOn - this.on) * 0.08;
     const rpm = Math.max(this.rpm, 0);
     // The four loops around this speed and throttle, and how much of each.
-    const [i, fr] = place(b.rpms, rpm, true);
-    const [j, fl] = place(b.loads, this.throttle, false);
-    const voices = [
-      [b.cells[i * b.nl + j], (1 - fr) * (1 - fl)],
-      [b.cells[i * b.nl + j + 1], (1 - fr) * fl],
-      [b.cells[(i + 1) * b.nl + j], fr * (1 - fl)],
-      [b.cells[(i + 1) * b.nl + j + 1], fr * fl],
-    ].filter((v) => v[1] > 1e-4);
+    place(b.rpms, rpm, true, this.pRpm);
+    place(b.loads, this.throttle, false, this.pLoad);
+    const i = this.pRpm[0], fr = this.pRpm[1];
+    const j = this.pLoad[0], fl = this.pLoad[1];
+    const vCell = this.vCell, vWeight = this.vWeight;
+    let nv = 0;
+    const w00 = (1 - fr) * (1 - fl);
+    if (w00 > 1e-4) { vCell[nv] = b.cells[i * b.nl + j]; vWeight[nv++] = w00; }
+    const w01 = (1 - fr) * fl;
+    if (w01 > 1e-4) { vCell[nv] = b.cells[i * b.nl + j + 1]; vWeight[nv++] = w01; }
+    const w10 = fr * (1 - fl);
+    if (w10 > 1e-4) { vCell[nv] = b.cells[(i + 1) * b.nl + j]; vWeight[nv++] = w10; }
+    const w11 = fr * fl;
+    if (w11 > 1e-4) { vCell[nv] = b.cells[(i + 1) * b.nl + j + 1]; vWeight[nv++] = w11; }
     const step = rpm / 60 * 360 / b.cycleDeg / sr;
     // Crossfade over 3 ms, or a third of a cycle at high revs.
     const fadeLen = Math.max(8, Math.min(0.003 * sr, 0.33 / Math.max(step, 1e-6)));
     const p = this.profile;
     const redline = p ? p.redline_rpm : 7000;
     const popRate = (p ? p.crackle : 0) * 25 * (this.throttle < 0.08 && rpm > Math.max(3000, 0.45 * redline) ? 1 : 0);
-    this.popTone.bandpass(900, 0.8, sr);
     const turbo = p ? (p.turbo || 0) : 0;
     if (turbo > 0) {
       const dt = n / sr;
@@ -188,7 +206,6 @@ class EngineProcessor extends AudioWorkletProcessor {
       this.boost += (this.throttle - this.boost) * Math.min(1, dt * k / tau);
       if (this.lastThrottle - this.throttle > 0.25 && this.boost > 0.45) this.bov = Math.max(this.bov, this.boost);
       this.lastThrottle = this.throttle;
-      this.bovTone.bandpass(2800, 0.7, sr);
     }
     // The turbine's pitch rises with its speed, which follows engine speed and boost.
     const whistleHz = 1800 + 6500 * Math.min(1, rpm / redline) * (0.4 + 0.6 * this.boost);
@@ -196,9 +213,6 @@ class EngineProcessor extends AudioWorkletProcessor {
     const gain = this.volume * this.on * (p ? p.loudness : 1) * 1.6;
     this.speed += (this.targetSpeed - this.speed) * 0.2;
     const spd = Math.max(0, this.speed);
-    const windHz = 300 + 18 * spd;
-    this.windL.bandpass(windHz, 0.45, sr); this.windR.bandpass(windHz * 1.07, 0.45, sr);
-    this.roadL.bandpass(110 + 1.5 * spd, 0.8, sr); this.roadR.bandpass(120 + 1.5 * spd, 0.8, sr);
     // A new gust every second or two, eased towards: wind is never perfectly steady.
     const blockS = n / sr;
     this.gustAt -= blockS;
@@ -206,9 +220,16 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.gust += (this.gustTarget - this.gust) * Math.min(1, blockS * 1.5);
     const windAmp = Math.min(0.32, 0.2 * (spd / 55) * (spd / 55)) * this.volume * this.on * this.gust;
     const roadAmp = Math.min(0.2, 0.17 * spd / 50) * this.volume * this.on;
-    const whistleHz2 = 1300 + 9 * spd;
-    this.whistleL.bandpass(whistleHz2, 9, sr); this.whistleR.bandpass(whistleHz2 * 1.11, 9, sr);
+    if (windAmp + roadAmp > 1e-4) {
+      const windHz = 300 + 18 * spd;
+      this.windL.bandpass(windHz, 0.45, sr); this.windR.bandpass(windHz * 1.07, 0.45, sr);
+      this.roadL.bandpass(110 + 1.5 * spd, 0.8, sr); this.roadR.bandpass(120 + 1.5 * spd, 0.8, sr);
+    }
     const whistleAmp2 = Math.max(0, Math.min(0.03, 0.03 * (spd - 35) / 40)) * this.volume * this.on * this.gust;
+    if (whistleAmp2 > 1e-4) {
+      const whistleHz2 = 1300 + 9 * spd;
+      this.whistleL.bandpass(whistleHz2, 9, sr); this.whistleR.bandpass(whistleHz2 * 1.11, 9, sr);
+    }
     // Tyres. Pitch and roughness ease per block; loudness eases per sample (below), slowly in and out, so a
     // flicker in grip, or the squeal starting, is a swell and never a jump.
     const ty = this.tyre;
@@ -217,19 +238,20 @@ class EngineProcessor extends AudioWorkletProcessor {
     const tyreGain = this.volume * this.on;
     const sqTL = 1.0 * (ty.squealL || 0) * tyreGain, sqTR = 1.0 * (ty.squealR || 0) * tyreGain;
     const kerbT = 1.2 * (ty.kerb || 0) * tyreGain, dirtT = 0.7 * (ty.dirt || 0) * tyreGain;
-    const up = 1 - Math.exp(-1 / (0.12 * sr)), down = 1 - Math.exp(-1 / (0.3 * sr));
-    // The note wavers a few percent, a few times a second, as the rubber sticks and lets go.
-    this.sqWob += this.sqWobRate * blockS;
-    if (this.rand() < blockS * 3) this.sqWobRate = 5 + 6 * this.rand();
-    const sqHz = this.sqPitch * (1 + 0.03 * Math.sin(this.sqWob * TAU));
-    // Narrower (a clear note) near the limit, wider (a ragged tearing) in a big slide.
-    const q = 8 - 5 * this.rough;
-    this.sqToneL.bandpass(sqHz, q, sr); this.sqToneR.bandpass(sqHz * 1.015, q, sr);
-    this.sqHarmL.bandpass(sqHz * 2.02, q, sr); this.sqHarmR.bandpass(sqHz * 2.05, q, sr);
-    this.kerbTone.bandpass(95, 1.2, sr);
+    const up = this.tyreUp, down = this.tyreDown;
     const kerbStep = (ty.kerbHz || 0) / sr;
-    this.dirtTone.bandpass(160 + 2 * spd, 0.7, sr);
     const tyreOn = sqTL + sqTR + kerbT + dirtT + this.sqAL + this.sqAR + this.kerbA + this.dirtA > 1e-4 || this.clunkAge < 0.2 * sr;
+    if (tyreOn) {
+      // The note wavers a few percent, a few times a second, as the rubber sticks and lets go.
+      this.sqWob += this.sqWobRate * blockS;
+      if (this.rand() < blockS * 3) this.sqWobRate = 5 + 6 * this.rand();
+      const sqHz = this.sqPitch * (1 + 0.03 * Math.sin(this.sqWob * TAU));
+      // Narrower (a clear note) near the limit, wider (a ragged tearing) in a big slide.
+      const q = 8 - 5 * this.rough;
+      this.sqToneL.bandpass(sqHz, q, sr); this.sqToneR.bandpass(sqHz * 1.015, q, sr);
+      this.sqHarmL.bandpass(sqHz * 2.02, q, sr); this.sqHarmR.bandpass(sqHz * 2.05, q, sr);
+      this.dirtTone.bandpass(160 + 2 * spd, 0.7, sr);
+    }
     const cycles = b.cycles;
     for (let s = 0; s < n; s++) {
       this.phase += step;
@@ -246,8 +268,8 @@ class EngineProcessor extends AudioWorkletProcessor {
       const atPrev = (this.prev + this.phase) / cycles;
       if (this.fade > 0) this.fade--;
       let l = 0, r = 0;
-      for (let v = 0; v < voices.length; v++) {
-        const c = voices[v][0], w = voices[v][1];
+      for (let v = 0; v < nv; v++) {
+        const c = vCell[v], w = vWeight[v];
         let x = at * c.len, k = x | 0, f = x - k, k1 = k + 1 < c.len ? k + 1 : 0;
         let sl = c.l[k] + (c.l[k1] - c.l[k]) * f, sr2 = c.r[k] + (c.r[k1] - c.r[k]) * f;
         if (mix > 0) {
@@ -335,6 +357,8 @@ export class EngineAudio {
   private profile: SoundProfile | null = null;
   private bank: Float32Array | null = null;
   private volume = 0.8;
+
+  get started(): boolean { return this.starting !== null; }
 
   /// Must be called from a user gesture (a click or key press) the first time, as browsers require.
   start(): Promise<void> {

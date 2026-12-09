@@ -7,6 +7,14 @@ cargo build --manifest-path ../Cargo.toml --release --target wasm32-unknown-unkn
 rm -rf pkg && mkdir -p pkg
 wasm-bindgen --target web --out-dir pkg ../target/wasm32-unknown-unknown/release/apex_online.wasm
 if command -v wasm-opt >/dev/null; then
-  wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int pkg/apex_online_bg.wasm -o pkg/apex_online_bg.wasm
+  f="pkg/apex_online_bg.wasm"
+  if wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
+      --enable-reference-types --enable-multivalue "$f" -o "$f.opt"; then
+    echo "wasm-opt: $(basename "$f") $(wc -c < "$f" | tr -d ' ') -> $(wc -c < "$f.opt" | tr -d ' ') bytes"
+    mv "$f.opt" "$f"
+  else
+    echo "wasm-opt failed on $(basename "$f"); shipping it unoptimised" >&2
+    rm -f "$f.opt"
+  fi
 fi
 echo "referee: $(du -h pkg/apex_online_bg.wasm | cut -f1)"

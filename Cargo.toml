@@ -25,5 +25,11 @@ codegen-units = 1
 [profile.dev.package.apex-sim]
 opt-level = 3
 
+[profile.dev.package.apex-web-sim]
+opt-level = 3
+
+[profile.dev.package.apex-spec]
+opt-level = 3
+
 [profile.dev.package.glam]
 opt-level = 3

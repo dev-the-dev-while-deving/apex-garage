@@ -23,6 +23,8 @@ struct Globals {
     lamp_pos: array<vec4f, 6>,   // headlights: xyz, w = strength (0 = off)
     lamp_dir: array<vec4f, 6>,   // xyz unit direction, w = range, m
     brake_glow: array<vec4f, 4>, // rear brake bounce: xyz world pos, w = intensity (0 = off)
+    street_pos: array<vec4f, 16>, // streetlights: xyz, w = strength (0 = off)
+    street_col: array<vec4f, 16>, // rgb, w = reach, m
     liveries: array<Livery, 16>,
 };
 
@@ -345,21 +347,38 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
                 lit += spot * vec3f(1.0, 0.93, 0.76);
             }
         }
+
+        // Streetlights: soft pools of light under each lamp head (sodium orange, or a neon colour).
+        for (var si = 0u; si < 16u; si++) {
+            let sp = g.street_pos[si];
+            if (sp.w > 0.0) {
+                let sc = g.street_col[si];
+                let to = sp.xyz - i.world;
+                let d = max(length(to), 1e-3);
+                let r = clamp(1.0 - (d * d) / (sc.w * sc.w), 0.0, 1.0);
+                let face = 0.35 + 0.65 * max(dot(n, to / d), 0.0);
+                var pool = (r * r * 0.3 + r * r * r * r * 2.1) * face * sp.w;
+                if (steps > 0.5) {
+                    pool = floor(pool * steps + 0.5) / steps;
+                }
+                lit += pool * sc.rgb;
+            }
+        }
     }
 
     var c = base_color * mix(vec3f(1.0), lit, lit_amount);
 
     // Brake-light road bounce: casts vivid warm crimson glow onto asphalt & rear bodywork.
     if (mat_kind != 0u && mat_kind != 2u) {
-        let night_boost = 0.55 + 0.85 * g.extra.y + 0.45 * g.extra.x;
+        let night_boost = 0.55 + 0.4 * g.extra.y + 0.15 * g.extra.x;
         for (var bi = 0u; bi < 4u; bi++) {
             let bg = g.brake_glow[bi];
             if (bg.w > 0.0) {
                 let d = length(i.world - bg.xyz);
-                let att = clamp(1.0 - d / 7.5, 0.0, 1.0);
+                let att = clamp(1.0 - d / 4.5, 0.0, 1.0);
                 let facing = 0.35 + 0.65 * max(n.z, 0.0);
                 let bounce = att * att * bg.w * facing * night_boost;
-                c += vec3f(1.0, 0.12, 0.07) * bounce * 0.65;
+                c += vec3f(1.0, 0.12, 0.07) * bounce * 0.32;
             }
         }
     }
@@ -458,6 +477,17 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         let mirror_mix = (0.28 + 0.68 * puddle) * fres * wet;
         let sky_mirror = mix(g.fog.rgb, g.sky_top.rgb, 0.35);
         c = c * wet_darken + (sky_mirror * mirror_mix * 0.75 + g.sun_color.rgb * glint * (0.35 + 0.65 * puddle) * 0.65 * wet);
+        // Streetlights mirrored in the wet tarmac: a glossy highlight that stretches towards the camera at a
+        // grazing angle, the long shimmering reflections of a city street at night.
+        for (var si = 0u; si < 16u; si++) {
+            let sp = g.street_pos[si];
+            if (sp.w > 0.0) {
+                let to_l = normalize(sp.xyz - i.world);
+                let h = normalize(to_l + view_dir);
+                let gloss = pow(max(dot(n, h), 0.0), 700.0 + 900.0 * puddle);
+                c += g.street_col[si].rgb * min(gloss, 1.0) * sp.w * wet * (0.25 + 0.75 * puddle) * 0.85;
+            }
+        }
     }
 
     // Distance fog (disabled in showroom).

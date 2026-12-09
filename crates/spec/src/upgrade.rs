@@ -162,10 +162,17 @@ impl Vehicle {
                 .iter_mut()
                 .find(|c| c.slot() == ch.slot)
                 .ok_or_else(|| format!("{}: this car has no {} slot", u.id, ch.slot))?;
-            let mut v = serde_json::to_value(&*comp).expect("component serializes");
+            let mut v =
+                serde_json::to_value(&*comp).map_err(|e| format!("{}: {}: {e}", u.id, ch.slot))?;
             if v.get(&ch.field).is_none() {
                 // A value the car does not have yet: only `set` can give it one.
                 if let (Some(new), Some(o)) = (ch.set, v.as_object_mut()) {
+                    if !new.is_finite() {
+                        return Err(format!(
+                            "{}: {}.{}: not a finite number",
+                            u.id, ch.slot, ch.field
+                        ));
+                    }
                     let note = format!("with the {} upgrade: {}", u.name, ch.why());
                     o.insert(
                         ch.field.clone(),
@@ -196,17 +203,24 @@ impl Vehicle {
                     .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
                 let pts: Vec<[f64; 2]> = serde_json::from_value(pts)
                     .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
-                let pts: Vec<[f64; 2]> = pts
-                    .iter()
-                    .map(|[x, y]| [*x, y * ch.factor_at(*x).unwrap_or(1.0)])
-                    .collect();
+                let mut scaled = Vec::with_capacity(pts.len());
+                for [x, y] in pts {
+                    let y1 = y * ch.factor_at(x).unwrap_or(1.0);
+                    if !y1.is_finite() {
+                        return Err(format!(
+                            "{}: {}.{}: result is not finite",
+                            u.id, ch.slot, ch.field
+                        ));
+                    }
+                    scaled.push([x, y1]);
+                }
                 let note = format!(
                     "{} with the {} upgrade: {}",
                     provenance_note(&prov),
                     u.name,
                     ch.why()
                 );
-                *field = serde_json::json!({ "points": pts, "est": note });
+                *field = serde_json::json!({ "points": scaled, "est": note });
                 *comp = serde_json::from_value(v)
                     .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
                 continue;
@@ -222,6 +236,12 @@ impl Vehicle {
             let prov: Provenance = serde_json::from_value(tag)
                 .map_err(|e| format!("{}: {}.{}: {e}", u.id, ch.slot, ch.field))?;
             let new = ch.apply(old)?;
+            if !new.is_finite() {
+                return Err(format!(
+                    "{}: {}.{}: result is not finite",
+                    u.id, ch.slot, ch.field
+                ));
+            }
             let note = format!(
                 "{} with the {} upgrade: {}",
                 provenance_note(&prov),

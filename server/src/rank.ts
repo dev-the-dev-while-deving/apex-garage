@@ -132,3 +132,113 @@ export function checkGhost(g: unknown, lapTime: number): GhostLap | null {
   if (s[0][0] > 1 || last > lapTime + 0.2 || last < lapTime - 1.0) return null;
   return { time: lapTime, samples: s as number[][] };
 }
+
+export interface BoardEntry {
+  /// Stable driver key (`pid || name`), kept in storage so drivers sharing a display name don't overwrite each other.
+  key?: string;
+  name: string;
+  car: string;
+  build: string;
+  time: number;
+  at: number;
+}
+
+export interface PublicBoardEntry {
+  name: string;
+  car: string;
+  build: string;
+  time: number;
+  at: number;
+}
+
+export interface StoredGhostMeta {
+  /// Stable driver key (`pid || name`), stripped from public responses.
+  key?: string;
+  name: string;
+  build: string;
+  car: string;
+  time: number;
+  at: number;
+}
+
+export interface PublicGhostMeta {
+  name: string;
+  build: string;
+  car: string;
+  time: number;
+  at: number;
+}
+
+export function driverKeyOf(e: { key?: string; name: string }): string {
+  return e.key ?? e.name;
+}
+
+export function ghostStorageKey(mode: string, e: { key?: string; name: string; build: string }): string {
+  return `ghost:${mode}:${driverKeyOf(e)}:${e.build}`;
+}
+
+/// Insert or improve one driver+build lap on a track board, keyed by stable driver id (`pid || name`) + `build`.
+export function recordBoardLap(
+  list: BoardEntry[],
+  lap: { driver?: string; name: string; car: string; build: string; time: number },
+  keep: number,
+  now = Date.now(),
+): { list: BoardEntry[]; changed: boolean } {
+  const key = String(lap.driver || lap.name).slice(0, 64);
+  const next = list.map((e) => ({ ...e }));
+  const same = next.find((e) => driverKeyOf(e) === key && e.build === lap.build);
+  if (same) {
+    if (lap.time >= same.time) return { list, changed: false };
+    same.key = key;
+    same.name = lap.name;
+    same.time = lap.time;
+    same.car = lap.car;
+    same.at = now;
+  } else {
+    next.push({ key, name: lap.name, car: lap.car, build: lap.build, time: lap.time, at: now });
+  }
+  next.sort((x, y) => x.time - y.time);
+  return { list: next.slice(0, keep), changed: true };
+}
+
+/// Decide whether a verified ghost joins the fastest `keep` for a mode (one per stable driver key + build),
+/// returning the updated list and any displaced entries whose stored samples should be deleted.
+export function planGhostKeep(
+  list: StoredGhostMeta[],
+  incoming: { driver?: string; name: string; build: string; car: string; time: number },
+  keep: number,
+  now = Date.now(),
+): { kept: boolean; list: StoredGhostMeta[]; entry: StoredGhostMeta; evicted: StoredGhostMeta[] } {
+  const name = String(incoming.name).slice(0, 16);
+  const build = String(incoming.build).slice(0, 40);
+  const key = String(incoming.driver || name).slice(0, 64);
+  const entry: StoredGhostMeta = { key, name, build, car: String(incoming.car).slice(0, 60), time: incoming.time, at: now };
+  const same = list.find((e) => driverKeyOf(e) === key && e.build === build);
+  if (same && same.time <= incoming.time) return { kept: false, list, entry, evicted: [] };
+  const next = list.filter((e) => e !== same);
+  next.push(entry);
+  next.sort((x, y) => x.time - y.time);
+  const keptList = next.slice(0, keep);
+  if (!keptList.includes(entry)) return { kept: false, list, entry, evicted: [] };
+  const evicted = next.slice(keep);
+  if (same && driverKeyOf(same) !== key) evicted.push(same);
+  return { kept: true, list: keptList, entry, evicted };
+}
+
+/// Strip internal driver keys from leaderboard responses so player ids are never exposed publicly.
+export function publicBoard(top: Record<string, BoardEntry[]>): Record<string, PublicBoardEntry[]> {
+  const out: Record<string, PublicBoardEntry[]> = {};
+  for (const [mode, list] of Object.entries(top)) {
+    out[mode] = list.map(({ name, car, build, time, at }) => ({ name, car, build, time, at }));
+  }
+  return out;
+}
+
+/// Strip internal driver keys from ghost metadata responses.
+export function publicGhosts(ghosts: Record<string, StoredGhostMeta[]>): Record<string, PublicGhostMeta[]> {
+  const out: Record<string, PublicGhostMeta[]> = {};
+  for (const [mode, list] of Object.entries(ghosts)) {
+    out[mode] = list.map(({ name, build, car, time, at }) => ({ name, build, car, time, at }));
+  }
+  return out;
+}

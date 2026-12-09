@@ -163,6 +163,8 @@ pub struct World {
     pub view: View,
     camera_ready: bool,
     /// Endless mode's generated world, drawn instead of the track while it is set.
+    /// Streetlight posts along the circuit (drawn and lit by night looks).
+    street_lamps: Vec<apex_render::StreetLamp>,
     pub endless: Option<EndlessScene>,
     /// Whether the endless world still needs its first full build.
     endless_fresh: bool,
@@ -535,6 +537,7 @@ impl World {
             camera_ready: false,
             endless: None,
             endless_fresh: false,
+            street_lamps: apex_render::street::track_lamps(&track),
             showroom: None,
             aspect: 16.0 / 9.0,
             fov_deg: 55.0,
@@ -687,6 +690,7 @@ impl World {
     ) {
         renderer.replace_mesh(device, self.track, &track_mesh(track));
         self.scenery = scenery_items(track, renderer.box_mesh(), renderer.cone_mesh());
+        self.street_lamps = apex_render::street::track_lamps(track);
         self.terrain = apex_spec::Terrain::new(track);
         self.skids.clear();
         self.camera_ready = false;
@@ -1338,7 +1342,24 @@ impl World {
             &mut items,
         );
         let (lamp, extra_lamps) = self.lamps();
+        let mut street_lights = Vec::new();
+        let street = self.atmosphere.street;
+        if street > 0.0 && self.endless.is_none() {
+            let eye = self.camera.eye;
+            let fwd = (self.camera.target - eye).normalize_or_zero();
+            apex_render::street::lamp_items(
+                &self.street_lamps,
+                eye,
+                420.0,
+                street,
+                renderer.box_mesh(),
+                &mut items,
+            );
+            street_lights =
+                apex_render::street::nearest_lights(&self.street_lamps, eye + fwd * 30.0, street);
+        }
         Scene {
+            street_lights,
             camera: self.camera,
             items,
             atmosphere: self.atmosphere,
@@ -1635,7 +1656,13 @@ impl Game {
             .iter()
             .copied()
             .find(|f| !f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| JsError::new("canvas surface has no supported texture formats"))?;
+        let alpha_mode = caps
+            .alpha_modes
+            .first()
+            .copied()
+            .ok_or_else(|| JsError::new("canvas surface has no supported alpha modes"))?;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1644,7 +1671,7 @@ impl Game {
             height,
             desired_maximum_frame_latency: 2,
             present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: caps.alpha_modes[0],
+            alpha_mode,
             view_formats: vec![],
         };
         surface.configure(&device, &config);
@@ -1657,7 +1684,7 @@ impl Game {
             queue,
             renderer,
             world,
-            style: StyleDials::preset("arcade").unwrap_or_default(),
+            style: StyleDials::preset("nightrun").unwrap_or_default(),
             backend,
             pixel_floor: 1,
             pixel_step: 0,
@@ -2048,7 +2075,12 @@ impl Game {
         self.world.update_showroom(step);
         self.world.update_endless(&mut self.renderer, &self.device);
         self.world.update_camera(step);
-        let (outdoor, atmo) = atmosphere::apply(&self.style, &self.world.conditions);
+        let (mut outdoor, atmo) = atmosphere::apply(&self.style, &self.world.conditions);
+        if self.world.particles.effects == Effects::Off {
+            // The quality governor (or the player) turned effects off: no streak or trail taps either.
+            outdoor.streaks = 0.0;
+            outdoor.trails = 0.0;
+        }
         self.world.atmosphere = atmo;
         self.world.sun = Vec3::from(outdoor.sun_dir());
         let (mut film, cut) = self.world.film;

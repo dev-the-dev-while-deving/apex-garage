@@ -144,11 +144,34 @@ fn acceleration_watched(
 ) -> Result<AccelerationRun, ParamsError> {
     let (mut world, id) = world_with(spec, mode)?;
     let dt = world.substep;
+    // Stage on the start line: hold the brake with the clutch open and bring the engine up to launch rpm,
+    // as a test driver or launch-control system does before releasing the clutch at t = 0.
+    let launch_rpm = {
+        let e = &world.vehicle(id).params.engine;
+        (e.peak_torque_rpm() + 500.0).min(e.redline_rpm - 400.0)
+    };
+    for _ in 0..500 {
+        let rpm = world.vehicle(id).powertrain.rpm();
+        let thr = ((launch_rpm - rpm) / 300.0 + 0.2).clamp(0.0, 1.0);
+        world.set_controls(
+            id,
+            Controls {
+                throttle: thr,
+                brake: 1.0,
+                clutch: Some(1.0),
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+    }
+    let env = world.env;
+    world.vehicle_mut(id).reset_energy(&env);
     let start = world.vehicle(id).body.pos;
     let mut out = AccelerationRun::default();
     let mut throttle: f64 = 1.0;
-    // Launch: hold the engine near peak-torque rpm and feed the clutch in as fast as the tyres allow.
-    let mut engagement: f64 = 0.0;
+    // Launch: hold the engine near launch rpm and feed the clutch in from the bite point as fast as the tyres allow.
+    let mut engagement: f64 = 0.25;
+    let mut post_shift: f64 = 1.0;
     let mut launching = true;
     let mut t = 0.0;
     let mut rollout_t: Option<f64> = None;
@@ -160,19 +183,27 @@ fn acceleration_watched(
         let e = &v.params.engine;
         let share = slip_share(v, |c| c.driven, 1.0);
         let clutch = if launching {
-            let launch_rpm = e.peak_torque_rpm() + 500.0;
-            throttle = ((launch_rpm - v.powertrain.rpm()) / 400.0 + 0.5).clamp(0.0, 1.0);
-            engagement = (engagement + dt * 3.0 * (0.9 - share).clamp(-1.0, 1.0)).clamp(0.0, 1.0);
+            throttle = ((launch_rpm - v.powertrain.rpm()) / 400.0 + 0.6).clamp(0.0, 1.0);
+            engagement = (engagement + dt * 5.0 * (0.9 - share).clamp(-1.0, 1.0)).clamp(0.0, 1.0);
             if v.powertrain.clutch_locked {
                 launching = false;
+                post_shift = 1.0;
+                throttle = 1.0;
             }
             Some(1.0 - engagement)
-        } else if !v.powertrain.clutch_locked && !v.powertrain.shifting() {
-            // Clutch re-engaging after a shift: match revs so it bites without a jolt.
-            throttle = ((v.gearbox_input_rpm() + 300.0 - v.powertrain.rpm()) / 400.0 + 0.3)
-                .clamp(0.0, 1.0);
-            None
+        } else if v.powertrain.shifting() {
+            post_shift = 0.0;
+            throttle = 1.0;
+            Some(1.0)
+        } else if !v.powertrain.clutch_locked {
+            // Re-engage the clutch at a rate matching the gearbox's shift speed (fast DCT/ASG/seamless
+            // actuators bite far quicker than a 0.25 s road auto-clutch), modulating throttle for slip.
+            let engage_rate = (1.0 / (0.35 * v.params.transmission.shift_time).max(0.02)).min(50.0);
+            post_shift = (post_shift + dt * engage_rate).clamp(0.0, 1.0);
+            throttle = pedal_for_slip(throttle, share, 4.0, dt, 0.2);
+            Some(1.0 - post_shift)
         } else {
+            post_shift = 1.0;
             throttle = pedal_for_slip(throttle, share, 4.0, dt, 0.2);
             None
         };

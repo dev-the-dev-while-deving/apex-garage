@@ -55,11 +55,10 @@ impl Racer {
         self.session.is_some() && self.finish.is_none() && !self.ghost
     }
 
-    /// Step the next queued input. Answers the laps it completed.
-    fn step(&mut self, laps: usize) -> Vec<Lap> {
-        let mut out = Vec::new();
+    /// Step the next queued input, appending any completed laps to `out`.
+    fn step(&mut self, laps: usize, out: &mut Vec<Lap>) {
         let (Some(session), Some(input)) = (self.session.as_mut(), self.queue.pop_front()) else {
-            return out;
+            return;
         };
         session.step_packed(input);
         self.tick += 1;
@@ -81,7 +80,6 @@ impl Racer {
                 break;
             }
         }
-        out
     }
 }
 
@@ -119,6 +117,8 @@ pub struct Referee {
     mode: String,
     laps: u32,
     racers: Vec<Racer>,
+    /// Reusable scratch buffer of racer indices in the colliding pack.
+    pack: Vec<usize>,
 }
 
 impl Referee {
@@ -129,6 +129,7 @@ impl Referee {
             mode: mode.to_string(),
             laps: laps.clamp(1, MAX_LAPS),
             racers: Vec::new(),
+            pack: Vec::with_capacity(MAX_PLAYERS),
         })
     }
 
@@ -247,26 +248,26 @@ impl Referee {
         for r in &mut self.racers {
             if r.ghost {
                 while r.finish.is_none() && !r.queue.is_empty() {
-                    out.laps.extend(r.step(laps));
+                    r.step(laps, &mut out.laps);
                 }
             }
         }
         loop {
-            let pack: Vec<usize> = (0..self.racers.len())
-                .filter(|&i| self.racers[i].in_pack())
-                .collect();
-            if pack.is_empty() || pack.iter().any(|&i| self.racers[i].queue.is_empty()) {
+            self.pack.clear();
+            for (i, r) in self.racers.iter().enumerate() {
+                if r.in_pack() {
+                    self.pack.push(i);
+                }
+            }
+            if self.pack.is_empty() || self.pack.iter().any(|&i| self.racers[i].queue.is_empty()) {
                 break;
             }
-            for &i in &pack {
-                out.laps.extend(self.racers[i].step(laps));
+            for &i in &self.pack {
+                self.racers[i].step(laps, &mut out.laps);
             }
-            let pack: Vec<usize> = pack
-                .into_iter()
-                .filter(|&i| self.racers[i].finish.is_none())
-                .collect();
-            for (n, &i) in pack.iter().enumerate() {
-                for &j in &pack[n + 1..] {
+            self.pack.retain(|&i| self.racers[i].finish.is_none());
+            for (n, &i) in self.pack.iter().enumerate() {
+                for &j in &self.pack[n + 1..] {
                     let (a, b) = (&self.racers[i], &self.racers[j]);
                     let (Some(sa), Some(sb)) = (&a.session, &b.session) else {
                         continue;
@@ -302,12 +303,20 @@ impl Referee {
         let mut out = Vec::with_capacity(self.racers.len() * 13);
         for r in &self.racers {
             let Some(s) = &r.session else { continue };
-            let st = s.state();
-            out.extend_from_slice(&[r.id as f32, r.tick as f32]);
-            out.extend_from_slice(&st[0..7]);
+            let v = &s.world().vehicles()[0];
+            let b = &v.body;
             out.extend_from_slice(&[
-                st[27],
-                st[30],
+                r.id as f32,
+                r.tick as f32,
+                b.pos.x as f32,
+                b.pos.y as f32,
+                b.pos.z as f32,
+                b.rot.x as f32,
+                b.rot.y as f32,
+                b.rot.z as f32,
+                b.rot.w as f32,
+                (v.speed() * 3.6) as f32,
+                s.lap() as f32,
                 s.progress() as f32,
                 f32::from(r.finish.is_some()),
             ]);
@@ -322,23 +331,23 @@ impl Referee {
     /// Players in race order: finishers by time, then the rest by distance covered. JSON array of
     /// `{id, name, car, finish (s or null), laps (completed), best (best valid lap, s, or null)}`.
     pub fn standings(&self) -> serde_json::Value {
-        let mut order: Vec<&Racer> = self.racers.iter().collect();
-        let key = |r: &Racer| -> (u8, f64) {
-            match (r.finish, &r.session) {
-                (Some(t), _) => (0, t),
-                (None, Some(s)) => (1, -distance(s)),
-                (None, None) => (2, 0.0),
-            }
-        };
-        order.sort_by(|a, b| {
-            key(a)
-                .partial_cmp(&key(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        let mut order: Vec<((u8, f64), &Racer)> = self
+            .racers
+            .iter()
+            .map(|r| {
+                let key = match (r.finish, &r.session) {
+                    (Some(t), _) => (0, t),
+                    (None, Some(s)) => (1, -distance(s)),
+                    (None, None) => (2, 0.0),
+                };
+                (key, r)
+            })
+            .collect();
+        order.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         serde_json::Value::Array(
             order
                 .iter()
-                .map(|r| {
+                .map(|(_, r)| {
                     let best = r.session.as_ref().and_then(|s| s.best_lap());
                     serde_json::json!({
                         "id": r.id, "name": r.name, "car": r.car, "finish": r.finish,
@@ -353,7 +362,7 @@ impl Referee {
 /// Laps covered: the current lap plus progress round it. Before the first crossing the car is just behind the
 /// line (progress near 1, lap 0), which counts as slightly less than zero.
 fn distance(s: &Session) -> f64 {
-    let lap = s.state()[30] as f64;
+    let lap = s.lap() as f64;
     let p = s.progress();
     if lap == 0.0 && p > 0.5 {
         p - 1.0
@@ -400,6 +409,9 @@ impl RaceReferee {
             .0
             .inputs(id, from, inputs, max_tick)
             .map_err(|e| JsError::new(&e))?;
+        if out.laps.is_empty() && out.kicks.is_empty() {
+            return Ok(r#"{"laps":[],"kicks":[]}"#.into());
+        }
         let laps: Vec<serde_json::Value> = out
             .laps
             .iter()

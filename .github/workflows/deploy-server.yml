@@ -4,7 +4,7 @@ name: Deploy online server
 on:
   push:
     branches: [main]
-    paths: ['server/**', 'crates/**', 'vehicles/**', 'tracks/**', 'Cargo.lock']
+    paths: ['server/**', 'crates/**', 'vehicles/**', 'tracks/**', 'upgrades/**', 'parts/**', 'Cargo.lock']
   workflow_dispatch:
 concurrency: deploy-server
 jobs:
@@ -23,13 +23,15 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - if: steps.token.outputs.ok == 'true'
+        uses: Swatinem/rust-cache@v2
+      - if: steps.token.outputs.ok == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
       - if: steps.token.outputs.ok == 'true'
         name: Build and deploy
         run: |
-          bash web/vercel-install.sh
+          SKIP_WEB_NPM=1 bash web/vercel-install.sh
           cd server
           npm ci
           bash build.sh

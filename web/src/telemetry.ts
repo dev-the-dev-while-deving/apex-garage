@@ -96,6 +96,12 @@ export interface Line {
   dash?: boolean;
 }
 
+function escapeXml(s: string): string {
+  return String(s).replace(/[&<>"']/g, (c) => (
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;'
+  ));
+}
+
 /// An SVG line chart: x from 0 to `xMax`, y from `yMin` to `yMax`, with a zero line when the range spans 0.
 export function chartSvg(lines: Line[], opt: { w: number; h: number; xMax: number; yMin: number; yMax: number; unit: string }): string {
   const { w, h, xMax, yMin, yMax } = opt;
@@ -104,9 +110,9 @@ export function chartSvg(lines: Line[], opt: { w: number; h: number; xMax: numbe
   const paths = lines.map((l) => {
     const pts = l.points.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ');
     const dash = l.dash ? ' stroke-dasharray="6 4"' : '';
-    return `<polyline fill="none" stroke="${l.color}" stroke-width="2"${dash} points="${pts}"><title>${l.label}</title></polyline>`;
+    return `<polyline fill="none" stroke="${escapeXml(l.color)}" stroke-width="2"${dash} points="${pts}"><title>${escapeXml(l.label)}</title></polyline>`;
   });
   const zero = yMin < 0 && yMax > 0 ? `<line x1="0" x2="${w}" y1="${sy(0)}" y2="${sy(0)}" stroke="#3a4150" stroke-dasharray="4 4"/>` : '';
   const grid = [0.25, 0.5, 0.75].map((f) => `<line x1="${f * w}" x2="${f * w}" y1="0" y2="${h}" stroke="#262b36"/>`).join('');
-  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" role="img" aria-label="${opt.unit}">${grid}${zero}${paths.join('')}</svg>`;
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" role="img" aria-label="${escapeXml(opt.unit)}">${grid}${zero}${paths.join('')}</svg>`;
 }

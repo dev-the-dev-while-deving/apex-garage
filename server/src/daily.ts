@@ -90,19 +90,24 @@ export function cleanCodes(s: string | null): string[] {
   return [...new Set(s.toUpperCase().split(',').map((c) => c.trim()).filter(validCode))].slice(0, MAX_FRIENDS);
 }
 
-/// How a run is judged on this plan: `ticks` of it replayed per alarm, and at most `perDay` alarms a day. The free
-/// Workers plan allows about 10 ms of CPU per request and 100,000 Durable Object requests a day (shared with the
-/// race rooms); a tick of physics costs about 0.4 ms in WebAssembly, so a 2.5-minute lap is some 600 alarms. On the
-/// paid plan set JUDGE_TICKS to 60000 (wrangler.toml) and a run is judged in one go.
-export function judgeLimits(env: Record<string, unknown>): { ticks: number; perDay: number } {
+/// How a run is judged on this plan: `ticks` of it replayed per alarm, at most `perDay` alarms a day overall,
+/// and at most `perPlayer` alarms a day per player so one account or IP cannot exhaust the shared daily cap.
+/// The free Workers plan allows about 10 ms of CPU per request and 100,000 Durable Object requests a day (shared
+/// with the race rooms); a tick of physics costs about 0.4 ms in WebAssembly, so a 2.5-minute lap is some 600
+/// alarms. On the paid plan set JUDGE_TICKS to 60000 (wrangler.toml) and a run is judged in one go.
+export function judgeLimits(env: Record<string, unknown>): { ticks: number; perDay: number; perPlayer: number } {
   const n = (v: unknown, d: number, lo: number, hi: number) => {
     const x = Math.floor(Number(v));
     return Number.isFinite(x) && x >= lo ? Math.min(x, hi) : d;
   };
-  return { ticks: n(env.JUDGE_TICKS, 25, 1, MAX_TICKS), perDay: n(env.JUDGE_ALARMS_PER_DAY, 40_000, 1, 10_000_000) };
+  const perDay = n(env.JUDGE_ALARMS_PER_DAY, 40_000, 1, 10_000_000);
+  const perPlayer = n(env.JUDGE_ALARMS_PER_PLAYER, Math.min(4_000, perDay), 1, perDay);
+  return { ticks: n(env.JUDGE_TICKS, 25, 1, MAX_TICKS), perDay, perPlayer };
 }
 /// Runs waiting to be judged before new ones are turned away.
 export const MAX_QUEUE = 40;
+/// Pending runs one player may have waiting in the judge queue at once.
+export const MAX_PENDING_PER_PLAYER = 2;
 
 export interface WeekEntry { name: string; code: string; time: number }
 export interface WeekBoard {

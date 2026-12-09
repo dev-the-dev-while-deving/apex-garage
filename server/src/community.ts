@@ -72,14 +72,14 @@ export function isRude(text: string): boolean {
 /// Fixed-window counters: at most `limit` hits per key in each window. Used to slow down account creation,
 /// uploads and votes from one player or one address.
 export class Limiter {
-  private hits = new Map<string, { start: number; n: number }>();
+  private hits = new Map<string, { until: number; n: number }>();
 
   /// Count a hit; false when the key is over its limit for this window.
   hit(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
     const h = this.hits.get(key);
-    if (!h || now - h.start >= windowMs) {
-      this.hits.set(key, { start: now, n: 1 });
-      if (this.hits.size > 10_000) this.sweep(now, windowMs);
+    if (!h || now >= h.until) {
+      this.hits.set(key, { until: now + windowMs, n: 1 });
+      if (this.hits.size > 10_000) this.sweep(now);
       return true;
     }
     if (h.n >= limit) return false;
@@ -87,9 +87,14 @@ export class Limiter {
     return true;
   }
 
-  private sweep(now: number, windowMs: number) {
-    for (const [k, h] of this.hits) if (now - h.start >= windowMs) this.hits.delete(k);
+  private sweep(now: number) {
+    for (const [k, h] of this.hits) if (now >= h.until) this.hits.delete(k);
   }
+}
+
+/// Escape SQLite LIKE wildcards (`%`, `_`, `\`) for queries using `ESCAPE '\'`.
+export function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, '\\$&');
 }
 
 /// Stars a build needs to be trusted: a few votes are pulled towards an average 3 stars, so one 5-star vote

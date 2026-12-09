@@ -397,6 +397,9 @@ pub struct AiDriver {
     lane: Option<f64>,
     /// Whether the driver has driven yet (the first call decides the launch lane).
     started: bool,
+    /// Scratch buffers reused across `drive` calls to avoid per-tick heap allocations.
+    ahead_buf: Vec<Rival>,
+    alongside_buf: Vec<(f64, f64)>,
 }
 
 impl AiDriver {
@@ -426,6 +429,8 @@ impl AiDriver {
             braking_ahead: false,
             lane: None,
             started: false,
+            ahead_buf: Vec::new(),
+            alongside_buf: Vec::new(),
         };
         d.new_lap();
         d
@@ -682,13 +687,18 @@ impl AiDriver {
         }
 
         // Then every car near enough to matter, nearest first.
-        let mut ahead: Vec<&Rival> = rivals
-            .iter()
-            .filter(|r| r.gap > -5.0 && r.gap < 60.0)
-            .collect();
+        let mut ahead = std::mem::take(&mut self.ahead_buf);
+        ahead.clear();
+        ahead.extend(
+            rivals
+                .iter()
+                .copied()
+                .filter(|r| r.gap > -5.0 && r.gap < 60.0),
+        );
         ahead.sort_by(|a, b| a.gap.abs().total_cmp(&b.gap.abs()));
         let mut passing = self.attack > 0.0 && lead.is_some();
-        let mut alongside: Vec<(f64, f64)> = Vec::new();
+        let mut alongside = std::mem::take(&mut self.alongside_buf);
+        alongside.clear();
         for r in &ahead {
             let closing = v - r.speed;
             if r.gap > 2.0 {
@@ -775,6 +785,8 @@ impl AiDriver {
                 lat.min(bound)
             } - line_lat;
         }
+        self.ahead_buf = ahead;
+        self.alongside_buf = alongside;
         // Never move across into a car that overlaps us lengthwise: hold the line we have beside it.
         for r in rivals.iter().filter(|r| r.gap > -3.5 && r.gap < 5.0) {
             let side = r.lateral - my_lat;

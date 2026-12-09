@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseToken, sameText, cleanName, Limiter, hubScore, voteRefusal, hubQuery, cleanPayload, buildFingerprint,
+  parseToken, sameText, cleanName, Limiter, escapeLike, hubScore, voteRefusal, hubQuery, cleanPayload, buildFingerprint,
   sha256Hex, VOTE_AFTER_MS, cleanText, isRude, reportRefusal, MessageBudget, MAX_PART,
 } from '../src/community.ts';
 
@@ -35,6 +35,24 @@ test('the limiter allows a number of hits per window', () => {
   assert.ok(!l.hit('k', 3, 1000, 500));
   assert.ok(l.hit('other', 3, 1000, 500));
   assert.ok(l.hit('k', 3, 1000, 1000));
+});
+
+test('limiter sweep preserves long-window keys when triggered by short-window calls', () => {
+  const l = new Limiter();
+  const dayMs = 86_400_000;
+  assert.ok(l.hit('hub:1.2.3.4', 1, dayMs, 0));
+  assert.equal(l.hit('hub:1.2.3.4', 1, dayMs, 1000), false);
+  // Fill past the 10,000-entry sweep threshold with short-window keys, then trigger a sweep at t = 5,000.
+  for (let i = 0; i < 10_005; i++) assert.ok(l.hit(`short:${i}`, 1, 1000, i < 10_000 ? 0 : 5000));
+  // The 24-hour key must still be enforced after the short-window sweep!
+  assert.equal(l.hit('hub:1.2.3.4', 1, dayMs, 5000), false);
+  // Once its own window expires, it opens again.
+  assert.equal(l.hit('hub:1.2.3.4', 1, dayMs, dayMs), true);
+});
+
+test('escapeLike escapes SQLite LIKE wildcards and backslashes', () => {
+  assert.equal(escapeLike('MX5_100%\\GT'), 'MX5\\_100\\%\\\\GT');
+  assert.equal(escapeLike('PLAIN'), 'PLAIN');
 });
 
 test('a few votes are pulled to the middle', () => {

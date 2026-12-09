@@ -295,15 +295,36 @@ export class Garage {
     return this.cars.find((c) => c.car.id === id)?.car.name ?? 'Car';
   }
 
+  private static readonly CACHE_CAP = 24;
+
+  private lruGet<V>(map: Map<string, V>, k: string): V | undefined {
+    const v = map.get(k);
+    if (v !== undefined) {
+      map.delete(k);
+      map.set(k, v);
+    }
+    return v;
+  }
+
+  private lruSet<V>(map: Map<string, V>, k: string, v: V) {
+    if (map.has(k)) map.delete(k);
+    map.set(k, v);
+    while (map.size > Garage.CACHE_CAP) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
   private vehicleFor(b: Build): Promise<string> {
     const k = this.key(b);
-    let v = this.vehicles.get(k);
+    let v = this.lruGet(this.vehicles, k);
     if (!v) {
       // Part swaps first, then the car's own upgrades, which change the car as it then is.
       const ids = [...Object.entries(b).filter(([s]) => !s.startsWith(UP)), ...Object.entries(b).filter(([s]) => s.startsWith(UP))];
       const parts = ids.map(([, id]) => this.entries.get(id)!.text);
       v = this.call('build', this.carText(this.carOf(b)), `[${parts.join(',')}]`);
-      this.vehicles.set(k, v);
+      this.lruSet(this.vehicles, k, v);
       v.catch(() => this.vehicles.delete(k));
     }
     return v;
@@ -311,10 +332,10 @@ export class Garage {
 
   private perfFor(b: Build): Promise<Perf> {
     const k = this.key(b);
-    let p = this.perf.get(k);
+    let p = this.lruGet(this.perf, k);
     if (!p) {
       p = this.vehicleFor(b).then((v) => this.call('performance', v)).then((t) => JSON.parse(t) as Perf);
-      this.perf.set(k, p);
+      this.lruSet(this.perf, k, p);
       p.catch(() => this.perf.delete(k));
     }
     return p;
@@ -485,7 +506,8 @@ export class Garage {
       opts.setAttribute('aria-label', 'Car');
       for (const { car } of this.cars) {
         const b = el('button', 'chip-btn', car.name.toUpperCase());
-        b.setAttribute('aria-pressed', String(this.pendingCar === car.id));
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(this.pendingCar === car.id));
         b.onclick = () => {
           this.pendingCar = car.id;
           this.render();

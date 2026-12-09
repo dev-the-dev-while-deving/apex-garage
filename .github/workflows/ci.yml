@@ -11,8 +11,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       # A software Vulkan driver so the renderer's GPU tests run without a GPU.
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run -p apex-spec --bin apex-validate -- vehicles/*.json parts/*.json
       - run: cargo build -p apex-web --target wasm32-unknown-unknown
@@ -21,12 +25,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Server and controller tests
+      - name: Web and server tests
         run: |
-          node --experimental-strip-types --test server/test/rank.test.ts server/test/community.test.ts server/test/daily.test.ts server/test/look.test.ts server/test/status.test.ts
-          node --experimental-strip-types --test web/test/input.test.ts web/test/culture.test.ts web/test/share.test.ts web/test/sync.test.ts web/test/depth.test.ts web/test/career.test.ts web/test/daily.test.ts web/test/quality.test.ts web/test/menu-audio.test.ts web/test/drive-music.test.ts web/test/tape.test.ts web/test/journey.test.ts web/test/server-url.test.ts web/test/proof.test.ts web/test/touch.test.ts web/test/byo.test.ts web/test/drive-feel.test.ts web/test/audio.test.ts web/test/drag.test.ts web/test/notice.test.ts web/test/cinema.test.ts web/test/roadside.test.ts
-      - name: Build the browser game
+          cd web && npm test
+          cd ../server && node --experimental-strip-types --test test/*.test.ts
+      - name: Build and typecheck browser game and server
         run: |
           bash web/vercel-install.sh
           bash web/build.sh
-          cd web && npx tsc --noEmit -p .
+          cd web && npm run typecheck
+          cd .. && bash server/build.sh
+          cd server && npm ci && npm run typecheck

@@ -27,11 +27,55 @@ fn a_carried_part_file_is_validated() {
         &json!({ "car": MX5, "build": { "engine": "my-v6" }, "parts": { "my-v6": file } }),
     );
     assert!(ok.is_ok(), "{ok:?}");
+    // Custom-part builds skip the NEDC efficiency run since they are kept off the efficiency board.
+    let ok = ok.unwrap();
+    assert!(ok.get("l_per_100km").is_none(), "{ok}");
+    assert!(ok.get("mj_per_km").is_none(), "{ok}");
     let broken = file.replace("\"v\": 7000", "\"v\": -7000");
     assert!(check_build(
         &json!({ "car": MX5, "build": { "engine": "my-v6" }, "parts": { "my-v6": broken } })
     )
     .is_err());
+}
+
+#[test]
+fn showroom_upgrades_are_accepted_and_checked() {
+    let stock = check_build(&json!({ "car": MX5, "build": {} })).unwrap();
+    let upgraded = check_build(&json!({
+        "car": MX5,
+        "build": { "up.wing": "mx5-wing", "up.engine": "mx5-turbo" }
+    }))
+    .unwrap();
+    assert!(
+        upgraded["pi"].as_u64() > stock["pi"].as_u64(),
+        "{upgraded} {stock}"
+    );
+    assert_eq!(upgraded["parts"], 2);
+    assert!(upgraded["l_per_100km"].as_f64().is_some(), "{upgraded}");
+    assert!(upgraded["mj_per_km"].as_f64().is_some(), "{upgraded}");
+
+    // Mixing a legacy part swap with a showroom upgrade also works.
+    let mixed = check_build(&json!({
+        "car": MX5,
+        "build": { "differential": "lsd-clutch", "up.wing": "mx5-wing" }
+    }))
+    .unwrap();
+    assert_eq!(mixed["parts"], 2);
+
+    // Mismatched group, wrong car, unknown upgrade, and bare "up." slot are all refused.
+    let refuse = |v| check_build(&v).unwrap_err();
+    assert!(
+        refuse(json!({ "car": MX5, "build": { "up.wing": "mx5-turbo" } }))
+            .contains("does not fit the up.wing slot")
+    );
+    assert!(
+        refuse(json!({ "car": MX5, "build": { "up.wing": "gt4-wing" } })).contains("does not fit")
+    );
+    assert!(
+        refuse(json!({ "car": MX5, "build": { "up.wing": "no-such-wing" } }))
+            .contains("not built in")
+    );
+    assert!(refuse(json!({ "car": MX5, "build": { "up.": "mx5-wing" } })).contains("slot"));
 }
 
 #[test]
