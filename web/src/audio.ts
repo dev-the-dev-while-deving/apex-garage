@@ -62,6 +62,25 @@ const MASTER = 0.36;
 const CEILING = 0.32;
 const LOOKAHEAD = 120; // samples (2.5 ms at 48 kHz)
 
+// The engine's character after the baked loops (see process()): how much extra low end (body), how much
+// combustion rasp rides on each pulse, and the drive into the saturator. These turn a clean, buzzy tone into
+// something that feels mechanical: weight you feel in the chest, grit, and a kick when the throttle opens.
+const BODY = 1.4;          // low end below about 170 Hz, added on top of the engine
+const BODY_HZ = 170;
+const RASP = 0.4;          // pulse-synced noise at full throttle
+const DRIVE = 1.5;         // into the saturator; its bias makes it uneven, like a real exhaust's harmonics
+const BIAS = 0.3;
+const MAKEUP = 1.9;        // level into the chain: the engine sat about 13 dB under the design level
+// Engine-order rumble: what you feel through the seat. Real engines shake at crank speed and half of it (uneven
+// combustion, imbalance), far below the exhaust note. It follows the engine's loudness and wanders with
+// combustion, so it is never a steady pure tone.
+const RUMBLE = 0.9;
+const PUNCH = 0.5;         // extra gain (and body) on a quick stab of throttle, dying away over a quarter second
+// The ignition cut on an upshift: the engine dips for about 40 ms, then the exhaust cracks.
+const CUT_DEPTH = 0.7, CUT_S = 0.04, CRACK = 0.32, CRACK_RISE_S = 0.009, CRACK_DECAY_S = 0.05;
+
+function sat(x) { return Math.tanh(DRIVE * x + BIAS) - Math.tanh(BIAS); }
+
 function clip(x) {
   const a = Math.abs(x), knee = CEILING * 0.85;
   return a < knee ? x : Math.sign(x) * (knee + (CEILING - knee) * Math.tanh((a - knee) / (CEILING - knee)));
@@ -108,6 +127,14 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.limAtt = 1 - Math.exp(-1 / (0.0008 * sampleRate));
     this.tyreUp = 1 - Math.exp(-1 / (0.12 * sampleRate));
     this.tyreDown = 1 - Math.exp(-1 / (0.3 * sampleRate));
+    // The engine's character chain (see BODY, RASP, PUNCH): a low-pass for the body, an envelope follower that
+    // puts rasp on each pulse, and the ignition cut and crack of an upshift.
+    this.bodyL = 0; this.bodyR = 0; this.envE = 0; this.punch = 0; this.punchS = 0; this.punchTh = 0;
+    this.bodyK = 1 - Math.exp(-TAU * BODY_HZ / sampleRate);
+    this.raspL = new Biquad(); this.raspR = new Biquad();
+    this.raspL.bandpass(2300, 0.6, sampleRate); this.raspR.bandpass(2500, 0.6, sampleRate);
+    this.ordPh = 0; this.halfPh = 0; this.wander = 0; this.wanderT = 0;
+    this.cutAge = 1e9; this.crackTone = new Biquad(); this.crackTone.bandpass(1100, 1.1, sampleRate);
     // Pre-allocated scratch buffers so process() performs zero per-quantum heap allocations.
     this.pRpm = [0, 0];
     this.pLoad = [0, 0];
@@ -127,6 +154,9 @@ class EngineProcessor extends AudioWorkletProcessor {
         // Upshifts are firmer than downshifts (the clutch is in, the drive is loaded).
         // Both start from silence and fade in over a few milliseconds: never an instant jump.
         this.clunkPeak = m.shift > 0 ? 1 : 0.7; this.clunkAge = 0; this.clunkPhase = 0; this.clunkHz = m.shift > 0 ? 62 : 78;
+        // An upshift under load cuts the ignition and cracks; a downshift blips the throttle.
+        if (m.shift > 0 && this.throttle > 0.3) this.cutAge = 0;
+        if (m.shift < 0) this.punch = Math.max(this.punch, 0.6);
       }
     };
   }
@@ -210,7 +240,15 @@ class EngineProcessor extends AudioWorkletProcessor {
     // The turbine's pitch rises with its speed, which follows engine speed and boost.
     const whistleHz = 1800 + 6500 * Math.min(1, rpm / redline) * (0.4 + 0.6 * this.boost);
     const whistleAmp = turbo * 0.09 * this.boost * this.boost;
-    const gain = this.volume * this.on * (p ? p.loudness : 1) * 1.6;
+    const gain = this.volume * this.on * (p ? p.loudness : 1) * 1.6 * MAKEUP;
+    // Punch: how fast the throttle just opened, held and dying away over about a quarter of a second.
+    const blockDt = n / sr;
+    this.punch = Math.max(this.punch * Math.exp(-blockDt / 0.25), Math.min(1, Math.max(0, (this.throttle - this.punchTh) / blockDt * 0.06)));
+    this.punchTh = this.throttle;
+    const crankStep = Math.max(rpm, 0) / 60 / sr;
+    if (this.rand() < blockDt * 30) this.wanderT = this.rand() * 2 - 1;
+    const rumbleAmt = RUMBLE * (0.45 + 0.55 * this.throttle);
+    const raspAmt = RASP * (0.25 + 0.75 * this.throttle) * this.on;
     this.speed += (this.targetSpeed - this.speed) * 0.2;
     const spd = Math.max(0, this.speed);
     // A new gust every second or two, eased towards: wind is never perfectly steady.
@@ -334,15 +372,41 @@ class EngineProcessor extends AudioWorkletProcessor {
           tl += d; tr += d * 0.9;
         }
         if (this.clunkAge < 0.2 * sr) {
-          // The gear change: a soft, low thunk that rises over 15 ms and dies away over about 0.1 s.
+          // The gear change: a firm, low thunk that rises over 22 ms and dies away over about 0.1 s.
           const age = this.clunkAge++ / sr;
-          const env = Math.min(1, age / 0.015) * Math.exp(-Math.max(0, age - 0.015) / 0.035);
+          const env = Math.sin(0.5 * Math.PI * Math.min(1, age / 0.022)) ** 2 * Math.exp(-Math.max(0, age - 0.022) / 0.04);
           this.clunkPhase += this.clunkHz / sr;
-          const c = Math.sin(this.clunkPhase * TAU) * env * this.clunkPeak * 0.1 * tyreGain;
+          const c = Math.sin(this.clunkPhase * TAU) * env * this.clunkPeak * 0.15 * tyreGain;
           tl += c; tr += c;
         }
       }
-      this.limit(left, right, s, MASTER * (Math.tanh((l + pop + tb) * gain) + wl + tl), MASTER * (Math.tanh((r + pop + tb) * gain) + wr + tr));
+      // The engine's character: punch, the ignition cut, body, rasp on each pulse, then the saturator.
+      this.punchS += (this.punch - this.punchS) * 0.002;
+      let cut = 1, crack = 0;
+      if (this.cutAge < 0.3 * sr) {
+        const age = this.cutAge++ / sr;
+        if (age < CUT_S) { const w = Math.sin(Math.PI * age / CUT_S); cut = 1 - CUT_DEPTH * w * w; }
+        const ca = age - CUT_S * 0.6;
+        if (ca > 0) {
+          const env = (ca < CRACK_RISE_S ? Math.sin(0.5 * Math.PI * ca / CRACK_RISE_S) ** 2 : Math.exp(-(ca - CRACK_RISE_S) / CRACK_DECAY_S));
+          crack = this.crackTone.run(this.rand() * 2 - 1) * env * CRACK * this.on * this.volume;
+        }
+      }
+      const g = gain * (1 + PUNCH * this.punchS) * cut;
+      const el = (l + pop + tb) * g, er = (r + pop + tb) * g;
+      this.bodyL += (el - this.bodyL) * this.bodyK; this.bodyR += (er - this.bodyR) * this.bodyK;
+      const a = Math.abs(el + er) * 0.5;
+      this.envE += (a - this.envE) * (a > this.envE ? 0.25 : 0.004);
+      const body = BODY * (1 + PUNCH * this.punchS);
+      this.ordPh += crankStep; if (this.ordPh >= 1) this.ordPh -= 1;
+      this.halfPh += crankStep * 0.5; if (this.halfPh >= 1) this.halfPh -= 1;
+      this.wander += (this.wanderT - this.wander) * 0.0015;
+      const rum = (Math.sin(this.ordPh * TAU) * 0.6 + Math.sin(this.halfPh * TAU + 0.8 * this.wander) * 0.5)
+        * (1 + 0.35 * this.wander) * this.envE * rumbleAmt * (1 + PUNCH * this.punchS);
+      const nz = this.rand() * 2 - 1, nz2 = this.rand() * 2 - 1;
+      const ol = sat(el + rum + this.bodyL * body + this.raspL.run(nz) * this.envE * raspAmt * 4) + crack;
+      const or = sat(er + rum + this.bodyR * body + this.raspR.run(nz2) * this.envE * raspAmt * 4) + crack * 0.9;
+      this.limit(left, right, s, MASTER * (ol + wl + tl), MASTER * (or + wr + tr));
     }
     return true;
   }

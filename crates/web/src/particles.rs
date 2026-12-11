@@ -65,6 +65,25 @@ struct Puff {
     turn: Quat,
 }
 
+/// Slide (m/s, past what a gripping tyre does; see [`slide_past_grip`]) above which a tyre marks tarmac, and above
+/// which it smokes.
+pub const ROAD_SKID_SLIDE: f32 = 1.5;
+pub const ROAD_SMOKE_SLIDE: f32 = 6.0;
+/// A tyre working at its grip limit already slides over the road at a fraction of the car's speed: its peak slip
+/// (about 6 degrees of slip angle or 9% slip ratio for a slick, more for a road tyre). Est.: just past a slick's
+/// peak, so marks and smoke mean a real slide (a drift, a lock-up, wheelspin) and not hard cornering.
+pub const GRIP_SLIDE_PER_SPEED: f32 = 0.12;
+
+/// How much of a tyre's slide speed (m/s) is past what it does while still gripping at road speed `speed` (m/s).
+/// Only on tarmac and kerbs: off the road any slide cuts the surface.
+pub fn slide_past_grip(slide: f32, speed: f32, surface: u8) -> f32 {
+    if surface >= 2 {
+        slide
+    } else {
+        (slide - GRIP_SLIDE_PER_SPEED * speed.abs()).max(0.0)
+    }
+}
+
 /// What a tyre is doing this frame, for emitting from it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TyreSource {
@@ -159,8 +178,8 @@ impl Particles {
                 0 | 1 if wet > 0.3 && t.rear && speed > 8.0 => {
                     ((speed - 8.0) * 1.0 * wet, Kind::Spray)
                 }
-                0 | 1 if t.slide > 6.0 && wet < 0.3 => {
-                    (((t.slide - 6.0) * 6.0).min(40.0), Kind::Smoke)
+                0 | 1 if t.slide > ROAD_SMOKE_SLIDE && wet < 0.3 => {
+                    (((t.slide - ROAD_SMOKE_SLIDE) * 6.0).min(40.0), Kind::Smoke)
                 }
                 2 | 3 if speed > 2.0 || t.slide > 2.0 => (
                     (speed * 1.2 + t.slide * 3.0).min(40.0),
@@ -393,7 +412,7 @@ impl SkidMarks {
             if self.prev.len() <= key {
                 self.prev.resize(key + 1, None);
             }
-            let min_slide = if t.surface >= 2 { 1.2 } else { 1.5 };
+            let min_slide = if t.surface >= 2 { 1.2 } else { ROAD_SKID_SLIDE };
             if t.slide <= min_slide {
                 self.prev[key] = None;
                 continue;
@@ -554,13 +573,13 @@ mod tests {
             let t = [
                 TyreSource {
                     contact: Vec3::new(x, 0.75, 0.0),
-                    slide: 4.0,
+                    slide: 7.0,
                     surface: 0,
                     rear: false,
                 },
                 TyreSource {
                     contact: Vec3::new(x, -0.75, 0.0),
-                    slide: 4.0,
+                    slide: 7.0,
                     surface: 0,
                     rear: false,
                 },
@@ -585,5 +604,19 @@ mod tests {
         assert_eq!(items.len(), Effects::Low.skid_cap());
         skids.set_effects(Effects::Off);
         assert!(skids.is_empty());
+    }
+
+    #[test]
+    fn hard_cornering_on_grip_is_not_a_slide() {
+        // An F1 car at 250 km/h on its grip limit (6 degrees of slip): no slide left over, so no marks or smoke.
+        let v = 70.0f32;
+        assert_eq!(slide_past_grip(v * 0.105, v, 0), 0.0);
+        assert_eq!(slide_past_grip(2.0, 20.0, 0), 0.0);
+        // A 20 degree drift at 100 km/h marks and smokes; a lock-up at speed certainly does.
+        let drift = slide_past_grip(28.0 * 20f32.to_radians().tan(), 28.0, 0);
+        assert!(drift > ROAD_SMOKE_SLIDE, "{drift}");
+        assert!(slide_past_grip(v, v, 0) > ROAD_SMOKE_SLIDE);
+        // Off the road every bit of slide counts.
+        assert_eq!(slide_past_grip(2.0, 20.0, 2), 2.0);
     }
 }
