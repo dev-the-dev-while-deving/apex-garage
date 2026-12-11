@@ -67,7 +67,7 @@ const LOOKAHEAD = 120; // samples (2.5 ms at 48 kHz)
 // something that feels mechanical: weight you feel in the chest, grit, and a kick when the throttle opens.
 const BODY = 1.4;          // low end below about 170 Hz, added on top of the engine
 const BODY_HZ = 170;
-const RASP = 0.4;          // pulse-synced noise at full throttle
+const RASP = 0.22;         // pulse-synced noise at full throttle
 const DRIVE = 1.5;         // into the saturator; its bias makes it uneven, like a real exhaust's harmonics
 const BIAS = 0.3;
 const MAKEUP = 1.9;        // level into the chain: the engine sat about 13 dB under the design level
@@ -75,6 +75,12 @@ const MAKEUP = 1.9;        // level into the chain: the engine sat about 13 dB u
 // combustion, imbalance), far below the exhaust note. It follows the engine's loudness and wanders with
 // combustion, so it is never a steady pure tone.
 const RUMBLE = 0.9;
+// The howl: the singing note a high-revving racing engine screams with. A tone on the firing frequency and its
+// harmonics, shaped by resonances like an open "aah" (the exhaust and the air box ring like a voice), and dark at
+// low revs, opening as the revs climb. So every gear sweeps "waaah" and drops back on the upshift.
+const WAIL = 1.1;
+const WAIL_HARM = [1, 0.85, 0.7, 0.4, 0.32, 0.2, 0.14, 0.1];
+const WAIL_FORMANTS = [[800, 2.2, 1], [1250, 3, 0.8], [2700, 4, 0.45]];
 const PUNCH = 0.5;         // extra gain (and body) on a quick stab of throttle, dying away over a quarter second
 // The ignition cut on an upshift: the engine dips for about 40 ms, then the exhaust cracks.
 const CUT_DEPTH = 0.7, CUT_S = 0.04, CRACK = 0.32, CRACK_RISE_S = 0.009, CRACK_DECAY_S = 0.05;
@@ -134,6 +140,8 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.raspL = new Biquad(); this.raspR = new Biquad();
     this.raspL.bandpass(2300, 0.6, sampleRate); this.raspR.bandpass(2500, 0.6, sampleRate);
     this.ordPh = 0; this.halfPh = 0; this.wander = 0; this.wanderT = 0;
+    this.wailPh = 0; this.wailLp1 = 0; this.wailLp2 = 0; this.wailF = WAIL_FORMANTS.map(([f, q]) => { const b = new Biquad(); b.bandpass(f, q, sampleRate); return b; });
+    this.dcL = 0; this.dcR = 0; this.dcK = 1 - Math.exp(-TAU * 18 / sampleRate);
     this.cutAge = 1e9; this.crackTone = new Biquad(); this.crackTone.bandpass(1100, 1.1, sampleRate);
     // Pre-allocated scratch buffers so process() performs zero per-quantum heap allocations.
     this.pRpm = [0, 0];
@@ -248,6 +256,12 @@ class EngineProcessor extends AudioWorkletProcessor {
     const crankStep = Math.max(rpm, 0) / 60 / sr;
     if (this.rand() < blockDt * 30) this.wanderT = this.rand() * 2 - 1;
     const rumbleAmt = RUMBLE * (0.45 + 0.55 * this.throttle);
+    const cyl = p ? (p.cylinders || 4) : 4, cycDeg = p ? (p.cycle_deg || 720) : 720;
+    const fireStep = Math.max(rpm, 0) / 60 * 360 / cycDeg * cyl / sr;
+    const revs = Math.min(1, Math.max(0, rpm / redline));
+    const bright = 0.15 + 0.85 * revs * revs;
+    const wailK = 1 - Math.exp(-TAU * (350 + 6500 * bright) / sr);
+    const wailAmt = WAIL * (0.35 + 0.65 * this.throttle);
     const raspAmt = RASP * (0.25 + 0.75 * this.throttle) * this.on;
     this.speed += (this.targetSpeed - this.speed) * 0.2;
     const spd = Math.max(0, this.speed);
@@ -403,9 +417,22 @@ class EngineProcessor extends AudioWorkletProcessor {
       this.wander += (this.wanderT - this.wander) * 0.0015;
       const rum = (Math.sin(this.ordPh * TAU) * 0.6 + Math.sin(this.halfPh * TAU + 0.8 * this.wander) * 0.5)
         * (1 + 0.35 * this.wander) * this.envE * rumbleAmt * (1 + PUNCH * this.punchS);
+      this.wailPh += fireStep * (1 + 0.003 * this.wander); if (this.wailPh >= 1) this.wailPh -= 1;
+      let tone = 0;
+      for (let h = 0; h < WAIL_HARM.length; h++) {
+        if ((h + 1) * fireStep > 0.45) break;
+        tone += WAIL_HARM[h] * Math.sin((h + 1) * this.wailPh * TAU);
+      }
+      this.wailLp1 += (tone - this.wailLp1) * wailK; this.wailLp2 += (this.wailLp1 - this.wailLp2) * wailK;
+      let wv = this.wailLp2 * 0.3;
+      for (let f = 0; f < 3; f++) wv += this.wailF[f].run(this.wailLp2) * WAIL_FORMANTS[f][2] * 2.5;
+      const wail = wv * this.envE * wailAmt;
       const nz = this.rand() * 2 - 1, nz2 = this.rand() * 2 - 1;
-      const ol = sat(el + rum + this.bodyL * body + this.raspL.run(nz) * this.envE * raspAmt * 4) + crack;
-      const or = sat(er + rum + this.bodyR * body + this.raspR.run(nz2) * this.envE * raspAmt * 4) + crack * 0.9;
+      let ol = sat(el + wail + rum + this.bodyL * body + this.raspL.run(nz) * this.envE * raspAmt * 4) + crack;
+      let or = sat(er + wail + rum + this.bodyR * body + this.raspR.run(nz2) * this.envE * raspAmt * 4) + crack * 0.9;
+      // The saturator is uneven on purpose, which leaves a slow offset: take it out (below 18 Hz).
+      this.dcL += (ol - this.dcL) * this.dcK; this.dcR += (or - this.dcR) * this.dcK;
+      ol -= this.dcL; or -= this.dcR;
       this.limit(left, right, s, MASTER * (ol + wl + tl), MASTER * (or + wr + tr));
     }
     return true;
