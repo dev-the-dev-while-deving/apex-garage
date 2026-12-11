@@ -1,17 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadObject, loadArray, loadNumber, loadString, saveValue, type StorageLike } from '../src/storage.ts';
-import { snapshot, merge, apply, type Store } from '../src/sync.ts';
 
-function mem(init: Record<string, string> = {}): StorageLike & Store & { data: Record<string, string> } {
+function mem(init: Record<string, string> = {}): StorageLike & { data: Record<string, string> } {
   const data = { ...init };
   return {
     data,
     getItem: (k) => (k in data ? data[k] : null),
     setItem: (k, v) => { data[k] = v; },
-    get: (k) => (k in data ? data[k] : null),
-    set: (k, v) => { data[k] = v; },
-    keys: () => Object.keys(data),
   };
 }
 
@@ -111,30 +107,4 @@ test('storage helpers survive restricted or throwing localStorage', () => {
   assert.equal(loadNumber('c', 9, broken), 9);
   assert.equal(loadString('d', 'ok', broken), 'ok');
   assert.equal(loadString('d', 'ok', null), 'ok');
-});
-
-test('storage helpers stay 100% compatible with sync.ts snapshot, merge, and apply', () => {
-  const devA = mem();
-  saveValue('apex.friends', [{ code: 'AAAA2222', name: 'Ana' }], devA);
-  saveValue('apex.endless.best', 4200, devA);
-  saveValue('apex.nick', 'Alex', devA);
-  saveValue('apex.track', 'hill-loop', devA);
-  saveValue('apex.settings', { mph: true, volume: 0.5 }, devA);
-
-  const devB = mem();
-  saveValue('apex.friends', [{ code: 'BBBB3333', name: 'Bo' }], devB);
-  saveValue('apex.endless.best', 9150, devB);
-  saveValue('apex.nick', 'AlexOld', devB);
-  saveValue('apex.track', 'test-loop', devB);
-
-  const merged = merge(snapshot(devA), snapshot(devB));
-  const out = mem();
-  apply(out, merged);
-
-  assert.equal(loadNumber('apex.endless.best', 0, out), 9150);
-  assert.equal(loadString('apex.nick', '', out), 'Alex');
-  assert.equal(loadString('apex.track', '', out), 'hill-loop');
-  assert.deepEqual(loadObject('apex.settings', { mph: false, volume: 0.8 }, out), { mph: true, volume: 0.5 });
-  const mergedFriends = loadArray<{ code: string; name: string }>('apex.friends', [], out);
-  assert.deepEqual(mergedFriends.map((f) => f.code).sort(), ['AAAA2222', 'BBBB3333']);
 });

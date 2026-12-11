@@ -7,6 +7,15 @@ Players start with a standard car, then design their own cars and parts (with he
 upload them, and test them in Realistic, Fun or Sandbox mode. Long term the framework extends to all forms of
 transport, and the goal is that someone discovers a novel design that brings real-world efficiency gains.
 
+## Current scope (2026-12-11)
+
+The game is stripped back to its core: **a midnight run in a car you engineered yourself.** The browser game now has
+one mode, the endless road in the Night Run look, and one car, the F1 car, until the player's own designed car
+replaces it. Career, daily and weekly events, drag strip, free roam, circuits and the track editor, replays and photo
+mode, the garage, paint, the share hub, accounts and online racing were removed from the web app; they are in git
+history (commit ebebdab is the last full game). The Rust crates, the online server, the part kit and all vehicle,
+track and part files are unchanged: the physics tests and the dormant server still use them.
+
 ## Principles
 
 - **Everything in the browser.** No install. Fast first load. Runs on mid-range laptops and phones, scales up on strong PCs.
