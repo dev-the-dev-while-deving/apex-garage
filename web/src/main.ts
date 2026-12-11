@@ -123,6 +123,9 @@ const saveSettings = () => saveValue('apex.settings', settings);
 // ---------- Menu sound ----------
 
 const menuAudio = new MenuAudio();
+/// Music is off for now (Dev, 2026-12-11): no menu music, no tape deck and no generated score on the road. The code
+/// stays so it can come back with new tracks; flip this to bring it all back.
+const MUSIC = false;
 /// Endless mode's adaptive music (shares the menu sound's audio context).
 const driveMusic = new DriveMusic();
 /// The endless road's tape deck (top right): CC0 songs and the generated score, play/pause, next, stop.
@@ -136,7 +139,7 @@ const QUIET = new Set(['loading', 'hud', 'pause', 'replay', 'photo']);
 function updateMenuAudio() {
   menuAudio.setSfx(settings.sound);
   menuAudio.setMusicVolume(settings.music);
-  menuAudio.setMusic(settings.sound && !QUIET.has(screen));
+  menuAudio.setMusic(MUSIC && settings.sound && !QUIET.has(screen));
   tapeDeck.setVolume(settings.music);
   tapeDeck.duck(screen !== 'hud');
   if (!settings.sound) tapeDeck.mute();
@@ -436,8 +439,8 @@ window.addEventListener('keydown', (e) => {
       if (k === 'KeyV') cycleView();
       if (k === 'KeyR') resetCar();
 
-      if (endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
-      if (endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
+      if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
+      if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
       if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
@@ -623,7 +626,7 @@ function startEndless() {
   journey.wet = wetness();
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
-  tapeDeck.start(endlessSeed, 0, settings.sound);
+  if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
@@ -971,6 +974,7 @@ function syncSettings() {
   for (const b of all('[data-traffic]')) b.setAttribute('aria-checked', String(Number(b.dataset.traffic) === settings.traffic));
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
   $<HTMLInputElement>('set-music').value = String(settings.music);
+  $('set-music').parentElement!.hidden = !MUSIC;
   audio.setVolume(settings.volume);
   updateMenuAudio();
 }

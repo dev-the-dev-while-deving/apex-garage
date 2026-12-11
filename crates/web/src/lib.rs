@@ -6,7 +6,7 @@
 mod cinema;
 mod particles;
 
-pub use particles::{Effects, Particles, SkidMarks, TyreSource};
+pub use particles::{slide_past_grip, Effects, Particles, SkidMarks, TyreSource};
 
 use apex_render::Film;
 use apex_render::{
@@ -763,18 +763,19 @@ impl World {
         let wet = self.atmosphere.wet;
         let rot = self.pose.rotation;
         let (fwd, up) = (rot * Vec3::X, rot * Vec3::Z);
+        let speed = self.motion.speed;
         let mut tyres = [TyreSource::default(); 4];
         for (i, t) in tyres.iter_mut().enumerate() {
             let (radius, _) = d.wheel_dims(i);
             let centre = self.pose.position + rot * self.pose.wheels[i].centre;
             *t = TyreSource {
                 contact: centre - up * radius,
-                slide: self.slide[i],
+                // Only sliding past grip leaves marks and smoke, so they show in a drift, not in hard cornering.
+                slide: slide_past_grip(self.slide[i], speed, self.surface[i]),
                 surface: self.surface[i],
                 rear: i >= 2,
             };
         }
-        let speed = self.motion.speed;
         self.particles.emit(0, &tyres, fwd * speed, wet, dt);
         let widths = [
             d.front_tyre_width,

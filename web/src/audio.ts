@@ -62,6 +62,33 @@ const MASTER = 0.36;
 const CEILING = 0.32;
 const LOOKAHEAD = 120; // samples (2.5 ms at 48 kHz)
 
+// The engine's character after the baked loops (see process()): how much extra low end (body), how much
+// combustion rasp rides on each pulse, and the drive into the saturator. These turn a clean, buzzy tone into
+// something that feels mechanical: weight you feel in the chest, grit, and a kick when the throttle opens.
+const BODY = 1.4;          // low end below about 170 Hz, added on top of the engine
+const BODY_HZ = 170;
+const RASP = 0.22;         // pulse-synced noise at full throttle
+const DRIVE = 1.5;         // into the saturator; its bias makes it uneven, like a real exhaust's harmonics
+const BIAS = 0.3;
+const MAKEUP = 1.9;        // level into the chain: the engine sat about 13 dB under the design level
+// Engine-order rumble: what you feel through the seat. A thump each crank turn and a weaker one each half turn,
+// every one a different strength (combustion never repeats), rung through a low resonance with some rough noise:
+// mechanical, never a pure tone. It follows the engine's loudness.
+const RUMBLE = 0.9;
+// The howl: the singing note a high-revving racing engine screams with. A tone on the firing frequency and its
+// harmonics, shaped by resonances like an open "aah" (the exhaust and the air box ring like a voice), and dark at
+// low revs, opening as the revs climb. So every gear sweeps "waaah" and drops back on the upshift.
+const WAIL = 1.1;
+const WAIL_HARM = [1, 0.85, 0.7, 0.5, 0.45, 0.34, 0.26, 0.2, 0.14, 0.1];
+const WAIL_FORMANTS = [[800, 2.2, 1], [1250, 3, 0.8], [2700, 4, 1.1], [3900, 5, 0.85]];
+// Near the redline the engine pushes harder: more level and more howl as the revs reach the top.
+const TOP_PUSH = 0.35, TOP_HOWL = 0.5;
+const PUNCH = 0.5;         // extra gain (and body) on a quick stab of throttle, dying away over a quarter second
+// The ignition cut on an upshift: the engine dips for about 40 ms, then the exhaust cracks.
+const CUT_DEPTH = 0.7, CUT_S = 0.04, CRACK = 0.32, CRACK_RISE_S = 0.009, CRACK_DECAY_S = 0.05;
+
+function sat(x) { return Math.tanh(DRIVE * x + BIAS) - Math.tanh(BIAS); }
+
 function clip(x) {
   const a = Math.abs(x), knee = CEILING * 0.85;
   return a < knee ? x : Math.sign(x) * (knee + (CEILING - knee) * Math.tanh((a - knee) / (CEILING - knee)));
@@ -108,6 +135,18 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.limAtt = 1 - Math.exp(-1 / (0.0008 * sampleRate));
     this.tyreUp = 1 - Math.exp(-1 / (0.12 * sampleRate));
     this.tyreDown = 1 - Math.exp(-1 / (0.3 * sampleRate));
+    // The engine's character chain (see BODY, RASP, PUNCH): a low-pass for the body, an envelope follower that
+    // puts rasp on each pulse, and the ignition cut and crack of an upshift.
+    this.bodyL = 0; this.bodyR = 0; this.envE = 0; this.punch = 0; this.punchS = 0; this.punchTh = 0;
+    this.bodyK = 1 - Math.exp(-TAU * BODY_HZ / sampleRate);
+    this.raspL = new Biquad(); this.raspR = new Biquad();
+    this.raspL.bandpass(2300, 0.6, sampleRate); this.raspR.bandpass(2500, 0.6, sampleRate);
+    this.ordPh = 0; this.halfPh = 0; this.wander = 0; this.wanderT = 0;
+    this.kick = 0; this.thumpA = 0; this.thumpB = 0; this.thumpTone = new Biquad(); this.thumpNz = 0;
+    this.thumpTone.bandpass(95, 0.9, sampleRate);
+    this.wailPh = 0; this.wailLp1 = 0; this.wailLp2 = 0; this.wailF = WAIL_FORMANTS.map(([f, q]) => { const b = new Biquad(); b.bandpass(f, q, sampleRate); return b; });
+    this.dcL = 0; this.dcR = 0; this.dcK = 1 - Math.exp(-TAU * 18 / sampleRate);
+    this.cutAge = 1e9; this.crackTone = new Biquad(); this.crackTone.bandpass(1100, 1.1, sampleRate);
     // Pre-allocated scratch buffers so process() performs zero per-quantum heap allocations.
     this.pRpm = [0, 0];
     this.pLoad = [0, 0];
@@ -127,6 +166,9 @@ class EngineProcessor extends AudioWorkletProcessor {
         // Upshifts are firmer than downshifts (the clutch is in, the drive is loaded).
         // Both start from silence and fade in over a few milliseconds: never an instant jump.
         this.clunkPeak = m.shift > 0 ? 1 : 0.7; this.clunkAge = 0; this.clunkPhase = 0; this.clunkHz = m.shift > 0 ? 62 : 78;
+        // An upshift under load cuts the ignition and cracks; a downshift blips the throttle.
+        if (m.shift > 0 && this.throttle > 0.3) this.cutAge = 0;
+        if (m.shift < 0) this.punch = Math.max(this.punch, 0.6);
       }
     };
   }
@@ -210,7 +252,21 @@ class EngineProcessor extends AudioWorkletProcessor {
     // The turbine's pitch rises with its speed, which follows engine speed and boost.
     const whistleHz = 1800 + 6500 * Math.min(1, rpm / redline) * (0.4 + 0.6 * this.boost);
     const whistleAmp = turbo * 0.09 * this.boost * this.boost;
-    const gain = this.volume * this.on * (p ? p.loudness : 1) * 1.6;
+    const gain = this.volume * this.on * (p ? p.loudness : 1) * 1.6 * MAKEUP;
+    // Punch: how fast the throttle just opened, held and dying away over about a quarter of a second.
+    const blockDt = n / sr;
+    this.punch = Math.max(this.punch * Math.exp(-blockDt / 0.25), Math.min(1, Math.max(0, (this.throttle - this.punchTh) / blockDt * 0.06)));
+    this.punchTh = this.throttle;
+    const crankStep = Math.max(rpm, 0) / 60 / sr;
+    if (this.rand() < blockDt * 30) this.wanderT = this.rand() * 2 - 1;
+    const rumbleAmt = RUMBLE * (0.45 + 0.55 * this.throttle);
+    const cyl = p ? (p.cylinders || 4) : 4, cycDeg = p ? (p.cycle_deg || 720) : 720;
+    const fireStep = Math.max(rpm, 0) / 60 * 360 / cycDeg * cyl / sr;
+    const revs = Math.min(1, Math.max(0, rpm / redline));
+    const bright = 0.15 + 0.85 * revs * revs;
+    const wailK = 1 - Math.exp(-TAU * (350 + 6500 * bright) / sr);
+    const wailAmt = WAIL * (0.35 + 0.65 * this.throttle) * (1 + TOP_HOWL * revs * revs * this.throttle);
+    const raspAmt = RASP * (0.25 + 0.75 * this.throttle) * this.on;
     this.speed += (this.targetSpeed - this.speed) * 0.2;
     const spd = Math.max(0, this.speed);
     // A new gust every second or two, eased towards: wind is never perfectly steady.
@@ -334,15 +390,61 @@ class EngineProcessor extends AudioWorkletProcessor {
           tl += d; tr += d * 0.9;
         }
         if (this.clunkAge < 0.2 * sr) {
-          // The gear change: a soft, low thunk that rises over 15 ms and dies away over about 0.1 s.
+          // The gear change: a firm, low thunk that rises over 22 ms and dies away over about 0.1 s.
           const age = this.clunkAge++ / sr;
-          const env = Math.min(1, age / 0.015) * Math.exp(-Math.max(0, age - 0.015) / 0.035);
+          const env = Math.sin(0.5 * Math.PI * Math.min(1, age / 0.022)) ** 2 * Math.exp(-Math.max(0, age - 0.022) / 0.04);
           this.clunkPhase += this.clunkHz / sr;
-          const c = Math.sin(this.clunkPhase * TAU) * env * this.clunkPeak * 0.1 * tyreGain;
+          const c = Math.sin(this.clunkPhase * TAU) * env * this.clunkPeak * 0.15 * tyreGain;
           tl += c; tr += c;
         }
       }
-      this.limit(left, right, s, MASTER * (Math.tanh((l + pop + tb) * gain) + wl + tl), MASTER * (Math.tanh((r + pop + tb) * gain) + wr + tr));
+      // The engine's character: punch, the ignition cut, body, rasp on each pulse, then the saturator.
+      this.punchS += (this.punch - this.punchS) * 0.002;
+      let cut = 1, crack = 0;
+      if (this.cutAge < 0.3 * sr) {
+        const age = this.cutAge++ / sr;
+        if (age < CUT_S) { const w = Math.sin(Math.PI * age / CUT_S); cut = 1 - CUT_DEPTH * w * w; }
+        const ca = age - CUT_S * 0.6;
+        if (ca > 0) {
+          const env = (ca < CRACK_RISE_S ? Math.sin(0.5 * Math.PI * ca / CRACK_RISE_S) ** 2 : Math.exp(-(ca - CRACK_RISE_S) / CRACK_DECAY_S));
+          crack = this.crackTone.run(this.rand() * 2 - 1) * env * CRACK * this.on * this.volume;
+        }
+      }
+      const g = gain * (1 + PUNCH * this.punchS) * (1 + TOP_PUSH * revs * revs * revs * this.throttle) * cut;
+      const el = (l + pop + tb) * g, er = (r + pop + tb) * g;
+      this.bodyL += (el - this.bodyL) * this.bodyK; this.bodyR += (er - this.bodyR) * this.bodyK;
+      const a = Math.abs(el + er) * 0.5;
+      this.envE += (a - this.envE) * (a > this.envE ? 0.25 : 0.004);
+      const body = BODY * (1 + PUNCH * this.punchS);
+      this.wander += (this.wanderT - this.wander) * 0.0015;
+      // A kick at each crank turn (and a softer one at each half turn of the cycle), each a random strength.
+      this.ordPh += crankStep;
+      if (this.ordPh >= 1) { this.ordPh -= 1; this.kick += 0.6 + 0.8 * this.rand(); }
+      this.halfPh += crankStep * 0.5;
+      if (this.halfPh >= 1) { this.halfPh -= 1; this.kick += 0.3 + 0.6 * this.rand(); }
+      // Smoothed twice (about 2 ms), so each kick is a soft push rather than a click, then rung low with rough noise.
+      this.thumpA += (this.kick - this.thumpA) * 0.06; this.thumpB += (this.thumpA - this.thumpB) * 0.06;
+      this.kick *= 0.9;
+      this.thumpNz += ((this.rand() * 2 - 1) - this.thumpNz) * 0.02;
+      const rum = this.thumpTone.run(this.thumpB * 6 + this.thumpNz * 1.5)
+        * this.envE * rumbleAmt * 2.2 * (1 + PUNCH * this.punchS);
+      this.wailPh += fireStep * (1 + 0.003 * this.wander); if (this.wailPh >= 1) this.wailPh -= 1;
+      let tone = 0;
+      for (let h = 0; h < WAIL_HARM.length; h++) {
+        if ((h + 1) * fireStep > 0.45) break;
+        tone += WAIL_HARM[h] * Math.sin((h + 1) * this.wailPh * TAU);
+      }
+      this.wailLp1 += (tone - this.wailLp1) * wailK; this.wailLp2 += (this.wailLp1 - this.wailLp2) * wailK;
+      let wv = this.wailLp2 * 0.3;
+      for (let f = 0; f < WAIL_FORMANTS.length; f++) wv += this.wailF[f].run(this.wailLp2) * WAIL_FORMANTS[f][2] * 2.5;
+      const wail = wv * this.envE * wailAmt;
+      const nz = this.rand() * 2 - 1, nz2 = this.rand() * 2 - 1;
+      let ol = sat(el + wail + rum + this.bodyL * body + this.raspL.run(nz) * this.envE * raspAmt * 4) + crack;
+      let or = sat(er + wail + rum + this.bodyR * body + this.raspR.run(nz2) * this.envE * raspAmt * 4) + crack * 0.9;
+      // The saturator is uneven on purpose, which leaves a slow offset: take it out (below 18 Hz).
+      this.dcL += (ol - this.dcL) * this.dcK; this.dcR += (or - this.dcR) * this.dcK;
+      ol -= this.dcL; or -= this.dcR;
+      this.limit(left, right, s, MASTER * (ol + wl + tl), MASTER * (or + wr + tr));
     }
     return true;
   }
