@@ -71,16 +71,18 @@ const RASP = 0.22;         // pulse-synced noise at full throttle
 const DRIVE = 1.5;         // into the saturator; its bias makes it uneven, like a real exhaust's harmonics
 const BIAS = 0.3;
 const MAKEUP = 1.9;        // level into the chain: the engine sat about 13 dB under the design level
-// Engine-order rumble: what you feel through the seat. Real engines shake at crank speed and half of it (uneven
-// combustion, imbalance), far below the exhaust note. It follows the engine's loudness and wanders with
-// combustion, so it is never a steady pure tone.
+// Engine-order rumble: what you feel through the seat. A thump each crank turn and a weaker one each half turn,
+// every one a different strength (combustion never repeats), rung through a low resonance with some rough noise:
+// mechanical, never a pure tone. It follows the engine's loudness.
 const RUMBLE = 0.9;
 // The howl: the singing note a high-revving racing engine screams with. A tone on the firing frequency and its
 // harmonics, shaped by resonances like an open "aah" (the exhaust and the air box ring like a voice), and dark at
 // low revs, opening as the revs climb. So every gear sweeps "waaah" and drops back on the upshift.
 const WAIL = 1.1;
-const WAIL_HARM = [1, 0.85, 0.7, 0.4, 0.32, 0.2, 0.14, 0.1];
-const WAIL_FORMANTS = [[800, 2.2, 1], [1250, 3, 0.8], [2700, 4, 0.45]];
+const WAIL_HARM = [1, 0.85, 0.7, 0.5, 0.45, 0.34, 0.26, 0.2, 0.14, 0.1];
+const WAIL_FORMANTS = [[800, 2.2, 1], [1250, 3, 0.8], [2700, 4, 1.1], [3900, 5, 0.85]];
+// Near the redline the engine pushes harder: more level and more howl as the revs reach the top.
+const TOP_PUSH = 0.35, TOP_HOWL = 0.5;
 const PUNCH = 0.5;         // extra gain (and body) on a quick stab of throttle, dying away over a quarter second
 // The ignition cut on an upshift: the engine dips for about 40 ms, then the exhaust cracks.
 const CUT_DEPTH = 0.7, CUT_S = 0.04, CRACK = 0.32, CRACK_RISE_S = 0.009, CRACK_DECAY_S = 0.05;
@@ -140,6 +142,8 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.raspL = new Biquad(); this.raspR = new Biquad();
     this.raspL.bandpass(2300, 0.6, sampleRate); this.raspR.bandpass(2500, 0.6, sampleRate);
     this.ordPh = 0; this.halfPh = 0; this.wander = 0; this.wanderT = 0;
+    this.kick = 0; this.thumpA = 0; this.thumpB = 0; this.thumpTone = new Biquad(); this.thumpNz = 0;
+    this.thumpTone.bandpass(95, 0.9, sampleRate);
     this.wailPh = 0; this.wailLp1 = 0; this.wailLp2 = 0; this.wailF = WAIL_FORMANTS.map(([f, q]) => { const b = new Biquad(); b.bandpass(f, q, sampleRate); return b; });
     this.dcL = 0; this.dcR = 0; this.dcK = 1 - Math.exp(-TAU * 18 / sampleRate);
     this.cutAge = 1e9; this.crackTone = new Biquad(); this.crackTone.bandpass(1100, 1.1, sampleRate);
@@ -261,7 +265,7 @@ class EngineProcessor extends AudioWorkletProcessor {
     const revs = Math.min(1, Math.max(0, rpm / redline));
     const bright = 0.15 + 0.85 * revs * revs;
     const wailK = 1 - Math.exp(-TAU * (350 + 6500 * bright) / sr);
-    const wailAmt = WAIL * (0.35 + 0.65 * this.throttle);
+    const wailAmt = WAIL * (0.35 + 0.65 * this.throttle) * (1 + TOP_HOWL * revs * revs * this.throttle);
     const raspAmt = RASP * (0.25 + 0.75 * this.throttle) * this.on;
     this.speed += (this.targetSpeed - this.speed) * 0.2;
     const spd = Math.max(0, this.speed);
@@ -406,17 +410,24 @@ class EngineProcessor extends AudioWorkletProcessor {
           crack = this.crackTone.run(this.rand() * 2 - 1) * env * CRACK * this.on * this.volume;
         }
       }
-      const g = gain * (1 + PUNCH * this.punchS) * cut;
+      const g = gain * (1 + PUNCH * this.punchS) * (1 + TOP_PUSH * revs * revs * revs * this.throttle) * cut;
       const el = (l + pop + tb) * g, er = (r + pop + tb) * g;
       this.bodyL += (el - this.bodyL) * this.bodyK; this.bodyR += (er - this.bodyR) * this.bodyK;
       const a = Math.abs(el + er) * 0.5;
       this.envE += (a - this.envE) * (a > this.envE ? 0.25 : 0.004);
       const body = BODY * (1 + PUNCH * this.punchS);
-      this.ordPh += crankStep; if (this.ordPh >= 1) this.ordPh -= 1;
-      this.halfPh += crankStep * 0.5; if (this.halfPh >= 1) this.halfPh -= 1;
       this.wander += (this.wanderT - this.wander) * 0.0015;
-      const rum = (Math.sin(this.ordPh * TAU) * 0.6 + Math.sin(this.halfPh * TAU + 0.8 * this.wander) * 0.5)
-        * (1 + 0.35 * this.wander) * this.envE * rumbleAmt * (1 + PUNCH * this.punchS);
+      // A kick at each crank turn (and a softer one at each half turn of the cycle), each a random strength.
+      this.ordPh += crankStep;
+      if (this.ordPh >= 1) { this.ordPh -= 1; this.kick += 0.6 + 0.8 * this.rand(); }
+      this.halfPh += crankStep * 0.5;
+      if (this.halfPh >= 1) { this.halfPh -= 1; this.kick += 0.3 + 0.6 * this.rand(); }
+      // Smoothed twice (about 2 ms), so each kick is a soft push rather than a click, then rung low with rough noise.
+      this.thumpA += (this.kick - this.thumpA) * 0.06; this.thumpB += (this.thumpA - this.thumpB) * 0.06;
+      this.kick *= 0.9;
+      this.thumpNz += ((this.rand() * 2 - 1) - this.thumpNz) * 0.02;
+      const rum = this.thumpTone.run(this.thumpB * 6 + this.thumpNz * 1.5)
+        * this.envE * rumbleAmt * 2.2 * (1 + PUNCH * this.punchS);
       this.wailPh += fireStep * (1 + 0.003 * this.wander); if (this.wailPh >= 1) this.wailPh -= 1;
       let tone = 0;
       for (let h = 0; h < WAIL_HARM.length; h++) {
@@ -425,7 +436,7 @@ class EngineProcessor extends AudioWorkletProcessor {
       }
       this.wailLp1 += (tone - this.wailLp1) * wailK; this.wailLp2 += (this.wailLp1 - this.wailLp2) * wailK;
       let wv = this.wailLp2 * 0.3;
-      for (let f = 0; f < 3; f++) wv += this.wailF[f].run(this.wailLp2) * WAIL_FORMANTS[f][2] * 2.5;
+      for (let f = 0; f < WAIL_FORMANTS.length; f++) wv += this.wailF[f].run(this.wailLp2) * WAIL_FORMANTS[f][2] * 2.5;
       const wail = wv * this.envE * wailAmt;
       const nz = this.rand() * 2 - 1, nz2 = this.rand() * 2 - 1;
       let ol = sat(el + wail + rum + this.bodyL * body + this.raspL.run(nz) * this.envE * raspAmt * 4) + crack;
