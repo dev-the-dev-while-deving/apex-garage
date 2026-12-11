@@ -32,17 +32,13 @@ if command -v wasm-opt >/dev/null; then
   done
 fi
 
-# APEX_SERVER is the online racing server's address (see server/README.md); empty leaves online racing off.
-npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/* \
-  --define:__APEX_SERVER__="\"${APEX_SERVER:-}\""
+npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/*
 for w in sim-worker sound-worker; do
   npx esbuild src/$w.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/$w.js" --external:./pkg/*
 done
 cp index.html style.css "$OUT/"
 # Endless mode's songs (CC0, see music/CREDITS.md): the tape deck streams each only when it plays.
 cp -r music "$OUT/"
-# The part kit's instructions, for the garage's COPY AI PROMPT (the whole kit is the zip below).
-mkdir -p "$OUT/kit" && cp ../kit/AI-INSTRUCTIONS.md ../kit/RANGES.md "$OUT/kit/"
 # Give the WebAssembly modules a folder named after their contents, so a browser that cached an older build can
 # never pair new page code with old modules (vercel.json lets hashed assets be cached for good).
 HASH=$(cat "$OUT"/pkg/* | sha256sum | cut -c1-10)
@@ -69,5 +65,4 @@ sed -i "s#\"main\.js\"#\"main-$MAIN_HASH.js\"#g" "$OUT/index.html"
 sed -i "s#\"style\.css\"#\"style-$CSS_HASH.css\"#g" "$OUT/index.html"
 grep -q "main-$MAIN_HASH.js" "$OUT/index.html" && grep -q "style-$CSS_HASH.css" "$OUT/index.html" || { echo "asset rename missed index.html" >&2; exit 1; }
 
-node make-kit.mjs "$OUT/apex-part-kit.zip"
 echo "built $(du -sh "$OUT" | cut -f1) into web/$OUT"
