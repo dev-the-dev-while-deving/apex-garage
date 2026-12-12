@@ -99,6 +99,8 @@ struct PostUniform {
     sun_px: [f32; 4],
     /// Night look: wet streaks, light trails, film grain, vignette.
     night: [f32; 4],
+    /// Far mountain ranges on the horizon (see [`crate::scene::Scene::range`]).
+    range: [f32; 4],
 }
 
 #[repr(C)]
@@ -1304,6 +1306,11 @@ impl Renderer {
                 style.grain.clamp(0.0, 1.0),
                 style.vignette.clamp(0.0, 1.0),
             ],
+            range: if scene.showroom {
+                [0.0; 4]
+            } else {
+                scene.range
+            },
             sun_px: {
                 // Where the sun's disc lands on the low-res image (w 1 when it is in front of the camera).
                 let far = cam.eye + Vec3::from(sun) * cam.far * 0.5;

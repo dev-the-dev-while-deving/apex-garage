@@ -54,7 +54,31 @@ fn main() {
         spots.push(("tunnel-mouth", a - 45.0));
         spots.push(("tunnel", (a + b) * 0.5));
     }
-    eprintln!("city at {city:?}, first tunnel {tunnel:?}");
+    // `mountains` as the fifth argument: shots in the middle of the first alpine valley, pass and ghat instead.
+    if args.get(4).map(String::as_str) == Some("mountains") {
+        use apex_spec::Biome;
+        world.road.ensure(90_000.0);
+        let road = &world.road;
+        spots.clear();
+        for (name, want) in [
+            ("alpine", Biome::Alpine),
+            ("pass", Biome::Pass),
+            ("ghat", Biome::Ghat),
+            ("canyon", Biome::Canyon),
+            ("forest", Biome::Forest),
+        ] {
+            let at = (0..40_000).map(|i| i as f64 * 2.0).find(|&s| {
+                road.at(s).is_some_and(|p| {
+                    road.biomes(p.pos[0]).len() == 1 && road.biome(p.pos[0]) == want
+                })
+            });
+            if let Some(s) = at {
+                spots.push((name, s + 900.0));
+            }
+        }
+    }
+    spots.sort_by(|a, b| a.1.total_cmp(&b.1));
+    eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 
     for (name, s) in spots {
         let p = world.road.at(s).unwrap();
@@ -141,6 +165,7 @@ fn main() {
                     strength: atmo.lamps,
                 }),
                 street_lights: street::nearest_lights(&lamps, camera.eye + fwd * 30.0, atmo.street),
+                range: world.range(),
                 ..Default::default()
             }
         };

@@ -1285,6 +1285,14 @@ impl World {
         };
         cues.grade = cinema::biome_grade(e.biome() as usize);
         cinema::road_cues(&e.road, e.distance(), &mut cues);
+        // Kerb cameras about four seconds ahead, so each one gets a long look at the car coming.
+        let out = (self.motion.speed as f64 * 4.0).clamp(70.0, 360.0);
+        cues.kerb = e.road.at(e.distance() + out).map(|p| {
+            (
+                Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32),
+                Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0),
+            )
+        });
         cues
     }
 
@@ -1425,6 +1433,8 @@ impl World {
             time_s: self.time_s,
             shadows: true,
             showroom: false,
+            // Far mountain ranges on the endless road's horizon (none on circuits).
+            range: self.endless.as_ref().map_or([0.0; 4], |e| e.range()),
         }
     }
 }
@@ -2055,7 +2065,7 @@ impl Game {
             return false;
         }
         if w.cinema.is_none() {
-            w.cinema = Some(cinema::Director::new(seed));
+            w.cinema = Some(cinema::Director::kerb(seed));
         }
         true
     }

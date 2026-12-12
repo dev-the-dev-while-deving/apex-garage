@@ -133,6 +133,8 @@ const driveMusic = new DriveMusic();
 const tapeDeck = new TapeDeck(driveMusic, $('hud-tape'), (t) => saveValue('apex.tape', t));
 /// Endless mode's cinematic camera (F or the FILM button), letterbox and region titles.
 const cinema = new CinemaUi($('cine'));
+// Clicking or tapping a black bar leaves film mode (Dev, 2026-12-12).
+$('cine').querySelectorAll('.cine-bars i').forEach((b) => b.addEventListener('click', () => toggleCinema(false)));
 let titleTimer = 0;
 tapeDeck.tape.load(loadObject('apex.tape', {}));
 /// Screens where the menu music plays: everywhere but on track.
