@@ -162,6 +162,33 @@ fn vnoise2(p: vec2f) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Multiplier for a matte surface's colour: stains, grain, blocks and grime, fading out with distance
+// (where a low-resolution pixel covers more than the pattern it would show).
+fn surface_texture(w: vec3f, n: vec3f, view_z: f32) -> f32 {
+    let near = 1.0 - smoothstep(30.0, 95.0, view_z);
+    let far = 1.0 - smoothstep(120.0, 260.0, view_z);
+    if (abs(n.z) > 0.7) {
+        // Ground, roofs, pavements: broad stains, then grain at three scales.
+        let stain = vnoise2(w.xy * 0.11) * 0.6 + vnoise2(w.xy * 0.37 + vec2f(5.3, 1.7)) * 0.4;
+        let fine = hash2(vec2i(floor(w.xy * 2.8))) - 0.5;
+        let med = hash2(vec2i(floor(w.xy * 0.65))) - 0.5;
+        let micro = hash2(vec2i(floor(w.xy * 6.5))) - 0.5;
+        let grain = fine * 0.55 + med * 0.15 + micro * 0.3;
+        return 1.0 + (stain - 0.5) * 0.30 * far + grain * 0.20 * near;
+    }
+    // Walls: run along whichever horizontal axis the face lies in.
+    let u = select(w.x, w.y, abs(n.x) > abs(n.y));
+    // Courses of blocks or panels, every other course offset by half a block.
+    let row = floor(w.z / 0.75);
+    let shift = select(0.0, 0.8, (i32(row) & 1) == 1);
+    let block = hash2(vec2i(i32(floor((u + shift) / 1.6)), i32(row))) - 0.5;
+    let joint = select(1.0, 0.86, fract(w.z / 0.75) < 0.12 || fract((u + shift) / 1.6) < 0.06);
+    // Rain-streaked grime: noise stretched tall, so it runs down the wall.
+    let grime = vnoise2(vec2f(u * 0.8, w.z * 0.09)) * 0.65 + vnoise2(vec2f(u * 2.3, w.z * 0.3 + 3.1)) * 0.35;
+    let grain = hash2(vec2i(floor(vec2f(u, w.z) * 3.2))) - 0.5;
+    return (1.0 + block * 0.16 * near + (grime - 0.5) * 0.34 * far + grain * 0.12 * near) * mix(1.0, joint, near);
+}
+
 // 4x4 Bayer threshold in 0..1.
 fn bayer4(p: vec2u) -> f32 {
     let a = (p.x ^ p.y) & 3u;
@@ -273,16 +300,10 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     let view_dir = view_vec / dist;
     let ndv = max(dot(n, view_dir), 0.0);
 
-    // Fine multi-scale asphalt / ground grain for crisp speed cue without coarse blotches.
-    if (mat_kind == 1u && n.z > 0.75 && !showroom) {
-        let near = 1.0 - smoothstep(16.0, 52.0, i.view_z);
-        if (near > 0.0) {
-            let fine = hash2(vec2i(floor(i.world.xy * 2.8))) - 0.5;
-            let med = hash2(vec2i(floor(i.world.xy * 0.65))) - 0.5;
-            let micro = hash2(vec2i(floor(i.world.xy * 6.5))) - 0.5;
-            let grain = fine * 0.52 + med * 0.28 + micro * 0.20;
-            base_color *= 1.0 + 0.095 * grain * near;
-        }
+    // Surface texture on every matte world surface (procedural, in world space so it never swims):
+    // ground gets stains and grain, walls get courses of blocks and panels with streaks of grime.
+    if (mat_kind == 1u && !showroom) {
+        base_color *= surface_texture(i.world, n, i.view_z);
     }
 
     // Direct + Hemisphere + Hue-shifted stylized lighting.
