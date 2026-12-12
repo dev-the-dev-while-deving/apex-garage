@@ -1,0 +1,21 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-gears-long",
+  "name": "Long gearing",
+  "description": "A longer final drive: a higher top speed, softer acceleration. Values are estimates.",
+  "category": "gearing",
+  "group": "gearing",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "differential",
+      "field": "final_drive",
+      "scale": 0.94,
+      "est": "Final drive x0.94 (4.0 to 3.76): every gear is 6% longer, so top speed at the limiter moves about 6% the other way."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

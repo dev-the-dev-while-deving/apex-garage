@@ -1,0 +1,21 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-gears-short",
+  "name": "Short gearing",
+  "description": "A shorter final drive: harder acceleration, a lower top speed. Values are estimates.",
+  "category": "gearing",
+  "group": "gearing",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "differential",
+      "field": "final_drive",
+      "scale": 1.07,
+      "est": "Final drive x1.07 (4.0 to 4.28): every gear is 7% shorter, so top speed at the limiter moves about 7% the other way."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

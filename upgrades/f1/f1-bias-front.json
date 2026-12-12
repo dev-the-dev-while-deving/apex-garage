@@ -1,0 +1,27 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-bias-front",
+  "name": "Brake bias forward",
+  "description": "More of the braking on the front wheels: stable under braking, but the fronts lock first. Values are estimates.",
+  "category": "brakes",
+  "group": "brake-bias",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "brakes.front",
+      "field": "max_torque_nm",
+      "scale": 1.06,
+      "est": "Brake bias from 68% to 72% front (share of brake torque). Front brake torque x1.06."
+    },
+    {
+      "slot": "brakes.rear",
+      "field": "max_torque_nm",
+      "scale": 0.88,
+      "est": "Brake bias from 68% to 72% front (share of brake torque). Rear brake torque x0.88."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

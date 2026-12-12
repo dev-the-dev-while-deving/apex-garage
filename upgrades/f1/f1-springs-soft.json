@@ -1,0 +1,63 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-springs-soft",
+  "name": "Soft springs and bars",
+  "description": "Softer springs and anti-roll bars: more grip over bumps and kerbs, lazier in quick changes. Values are estimates.",
+  "category": "suspension",
+  "group": "springs",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "suspension.front",
+      "field": "spring_rate_n_per_m",
+      "scale": 0.85,
+      "est": "A soft setup, about 15% down on springs and a quarter down on the bars. Springs x0.85."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 0.75,
+      "est": "A soft setup, about 15% down on springs and a quarter down on the bars. Anti-roll bar x0.75."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "damper_bump_ns_per_m",
+      "scale": 0.9,
+      "est": "A soft setup, about 15% down on springs and a quarter down on the bars. Dampers x0.9 to match the springs."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "damper_rebound_ns_per_m",
+      "scale": 0.9,
+      "est": "A soft setup, about 15% down on springs and a quarter down on the bars. Dampers x0.9 to match the springs."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "spring_rate_n_per_m",
+      "scale": 0.85,
+      "est": "A soft setup, about 15% down on springs and a quarter down on the bars. Springs x0.85."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 0.75,
+      "est": "A soft setup, about 15% down on springs and a quarter down on the bars. Anti-roll bar x0.75."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "damper_bump_ns_per_m",
+      "scale": 0.9,
+      "est": "A soft setup, about 15% down on springs and a quarter down on the bars. Dampers x0.9 to match the springs."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "damper_rebound_ns_per_m",
+      "scale": 0.9,
+      "est": "A soft setup, about 15% down on springs and a quarter down on the bars. Dampers x0.9 to match the springs."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

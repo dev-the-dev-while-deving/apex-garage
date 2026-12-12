@@ -183,9 +183,30 @@
     <p class="body muted-text" id="dawn-engine"></p>
     <p class="body muted-text" id="dawn-energy"></p>
     <div class="dawn-actions">
-      <button class="btn primary" data-action="next-night">NEXT NIGHT</button>
+      <button class="btn primary" data-action="garage">TO THE GARAGE</button>
+      <button class="btn" data-action="next-night">NEXT NIGHT</button>
       <button class="btn" data-action="keep-driving">KEEP DRIVING</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
+    </div>
+  </div>
+</section>
+
+<!-- The dawn garage: the F1 car's setup sheet, one change a night, with before/after figures -->
+<section id="garage" class="screen center dawn-bg" role="dialog" aria-modal="true" aria-labelledby="garage-title" hidden>
+  <div class="panel garage-panel stack-14 pad">
+    <div class="stack-4">
+      <span class="label accent">DAWN GARAGE</span>
+      <h1 class="h1" id="garage-title">SET UP THE CAR</h1>
+      <p class="body muted-text">One change a night: then the next sunrise can tell you what it did.</p>
+    </div>
+    <div class="garage-sheet stack-12" id="garage-sheet"></div>
+    <div class="card-inner stack-8 garage-test">
+      <span class="label" id="garage-test-title">TEST STRIP</span>
+      <div id="garage-figures" class="stack-4"></div>
+    </div>
+    <div class="dawn-actions">
+      <button class="btn primary" id="garage-drive">DRIVE THE NEXT NIGHT</button>
+      <button class="btn" id="garage-back">BACK</button>
     </div>
   </div>
 </section>

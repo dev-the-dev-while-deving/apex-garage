@@ -498,14 +498,125 @@ def build():
     return ups
 
 
-SHORT = {"mazda-mx5-nd2-sport-6mt": "mx5", "hot-hatch-gti-mk8": "gti", "rotary-rx8": "rx8",
+def f1_setup():
+    """The F1 car's setup sheet for the garages (Night Run v3): two choices in each of six groups, each a change
+    from the car's own (medium) setting. The working for every number is in its `est` note."""
+    f1 = "f1-2025"
+    v250 = 250 / 3.6
+
+    def kg250(cla):
+        return 0.5 * RHO * v250 ** 2 * abs(cla) / 9.81
+
+    cla = val(f1, "aero", "lift_area_front_m2") + val(f1, "aero", "lift_area_rear_m2")
+    cd = val(f1, "aero", "drag_coefficient")
+
+    def wings(uid, name, k_lift, k_drag, desc, why):
+        return U(f1, uid, name, "aero", "wing", desc, [
+            ch("aero", "lift_area_front_m2", f"{why} Front wing downforce x{k_lift}.", scale=k_lift),
+            ch("aero", "lift_area_rear_m2", f"{why} Rear wing downforce x{k_lift}; the car's own wings make about "
+               f"{kg250(cla):.0f} kg of downforce at 250 km/h, these about {kg250(cla * k_lift):.0f} kg.",
+               scale=k_lift),
+            ch("aero", "drag_coefficient", f"{why} Drag coefficient x{k_drag} ({cd} to {cd * k_drag:.2f}): "
+               "wing angle trades downforce for drag at roughly this ratio on a modern F1 car.", scale=k_drag),
+        ])
+
+    fd = val(f1, "differential", "final_drive")
+
+    def gears(uid, name, k, desc):
+        return U(f1, uid, name, "gearing", "gearing", desc, [
+            ch("differential", "final_drive", f"Final drive x{k} ({fd} to {fd * k:.2f}): every gear is "
+               f"{abs(k - 1) * 100:.0f}% {'shorter' if k > 1 else 'longer'}, so top speed at the limiter moves "
+               f"about {abs(1 / k - 1) * 100:.0f}% the other way.", scale=k),
+        ])
+
+    bf = val(f1, "brakes.front", "max_torque_nm")
+    br = val(f1, "brakes.rear", "max_torque_nm")
+
+    def bias(uid, name, kf, kr, desc):
+        was = bf / (bf + br) * 100
+        now = bf * kf / (bf * kf + br * kr) * 100
+        why = f"Brake bias from {was:.0f}% to {now:.0f}% front (share of brake torque)."
+        return U(f1, uid, name, "brakes", "brake-bias", desc, [
+            ch("brakes.front", "max_torque_nm", f"{why} Front brake torque x{kf}.", scale=kf),
+            ch("brakes.rear", "max_torque_nm", f"{why} Rear brake torque x{kr}.", scale=kr),
+        ])
+
+    def springs(uid, name, ks, kb, kd, desc, why):
+        out = []
+        for axle in ("front", "rear"):
+            slot = "suspension." + axle
+            out += [
+                ch(slot, "spring_rate_n_per_m", f"{why} Springs x{ks}.", scale=ks),
+                ch(slot, "anti_roll_bar_n_per_m", f"{why} Anti-roll bar x{kb}.", scale=kb),
+                ch(slot, "damper_bump_ns_per_m", f"{why} Dampers x{kd} to match the springs.", scale=kd),
+                ch(slot, "damper_rebound_ns_per_m", f"{why} Dampers x{kd} to match the springs.", scale=kd),
+            ]
+        return U(f1, uid, name, "suspension", "springs", desc, out)
+
+    lock = val(f1, "differential", "locking")
+
+    def diff(uid, name, to, desc, why):
+        return U(f1, uid, name, "diff", "diff", desc, [
+            ch("differential", "locking", f"{why} Locking from {lock} to {to}.", set=to),
+        ])
+
+    def compound(uid, name, kmu, krr, desc, why):
+        out = []
+        for axle in ("front", "rear"):
+            slot = "tyre." + axle
+            out += [
+                ch(slot, "peak_mu", f"{why} Peak grip x{kmu}.", scale=kmu),
+                ch(slot, "peak_mu_long", f"{why} Braking and traction grip x{kmu}.", scale=kmu),
+                ch(slot, "rolling_resistance", f"{why} Rolling loss x{krr}.", scale=krr),
+            ]
+        return U(f1, uid, name, "tyres", "tyres", desc, out)
+
+    return [
+        wings("f1-wing-low", "Low-downforce wings", 0.75, 0.85,
+              "Flatter wings for fast roads: faster on the straights, less grip in quick corners.",
+              "Low-downforce wings, as run at the fastest circuits: about a quarter less downforce."),
+        wings("f1-wing-high", "High-downforce wings", 1.2, 1.12,
+              "Steeper wings for twisty roads: more grip in fast corners, slower on the straights.",
+              "High-downforce wings, as run at tight circuits: about a fifth more downforce."),
+        gears("f1-gears-short", "Short gearing", 1.07,
+              "A shorter final drive: harder acceleration, a lower top speed."),
+        gears("f1-gears-long", "Long gearing", 0.94,
+              "A longer final drive: a higher top speed, softer acceleration."),
+        bias("f1-bias-front", "Brake bias forward", 1.06, 0.88,
+             "More of the braking on the front wheels: stable under braking, but the fronts lock first."),
+        bias("f1-bias-rear", "Brake bias rearward", 0.95, 1.12,
+             "More of the braking on the rear wheels: the car turns in on the brakes, and can step out."),
+        springs("f1-springs-stiff", "Stiff springs and bars", 1.2, 1.3, 1.1,
+                "Stiffer springs and anti-roll bars: sharper and flatter, but harsher over bumps.",
+                "A stiff setup, about a fifth up on springs and a third up on the bars."),
+        springs("f1-springs-soft", "Soft springs and bars", 0.85, 0.75, 0.9,
+                "Softer springs and anti-roll bars: more grip over bumps and kerbs, lazier in quick changes.",
+                "A soft setup, about 15% down on springs and a quarter down on the bars."),
+        diff("f1-diff-locked", "Locked differential", 0.7,
+             "The rear wheels held closer together: strong traction out of slow corners, pushes on entry.",
+             "A tighter limited-slip setting, as run for traction."),
+        diff("f1-diff-open", "Open differential", 0.25,
+             "The rear wheels freer to turn at their own speeds: the car rotates easily, wheelspin comes sooner.",
+             "A looser limited-slip setting, as run for rotation."),
+        compound("f1-tyres-soft", "Soft compound", 1.04, 1.05,
+                 "Softer rubber: more grip, a little more rolling loss.",
+                 "A softer compound: F1 compounds one step apart differ by roughly half a second a lap, "
+                 "about 4% grip at these speeds. Wear is not modelled yet."),
+        compound("f1-tyres-hard", "Hard compound", 0.96, 0.95,
+                 "Harder rubber: less grip, a little less rolling loss.",
+                 "A harder compound: F1 compounds one step apart differ by roughly half a second a lap, "
+                 "about 4% grip at these speeds. Wear is not modelled yet."),
+    ]
+
+
+SHORT = {"f1-2025": "f1", "mazda-mx5-nd2-sport-6mt": "mx5", "hot-hatch-gti-mk8": "gti", "rotary-rx8": "rx8",
          "flat6-cayman-gt4": "gt4", "v8-gt-amg-gt": "amg", "v10-supercar-lfa": "lfa"}
 
 if __name__ == "__main__":
     out = os.path.join(ROOT, "upgrades")
     shutil.rmtree(out, ignore_errors=True)
     files = []
-    for u in build():
+    for u in build() + f1_setup():
         d = os.path.join(out, SHORT[u["fits"][0]])
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, u["id"] + ".json")

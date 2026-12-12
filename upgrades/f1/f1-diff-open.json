@@ -1,0 +1,21 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-diff-open",
+  "name": "Open differential",
+  "description": "The rear wheels freer to turn at their own speeds: the car rotates easily, wheelspin comes sooner. Values are estimates.",
+  "category": "diff",
+  "group": "diff",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "differential",
+      "field": "locking",
+      "set": 0.25,
+      "est": "A looser limited-slip setting, as run for rotation. Locking from 0.45 to 0.25."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

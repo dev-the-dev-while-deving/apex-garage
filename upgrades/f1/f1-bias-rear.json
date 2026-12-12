@@ -1,0 +1,27 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-bias-rear",
+  "name": "Brake bias rearward",
+  "description": "More of the braking on the rear wheels: the car turns in on the brakes, and can step out. Values are estimates.",
+  "category": "brakes",
+  "group": "brake-bias",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "brakes.front",
+      "field": "max_torque_nm",
+      "scale": 0.95,
+      "est": "Brake bias from 68% to 64% front (share of brake torque). Front brake torque x0.95."
+    },
+    {
+      "slot": "brakes.rear",
+      "field": "max_torque_nm",
+      "scale": 1.12,
+      "est": "Brake bias from 68% to 64% front (share of brake torque). Rear brake torque x1.12."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

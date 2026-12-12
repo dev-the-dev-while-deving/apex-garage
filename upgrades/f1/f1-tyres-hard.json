@@ -1,0 +1,51 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-tyres-hard",
+  "name": "Hard compound",
+  "description": "Harder rubber: less grip, a little less rolling loss. Values are estimates.",
+  "category": "tyres",
+  "group": "tyres",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "tyre.front",
+      "field": "peak_mu",
+      "scale": 0.96,
+      "est": "A harder compound: F1 compounds one step apart differ by roughly half a second a lap, about 4% grip at these speeds. Wear is not modelled yet. Peak grip x0.96."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "peak_mu_long",
+      "scale": 0.96,
+      "est": "A harder compound: F1 compounds one step apart differ by roughly half a second a lap, about 4% grip at these speeds. Wear is not modelled yet. Braking and traction grip x0.96."
+    },
+    {
+      "slot": "tyre.front",
+      "field": "rolling_resistance",
+      "scale": 0.95,
+      "est": "A harder compound: F1 compounds one step apart differ by roughly half a second a lap, about 4% grip at these speeds. Wear is not modelled yet. Rolling loss x0.95."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "peak_mu",
+      "scale": 0.96,
+      "est": "A harder compound: F1 compounds one step apart differ by roughly half a second a lap, about 4% grip at these speeds. Wear is not modelled yet. Peak grip x0.96."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "peak_mu_long",
+      "scale": 0.96,
+      "est": "A harder compound: F1 compounds one step apart differ by roughly half a second a lap, about 4% grip at these speeds. Wear is not modelled yet. Braking and traction grip x0.96."
+    },
+    {
+      "slot": "tyre.rear",
+      "field": "rolling_resistance",
+      "scale": 0.95,
+      "est": "A harder compound: F1 compounds one step apart differ by roughly half a second a lap, about 4% grip at these speeds. Wear is not modelled yet. Rolling loss x0.95."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

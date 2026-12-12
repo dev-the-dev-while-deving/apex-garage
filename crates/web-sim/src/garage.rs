@@ -579,6 +579,43 @@ pub fn test_drive(base: &str, part: &str) -> Value {
 mod tests {
     use super::*;
 
+    fn f1() -> &'static str {
+        crate::STOCK_CARS
+            .iter()
+            .find(|t| t.contains("\"id\": \"f1-2025\""))
+            .unwrap()
+    }
+
+    fn with(id: &str) -> Vehicle {
+        let u = upgrades_for("f1-2025")
+            .into_iter()
+            .find(|u| u["id"] == id)
+            .unwrap();
+        build_vehicle(f1(), &format!("[{u}]")).unwrap()
+    }
+
+    #[test]
+    fn the_f1_setup_sheet_has_two_choices_in_six_groups_and_each_builds() {
+        let ups = upgrades_for("f1-2025");
+        assert_eq!(ups.len(), 12);
+        let mut groups: Vec<&str> = ups.iter().map(|u| u["group"].as_str().unwrap()).collect();
+        groups.dedup();
+        assert_eq!(groups.len(), 6);
+        for u in &ups {
+            build_vehicle(f1(), &format!("[{u}]")).unwrap();
+        }
+    }
+
+    #[test]
+    fn f1_setup_choices_move_the_numbers_the_way_they_say() {
+        let num = |v: &Vehicle, k: &str| performance(v).unwrap()[k].as_f64().unwrap();
+        let base = apex_spec::parse_vehicle(f1()).unwrap();
+        let top = num(&base, "top_speed_kmh");
+        assert!(num(&with("f1-wing-low"), "top_speed_kmh") > top + 3.0);
+        assert!(num(&with("f1-gears-short"), "top_speed_kmh") < top - 3.0);
+        assert!(num(&with("f1-wing-high"), "max_lateral_g") >= num(&base, "max_lateral_g"));
+    }
+
     #[test]
     fn malformed_custom_part_adaptation_returns_error_without_panicking() {
         let mut mx5_part: Value = serde_json::from_str(
