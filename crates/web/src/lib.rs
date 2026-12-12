@@ -782,7 +782,8 @@ impl World {
         if self.flow_events.len() > 16 {
             self.flow_events.drain(..self.flow_events.len() - 16);
         }
-        e.glow = 1.0 + 0.7 * self.flow.level;
+        // City lights and tunnel strips burn at night and dim (never quite out) by day; in flow they burn brighter.
+        e.glow = (0.3 + 0.7 * self.atmosphere.lamps) * (1.0 + 0.7 * self.flow.level);
     }
 
     pub fn update_particles(&mut self, dt: f32) {
@@ -1788,13 +1789,17 @@ impl Game {
         );
     }
 
-    /// Conditions with the weather changing: `fading` (1 to 0) of the old weather `was` still shows over the new.
+    /// The endless journey's sky: its clock `hour` (which even a night look follows), and the weather changing:
+    /// `fading` (1 to 0) of the old weather `was` still shows over the new.
     pub fn set_sky(&mut self, hour: f32, weather: &str, was: &str, fading: f32) {
+        let hour = (hour >= 0.0).then_some(hour.rem_euclid(24.0));
         self.world.conditions = Conditions {
-            hour: (hour >= 0.0).then_some(hour.rem_euclid(24.0)),
+            hour,
             weather: Weather::from_name(weather),
             was: Weather::from_name(was),
             fading: fading.clamp(0.0, 1.0),
+            // The endless journey's clock: even the Night Run look's own midnight follows it, dusk to dawn.
+            clock: hour,
         };
     }
 

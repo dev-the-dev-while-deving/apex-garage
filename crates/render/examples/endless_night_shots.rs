@@ -29,7 +29,17 @@ fn main() {
         _ => Weather::Clear,
     };
     let preset = StyleDials::preset("nightrun").unwrap();
-    let (style, atmo) = atmosphere::apply(&preset, &Conditions::new(None, weather));
+    // APEX_CLOCK=19.5 (hours): shoot at that time of the night's journey clock instead of the look's midnight.
+    let clock = std::env::var("APEX_CLOCK")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok());
+    let (style, atmo) = atmosphere::apply(
+        &preset,
+        &Conditions {
+            clock,
+            ..Conditions::new(None, weather)
+        },
+    );
     let mut gpu = Headless::new().expect("no GPU adapter found");
     let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
     let boxes = gpu.renderer.box_mesh();
