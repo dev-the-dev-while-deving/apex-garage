@@ -106,6 +106,8 @@ pub fn biome_grade(biome: usize) -> Grade {
         5 => ([0.02, 0.025, 0.05], [0.94, 0.98, 1.06]),
         // Canyon: red rock, teal sky (the film look).
         6 => ([0.0, 0.03, 0.045], [1.1, 0.98, 0.88]),
+        // Night city: violet shadows, neon-warm highlights.
+        7 => ([0.02, 0.0, 0.05], [1.06, 0.97, 1.06]),
         _ => ([0.0; 3], [1.0; 3]),
     };
     Grade { lift, gain }

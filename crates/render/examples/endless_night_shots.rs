@@ -1,0 +1,157 @@
+//! Night Run stills of the endless road as the game draws it: the F1 car, lit traffic, and the road's own lights
+//! (streetlights, neon, tunnel lamps). One still in the first city, one at the mouth of the first tunnel and one
+//! inside it.
+//!
+//! ```text
+//! cargo run --release -p apex-render --example endless_night_shots -- <out-dir> [seed] [camera: chase|low|high]
+//! ```
+//!
+//! Needs a GPU, or a software Vulkan driver such as lavapipe.
+
+use apex_render::headless::Headless;
+use apex_render::*;
+use glam::{Quat, Vec3};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let out = std::path::PathBuf::from(args.first().map(String::as_str).unwrap_or("night-shots"));
+    let seed: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(2024);
+    let cam = args.get(2).cloned().unwrap_or_else(|| "chase".into());
+    std::fs::create_dir_all(&out).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let spec = apex_spec::parse_vehicle(
+        &std::fs::read_to_string(root.join("vehicles/f1-2025.json")).unwrap(),
+    )
+    .unwrap();
+    let dims = CarDims::from_spec(&spec).unwrap();
+    let preset = StyleDials::preset("nightrun").unwrap();
+    let (style, atmo) = atmosphere::apply(&preset, &Conditions::new(None, Weather::Clear));
+    let mut gpu = Headless::new().expect("no GPU adapter found");
+    let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
+    let boxes = gpu.renderer.box_mesh();
+    let mut traffic = traffic::TrafficView::new(&mut gpu.renderer, &gpu.device);
+    let mut world = EndlessScene::new(seed);
+
+    // Where to shoot: the middle of the first city, and the first tunnel's mouth and inside.
+    world.road.ensure(30_000.0);
+    let road = &world.road;
+    let city = (0..14_000)
+        .map(|i| i as f64 * 2.0)
+        .find(|&s| {
+            road.at(s).is_some_and(|p| {
+                road.biomes(p.pos[0]).len() == 1 && road.biome(p.pos[0]) == apex_spec::Biome::City
+            })
+        })
+        .map(|s| s + 500.0);
+    let tunnel = tunnel::tunnels(road, 300.0, 28_000.0).first().copied();
+    let mut spots = Vec::new();
+    spots.extend(city.map(|s| ("city", s)));
+    if let Some((a, b)) = tunnel {
+        spots.push(("tunnel-mouth", a - 45.0));
+        spots.push(("tunnel", (a + b) * 0.5));
+    }
+    eprintln!("city at {city:?}, first tunnel {tunnel:?}");
+
+    for (name, s) in spots {
+        let p = world.road.at(s).unwrap();
+        let fwd = Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0);
+        let left = Vec3::new(-fwd.y, fwd.x, 0.0);
+        let pos = Vec3::new(
+            p.pos[0] as f32,
+            p.pos[1] as f32,
+            p.z as f32 + dims.cg_height,
+        ) - left * 1.6;
+        while world.update(&mut gpu.renderer, &gpu.device, pos, 400) > 0 {}
+        // Traffic: two cars ahead in our lane and a van and a lorry coming the other way.
+        let mut state = Vec::new();
+        for (ahead, lane, kind, paint, braking, towards) in [
+            (28.0, -2.2, 0.0, 1.0, 1.0, false),
+            (70.0, -2.2, 0.0, 4.0, 0.0, false),
+            (45.0, 2.2, 1.0, 0.0, 0.0, true),
+            (110.0, 2.2, 2.0, 5.0, 0.0, true),
+        ] {
+            let Some(q) = world.road.at(s + ahead) else {
+                continue;
+            };
+            let l = [-q.dir[1], q.dir[0]];
+            let heading =
+                q.dir[1].atan2(q.dir[0]) as f32 + if towards { std::f32::consts::PI } else { 0.0 };
+            state.extend_from_slice(&[
+                (q.pos[0] + l[0] * lane) as f32,
+                (q.pos[1] + l[1] * lane) as f32,
+                q.z as f32,
+                heading,
+                kind,
+                paint,
+                braking,
+                0.0,
+            ]);
+        }
+        traffic.set(&state, 0.0);
+        let wheel = |x: f32, y: f32| WheelPose {
+            centre: Vec3::new(x, y, dims.tyre_radius - dims.cg_height),
+            spin: 0.0,
+            steer: 0.0,
+        };
+        let half = dims.width * 0.43;
+        let (front, rear) = (dims.cg_to_front, dims.cg_to_front - dims.wheelbase);
+        let pose = CarPose {
+            position: pos,
+            rotation: Quat::from_rotation_z(fwd.y.atan2(fwd.x)),
+            wheels: [
+                wheel(front, half),
+                wheel(front, -half),
+                wheel(rear, half),
+                wheel(rear, -half),
+            ],
+            ground_z: p.z as f32,
+        };
+        let shot = |back: f32| {
+            let at = pos - fwd * back;
+            let camera = match cam.as_str() {
+                "low" => Camera {
+                    eye: at + fwd * 6.0 + left * 3.0 + Vec3::Z * 0.6,
+                    target: at - fwd * 4.0 + Vec3::Z * 1.0,
+                    ..Camera::chase(at, fwd, 7.5, 2.4)
+                },
+                "high" => Camera {
+                    eye: at - fwd * 40.0 + left * 10.0 + Vec3::Z * 30.0,
+                    target: at + fwd * 40.0,
+                    ..Camera::chase(at, fwd, 7.5, 2.4)
+                },
+                _ => Camera::chase(at, fwd, 7.5, 2.4),
+            };
+            let mut items = car_items(&dims, &pose, &CarLook::default(), &meshes);
+            world.items(&mut items);
+            traffic.items(&mut items);
+            let mut lamps: Vec<StreetLamp> = world.lamps().copied().collect();
+            street::lamp_items(&lamps, camera.eye, 420.0, atmo.street, boxes, &mut items);
+            lamps.extend(traffic.headlamps());
+            Scene {
+                camera,
+                items,
+                atmosphere: atmo,
+                lamp: atmo.headlights.then_some(Lamp {
+                    position: pos + fwd * 2.0 + Vec3::Z * 0.1,
+                    direction: (fwd - Vec3::Z * 0.06).normalize(),
+                    strength: atmo.lamps,
+                }),
+                street_lights: street::nearest_lights(&lamps, camera.eye + fwd * 30.0, atmo.street),
+                ..Default::default()
+            }
+        };
+        // A frame from 1.6 m back first, so the still has the move of a car at speed.
+        gpu.render(1280, 720, &shot(1.6), &style);
+        let (px, _) = gpu.render(1280, 720, &shot(0.0), &style);
+        let file = format!("{name}-{cam}.png");
+        image::save_buffer(
+            out.join(&file),
+            &px,
+            1280,
+            720,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        eprintln!("wrote {file}");
+    }
+}

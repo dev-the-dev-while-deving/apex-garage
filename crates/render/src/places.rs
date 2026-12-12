@@ -68,12 +68,16 @@ fn beside<'a>(
 }
 
 /// Places whose spot (or, for villages, any part) lies in road chunk `pts`, baked into `m`.
-pub fn places(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
+pub fn places(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut MeshData) {
     let (Some(a), Some(b)) = (pts.first(), pts.last()) else {
         return;
     };
     let (s0, s1) = (a.s, b.s);
     for p in e.places(s0 - 200.0, s1 + 200.0) {
+        // Nothing is built inside a tunnel.
+        if crate::tunnel::inside(tunnels, p.s, p.len / 2.0 + 20.0) {
+            continue;
+        }
         let h = hash(e.seed() ^ 0x91AC, (p.s * 10.0) as u64);
         match p.kind {
             Feature::Village => village(e, &p, s0, s1, h, m),

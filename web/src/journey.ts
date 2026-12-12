@@ -10,7 +10,7 @@ export type Sky = 'clear' | 'cloudy' | 'rain' | 'fog';
 /// Hours of in-game time per kilometre driven at the clock's normal pace.
 export const HOURS_PER_KM = 0.3;
 
-/// Chance of clear, cloudy, rain and fog, per biome (meadow, forest, desert, alpine, ghat, pass, canyon).
+/// Chance of clear, cloudy, rain and fog, per biome (meadow, forest, desert, alpine, ghat, pass, canyon, city).
 const ODDS: readonly (readonly [number, number, number, number])[] = [
   [0.6, 0.25, 0.1, 0.05],
   [0.45, 0.25, 0.15, 0.15],
@@ -19,6 +19,8 @@ const ODDS: readonly (readonly [number, number, number, number])[] = [
   [0.25, 0.2, 0.35, 0.2],
   [0.35, 0.3, 0.05, 0.3],
   [0.85, 0.15, 0, 0],
+  // The city: often wet, for the reflections.
+  [0.4, 0.2, 0.35, 0.05],
 ];
 const SKIES: readonly Sky[] = ['clear', 'cloudy', 'rain', 'fog'];
 
