@@ -33,9 +33,19 @@ fn id_of(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Check a shared build (`{name, car, build: {slot: id}, parts: {id: file text}}`) and measure its class.
-/// Answers `{car, pi, class, parts}` or why it was refused.
-pub fn check_build(payload: &Value) -> Result<Value, String> {
+struct RebuiltBuild {
+    car_id: String,
+    vehicle: apex_spec::Vehicle,
+    pi: Value,
+    class: Value,
+    parts: usize,
+    custom: bool,
+}
+
+/// Rebuild a vehicle from `{car, build: {slot: id}, parts?: {id: file text}}` using stock cars,
+/// built-in catalogue parts, built-in upgrades, and validated carried part files.
+/// `custom` is `true` whenever `parts` is non-empty.
+fn reconstruct_build(payload: &Value) -> Result<RebuiltBuild, String> {
     let car_id = payload["car"].as_str().ok_or("the build names no car")?;
     let base = STOCK_CARS
         .iter()
@@ -44,7 +54,21 @@ pub fn check_build(payload: &Value) -> Result<Value, String> {
     let build = payload["build"]
         .as_object()
         .ok_or("the build lists no parts")?;
-    let carried = payload["parts"].as_object();
+    let carried = match payload.get("parts") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => {
+            for (id, v) in map {
+                let Some(t) = v.as_str() else {
+                    return Err(format!("the file for part \"{id}\" is not text"));
+                };
+                if t.len() > MAX_PART {
+                    return Err(format!("the file for part \"{id}\" is too big"));
+                }
+            }
+            Some(map)
+        }
+        Some(_) => return Err("parts must be an object".into()),
+    };
     let mut texts = Vec::new();
     for slot in build.keys() {
         if !SLOT_ORDER.contains(&slot.as_str())
@@ -65,13 +89,12 @@ pub fn check_build(payload: &Value) -> Result<Value, String> {
             carried.and_then(|p| p.get(id)).and_then(Value::as_str),
         ) {
             (Some(t), _) => t.to_string(),
-            (None, Some(t)) if t.len() <= MAX_PART => {
+            (None, Some(t)) => {
                 if id_of(t).as_deref() != Some(id) {
                     return Err(format!("the file for part \"{id}\" has another id"));
                 }
                 t.to_string()
             }
-            (None, Some(_)) => return Err(format!("the file for part \"{id}\" is too big")),
             (None, None) => {
                 return Err(format!(
                     "part \"{id}\" is not built in and its file is missing"
@@ -115,18 +138,49 @@ pub fn check_build(payload: &Value) -> Result<Value, String> {
         }
         texts.push(text.to_string());
     }
-    let car = garage::build_vehicle(base, &format!("[{}]", texts.join(",")))?;
-    let class = garage::class_of(&car).map_err(|e| e.to_string())?;
+    let vehicle = garage::build_vehicle(base, &format!("[{}]", texts.join(",")))?;
+    let class = garage::class_of(&vehicle).map_err(|e| e.to_string())?;
+    let custom = carried.is_some_and(|p| !p.is_empty());
+    Ok(RebuiltBuild {
+        car_id: car_id.to_string(),
+        vehicle,
+        pi: class["pi"].clone(),
+        class: class["class"].clone(),
+        parts: texts.len(),
+        custom,
+    })
+}
+
+/// Rebuild a vehicle from `{car, build: {slot: id}, parts?: {id: file text}}` and measure its class.
+/// Answers `{car, vehicle, pi, class, parts, custom}` where `vehicle` is the rebuilt vehicle JSON string
+/// and `custom` is true whenever `parts` is non-empty.
+pub fn rebuild_vehicle(payload: &Value) -> Result<Value, String> {
+    let b = reconstruct_build(payload)?;
+    let vehicle = serde_json::to_string(&b.vehicle).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "car": b.car_id,
+        "vehicle": vehicle,
+        "pi": b.pi,
+        "class": b.class,
+        "parts": b.parts,
+        "custom": b.custom,
+    }))
+}
+
+/// Check a shared build (`{name, car, build: {slot: id}, parts: {id: file text}}`) and measure its class.
+/// Answers `{car, pi, class, parts}` or why it was refused.
+pub fn check_build(payload: &Value) -> Result<Value, String> {
+    let b = reconstruct_build(payload)?;
     // Builds with custom imported parts are kept off the efficiency board, so skip the NEDC run.
-    if carried.is_some_and(|p| !p.is_empty()) {
+    if b.custom {
         return Ok(json!({
-            "car": car_id, "pi": class["pi"], "class": class["class"], "parts": texts.len(),
+            "car": b.car_id, "pi": b.pi, "class": b.class, "parts": b.parts,
         }));
     }
     // Its efficiency on the NEDC cycle, driven here: the hub's efficiency boards rank by this.
-    let eff = garage::efficiency(&car)?;
+    let eff = garage::efficiency(&b.vehicle)?;
     Ok(json!({
-        "car": car_id, "pi": class["pi"], "class": class["class"], "parts": texts.len(),
+        "car": b.car_id, "pi": b.pi, "class": b.class, "parts": b.parts,
         "l_per_100km": eff["l_per_100km"], "mj_per_km": eff["mj_per_km"],
     }))
 }

@@ -1,4 +1,5 @@
-use apex_online::hub::{check_build, vehicle_class};
+use apex_online::hub::{check_build, rebuild_vehicle, vehicle_class};
+use apex_online::Referee;
 use serde_json::json;
 
 const MX5: &str = "mazda-mx5-nd2-sport-6mt";
@@ -102,4 +103,76 @@ fn the_class_of_a_vehicle_file() {
     let c = vehicle_class(apex_web_sim::MX5).unwrap();
     assert_eq!(c["class"], "C");
     assert!(vehicle_class("{").is_err());
+}
+
+#[test]
+fn rebuild_vehicle_marks_stock_and_catalogue_builds_not_custom() {
+    let stock = rebuild_vehicle(&json!({ "car": MX5, "build": {} })).unwrap();
+    assert_eq!(stock["custom"], false);
+    assert_eq!(stock["class"], "C");
+    assert_eq!(stock["parts"], 0);
+    let stock_json = stock["vehicle"].as_str().unwrap();
+    let mut r = Referee::new("", "fun", 1).unwrap();
+    assert!(r.join(1, "Stock", stock_json).is_ok());
+
+    let catalogue = rebuild_vehicle(&json!({
+        "car": MX5,
+        "build": { "engine": "engine-v8-5000-crossplane", "up.wing": "mx5-wing" },
+        "parts": {}
+    }))
+    .unwrap();
+    assert_eq!(catalogue["custom"], false);
+    assert_eq!(catalogue["parts"], 2);
+    assert!(catalogue["pi"].as_u64() > stock["pi"].as_u64());
+    let cat_json = catalogue["vehicle"].as_str().unwrap();
+    assert!(r.join(2, "Catalogue", cat_json).is_ok());
+}
+
+#[test]
+fn rebuild_vehicle_marks_carried_parts_custom_and_enforces_limits() {
+    let file =
+        include_str!("../../../parts/engine-v6-3500.json").replace("engine-v6-3500", "my-v6");
+    let custom = rebuild_vehicle(&json!({
+        "car": MX5,
+        "build": { "engine": "my-v6" },
+        "parts": { "my-v6": file }
+    }))
+    .unwrap();
+    assert_eq!(custom["custom"], true);
+    assert_eq!(custom["parts"], 1);
+    let custom_json = custom["vehicle"].as_str().unwrap();
+    let mut r = Referee::new("", "fun", 1).unwrap();
+    assert!(r.join(1, "Custom", custom_json).is_ok());
+
+    // Oversized part file (> 64 KiB) is refused even if unused by build slots.
+    let huge = "x".repeat(64 * 1024 + 1);
+    assert!(rebuild_vehicle(&json!({
+        "car": MX5,
+        "build": {},
+        "parts": { "huge": huge }
+    }))
+    .unwrap_err()
+    .contains("too big"));
+
+    // Non-object `parts` is refused.
+    assert!(rebuild_vehicle(&json!({
+        "car": MX5,
+        "build": {},
+        "parts": "bad"
+    }))
+    .is_err());
+
+    // Tampered vehicle JSON cannot sneak in via `parts` with a mismatched id.
+    let mut mx5: serde_json::Value = serde_json::from_str(apex_web_sim::MX5).unwrap();
+    for comp in mx5["components"].as_array_mut().unwrap() {
+        if comp["kind"] == "body" {
+            comp["mass_kg"]["v"] = json!(400.0);
+        }
+    }
+    assert!(rebuild_vehicle(&json!({
+        "car": MX5,
+        "build": { "body": "light-body" },
+        "parts": { "light-body": mx5.to_string() }
+    }))
+    .is_err());
 }
