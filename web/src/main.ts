@@ -13,6 +13,7 @@ import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
 import { parseFlow, nearMissLabel } from './flow-hud.ts';
+import { dawnCard, booksFromState, readMemory } from './dawn.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
 import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
@@ -203,7 +204,7 @@ const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
   top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
   pull: 50, texture: 51, latG: 52, longG: 53, bump: 54, slide: 56, surface: 60,
-  draft: 64, brakeTemp: 65, brakeBite: 66,
+  draft: 64, brakeTemp: 65, brakeBite: 66, books: 68,
 } as const;
 /// The gear last frame, to hear each change (see drive-feel.ts's shiftOf).
 let lastGear = 0;
@@ -211,7 +212,7 @@ let lastGear = 0;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'hud', 'pause', 'controls', 'photo'];
+const screens = ['loading', 'title', 'hud', 'pause', 'controls', 'photo', 'dawn'];
 let screen = 'loading';
 let controlsReturn = 'title';
 /// Where Escape goes from each menu screen: one step back up the menu tree.
@@ -222,7 +223,7 @@ function show(name: string) {
   if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
   updateMenuAudio();
-  for (const id of screens) $(id).hidden = id !== name && !(name === 'pause' && id === 'hud');
+  for (const id of screens) $(id).hidden = id !== name && !((name === 'pause' || name === 'dawn') && id === 'hud');
   // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
   const first = $(name).querySelector<HTMLElement>('.primary:not([disabled]):not([hidden])') ?? $(name).querySelector<HTMLElement>('button:not([disabled])');
   if (name === 'pause') pushDialog($('pause'), first);
@@ -603,7 +604,7 @@ let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
 /// The endless run's sky: the clock and the distance it was last moved at, the weather now and the weather it is
 /// rolling in over (since `changedAt`), and the water on the road sent to the physics.
-const journey = { hour: NIGHT_START, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0, tickAt: 0, chapter: '', dawnShown: false };
+const journey = { hour: NIGHT_START, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0, tickAt: 0, chapter: '', dawnShown: false, driven: 0 };
 /// Postcards stamped on endless runs (all runs, this browser), and the run's roadside stops, fuel and checkpoints.
 let postcards = new Set<string>(loadArray<unknown>('apex.postcards').filter((k): k is string => typeof k === 'string'));
 let roadside = new Roadside(postcards);
@@ -636,6 +637,7 @@ function startEndless() {
   journey.tickAt = 0;
   journey.chapter = '';
   journey.dawnShown = false;
+  journey.driven = 0;
   journey.sky = conditions.weather;
   journey.was = conditions.weather;
   journey.changedAt = 0;
@@ -810,7 +812,10 @@ function updateJourney(s: Float32Array) {
   const step = journey.tickAt ? Math.min((now - journey.tickAt) / 1000, 0.1) : 0;
   journey.tickAt = now;
   journey.road = Math.max(0, s[S.road]);
-  if (!paused && Math.abs(s[S.speed]) > 10) journey.hour = advanceNight(journey.hour, step);
+  if (!paused && Math.abs(s[S.speed]) > 10 && !nightDone(journey.hour)) {
+    journey.hour = advanceNight(journey.hour, step);
+    journey.driven += step;
+  }
   const chapter = chapterAt(journey.hour).name;
   if (chapter !== journey.chapter) {
     if (journey.chapter) flash(`${chapter} · ${clockText(journey.hour)}`, 3000);
@@ -818,7 +823,7 @@ function updateJourney(s: Float32Array) {
   }
   if (!journey.dawnShown && nightDone(journey.hour)) {
     journey.dawnShown = true;
-    flash('SUNRISE · THE NIGHT IS DONE', 5000);
+    showDawn(s);
   }
   txt('hud-clock', clockText(journey.hour));
   const fading = journey.was !== journey.sky ? weatherFade(now - journey.changedAt) : 0;
@@ -857,6 +862,64 @@ function showAssistChips() {
 type Weather = 'clear' | 'cloudy' | 'rain' | 'fog';
 /// The run starts clear; the endless road brings its own weather as it goes (journey.ts).
 const conditions: { hour: number; weather: Weather } = { hour: -1, weather: 'clear' };
+/// Nights driven to sunrise in this browser, and what the last dawn asked the player to try.
+let nightsDone = loadNumber('apex.nights', 0);
+
+const SLICE_COLOURS: Record<string, string> = {
+  engine: '#6b7286', drag: '#7fb6ff', brakes: '#ff6a4c', tyres: '#f2b45a', rolling: '#8fe0a8',
+  drivetrain: '#c79bff', engineBraking: '#ff9ec7', other: '#4a5268', kept: '#e8eaf0',
+};
+
+/// Sunrise: stop the night, add it up, and show the dawn card (dawn.ts).
+function showDawn(s: Float32Array) {
+  nightsDone += 1;
+  saveValue('apex.nights', nightsDone);
+  const last = readMemory(loadObject<object>('apex.dawn.last', {}));
+  const card = dawnCard(booksFromState(s, S.books), s[S.fuel], journey.driven / 60, nightsDone, last);
+  saveValue('apex.dawn.last', card.memory);
+  txt('dawn-night', `NIGHT ${card.night} · ${clockText(journey.hour)}`);
+  txt('dawn-km', `${card.km.toFixed(1)} KM`);
+  txt('dawn-kmh', `${Math.round(card.kmh)} KM/H`);
+  txt('dawn-fuel', `${card.litres.toFixed(1)} L`);
+  const bar = $('dawn-bar');
+  const legend = $('dawn-legend');
+  bar.replaceChildren();
+  legend.replaceChildren();
+  for (const sl of card.slices) {
+    const seg = document.createElement('span');
+    seg.style.width = `${(sl.share * 100).toFixed(2)}%`;
+    seg.style.background = SLICE_COLOURS[sl.key] ?? '#888';
+    seg.title = `${sl.label} ${Math.round(sl.share * 100)}%`;
+    bar.append(seg);
+    if (sl.share < 0.01) continue;
+    const item = document.createElement('span');
+    const dot = document.createElement('i');
+    dot.style.background = seg.style.background;
+    item.append(dot, `${sl.label} ${Math.round(sl.share * 100)}%`);
+    legend.append(item);
+  }
+  $('dawn-judge').hidden = !card.judgement;
+  txt('dawn-judge', card.judgement?.text ?? '');
+  txt('dawn-lesson-title', card.lesson.title);
+  txt('dawn-fact', card.lesson.fact);
+  txt('dawn-change', card.lesson.change);
+  txt('dawn-measure', card.lesson.measure);
+  txt('dawn-world', card.lesson.world);
+  txt('dawn-engine', card.engine);
+  txt('dawn-energy', card.fuel);
+  paused = true;
+  touch.release();
+  worker?.postMessage({ type: 'pause', paused: true });
+  show('dawn');
+}
+
+/// After sunrise the road goes on in daylight, the clock stopped at 06:30.
+function keepDriving() {
+  paused = false;
+  worker?.postMessage({ type: 'pause', paused: false });
+  show('hud');
+}
+
 /// Water on the road for the physics at the start of a run.
 function wetness(): number {
   return conditions.weather === 'rain' ? 1 : 0;
@@ -1199,6 +1262,8 @@ for (const b of all('[data-action]')) {
       case 'restart': startEndless(); break;
       case 'quit': quit(); break;
       case 'photo': enterPhoto(); break;
+      case 'next-night': startEndless(); break;
+      case 'keep-driving': keepDriving(); break;
     }
   });
 }
