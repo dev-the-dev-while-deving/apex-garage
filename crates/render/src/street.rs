@@ -7,7 +7,7 @@ use glam::{Mat4, Quat, Vec3};
 use crate::scene::{DrawItem, MeshId};
 
 /// Most streetlights lighting the scene at once (the nearest ones).
-pub const MAX_STREET_LIGHTS: usize = 16;
+pub const MAX_STREET_LIGHTS: usize = 64;
 /// Distance between lamps along the road, m.
 pub const LAMP_SPACING: f64 = 32.0;
 /// Height of the lamp head, m.
@@ -163,6 +163,8 @@ pub fn nearest_lights(lamps: &[StreetLamp], focus: Vec3, strength: f32) -> Vec<S
                 color: [l.color[0], l.color[1], l.color[2], l.reach],
             }
         })
+        // The shader stops at the first light that is off.
+        .filter(|l| l.position[3] > 0.0)
         .collect()
 }
 
@@ -188,14 +190,18 @@ mod tests {
 
     #[test]
     fn only_the_nearest_light_and_the_farthest_fade() {
-        let lamps = lamps_along(&straight(1000), 2.0, 6.0);
-        let lights = nearest_lights(&lamps, Vec3::new(500.0, 0.0, 0.0), 1.0);
-        assert_eq!(lights.len(), MAX_STREET_LIGHTS);
+        let lamps = lamps_along(&straight(4000), 2.0, 6.0);
+        let lights = nearest_lights(&lamps, Vec3::new(4000.0, 0.0, 0.0), 1.0);
+        assert!(lights.len() > MAX_STREET_LIGHTS - 8 && lights.len() <= MAX_STREET_LIGHTS);
         for l in &lights {
-            assert!((l.position[0] - 500.0).abs() < 300.0);
+            assert!((l.position[0] - 4000.0).abs() < 1100.0);
             assert!(l.position[3] >= 0.0 && l.position[3] <= 1.0);
         }
         assert!(lights.iter().any(|l| l.position[3] > 0.99));
+        assert!(
+            lights.iter().all(|l| l.position[3] > 0.0),
+            "no light that is off"
+        );
         assert!(nearest_lights(&lamps, Vec3::ZERO, 0.0).is_empty());
     }
 }

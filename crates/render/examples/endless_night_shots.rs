@@ -3,7 +3,7 @@
 //! inside it.
 //!
 //! ```text
-//! cargo run --release -p apex-render --example endless_night_shots -- <out-dir> [seed] [camera: chase|low|high]
+//! cargo run --release -p apex-render --example endless_night_shots -- <out-dir> [seed] [camera: chase|low|high] [weather: clear|rain]
 //! ```
 //!
 //! Needs a GPU, or a software Vulkan driver such as lavapipe.
@@ -24,8 +24,12 @@ fn main() {
     )
     .unwrap();
     let dims = CarDims::from_spec(&spec).unwrap();
+    let weather = match args.get(3).map(String::as_str) {
+        Some("rain") => Weather::Rain,
+        _ => Weather::Clear,
+    };
     let preset = StyleDials::preset("nightrun").unwrap();
-    let (style, atmo) = atmosphere::apply(&preset, &Conditions::new(None, Weather::Clear));
+    let (style, atmo) = atmosphere::apply(&preset, &Conditions::new(None, weather));
     let mut gpu = Headless::new().expect("no GPU adapter found");
     let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
     let boxes = gpu.renderer.box_mesh();
@@ -143,7 +147,14 @@ fn main() {
         // A frame from 1.6 m back first, so the still has the move of a car at speed.
         gpu.render(1280, 720, &shot(1.6), &style);
         let (px, _) = gpu.render(1280, 720, &shot(0.0), &style);
-        let file = format!("{name}-{cam}.png");
+        let file = format!(
+            "{name}-{cam}{}.png",
+            if weather == Weather::Rain {
+                "-rain"
+            } else {
+                ""
+            }
+        );
         image::save_buffer(
             out.join(&file),
             &px,

@@ -4,7 +4,7 @@
 
 use glam::{Quat, Vec3};
 
-use apex_spec::endless::{Biome, Endless, RoadPoint, EDGE, STEP};
+use apex_spec::endless::{Biome, Endless, RoadPoint, EDGE, ROAD_WIDTH, STEP};
 
 use crate::landmarks::{hash, unit};
 use crate::mesh::MeshData;
@@ -16,6 +16,8 @@ const CELL: f64 = 1100.0;
 pub const MAX_LEN: f64 = 520.0;
 /// Inside half width, wall to wall, m.
 const HALF: f32 = EDGE as f32 + 1.4;
+/// Half the asphalt width, m: the walkways start at its edge.
+const ROAD_HALF: f32 = ROAD_WIDTH as f32 / 2.0;
 /// Ceiling height above the road, m.
 const ROOF: f32 = 6.4;
 /// Tightest bend a tunnel takes, 1/m of curvature.
@@ -144,10 +146,10 @@ pub fn build(
                 DADO,
             );
             lit.push_box(
-                Vec3::new(len, HALF - EDGE as f32 + 0.1, 0.8),
+                Vec3::new(len, HALF - ROAD_HALF + 0.1, 0.8),
                 rot,
-                mid + o * ((HALF + EDGE as f32) * 0.5) + Vec3::Z * 0.0,
-                [0.42, 0.42, 0.44],
+                mid + o * ((HALF + ROAD_HALF) * 0.5) + Vec3::Z * 0.0,
+                [0.34, 0.31, 0.28],
             );
             // Light strips high on each side of the ceiling: two segments lit, one dark.
             if k.rem_euclid(3) != 0 {
@@ -165,8 +167,19 @@ pub fn build(
             mid + Vec3::Z * (ROOF + 0.35),
             ROOF_C,
         );
-        // Ceiling lamps every 12 m, alternating sides; a green exit sign every 60 m.
+        // Wall panel joints every 4 m, dark lines down the tiles.
         let at = |every: f64| (p.s / every).floor() != (q.s / every).floor();
+        if at(4.0) {
+            for side in [-1.0f32, 1.0] {
+                lit.push_box(
+                    Vec3::new(0.12, 0.06, ROOF - 0.6),
+                    rot,
+                    b + left * side * (HALF - 0.01) + Vec3::Z * (ROOF * 0.5 + 0.1),
+                    [0.16, 0.16, 0.18],
+                );
+            }
+        }
+        // Ceiling lamps every 12 m, alternating sides; a green exit sign every 60 m.
         if at(12.0) {
             let side = if (q.s / 12.0).floor() as i64 % 2 == 0 {
                 1.0

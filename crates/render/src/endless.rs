@@ -336,15 +336,50 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
     for w in pts.windows(2) {
         let ((p, l), (q, lq)) = (at(&w[0]), at(&w[1]));
         let up = Vec3::Z * 0.02;
-        m.quad(
-            [
-                p - l * hw + up,
-                q - lq * hw + up,
-                q + lq * hw + up,
-                p + l * hw + up,
-            ],
-            ASPHALT,
-        );
+        // The asphalt in strips across: the wheel tracks of each lane worn darker and smoother.
+        const ACROSS: [f32; 10] = [
+            -1.0, -0.744, -0.611, -0.389, -0.256, 0.256, 0.389, 0.611, 0.744, 1.0,
+        ];
+        for (j, x) in ACROSS.windows(2).enumerate() {
+            let col = if j % 2 == 1 {
+                ASPHALT.map(|c| c * 0.8)
+            } else {
+                ASPHALT
+            };
+            let (x0, x1) = (x[0] * hw, x[1] * hw);
+            m.quad(
+                [
+                    p + l * x0 + up,
+                    q + lq * x0 + up,
+                    q + lq * x1 + up,
+                    p + l * x1 + up,
+                ],
+                col,
+            );
+        }
+        // Now and then a patch of newer, darker asphalt over one lane.
+        let s = w[0].s;
+        let cell = (s / 37.0).floor();
+        let h = crate::landmarks::hash(0xA5F1, cell as u64);
+        let from = cell * 37.0 + crate::landmarks::unit(h, 1) as f64 * 20.0;
+        if crate::landmarks::unit(h, 0) < 0.3
+            && s >= from
+            && s < from + 4.0 + crate::landmarks::unit(h, 2) as f64 * 10.0
+        {
+            let side = if h & 1 == 0 { 1.0f32 } else { -1.0 };
+            let (x0, x1) = (side * 0.4, side * (hw - 0.6));
+            let (x0, x1) = if side > 0.0 { (x0, x1) } else { (x1, x0) };
+            let e = Vec3::Z * 0.022;
+            m.quad(
+                [
+                    p + l * x0 + e,
+                    q + lq * x0 + e,
+                    q + lq * x1 + e,
+                    p + l * x1 + e,
+                ],
+                ASPHALT.map(|c| c * 0.74),
+            );
+        }
         let e = Vec3::Z * 0.025;
         for s in [-1.0f32, 1.0] {
             let (a0, a1) = (p + l * s * (hw - 0.45), p + l * s * (hw - 0.2));
