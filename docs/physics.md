@@ -156,6 +156,27 @@ Wakes overlap as `1 - product of (1 - each)`. Estimated shares and reaches: lorr
 van 0.35 over 16 m, hatchback 0.25 over 12 m, auto-rickshaw 0.12 over 7 m. The drag force itself is reduced, so the
 energy books see the saving.
 
+## Hybrid: motor-generator and store
+
+An engine with `hybrid` (the F1's MGU-K) has a motor on the crank. The torque curve includes the motor's share,
+which is `motor_kw` over crank speed, held to half the curve at low revs. The motor gives that share only while the
+store can pay for it. The store is `store_mj`, refilled live by `exhaust_recovery_kw` at full throttle (the
+MGU-H). With the store empty, the car has its combustion engine alone. Fuel pays only for the combustion share.
+Under braking, with the throttle shut and a gear in, the motor runs as a generator up to the same power, into
+the store. Brake by wire takes its pull off the driven wheels' brakes, so the pedal stops the car the same
+whatever the store is doing. The ledger keeps `electric_j` (store to crank) and `harvest_j` (crank to store).
+Both are inside `crank_work_j`, so the mechanical balance is unchanged. The store's losses (`efficiency` each
+way) happen outside the mechanical books. The endless road has no laps, so the rules' 2 MJ a lap harvest limit
+is not applied.
+
+## Wet roads: aquaplaning
+
+Wetness up to 0.5 is a film of water: grip falls with wetness, as `Environment::wet_grip`. Above 0.5 water
+stands on the road, and the tyres also aquaplane: grip loses `standing x 0.5 x x^2 / (1 + x^2)`, where x is the
+car's speed over the tyre's aquaplaning speed. That speed is 90 km/h for a slick (Horne's formula at about
+200 kPa) plus 12 km/h per mm of `tread_depth_mm` (default 6 mm). The loss is capped at half, so a car on slicks
+in a downpour stays drivable if it slows down. All these constants are estimates.
+
 ## Car-to-car contact
 
 `contact::collide` treats each car's footprint as a rectangle round its centre of gravity (body length and width
@@ -206,8 +227,8 @@ These live in code and should become spec fields when a car needs different valu
 - **Tyres.** Tread temperature, progressive wear and lock-up flat spots are modelled in `condition.rs` (active in races, kept off in stock validation runs so reference runs measure fresh tyres at working temperature). Tyre pressure, separate carcass/surface temperature layers, and self-aligning torque are not modelled yet, and camber adds thrust without changing peak grip.
 - **Aero & rolling resistance.** Rolling resistance rises quadratically with speed (`ROLLING_SPEED_COEFF = 1.5e-4`), but does not yet depend on tyre pressure or temperature. Aero has no yaw sensitivity.
 - **Engine.** First-order turbo lag (`boost_share` and rpm-scaled `spool_s`) is modelled for turbocharged engines and upgrades. There is no engine thermal/cooling model yet, and fuel use still scales a single efficiency map shape rather than a full 2D BSFC map.
-- **Hybrid.** The F1 car's MGU-K is folded into its torque curve and assumed always available: no energy store,
-  deployment limits or regenerative braking yet.
+- **Hybrid.** The MGU-K has a store and recovers energy under braking (see "Hybrid" above), but there is no
+  per-lap deployment strategy and the MGU-H is a fixed charge rate, not a model of the turbo.
 - **Aero.** Downforce is split between the axles in fixed shares, with no pitch sensitivity beyond each axle's
   own ride height, and no DRS.
 

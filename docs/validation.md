@@ -23,7 +23,7 @@ Every run uses Realistic mode (no driver assists) on flat, dry asphalt at sea le
 |---|---|
 | Quarter-mile trap speed | 292.5 km/h |
 | 100-0 km/h braking distance | 24.0 m (peak 1.79 g) |
-| NEDC drive cycle | 15.76 L/100 km, 5.10 MJ/km, engine 12.3% efficient, followed to 0.20 km/h RMS |
+| NEDC drive cycle | 10.48 L/100 km, 3.39 MJ/km, engine 27.6% efficient, followed to 0.20 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 1.58 g |
 | Body roll in steady cornering | 0.1 °/g |
 | Understeer gradient (positive understeers) | 0.23 °/g |
@@ -44,7 +44,7 @@ Error between the change in the car's mechanical energy and crank work minus eve
 
 | Flow | kJ | Share of losses |
 |---|---|---|
-| Fuel burned | 61043 | |
+| Fuel burned | 52193 | |
 | Crank work | 29756 | |
 | Aero drag | 19587 | 75.8% |
 | Rolling resistance | 4098 | 15.9% |
@@ -54,7 +54,7 @@ Error between the change in the car's mechanical energy and crank work minus eve
 | Dampers | 0 | 0.0% |
 | Brakes | 0 | 0.0% |
 
-Engine efficiency over the run: 48.8%.
+Engine efficiency over the run: 57.0%.
 
 ## Mid-engine flat-six 4.0 (Cayman GT4 specs)
 

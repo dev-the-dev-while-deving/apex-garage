@@ -85,7 +85,7 @@
   <div class="hud-bl box stack-8">
     <span class="badge" id="hud-mode">FUN MODE</span>
     <div class="row gap-6" id="hud-assists"><span class="chip" id="as-abs">ABS</span><span class="chip" id="as-tc">TC</span><span class="chip" id="as-esc">ESC</span></div>
-    <div class="row gap-6"><span class="chip on" id="hud-draft" hidden>SLIPSTREAM</span><span class="chip" id="hud-brakes" hidden>BRAKES COLD</span></div>
+    <div class="row gap-6"><span class="chip on" id="hud-draft" hidden>SLIPSTREAM</span><span class="chip" id="hud-brakes" hidden>BRAKES COLD</span><span class="chip" id="hud-ers" hidden>BATTERY</span></div>
     <div class="kv tight"><span class="label">FUEL USE</span><span class="strong" id="hud-fuel">-</span></div>
     <div class="kv tight"><span class="label">GRIP USE</span><span class="tyres" id="hud-tyres" role="img" aria-label="Grip used per tyre"><i></i><i></i><i></i><i></i></span></div>
     <p class="warn" id="hud-offtrack" hidden>LAP WON'T COUNT</p>
@@ -191,6 +191,7 @@
     <p class="body" id="dawn-world"></p>
     <p class="body muted-text" id="dawn-engine"></p>
     <p class="body muted-text" id="dawn-energy"></p>
+    <p class="body muted-text" id="dawn-hybrid" hidden></p>
     <div class="dawn-actions">
       <button class="btn primary" data-action="garage">TO THE GARAGE</button>
       <button class="btn" data-action="next-night">NEXT NIGHT</button>

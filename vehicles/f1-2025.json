@@ -42,7 +42,7 @@
             555
           ]
         ],
-        "est": "Combined crank torque of the V6 engine and the 120 kW MGU-K, about 750 kW (1,000 PS) peak near 10,500-11,500 rpm, the figure widely reported for current power units (source wp-f1-car). Energy-store limits and deployment strategy are not modelled: the MGU-K is assumed always available."
+        "est": "Combined crank torque of the V6 engine and the 120 kW MGU-K, about 750 kW (1,000 PS) peak near 10,500-11,500 rpm, the figure widely reported for current power units (source wp-f1-car). The MGU-K's share needs energy in the store (see hybrid): with the store empty the car has the V6 alone, about 630 kW."
       },
       "idle_rpm": {
         "v": 5000,
@@ -102,6 +102,24 @@
           3
         ],
         "est": "Odd/even split as usually numbered for this layout."
+      },
+      "hybrid": {
+        "motor_kw": {
+          "v": 120,
+          "src": "mercedes-w15"
+        },
+        "store_mj": {
+          "v": 4,
+          "est": "The rules let the store release 4 MJ a lap to the MGU-K (source mercedes-w15); its usable window is taken as the same 4 MJ. There are no laps on the endless road, so the per-lap harvest limit (2 MJ) is not applied."
+        },
+        "efficiency": {
+          "v": 0.93,
+          "est": "Typical one-way efficiency of a racing motor-generator, inverter and lithium-ion store together (each about 97-98%)."
+        },
+        "exhaust_recovery_kw": {
+          "v": 40,
+          "est": "The MGU-H's average charge into the store at full throttle. It has no regulated limit; 40 kW keeps the MGU-K going on most straights but lets the store run down on very long ones, as real cars do ('clipping')."
+        }
       }
     },
     {
@@ -211,6 +229,10 @@
       "camber_stiffness_ratio": {
         "v": 0.06,
         "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      },
+      "tread_depth_mm": {
+        "v": 0,
+        "est": "Dry-weather slicks have no tread, so they aquaplane early on standing water (source wp-f1-car describes slick and treaded wet compounds)."
       }
     },
     {
@@ -276,6 +298,10 @@
       "camber_stiffness_ratio": {
         "v": 0.06,
         "est": "Wide, stiff-sidewall tyres make less camber thrust per radian than narrow road tyres. Needs tyre test data."
+      },
+      "tread_depth_mm": {
+        "v": 0,
+        "est": "Dry-weather slicks have no tread, so they aquaplane early on standing water (source wp-f1-car describes slick and treaded wet compounds)."
       }
     },
     {
@@ -527,6 +553,11 @@
       "id": "wp-f1-car",
       "title": "Wikipedia: Formula One car (2022-2025 regulations, power unit and tyres)",
       "url": "https://en.wikipedia.org/wiki/Formula_One_car"
+    },
+    {
+      "id": "mercedes-w15",
+      "title": "Mercedes-AMG F1 W15 2024 technical specifications (power unit: MGU-K 120 kW, 4 MJ per lap from the energy store)",
+      "url": "https://mercedesamgf1.com/f1-w15-2024-technical-specifications"
     }
   ]
 }

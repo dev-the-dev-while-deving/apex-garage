@@ -26,7 +26,31 @@ const WET_PAVED: f64 = 0.68;
 /// Grip grass and other loose ground keeps when fully wet (estimated: wet grass is notoriously slick).
 const WET_LOOSE: f64 = 0.7;
 
+/// Wetness above which water starts to stand on the road (estimated: below it the tyres push a thin film aside).
+const STANDING_FROM: f64 = 0.5;
+/// Speed a slick starts to aquaplane at on standing water, km/h (estimated from Horne's formula, 6.36 x the
+/// square root of tyre pressure in kPa: about 90 km/h at 200 kPa).
+const AQUAPLANE_SLICK_KMH: f64 = 90.0;
+/// How much each millimetre of tread raises that speed, km/h (estimated: a part-worn 6 mm road tyre holds on to
+/// about 160 km/h in standing water).
+const AQUAPLANE_PER_MM_KMH: f64 = 12.0;
+/// Most grip standing water takes away however fast the car goes (estimated and kept below a full float, so a
+/// car on slicks in a downpour stays drivable if it slows down).
+const AQUAPLANE_MAX_LOSS: f64 = 0.5;
+
 impl Environment {
+    /// Share of grip lost to aquaplaning at `speed` m/s on tyres with `tread_mm` of tread: nothing on a dry or
+    /// damp road, rising with the square of speed over the onset speed once water stands.
+    pub fn aquaplane_loss(&self, speed: f64, tread_mm: f64) -> f64 {
+        let standing = ((self.wetness - STANDING_FROM) / (1.0 - STANDING_FROM)).clamp(0.0, 1.0);
+        if standing <= 0.0 {
+            return 0.0;
+        }
+        let onset = (AQUAPLANE_SLICK_KMH + AQUAPLANE_PER_MM_KMH * tread_mm.max(0.0)) / 3.6;
+        let x2 = (speed / onset).powi(2);
+        standing * AQUAPLANE_MAX_LOSS * x2 / (1.0 + x2)
+    }
+
     /// Grip on a surface of dry grip `dry` at this wetness, as a factor of its dry grip.
     pub fn wet_grip(&self, dry: f64) -> f64 {
         let w = self.wetness.clamp(0.0, 1.0);

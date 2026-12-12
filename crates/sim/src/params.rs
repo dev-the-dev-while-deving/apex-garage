@@ -41,7 +41,26 @@ pub struct EngineParams {
     pub boost_share: f64,
     /// Boost time constant at peak-torque rpm, seconds (0: boost follows the throttle at once).
     pub spool_s: f64,
+    /// Motor-generator and energy store on the crank, if fitted. The torque curve includes its share.
+    pub hybrid: Option<HybridParams>,
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HybridParams {
+    /// Most motor (and generator) power, W.
+    pub motor_w: f64,
+    /// Usable store, J.
+    pub store_j: f64,
+    /// One-way efficiency between crank and store.
+    pub efficiency: f64,
+    /// Exhaust energy recovery into the store at full throttle, W.
+    pub exhaust_w: f64,
+}
+
+/// Most of the combined torque curve the motor can stand for at any rpm. Model assumption: at low revs its
+/// power over crank speed would exceed what the motor's torque limit allows (the F1 rules cap MGU-K torque at
+/// 200 Nm), so its share is held at half the curve.
+const ELECTRIC_SHARE_CAP: f64 = 0.5;
 
 impl EngineParams {
     pub fn full_torque(&self, rpm: f64) -> f64 {
@@ -110,6 +129,16 @@ impl EngineParams {
         boost + (throttle - boost) * (dt / tau).min(1.0)
     }
 
+    /// Crank torque the hybrid motor gives at full throttle (0 without one): its power over crank speed, held to
+    /// a share of the combined curve.
+    pub fn electric_torque(&self, rpm: f64) -> f64 {
+        let Some(h) = &self.hybrid else {
+            return 0.0;
+        };
+        let omega = rpm.max(1.0) * std::f64::consts::TAU / 60.0;
+        (h.motor_w / omega).min(ELECTRIC_SHARE_CAP * self.full_torque(rpm))
+    }
+
     /// Indicated efficiency used for fuel use, chosen so brake efficiency at full load and peak torque equals `peak_efficiency`.
     fn indicated_efficiency(&self, throttle: f64) -> f64 {
         let peak_rpm = self.peak_torque_rpm();
@@ -131,8 +160,10 @@ impl EngineParams {
             return 0.0;
         }
         // Indicated torque is what combustion produces: net torque plus what friction eats.
-        let indicated =
-            (self.torque_on_boost(rpm, throttle, boost) + self.friction_torque(rpm)).max(0.0);
+        // The hybrid motor's share of the curve is electric, not fuel.
+        let indicated = (self.torque_on_boost(rpm, throttle, boost) + self.friction_torque(rpm)
+            - throttle * self.electric_torque(rpm))
+        .max(0.0);
         indicated * omega / self.indicated_efficiency(throttle)
     }
 }
@@ -271,7 +302,13 @@ macro_rules! get {
 
 impl VehicleParams {
     pub fn from_spec(v: &Vehicle) -> Result<Self, ParamsError> {
-        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, displacement_l, layout, boost_share, spool_s, .. } => EngineParams {
+        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, displacement_l, layout, boost_share, spool_s, hybrid, .. } => EngineParams {
+            hybrid: hybrid.as_ref().map(|h| HybridParams {
+                motor_w: h.motor_kw.v * 1.0e3,
+                store_j: h.store_mj.v * 1.0e6,
+                efficiency: h.efficiency.v,
+                exhaust_w: h.exhaust_recovery_kw.as_ref().map_or(0.0, |q| q.v * 1.0e3),
+            }),
             boost_share: boost_share.as_ref().map_or(0.0, |q| q.v),
             spool_s: spool_s.as_ref().map_or(0.0, |q| q.v),
             displacement_l: displacement_l.as_ref().map(|d| {

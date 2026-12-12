@@ -25,6 +25,9 @@ pub struct PowertrainState {
     /// engine without noticeable lag).
     #[serde(default)]
     pub boost: f64,
+    /// Energy in the hybrid store, J (0 without one).
+    #[serde(default)]
+    pub store_j: f64,
 }
 
 impl PowertrainState {
@@ -40,6 +43,7 @@ impl PowertrainState {
             effective_throttle: 0.0,
             engine_torque: 0.0,
             boost: 0.0,
+            store_j: 0.0,
         }
     }
 

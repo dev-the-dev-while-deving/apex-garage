@@ -19,6 +19,10 @@ Other rules: see "Rules the validator checks" in AI-INSTRUCTIONS.md.
 | `mass_kg` | 1 to 5000 | 50 to 400 |
 | `displacement_l` | 0.02 to 30 | 0.6 to 8.5 |
 | `bank_angle_deg` | 10 to 180 | 15 to 180 |
+| `hybrid.motor_kw` | 1 to 2000 | 10 to 400 |
+| `hybrid.store_mj` | 0.01 to 500 | 0.5 to 300 |
+| `hybrid.efficiency` | 0.5 to 1 | 0.8 to 0.98 |
+| `hybrid.exhaust_recovery_kw` | 0 to 500 | 0 to 120 |
 
 ## `transmission`
 
@@ -51,6 +55,7 @@ Other rules: see "Rules the validator checks" in AI-INSTRUCTIONS.md.
 | `relaxation_length_long_m` | 0.01 to 3 | 0.05 to 0.5 |
 | `camber_stiffness_ratio` | 0 to 1 | 0.03 to 0.25 |
 | `relaxation_length_lat_m` | 0.02 to 5 | 0.15 to 1.2 |
+| `tread_depth_mm` | 0 to 30 | 0 to 10 |
 
 ## `suspension`
 
