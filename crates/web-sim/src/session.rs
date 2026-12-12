@@ -4,8 +4,8 @@
 use std::sync::{Arc, RwLock};
 
 use apex_sim::{
-    Controls, EndlessGround, Environment, Footprint, Kick, Mode, TrackGround, VehicleId, World,
-    WorldSnapshot,
+    Controls, EndlessGround, EnergyLedger, Environment, Footprint, Kick, Mode, TrackGround,
+    VehicleId, World, WorldSnapshot,
 };
 use apex_spec::{CentrePoint, Endless, Track, Vehicle};
 
@@ -13,7 +13,7 @@ use crate::laps::LapClock;
 use crate::race::{condition_for, grid_pose, Assists, Learned, Race, RaceConfig};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 68;
+pub const STATE_LEN: usize = 80;
 
 /// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
 const ENDLESS_AHEAD: f64 = 1500.0;
@@ -39,6 +39,7 @@ pub struct SessionSnapshot {
     clock: LapClock,
     top_speed_kmh: f64,
     fuel_before_reset_l: f64,
+    ledger_before_reset: EnergyLedger,
 }
 
 pub struct Session {
@@ -55,6 +56,8 @@ pub struct Session {
     clock: LapClock,
     top_speed_kmh: f64,
     fuel_before_reset_l: f64,
+    /// The energy books of the run before the last reset (a reset clears the car's own ledger).
+    ledger_before_reset: EnergyLedger,
     endless: Option<EndlessRun>,
     /// A race against computer drivers, or a drift event (see [`crate::race`]).
     race: Option<Box<Race>>,
@@ -162,6 +165,7 @@ impl Session {
             clock: LapClock::new(index),
             top_speed_kmh: 0.0,
             fuel_before_reset_l: 0.0,
+            ledger_before_reset: EnergyLedger::default(),
             endless: None,
             race: None,
             assists: None,
@@ -202,6 +206,7 @@ impl Session {
             clock: LapClock::new(0),
             top_speed_kmh: 0.0,
             fuel_before_reset_l: 0.0,
+            ledger_before_reset: EnergyLedger::default(),
             endless: Some(EndlessRun {
                 road,
                 s: 20.0,
@@ -297,6 +302,7 @@ impl Session {
             clock: self.clock.clone(),
             top_speed_kmh: self.top_speed_kmh,
             fuel_before_reset_l: self.fuel_before_reset_l,
+            ledger_before_reset: self.ledger_before_reset.clone(),
         }
     }
 
@@ -307,6 +313,7 @@ impl Session {
         self.clock.clone_from(&s.clock);
         self.top_speed_kmh = s.top_speed_kmh;
         self.fuel_before_reset_l = s.fuel_before_reset_l;
+        self.ledger_before_reset.clone_from(&s.ledger_before_reset);
     }
 
     /// Apply a contact with another car.
@@ -389,8 +396,9 @@ impl Session {
     }
 
     pub fn reset_to_track(&mut self) {
-        let fuel = self.world.vehicle(self.car).energy.fuel_litres();
-        self.fuel_before_reset_l += fuel;
+        let energy = &self.world.vehicle(self.car).energy;
+        self.fuel_before_reset_l += energy.fuel_litres();
+        self.ledger_before_reset.add(energy);
         if let Some(run) = &self.endless {
             let p = run.road.read().ok().and_then(|r| r.at(run.s));
             if let Some(c) = p {
@@ -462,6 +470,7 @@ impl Session {
         self.clock = LapClock::new(self.clock.index);
         self.top_speed_kmh = 0.0;
         self.fuel_before_reset_l = 0.0;
+        self.ledger_before_reset = EnergyLedger::default();
         Ok(learned)
     }
 
@@ -664,13 +673,55 @@ impl Session {
         s[66] = (0..4)
             .map(|i| v.condition.brake_scale(i, v.params.corners[i].disc))
             .fold(1.0, f64::min) as f32;
+        // The run's energy books, MJ (km for distance), for the dawn card: where the fuel's energy went.
+        let e = self.run_ledger();
+        let mj = |j: f64| (j / 1e6) as f32;
+        s[68] = mj(e.fuel_j);
+        s[69] = mj(e.crank_work_j + e.engine_braking_j);
+        s[70] = mj(e.aero_drag_j);
+        s[71] = mj(e.rolling_j);
+        s[72] = mj(e.brakes_j);
+        s[73] = mj(e.tyre_slip_j);
+        s[74] = mj(e.drivetrain_j + e.clutch_j);
+        s[75] = mj(e.engine_braking_j);
+        s[76] = mj(e.dampers_j + e.body_ground_j + e.aero_lift_j);
+        s[77] = (e.distance_m / 1000.0) as f32;
         s
+    }
+
+    /// The whole run's energy books, across resets.
+    pub fn run_ledger(&self) -> EnergyLedger {
+        let mut e = self.ledger_before_reset.clone();
+        e.add(&self.world.vehicle(self.car).energy);
+        e
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_run_energy_books_survive_a_reset() {
+        let spec = apex_spec::parse_vehicle(crate::MX5).unwrap();
+        let mut session = Session::new_endless(spec, 42, Mode::Fun).unwrap();
+        session.set_controls(Controls {
+            throttle: 1.0,
+            ..Default::default()
+        });
+        for _ in 0..600 {
+            session.step(1.0 / 120.0);
+        }
+        let before = session.run_ledger();
+        assert!(before.fuel_j > 0.0 && before.distance_m > 1.0);
+        session.reset_to_track();
+        let after = session.run_ledger();
+        assert!((after.fuel_j - before.fuel_j).abs() < 1.0);
+        assert!((after.distance_m - before.distance_m).abs() < 1e-6);
+        let s = session.state();
+        assert!((s[68] as f64 - before.fuel_j / 1e6).abs() < 1e-3);
+        assert!(s[69] > 0.0 && s[68] > s[69]);
+    }
 
     #[test]
     fn grid_slot_on_endless_session_is_a_safe_noop() {

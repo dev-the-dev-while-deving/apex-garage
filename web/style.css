@@ -618,3 +618,16 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 .photo .photo-bar .btn { width: auto; margin: 0; }
 .photo:has(.photo-card:not([hidden])) .photo-bar { display: none; }
 @media (max-width: 640px) { .photo .photo-hint { display: none; } }
+
+/* Dawn card */
+.dawn-bg { background: linear-gradient(180deg, rgba(40, 24, 40, 0.55), rgba(255, 138, 76, 0.28)); overflow-y: auto; }
+.dawn-panel { width: min(640px, 100%); max-height: 100%; overflow-y: auto; }
+.dawn-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.dawn-stats .strong { font-size: 20px; }
+.dawn-bar { display: flex; height: 18px; border: 2px solid var(--text); }
+.dawn-bar > span { display: block; height: 100%; }
+.dawn-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11px; color: var(--text-2); }
+.dawn-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+.dawn-lesson { border: 2px solid var(--accent); padding: 14px; }
+.dawn-judge { border-left: 4px solid var(--good); padding-left: 10px; }
+.dawn-actions { display: flex; flex-wrap: wrap; gap: 10px; }

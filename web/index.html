@@ -154,6 +154,42 @@
   </div>
 </section>
 
+<!-- Dawn: the night added up, and one engineer's lesson to take into the day -->
+<section id="dawn" class="screen center dawn-bg" role="dialog" aria-modal="true" aria-labelledby="dawn-title" hidden>
+  <div class="panel dawn-panel stack-14 pad">
+    <div class="stack-4">
+      <span class="label accent" id="dawn-night">NIGHT 1 · 06:30</span>
+      <h1 class="h1" id="dawn-title">SUNRISE</h1>
+    </div>
+    <div class="dawn-stats">
+      <div class="stack-4"><span class="label">DISTANCE</span><span class="strong" id="dawn-km">-</span></div>
+      <div class="stack-4"><span class="label">AVERAGE</span><span class="strong" id="dawn-kmh">-</span></div>
+      <div class="stack-4"><span class="label">FUEL</span><span class="strong" id="dawn-fuel">-</span></div>
+    </div>
+    <div class="stack-8">
+      <span class="label">WHERE THE FUEL'S ENERGY WENT</span>
+      <div class="dawn-bar" id="dawn-bar" role="img" aria-label="Where the fuel's energy went"></div>
+      <div class="dawn-legend" id="dawn-legend"></div>
+    </div>
+    <p class="body dawn-judge" id="dawn-judge" hidden></p>
+    <div class="card-inner stack-8 dawn-lesson">
+      <span class="label accent">THINK LIKE AN ENGINEER</span>
+      <h2 class="strong" id="dawn-lesson-title">-</h2>
+      <p class="body" id="dawn-fact"></p>
+      <p class="body"><span class="label accent">CHANGE ONE THING</span><br><span id="dawn-change"></span></p>
+      <p class="body muted-text" id="dawn-measure"></p>
+    </div>
+    <p class="body" id="dawn-world"></p>
+    <p class="body muted-text" id="dawn-engine"></p>
+    <p class="body muted-text" id="dawn-energy"></p>
+    <div class="dawn-actions">
+      <button class="btn primary" data-action="next-night">NEXT NIGHT</button>
+      <button class="btn" data-action="keep-driving">KEEP DRIVING</button>
+      <button class="btn muted" data-action="quit">QUIT TO MENU</button>
+    </div>
+  </div>
+</section>
+
 <!-- Photo mode: the road frozen, a free camera round the car, and a share card -->
 <section id="photo" class="screen overlay photo" aria-label="Photo mode" hidden>
   <div class="photo-bar box">

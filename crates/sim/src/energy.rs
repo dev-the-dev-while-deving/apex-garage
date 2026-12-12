@@ -55,6 +55,25 @@ impl EnergyLedger {
             + self.body_ground_j
     }
 
+    /// Add another ledger's totals to this one (a run's books across resets).
+    pub fn add(&mut self, o: &EnergyLedger) {
+        self.fuel_j += o.fuel_j;
+        self.fuel_kg += o.fuel_kg;
+        self.crank_work_j += o.crank_work_j;
+        self.engine_braking_j += o.engine_braking_j;
+        self.clutch_j += o.clutch_j;
+        self.drivetrain_j += o.drivetrain_j;
+        self.tyre_slip_j += o.tyre_slip_j;
+        self.rolling_j += o.rolling_j;
+        self.aero_drag_j += o.aero_drag_j;
+        self.aero_lift_j += o.aero_lift_j;
+        self.brakes_j += o.brakes_j;
+        self.dampers_j += o.dampers_j;
+        self.distance_m += o.distance_m;
+        self.contact_j += o.contact_j;
+        self.body_ground_j += o.body_ground_j;
+    }
+
     pub fn fuel_litres(&self) -> f64 {
         self.fuel_kg / PETROL_DENSITY
     }
