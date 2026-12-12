@@ -539,6 +539,8 @@ pub struct EndlessScene {
     free: Vec<MeshId>,
     /// Distance along the road of the car, m.
     s: f64,
+    /// How brightly the city's lights burn (1 as built; the flow meter raises it).
+    pub glow: f32,
 }
 
 impl EndlessScene {
@@ -549,6 +551,7 @@ impl EndlessScene {
             chunks: HashMap::new(),
             free: Vec::new(),
             s: 0.0,
+            glow: 1.0,
         }
     }
 
@@ -698,7 +701,7 @@ impl EndlessScene {
                 out.push(DrawItem {
                     mesh: g,
                     model: Mat4::IDENTITY,
-                    color: [1.0, 1.0, 1.0, 0.0],
+                    color: [self.glow, self.glow, self.glow, 0.0],
                 });
             }
         }

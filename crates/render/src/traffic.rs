@@ -183,6 +183,13 @@ impl TrafficView {
         self.cars = state.as_chunks::<STRIDE>().0.to_vec();
     }
 
+    /// Each vehicle's position and heading (radians).
+    pub fn vehicles(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
+        self.cars
+            .iter()
+            .map(|c| (Vec3::new(c[0], c[1], c[2]), c[3]))
+    }
+
     /// Each vehicle's headlights as a light: a pool on the road a few metres ahead of it.
     pub fn headlamps(&self) -> impl Iterator<Item = crate::street::StreetLamp> + '_ {
         self.cars.iter().map(|c| {
