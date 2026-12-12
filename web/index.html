@@ -134,6 +134,7 @@
     <nav class="stack-10 pad" aria-label="Pause menu">
       <h1 class="h1" id="pause-title">PAUSED</h1>
       <button class="btn primary" data-action="resume">RESUME</button>
+      <button class="btn" data-action="photo">PHOTO MODE</button>
       <button class="btn" data-action="restart">NEW ROAD</button>
       <button class="btn" data-go="controls">CONTROLS</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
@@ -147,6 +148,23 @@
       <div class="kv line"><span>TERRAINS</span><span class="strong" id="p-biomes">-</span></div>
       <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>
       <p class="body muted-text push">Esc or Start resumes. The physics stops while paused.</p>
+    </div>
+  </div>
+</section>
+
+<!-- Photo mode: the road frozen, a free camera round the car, and a share card -->
+<section id="photo" class="screen overlay photo" aria-label="Photo mode" hidden>
+  <div class="photo-bar box">
+    <span class="label photo-hint">DRAG TO TURN · SCROLL OR PINCH TO ZOOM · ARROWS</span>
+    <button class="btn primary" id="photo-take">TAKE PHOTO</button>
+    <button class="btn" id="photo-back">BACK</button>
+  </div>
+  <div class="photo-card" id="photo-card" role="dialog" aria-label="Your photo" hidden>
+    <img id="photo-img" alt="Your photo as a share card">
+    <div class="photo-card-actions">
+      <a class="btn primary" id="photo-save" download="night-run.png">SAVE</a>
+      <button class="btn" id="photo-share" hidden>SHARE</button>
+      <button class="btn" id="photo-close">CLOSE</button>
     </div>
   </div>
 </section>

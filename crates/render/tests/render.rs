@@ -126,19 +126,19 @@ fn renders_chunky_pixels_in_the_palette() {
         info.draw_calls
     );
 
-    // Every ps x ps block is one colour.
+    // Every ps x ps block is one colour. Stable pixels slide the block grid by a fraction of a pixel.
     let at = |x: u32, y: u32| {
         let i = ((y * w + x) * 4) as usize;
         [px[i], px[i + 1], px[i + 2]]
     };
-    for by in 0..h / ps {
-        for bx in 0..w / ps {
-            let c = at(bx * ps, by * ps);
-            for dy in 0..ps {
-                for dx in 0..ps {
-                    assert_eq!(at(bx * ps + dx, by * ps + dy), c, "block {bx},{by}");
-                }
-            }
+    assert!(info.pixel_shift.iter().all(|s| s.abs() <= 0.501));
+    let block = |p: u32, s: f32| ((p as f32 + 0.5) / ps as f32 - s).floor() as i32;
+    let mut seen = std::collections::HashMap::new();
+    for y in 0..h {
+        for x in 0..w {
+            let key = (block(x, info.pixel_shift[0]), block(y, info.pixel_shift[1]));
+            let c = *seen.entry(key).or_insert(at(x, y));
+            assert_eq!(at(x, y), c, "block {key:?}");
         }
     }
     // Every pixel is a palette colour.

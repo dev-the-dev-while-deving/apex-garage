@@ -210,7 +210,7 @@ let lastGear = 0;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'hud', 'pause', 'controls'];
+const screens = ['loading', 'title', 'hud', 'pause', 'controls', 'photo'];
 let screen = 'loading';
 let controlsReturn = 'title';
 /// Where Escape goes from each menu screen: one step back up the menu tree.
@@ -434,6 +434,14 @@ window.addEventListener('keydown', (e) => {
   if (inInput) return;
   if (screen === 'hud' || screen === 'pause') {
     if (k === 'Escape' || k === 'KeyP') { e.preventDefault(); togglePause(); return; }
+  }
+  if (screen === 'photo') {
+    if (k === 'Escape') { e.preventDefault(); if ($('photo-card').hidden) leavePhoto(); else $('photo-card').hidden = true; return; }
+    const turn: Record<string, [number, number, number]> = { ArrowLeft: [0.08, 0, 1], ArrowRight: [-0.08, 0, 1], ArrowUp: [0, 0.06, 1], ArrowDown: [0, -0.06, 1], Equal: [0, 0, 0.9], Minus: [0, 0, 1.1] };
+    const t = turn[k];
+    if (t) { e.preventDefault(); photoTurn(t[0], t[1], t[2]); }
+    if (k === 'Enter' || k === 'Space') { e.preventDefault(); photoShot = true; }
+    return;
   }
   if (isDriving()) {
     if (!e.repeat) {
@@ -1164,6 +1172,7 @@ for (const b of all('[data-action]')) {
       case 'resume': togglePause(); break;
       case 'restart': startEndless(); break;
       case 'quit': quit(); break;
+      case 'photo': enterPhoto(); break;
     }
   });
 }
@@ -1272,6 +1281,12 @@ function loop(now: number) {
     return;
   }
 
+  // A photo is read back in the same task the frame was drawn in (WebGPU and WebGL clear the picture after it).
+  if (photoShot) {
+    photoShot = false;
+    showCard(($('view') as HTMLCanvasElement).toDataURL('image/png'));
+  }
+
   fpsCount++;
   if (now - fpsSince > 500) {
     if (settings.fps) $('fps').textContent = `${Math.round((fpsCount * 1000) / (now - fpsSince))} FPS · ${res[0]}x${res[1]}`;
@@ -1281,6 +1296,122 @@ function loop(now: number) {
 }
 
 const speedLines = new SpeedLines($('speed-fx') as HTMLCanvasElement);
+
+// ---------- Photo mode ----------
+
+/// The free photo camera round the car: angle round it and above it (radians), distance (m).
+const photoCam = { yaw: 0, pitch: 0.25, dist: 9 };
+/// Take a photo on the next frame drawn.
+let photoShot = false;
+
+function photoTurn(dyaw: number, dpitch: number, zoom: number) {
+  photoCam.yaw += dyaw;
+  photoCam.pitch = Math.min(1.4, Math.max(-0.04, photoCam.pitch + dpitch));
+  photoCam.dist = Math.min(40, Math.max(3, photoCam.dist * zoom));
+  game?.set_camera_rig(4, 0, photoCam.yaw, photoCam.pitch, photoCam.dist);
+}
+
+/// From the pause menu: hide the HUD and hand the camera to the player, behind and to the left of the car.
+function enterPhoto() {
+  if (!paused || !game) return;
+  const heading = state ? Math.atan2(2 * (state[6] * state[5] + state[3] * state[4]), 1 - 2 * (state[4] ** 2 + state[5] ** 2)) : 0;
+  Object.assign(photoCam, { yaw: heading + Math.PI + 0.55, pitch: 0.22, dist: 8.5 });
+  if (cinema.on) toggleCinema(false);
+  $('photo-card').hidden = true;
+  popDialog($('pause'), false);
+  show('photo');
+  photoTurn(0, 0, 1);
+}
+
+function leavePhoto() {
+  $('photo-card').hidden = true;
+  aimRig();
+  show('pause');
+}
+
+/// The share card: the shot with a band below it naming the run, where it was and how far and fast.
+function showCard(shot: string) {
+  const img = new Image();
+  img.onload = () => {
+    const band = Math.round(img.height * 0.16);
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height + band;
+    const g = c.getContext('2d')!;
+    g.imageSmoothingEnabled = false;
+    g.drawImage(img, 0, 0);
+    g.fillStyle = '#07070d';
+    g.fillRect(0, img.height, c.width, band);
+    g.fillStyle = '#ff4d6d';
+    g.fillRect(0, img.height, c.width, Math.max(2, Math.round(band * 0.04)));
+    const s = state;
+    const km = s ? (Math.max(0, s[S.road]) / 1000).toFixed(1) : '0.0';
+    const top = s ? Math.round(settings.mph ? s[S.top] * 0.621371 : s[S.top]) : 0;
+    const region = game ? Game.biome_name(Math.max(0, game.endless_biome())).toUpperCase() : '';
+    const pad = Math.round(band * 0.3);
+    const font = (px: number) => `${Math.round(px)}px "Press Start 2P", ui-monospace, monospace`;
+    g.textBaseline = 'middle';
+    g.fillStyle = '#ffffff';
+    g.font = font(band * 0.24);
+    g.fillText('NIGHT RUN', pad, img.height + band * 0.38);
+    g.fillStyle = '#9aa3b8';
+    g.font = font(band * 0.13);
+    g.fillText(`${region} · ${km} KM · TOP ${top} ${settings.mph ? 'MPH' : 'KM/H'}`, pad, img.height + band * 0.72);
+    g.textAlign = 'right';
+    g.fillText(new Date().toLocaleDateString(), c.width - pad, img.height + band * 0.38);
+    g.fillStyle = '#ff4d6d';
+    g.fillText('APEX GARAGE', c.width - pad, img.height + band * 0.72);
+    const url = c.toDataURL('image/png');
+    ($('photo-img') as HTMLImageElement).src = url;
+    ($('photo-save') as HTMLAnchorElement).href = url;
+    const share = $('photo-share');
+    c.toBlob((blob) => {
+      if (!blob) return;
+      const file = new File([blob], 'night-run.png', { type: 'image/png' });
+      const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+      share.hidden = !(nav.canShare && nav.canShare({ files: [file] }));
+      share.onclick = () => void navigator.share({ files: [file], title: 'Night Run' }).catch(() => {});
+    });
+    $('photo-card').hidden = false;
+  };
+  img.src = shot;
+}
+
+$('photo-take').onclick = () => { photoShot = true; };
+$('photo-back').onclick = () => leavePhoto();
+$('photo-close').onclick = () => { $('photo-card').hidden = true; };
+{
+  // Drag to turn round the car, wheel or pinch to zoom.
+  const view = $('view');
+  const pts = new Map<number, { x: number; y: number }>();
+  let pinch = 0;
+  view.addEventListener('pointerdown', (e) => {
+    if (screen !== 'photo') return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    view.setPointerCapture(e.pointerId);
+  });
+  view.addEventListener('pointermove', (e) => {
+    const was = pts.get(e.pointerId);
+    if (screen !== 'photo' || !was) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch > 0) photoTurn(0, 0, pinch / d);
+      pinch = d;
+      return;
+    }
+    photoTurn(-(e.clientX - was.x) * 0.006, (e.clientY - was.y) * 0.005, 1);
+  });
+  const up = (e: PointerEvent) => { pts.delete(e.pointerId); pinch = 0; };
+  view.addEventListener('pointerup', up);
+  view.addEventListener('pointercancel', up);
+  view.addEventListener('wheel', (e) => {
+    if (screen !== 'photo') return;
+    e.preventDefault();
+    photoTurn(0, 0, Math.exp(e.deltaY * 0.001));
+  }, { passive: false });
+}
 
 /// The camera back on the car (after the roadside stops swing it round).
 function aimRig() {

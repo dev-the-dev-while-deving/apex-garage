@@ -199,6 +199,57 @@ pub fn sphere_in_view(view_proj: &Mat4, centre: Vec3, radius: f32) -> bool {
     sphere_in_planes(&planes, centre, radius)
 }
 
+/// Low-resolution pixels drawn beyond each edge of the screen, so the upscale can slide the image by a
+/// fraction of a pixel without showing a gap.
+fn pixel_border(pixel_size: u32) -> u32 {
+    u32::from(pixel_size > 1)
+}
+
+/// Stable pixels: the camera's aim is snapped to whole low-resolution pixels (one pixel is an angle of
+/// 1/focal radians at the centre of the view), so turning never makes the image crawl and shimmer. The
+/// remainder comes back as a shift, in low-resolution pixels, that the upscale slides the finished image
+/// by, so motion stays smooth at full resolution. The projection covers the border pixels too.
+fn stable_view_proj(
+    cam: &Camera,
+    fov_deg: f32,
+    width: u32,
+    height: u32,
+    pixel_size: u32,
+    tex: (u32, u32),
+) -> (Mat4, [f32; 2]) {
+    let ps = pixel_size as f32;
+    let (w, h) = (width as f32 / ps, height as f32 / ps);
+    let half = ((fov_deg * cam.fov_scale).clamp(10.0, 130.0).to_radians() * 0.5).tan();
+    let focal = h * 0.5 / half;
+    let to = cam.target - cam.eye;
+    let dist = to.length().max(1e-4);
+    let dir = to / dist;
+    let yaw = dir.y.atan2(dir.x);
+    let pitch = dir.z.clamp(-0.999, 0.999).asin();
+    let snap = |a: f32| (a * focal).round() / focal;
+    let (yaw_q, pitch_q) = (snap(yaw), snap(pitch));
+    let shift = [(yaw - yaw_q) * focal, (pitch - pitch_q) * focal];
+    let dir_q = Vec3::new(
+        yaw_q.cos() * pitch_q.cos(),
+        yaw_q.sin() * pitch_q.cos(),
+        pitch_q.sin(),
+    );
+    let snapped = Camera {
+        target: cam.eye + dir_q * dist,
+        ..*cam
+    };
+    // Off-centre projection in texel units: the view centre lands on the screen centre plus the border.
+    let b = pixel_border(pixel_size) as f32;
+    let (tw, th) = (tex.0 as f32, tex.1 as f32);
+    let (cx, cy) = (w * 0.5 + b, h * 0.5 + b);
+    let mut proj = Mat4::perspective_rh(2.0 * half.atan(), 1.0, cam.far, cam.near);
+    proj.x_axis.x = 2.0 * focal / tw;
+    proj.y_axis.y = 2.0 * focal / th;
+    proj.z_axis.x = -(2.0 * cx / tw - 1.0);
+    proj.z_axis.y = -(1.0 - 2.0 * cy / th);
+    (proj * snapped.view(), shift)
+}
+
 /// Texel-snapped directional shadow map matrix centered ahead of the camera target.
 fn shadow_view_proj(cam: &Camera, sun: Vec3, radius: f32) -> Mat4 {
     let light_dir = if sun.z < 0.22 {
@@ -327,6 +378,8 @@ struct Targets {
 pub struct FrameInfo {
     /// Resolution the 3D world was drawn at.
     pub low_res: (u32, u32),
+    /// Stable-pixel slide of the low-resolution image, in its pixels (see `stable_view_proj`).
+    pub pixel_shift: [f32; 2],
     pub draw_calls: u32,
     pub instances: u32,
 }
@@ -958,9 +1011,10 @@ impl Renderer {
                 return;
             }
         }
+        let border = 2 * pixel_border(pixel_size);
         let low = (
-            width.div_ceil(pixel_size).max(1),
-            height.div_ceil(pixel_size).max(1),
+            width.div_ceil(pixel_size).max(1) + border,
+            height.div_ceil(pixel_size).max(1) + border,
         );
         let bloom_size = ((low.0 / 2).max(1), (low.1 / 2).max(1));
         let make = |label: &str, size: (u32, u32), format: wgpu::TextureFormat| {
@@ -1147,7 +1201,12 @@ impl Renderer {
 
         let cam = &scene.camera;
         let aspect = width.max(1) as f32 / height.max(1) as f32;
-        let view_proj = cam.view_proj(aspect, fov_deg);
+        let (view_proj, pixel_shift) = match self.targets.as_ref() {
+            Some(t) if pixel_size > 1 => {
+                stable_view_proj(cam, fov_deg, width.max(1), height.max(1), pixel_size, t.low)
+            }
+            _ => (cam.view_proj(aspect, fov_deg), [0.0, 0.0]),
+        };
         let inv_view_proj = view_proj.inverse();
         let sun = style.sun_dir();
         let sun_vec = Vec3::from(sun);
@@ -1290,7 +1349,12 @@ impl Renderer {
             outline: [outline as f32, outline_strength, cam.far, fog_density],
             grade: [saturation, contrast, dither, dither_size as f32],
             info: [palette_count as f32, low.0 as f32, low.1 as f32, atmo.stars],
-            bloom_info: [bloom_strength, atmo.wet, atmo.rain, 0.0],
+            bloom_info: [
+                bloom_strength,
+                atmo.wet,
+                atmo.rain,
+                if scene.showroom { 0.0 } else { scene.sky_glow },
+            ],
             prev_view_proj: self.prev_view_proj.unwrap_or(view_proj).to_cols_array_2d(),
             film: [
                 self.film.flare * atmo.disc,
@@ -1339,7 +1403,7 @@ impl Renderer {
             &self.up_uniform,
             0,
             bytemuck::bytes_of(&UpUniform {
-                info: [pixel_size as f32, srgb, 0.0, 0.0],
+                info: [pixel_size as f32, srgb, pixel_shift[0], pixel_shift[1]],
             }),
         );
 
@@ -1624,7 +1688,11 @@ impl Renderer {
         queue.submit([encoder.finish()]);
 
         FrameInfo {
-            low_res: low,
+            low_res: (
+                low.0 - 2 * pixel_border(pixel_size),
+                low.1 - 2 * pixel_border(pixel_size),
+            ),
+            pixel_shift,
             draw_calls: self.shadow_ranges_scratch.len() as u32
                 + self.ranges_scratch.len() as u32
                 + 5,
@@ -1637,6 +1705,36 @@ impl Renderer {
 mod cull_tests {
     use super::*;
     use crate::scene::Camera;
+
+    #[test]
+    fn stable_pixels_put_the_true_aim_back_on_the_screen_centre() {
+        let (w, h, ps) = (960u32, 540u32, 4u32);
+        let tex = (w / ps + 2, h / ps + 2);
+        for k in 0..40 {
+            let a = k as f32 * 0.137;
+            let cam = Camera {
+                eye: Vec3::new(3.0, -2.0, 1.5),
+                target: Vec3::new(
+                    3.0 + 20.0 * a.cos(),
+                    -2.0 + 20.0 * a.sin(),
+                    1.5 + (a * 3.0).sin() * 4.0,
+                ),
+                ..Default::default()
+            };
+            let (vp, shift) = stable_view_proj(&cam, 70.0, w, h, ps, tex);
+            assert!(shift[0].abs() <= 0.5 + 1e-3 && shift[1].abs() <= 0.5 + 1e-3);
+            let c = vp.project_point3(cam.target);
+            // NDC -> texel, y down; then the upscale's mapping back to a screen position in low-res pixels.
+            let tx = (c.x * 0.5 + 0.5) * tex.0 as f32;
+            let ty = (0.5 - c.y * 0.5) * tex.1 as f32;
+            let (sx, sy) = (tx - 1.0 + shift[0], ty - 1.0 + shift[1]);
+            let (cx, cy) = (w as f32 / ps as f32 * 0.5, h as f32 / ps as f32 * 0.5);
+            assert!(
+                (sx - cx).abs() < 0.05 && (sy - cy).abs() < 0.05,
+                "{k}: {sx},{sy}"
+            );
+        }
+    }
 
     #[test]
     fn only_what_the_camera_can_see_is_drawn() {

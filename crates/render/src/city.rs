@@ -4,7 +4,8 @@
 
 use glam::{Mat4, Quat, Vec3};
 
-use apex_spec::endless::{Biome, Endless, RoadPoint, EDGE, ROAD_WIDTH, STEP};
+use apex_spec::city::{District, Lot, LotKind};
+use apex_spec::endless::{Biome, Endless, RoadPoint, ROAD_WIDTH, STEP};
 
 use crate::mesh::MeshData;
 use crate::scene::{DrawItem, MeshId};
@@ -49,7 +50,7 @@ fn boxed(boxes: MeshId, at: Vec3, size: Vec3, yaw: f32, color: [f32; 4]) -> Draw
 }
 
 /// Pavement width, m.
-const PAVE: f32 = 5.0;
+const PAVE: f32 = apex_spec::city::PAVE as f32;
 
 /// The street itself, both sides: pavements, streetlights and a row of buildings with lit windows, shopfronts,
 /// neon signs (which also light the street) and beacons on the towers.
@@ -58,7 +59,7 @@ fn streets(
     step: f64,
     half_width: f64,
     rng: &mut Rng,
-    clear: &Clear,
+    lots: &[Lot],
     put: &mut Put,
     lamps: &mut Vec<StreetLamp>,
 ) {
@@ -70,8 +71,6 @@ fn streets(
         let f = Vec3::new(p[3] as f32, p[4] as f32, 0.0).normalize_or(Vec3::X);
         (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), f)
     };
-    // Where buildings already stand, so a bend's inside doesn't pile them into each other.
-    let mut placed: Vec<(Vec3, f32)> = Vec::new();
     // Pavements: a slab each side every 4 m.
     let every = (4.0 / step).round().max(1.0) as usize;
     for i in (0..n).step_by(every) {
@@ -91,39 +90,23 @@ fn streets(
     // Streetlights.
     lamps.extend(crate::street::lamps_along(points, step, half_width + 0.4));
 
-    // Buildings, both sides, one after another along the road.
-    for side in [-1.0f32, 1.0] {
-        let mut s = 0.0f32;
-        let total = n as f32 * step as f32;
-        while s < total {
-            let width = rng.range(10.0, 26.0);
-            let i = ((s + width * 0.5) / step as f32) as usize;
-            s += width + rng.range(0.0, 3.0);
-            if s > total {
-                break;
-            }
-            let (p, f) = at(i);
-            let left = Vec3::new(-f.y, f.x, 0.0);
+    // Buildings: the footprints come from `lots` (shared with the physics); the dressing is decided here.
+    for lot in lots {
+        if lot.kind != LotKind::Building {
+            dress(lot, rng, put);
+            continue;
+        }
+        {
+            let v2 = |a: [f64; 2]| Vec3::new(a[0] as f32, a[1] as f32, 0.0);
+            let (f, out) = (v2(lot.along), v2(lot.out));
+            let (width, depth, tall) = (lot.width as f32, lot.depth as f32, lot.tall as f32);
+            let (left, side) = (out, 1.0f32);
             let yaw = f.y.atan2(f.x);
+            let front = lot.front as f32;
+            let centre = v2(lot.centre);
             // Heights below are added to the road's own.
-            let ground = Vec3::new(p.x, p.y, 0.0);
-            let depth = rng.range(14.0, 26.0);
-            let tall = if rng.next() < 0.18 {
-                rng.range(45.0, 90.0)
-            } else {
-                rng.range(10.0, 32.0)
-            };
-            let front = hw + pave + 0.5;
-            let centre = ground + left * side * (front + depth * 0.5);
-            let r = width.max(depth) * 0.5;
-            if !clear(centre, f, left * side, width, depth, i)
-                || placed
-                    .iter()
-                    .any(|&(c, cr)| c.distance(centre) < (cr + r) * 0.8)
-            {
-                continue;
-            }
-            placed.push((centre, r));
+            let ground = centre - out * (front + depth * 0.5);
+            let p = Vec3::new(ground.x, ground.y, lot.base as f32);
             let shade = rng.range(0.06, 0.13);
             let tint = [
                 shade,
@@ -244,11 +227,104 @@ fn streets(
     }
 }
 
+/// Shipping container colours: rust red, blue, green, white, orange, grey (faded, as night shows them).
+const CONTAINERS: [[f32; 3]; 6] = [
+    [0.58, 0.18, 0.12],
+    [0.14, 0.28, 0.5],
+    [0.17, 0.42, 0.25],
+    [0.78, 0.78, 0.75],
+    [0.8, 0.38, 0.1],
+    [0.42, 0.43, 0.46],
+];
+
+/// A harbour lot or an overpass pillar: container stacks (each box with its ribs and doors), a warehouse with a
+/// lit loading door, or a concrete column.
+fn dress(lot: &Lot, rng: &mut Rng, put: &mut Put) {
+    let v2 = |a: [f64; 2]| Vec3::new(a[0] as f32, a[1] as f32, 0.0);
+    let (f, out, c) = (v2(lot.along), v2(lot.out), v2(lot.centre));
+    let yaw = f.y.atan2(f.x);
+    let (w, d, tall, z) = (
+        lot.width as f32,
+        lot.depth as f32,
+        lot.tall as f32,
+        lot.base as f32,
+    );
+    match lot.kind {
+        LotKind::Containers => {
+            let rows = (d / 2.44).round().max(1.0) as i32;
+            let high = (tall / 2.59).round().max(1.0) as i32;
+            for r in 0..rows {
+                let row = c + out * (-d * 0.5 + 1.22 + r as f32 * 2.44);
+                // Stacks step down at the ends of a row now and then.
+                let top = (high - (rng.next() * 2.0) as i32).max(1);
+                for h in 0..top {
+                    let col = CONTAINERS[(rng.next() * 6.0) as usize % 6];
+                    let at = row + Vec3::Z * (z + 1.3 + h as f32 * 2.59);
+                    put(
+                        at,
+                        Vec3::new(12.1, 2.38, 2.5),
+                        yaw,
+                        [col[0], col[1], col[2], 1.0],
+                    );
+                    // Darker ribs along the side that faces the road.
+                    for k in 0..5 {
+                        let along = -4.8 + k as f32 * 2.4;
+                        put(
+                            at + f * along - out * 1.2,
+                            Vec3::new(0.18, 0.06, 2.4),
+                            yaw,
+                            [col[0] * 0.6, col[1] * 0.6, col[2] * 0.6, 1.0],
+                        );
+                    }
+                }
+            }
+        }
+        LotKind::Shed => {
+            put(
+                c + Vec3::Z * (z + tall * 0.5 - 2.0),
+                Vec3::new(w, d, tall + 4.0),
+                yaw,
+                [0.16, 0.17, 0.19, 1.0],
+            );
+            // Corrugation: pale vertical strips along the front.
+            let face = c - out * (d * 0.5 + 0.05);
+            for k in 0..(w / 1.6) as i32 {
+                put(
+                    face + f * (-w * 0.5 + 0.8 + k as f32 * 1.6) + Vec3::Z * (z + tall * 0.5),
+                    Vec3::new(0.25, 0.08, tall),
+                    yaw,
+                    [0.21, 0.22, 0.24, 1.0],
+                );
+            }
+            // A lit loading door and a sodium lamp over it.
+            let door = face + f * rng.range(-w * 0.3, w * 0.3);
+            put(
+                door + Vec3::Z * (z + 2.5),
+                Vec3::new(5.0, 0.1, 4.6),
+                yaw,
+                [0.55, 0.42, 0.24, 0.0],
+            );
+            put(
+                door + Vec3::Z * (z + 6.0) - out * 0.4,
+                Vec3::new(0.8, 0.5, 0.3),
+                yaw,
+                [1.0, 0.66, 0.3, 0.0],
+            );
+        }
+        LotKind::Pillar => {
+            put(
+                c + Vec3::Z * (z + tall * 0.5 - 2.0),
+                Vec3::new(w, d, tall + 4.0),
+                yaw,
+                [0.22, 0.22, 0.24, 1.0],
+            );
+        }
+        LotKind::Building => {}
+    }
+}
+
 /// Where a box goes: centre, size, heading (radians about z) and colour (alpha 0 glows).
 type Put<'a> = dyn FnMut(Vec3, Vec3, f32, [f32; 4]) + 'a;
-/// Whether a building's footprint is free: centre, unit along the road, unit away from it towards the building,
-/// width along, depth away, and the index of the road point it stands by.
-type Clear<'a> = dyn Fn(Vec3, Vec3, Vec3, f32, f32, usize) -> bool + 'a;
 
 /// Build a city along a road given as points `(x, y, z, heading x, heading y)` every `step` m, `half_width` m from
 /// the middle to the kerb. The same seed always builds the same city.
@@ -266,13 +342,14 @@ pub fn build(points: &[[f64; 5]], step: f64, half_width: f64, seed: u64, boxes: 
         let f = Vec3::new(p[3] as f32, p[4] as f32, 0.0).normalize_or(Vec3::X);
         (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), f)
     };
-    let clear_of_road = |c: Vec3, _: Vec3, _: Vec3, w: f32, d: f32, _: usize| {
+    let clear_of_road = |c: [f64; 2], _: [f64; 2], _: [f64; 2], w: f64, d: f64, _: usize| {
         let r = w.max(d) * 0.5;
         points
             .iter()
             .step_by(3)
-            .all(|p| Vec3::new(p[0] as f32, p[1] as f32, c.z).distance(c) > hw + pave + r * 0.7)
+            .all(|p| (p[0] - c[0]).hypot(p[1] - c[1]) > (hw + pave) as f64 + r * 0.7)
     };
+    let lots = apex_spec::city::lots(points, step, half_width, seed ^ 0xB10C, &clear_of_road);
     let mut items = Vec::new();
     let mut put = |at: Vec3, size: Vec3, yaw: f32, color: [f32; 4]| {
         items.push(boxed(boxes, at, size, yaw, color))
@@ -282,7 +359,7 @@ pub fn build(points: &[[f64; 5]], step: f64, half_width: f64, seed: u64, boxes: 
         step,
         half_width,
         &mut rng,
-        &clear_of_road,
+        &lots,
         &mut put,
         &mut city.lamps,
     );
@@ -391,32 +468,8 @@ pub fn endless(
         .iter()
         .map(|p| [p.pos[0], p.pos[1], p.z, p.dir[0], p.dir[1]])
         .collect();
-    let (s0, s1) = (pts[0].s, pts[pts.len() - 1].s);
-    let mut busy: Vec<(f64, f64)> = e
-        .places(s0 - 150.0, s1 + 150.0)
-        .iter()
-        .map(|p| (p.s - p.len / 2.0 - 30.0, p.s + p.len / 2.0 + 30.0))
-        .collect();
-    busy.extend(tunnels.iter().map(|&(a, b)| (a - 20.0, b + 20.0)));
-    let free = |s: f64| !busy.iter().any(|&(a, b)| s >= a && s <= b);
-    // The buildings stand 0.5 m back from the pavement, which starts at the asphalt edge.
-    let kerb = (ROAD_WIDTH / 2.0) as f32 + PAVE;
-    let clear = |c: Vec3, f: Vec3, out: Vec3, w: f32, d: f32, i: usize| {
-        free(pts[i.min(pts.len() - 1)].s)
-            && [
-                (-0.5f32, -0.5f32),
-                (0.5, -0.5),
-                (-0.5, 0.5),
-                (0.5, 0.5),
-                (0.0, 0.0),
-            ]
-            .iter()
-            .all(|&(a, b)| {
-                let q = c + f * (a * w) + out * (b * d);
-                e.distance_to_road(q.x as f64, q.y as f64, kerb as f64)
-                    .is_none()
-            })
-    };
+    // The buildings (shared with the physics, so cars hit them).
+    let lots = apex_spec::city::endless_lots(e, k, pts);
     let mut put = |at: Vec3, size: Vec3, yaw: f32, color: [f32; 4]| {
         let m = if color[3] == 0.0 {
             &mut *glow
@@ -437,7 +490,7 @@ pub fn endless(
         STEP,
         ROAD_WIDTH / 2.0,
         &mut rng,
-        &clear,
+        &lots,
         &mut put,
         &mut street_lamps,
     );
@@ -447,41 +500,97 @@ pub fn endless(
             .is_none_or(|s| tunnels.iter().all(|&(a, b)| s < a - 10.0 || s > b + 10.0))
     }));
 
-    // Now and then an overpass: a concrete deck on pillars across the road, lit along its edges and underneath.
-    let mid = pts[pts.len() / 2];
-    if rng.next() < 0.22 && free(mid.s) && mid.curvature.abs() < 1.0 / 250.0 {
+    // An overpass knot: decks crossing over the road and each other at angles, on the pillars from `lots`.
+    if let Some(mid) = apex_spec::city::knot_site(e, k, pts) {
         let p = Vec3::new(mid.pos[0] as f32, mid.pos[1] as f32, mid.z as f32);
         let f = Vec3::new(mid.dir[0] as f32, mid.dir[1] as f32, 0.0);
         let left = Vec3::new(-f.y, f.x, 0.0);
-        let yaw = left.y.atan2(left.x);
-        let span = (EDGE as f32 + PAVE) * 2.0 + 16.0;
-        let deck_z = p.z + 9.0;
-        put(
-            Vec3::new(p.x, p.y, deck_z),
-            Vec3::new(span, 12.0, 1.6),
-            yaw,
-            [0.2, 0.2, 0.23, 1.0],
-        );
-        for side in [-1.0f32, 1.0] {
+        for (at, angle, up) in apex_spec::city::KNOT_DECKS {
+            let axis = (left + f * (angle as f32).to_radians().tan()).normalize();
+            let yaw = axis.y.atan2(axis.x);
+            let centre = p + f * at as f32 + Vec3::Z * up as f32;
+            let span = 150.0;
             put(
-                p + left * side * (EDGE as f32 + PAVE + 1.5) + Vec3::Z * 2.5,
-                Vec3::new(1.8, 6.0, 13.0),
+                centre,
+                Vec3::new(span, 11.0, 1.4),
                 yaw,
-                [0.18, 0.18, 0.2, 1.0],
+                [0.2, 0.2, 0.23, 1.0],
             );
+            let across = Vec3::new(-axis.y, axis.x, 0.0);
+            for side in [-1.0f32, 1.0] {
+                // Parapets with a lit strip, and more pillars out beyond the street.
+                put(
+                    centre + across * side * 5.4 + Vec3::Z * 1.0,
+                    Vec3::new(span, 0.3, 0.7),
+                    yaw,
+                    [0.26, 0.26, 0.28, 1.0],
+                );
+                put(
+                    centre + across * side * 5.3 + Vec3::Z * 1.45,
+                    Vec3::new(span, 0.12, 0.12),
+                    yaw,
+                    [1.0, 0.82, 0.5, 0.0],
+                );
+                for out in [38.0f32, 64.0] {
+                    let foot = centre + axis * side * out;
+                    let ground = e.height(foot.x as f64, foot.y as f64) as f32;
+                    let h = centre.z - ground;
+                    put(
+                        Vec3::new(foot.x, foot.y, ground + h * 0.5 - 1.0),
+                        Vec3::new(2.2, 2.2, h),
+                        yaw,
+                        [0.22, 0.22, 0.24, 1.0],
+                    );
+                }
+            }
+            // Light under the deck over the road.
+            lamps.push(StreetLamp {
+                foot: centre - Vec3::Z * 1.2,
+                head: centre - Vec3::Z * 1.2,
+                color: [0.75, 0.9, 1.0],
+                reach: 10.0 + up as f32 * 0.5,
+            });
+        }
+    }
+
+    // The harbour: gantry cranes standing over the quay with red beacons, and tall sodium masts.
+    let mid = pts[pts.len() / 2];
+    if apex_spec::city::district(e, mid.s) == District::Harbour {
+        for side in [-1.0f32, 1.0] {
+            if rng.next() < 0.45 {
+                continue;
+            }
+            let q = pts[(rng.next() * (pts.len() - 1) as f32) as usize];
+            let f = Vec3::new(q.dir[0] as f32, q.dir[1] as f32, 0.0);
+            let out = Vec3::new(-f.y, f.x, 0.0) * side;
+            let base =
+                Vec3::new(q.pos[0] as f32, q.pos[1] as f32, 0.0) + out * rng.range(46.0, 60.0);
+            if e.distance_to_road(base.x as f64, base.y as f64, 30.0)
+                .is_some()
+            {
+                continue;
+            }
+            crane(e, base, f, out, &mut rng, &mut put, lamps);
+        }
+        // High masts: a cluster of sodium lamps on a tall pole, lighting the yard and the road.
+        for (i, q) in pts.iter().enumerate().step_by(30) {
+            let f = Vec3::new(q.dir[0] as f32, q.dir[1] as f32, 0.0);
+            let side = if i % 60 == 0 { 1.0 } else { -1.0 };
+            let foot = Vec3::new(q.pos[0] as f32, q.pos[1] as f32, q.z as f32)
+                + Vec3::new(-f.y, f.x, 0.0) * side * 10.5;
+            lamps.push(StreetLamp {
+                foot,
+                head: foot + Vec3::Z * 22.0,
+                color: crate::street::SODIUM,
+                reach: 34.0,
+            });
             put(
-                Vec3::new(p.x, p.y, deck_z + 0.9) + f * side * 5.9,
-                Vec3::new(span, 0.12, 0.14),
-                yaw,
-                [1.0, 0.85, 0.55, 0.0],
+                foot + Vec3::Z * 22.3,
+                Vec3::new(2.4, 2.4, 0.5),
+                f.y.atan2(f.x),
+                [1.0, 0.7, 0.35, 0.0],
             );
         }
-        lamps.push(StreetLamp {
-            foot: Vec3::new(p.x, p.y, deck_z - 1.0),
-            head: Vec3::new(p.x, p.y, deck_z - 1.0),
-            color: [0.75, 0.9, 1.0],
-            reach: 12.0,
-        });
     }
 
     // The skyline: a few tall dark towers well back from the road, dotted with lit floors.
@@ -534,6 +643,88 @@ pub fn endless(
                 );
             }
         }
+    }
+}
+
+/// A ship-to-shore gantry crane: four legs, a portal beam, a long boom reaching out over the water side, the
+/// operator's cab, and red beacons on the boom's tip and the top of the frame.
+fn crane(
+    e: &Endless,
+    base: Vec3,
+    f: Vec3,
+    out: Vec3,
+    rng: &mut Rng,
+    put: &mut Put,
+    lamps: &mut Vec<StreetLamp>,
+) {
+    let ground = e.height(base.x as f64, base.y as f64) as f32;
+    let b = Vec3::new(base.x, base.y, ground);
+    let yaw = f.y.atan2(f.x);
+    let steel = if rng.next() < 0.5 {
+        [0.42, 0.3, 0.1, 1.0]
+    } else {
+        [0.32, 0.34, 0.38, 1.0]
+    };
+    let (gauge, span, high) = (16.0f32, 14.0f32, 40.0f32);
+    for a in [-0.5f32, 0.5] {
+        for o in [-0.5f32, 0.5] {
+            put(
+                b + f * (a * span) + out * (o * gauge) + Vec3::Z * (high * 0.5),
+                Vec3::new(1.2, 1.2, high),
+                yaw,
+                steel,
+            );
+        }
+        // Portal beams across the top and halfway.
+        put(
+            b + f * (a * span) + Vec3::Z * high,
+            Vec3::new(1.4, gauge + 1.2, 1.6),
+            yaw,
+            steel,
+        );
+        put(
+            b + f * (a * span) + Vec3::Z * (high * 0.45),
+            Vec3::new(0.8, gauge, 0.8),
+            yaw,
+            steel,
+        );
+    }
+    // The boom, out over the water side and back over the land side.
+    let boom = b + out * 12.0 + Vec3::Z * (high + 2.0);
+    put(
+        boom,
+        Vec3::new(3.0, gauge + 70.0, 2.6),
+        yaw + std::f32::consts::FRAC_PI_2 * 0.0,
+        steel,
+    );
+    let boom_axis = out;
+    // (The boom runs along `out`, so give it that heading.)
+    let byaw = boom_axis.y.atan2(boom_axis.x);
+    put(boom, Vec3::new(gauge + 70.0, 3.0, 2.6), byaw, steel);
+    put(
+        b + Vec3::Z * (high + 6.0),
+        Vec3::new(span * 0.6, 4.0, 10.0),
+        yaw,
+        steel,
+    );
+    // Cab under the boom, lit.
+    put(
+        b + out * 6.0 + Vec3::Z * (high - 1.5),
+        Vec3::new(3.0, 3.0, 2.4),
+        yaw,
+        [0.6, 0.66, 0.7, 0.0],
+    );
+    for tip in [
+        b + out * (12.0 + (gauge + 70.0) * 0.5) + Vec3::Z * (high + 3.6),
+        b + Vec3::Z * (high + 11.5),
+    ] {
+        put(tip, Vec3::splat(1.0), yaw, [1.0, 0.12, 0.1, 0.0]);
+        lamps.push(StreetLamp {
+            foot: tip,
+            head: tip,
+            color: [1.0, 0.15, 0.1],
+            reach: 8.0,
+        });
     }
 }
 

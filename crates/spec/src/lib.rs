@@ -5,10 +5,12 @@
 //! measured (with a source id) or estimated (with a reason). A part is one component on its own,
 //! the unit players upload. Tracks have their own format (`apex-track/0.1`). See `docs/spec-format.md`.
 
+pub mod city;
 pub mod endless;
 mod model;
 mod terrain;
 mod track;
+pub mod tunnel;
 mod upgrade;
 mod validate;
 

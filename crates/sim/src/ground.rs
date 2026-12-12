@@ -179,11 +179,25 @@ impl Surface {
 /// The session extends the road ahead of the car between steps through [`EndlessGround::road`].
 pub struct EndlessGround {
     road: std::sync::Arc<std::sync::RwLock<apex_spec::Endless>>,
+    /// City buildings by road chunk and tunnels by stretch of road, worked out once each (slow to find).
+    walls: std::sync::Mutex<WallCache>,
 }
+
+#[derive(Default)]
+struct WallCache {
+    lots: std::collections::HashMap<u64, Vec<apex_spec::city::Lot>>,
+    tunnels: std::collections::HashMap<i64, Vec<(f64, f64)>>,
+}
+
+/// Stretch of road whose tunnels are looked up together, m.
+const TUNNEL_STRETCH: f64 = 500.0;
 
 impl EndlessGround {
     pub fn new(road: std::sync::Arc<std::sync::RwLock<apex_spec::Endless>>) -> Self {
-        Self { road }
+        Self {
+            road,
+            walls: Default::default(),
+        }
     }
 
     pub fn road(&self) -> &std::sync::Arc<std::sync::RwLock<apex_spec::Endless>> {
@@ -215,5 +229,75 @@ impl Ground for EndlessGround {
             normal: DVec3::new(n[0], n[1], n[2]),
             surface,
         }
+    }
+
+    /// The city's buildings and the tunnels' walkways (the same ones the renderer draws).
+    fn wall(&self, x: f64, y: f64, z: f64) -> Option<(f64, DVec3)> {
+        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+        let mut cache = self.walls.lock().unwrap_or_else(|p| p.into_inner());
+        let cache = &mut *cache;
+        let tunnels = std::cell::RefCell::new(&mut cache.tunnels);
+        let near = |s: f64| {
+            let c = (s / TUNNEL_STRETCH).floor() as i64;
+            let mut t = tunnels.borrow_mut();
+            if t.len() > 32 {
+                t.retain(|&k, _| (k - c).abs() < 8);
+            }
+            t.entry(c)
+                .or_insert_with(|| {
+                    let a = c as f64 * TUNNEL_STRETCH;
+                    apex_spec::tunnel::tunnels(&e, a - 20.0, a + TUNNEL_STRETCH + 20.0)
+                })
+                .clone()
+        };
+        let lots_cache = &mut cache.lots;
+        let mut lots = |k: u64| {
+            if lots_cache.len() > 24 {
+                lots_cache.retain(|&j, _| j.abs_diff(k) < 6);
+            }
+            if let Some(l) = lots_cache.get(&k) {
+                return l.clone();
+            }
+            // Only once the chunk (and the road past it, where its places are decided) is generated.
+            match apex_spec::city::chunk_points(&e, k) {
+                Some(pts) => {
+                    let l = apex_spec::city::endless_lots(&e, k, &pts);
+                    lots_cache.insert(k, l.clone());
+                    l
+                }
+                None => Vec::new(),
+            }
+        };
+        apex_spec::city::wall(&e, x, y, z, &near, &mut lots)
+            .map(|(d, n)| (d, DVec3::new(n[0], n[1], 0.0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endless_ground_has_city_walls_beside_the_street() {
+        let mut road = apex_spec::Endless::new(2024);
+        road.ensure(6_000.0);
+        let road = std::sync::Arc::new(std::sync::RwLock::new(road));
+        let g = EndlessGround::new(road.clone());
+        let e = road.read().unwrap();
+        let (mut hits, mut s) = (0, 2400.0);
+        while s < 4800.0 {
+            let p = e.at(s).unwrap();
+            let left = [-p.dir[1], p.dir[0]];
+            if e.biome(p.pos[0]) == apex_spec::Biome::City {
+                let (x, y) = (p.pos[0] + left[0] * 13.0, p.pos[1] + left[1] * 13.0);
+                if let Some((depth, n)) = g.wall(x, y, p.z + 0.5) {
+                    assert!(depth > 0.0 && n.z == 0.0);
+                    hits += 1;
+                }
+                assert!(g.wall(p.pos[0], p.pos[1], p.z + 0.5).is_none());
+            }
+            s += 20.0;
+        }
+        assert!(hits > 20, "{hits} walls");
     }
 }

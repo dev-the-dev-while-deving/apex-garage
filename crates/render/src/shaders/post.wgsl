@@ -13,7 +13,7 @@ struct Post {
     outline: vec4f,     // x = thickness (px), y = strength, z = far distance, w = fog density
     grade: vec4f,       // x = saturation, y = contrast, z = dither, w = dither size
     info: vec4f,        // x = palette count, y = low-res width, z = low-res height, w = stars
-    bloom_info: vec4f,  // x = bloom strength, y = road wetness, z = rain, w = unused
+    bloom_info: vec4f,  // x = bloom strength, y = road wetness, z = rain, w = city sky glow
     // Film look (cinematic shots only; every part is skipped at zero strength).
     prev_view_proj: mat4x4f,
     film: vec4f,   // x = flare, y = focus distance (m), z = depth of field, w = motion blur
@@ -195,18 +195,28 @@ fn sky(frag: vec2f) -> vec3f {
     let haze = exp(-elev * 13.0) * (1.0 - night * 0.65);
     c = mix(c, mix(p.sky_horizon.rgb, p.sun_color.rgb, 0.24), haze * 0.38);
 
+    // A city's sodium and neon light thrown up into the haze: an orange band low over the horizon.
+    let glow = p.bloom_info.w * night;
+    if (glow > 0.0) {
+        let band = exp(-max(dir.z + 0.02, 0.0) * 6.0);
+        c = mix(c, vec3f(0.62, 0.34, 0.2), clamp(band * glow * 0.8, 0.0, 0.75));
+    }
+
     // Warm atmospheric solar halo / Mie scatter + crisp sun or moon disc.
     let s = dot(dir, p.sun_dir.xyz);
     let halo_wide = pow(max(s, 0.0), 5.0) * 0.26 * p.sun_dir.w * (1.0 - night * 0.78);
     let halo_tight = pow(max(s, 0.0), 42.0) * 0.44 * p.sun_dir.w * (1.0 - night * 0.55);
     c += p.sun_color.rgb * (halo_wide + halo_tight);
 
+    // At night a soft glow round the moon, as it lights the haze.
+    c += p.sun_color.rgb * pow(max(s, 0.0), 260.0) * 0.32 * night * p.sun_dir.w;
     let disc_r = select(0.9960, 0.9974, night > 0.5);
     let disc_m = smoothstep(disc_r, disc_r + 0.0014, s) * p.sun_dir.w;
     if (night > 0.5 && disc_m > 0.01) {
         // Crisp lit moon with subtle surface shading.
-        let m_tex = 0.88 + 0.14 * vnoise2(dir.xy * 120.0);
-        c = mix(c, p.sun_color.rgb * m_tex * 1.08, disc_m);
+        // Maria and craters: darker patches at two scales.
+        let m_tex = 0.8 + 0.12 * vnoise2(dir.xy * 90.0) + 0.1 * vnoise2(dir.xy * 260.0);
+        c = mix(c, p.sun_color.rgb * m_tex * 1.12, disc_m);
     } else {
         c = mix(c, p.sun_color.rgb * 1.06, disc_m);
     }
