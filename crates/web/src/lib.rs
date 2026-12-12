@@ -1427,6 +1427,7 @@ impl World {
             showroom: false,
             // Far mountain ranges on the endless road's horizon (none on circuits).
             range: self.endless.as_ref().map_or([0.0; 4], |e| e.range()),
+            sky_glow: self.endless.as_ref().map_or(0.0, |e| e.sky_glow()),
         }
     }
 }

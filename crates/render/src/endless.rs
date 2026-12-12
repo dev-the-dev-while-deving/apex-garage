@@ -22,7 +22,7 @@ pub const VIEW: f64 = 700.0;
 /// How far past the last chunk in view the road is generated, so the places along it are known, m.
 const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
-const CHUNK: usize = 64;
+const CHUNK: usize = apex_spec::city::CHUNK;
 
 const ASPHALT: [f32; 3] = [0.30, 0.31, 0.34];
 const LINE: [f32; 3] = [0.92, 0.92, 0.9];
@@ -512,12 +512,7 @@ fn marker_post(e: &Endless, p: &RoadPoint, side: f64, m: &mut MeshData) {
     add(Vec3::new(0.16, 0.1, 0.08), 0.86, glint);
 }
 
-/// The road samples of chunk `k`, or `None` unless the whole chunk is generated.
-pub fn chunk_points(road: &Endless, k: u64) -> Option<Vec<RoadPoint>> {
-    (0..=CHUNK)
-        .map(|i| road.at((k * CHUNK as u64 + i as u64) as f64 * STEP))
-        .collect()
-}
+pub use apex_spec::city::chunk_points;
 
 struct Tile {
     mesh: MeshId,
@@ -753,6 +748,19 @@ pub fn biome_range(b: Biome) -> [f32; 4] {
 }
 
 impl EndlessScene {
+    /// How much city glow lights the sky where the car is (1 in the city, fading in and out at its borders).
+    pub fn sky_glow(&self) -> f32 {
+        let Some(p) = self.road.at(self.s) else {
+            return 0.0;
+        };
+        self.road
+            .biomes(p.pos[0])
+            .iter()
+            .filter(|(b, _)| *b == Biome::City)
+            .map(|(_, w)| *w as f32)
+            .sum()
+    }
+
     /// The far ranges where the car is, blended across biome borders.
     pub fn range(&self) -> [f32; 4] {
         let Some(p) = self.road.at(self.s) else {

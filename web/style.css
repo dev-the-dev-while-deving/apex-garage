@@ -606,3 +606,15 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 .album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
 .postcard { border: 2px dashed rgba(255, 255, 255, 0.3); padding: 8px; font-size: 12px; min-height: 34px; display: flex; align-items: center; justify-content: center; text-align: center; opacity: 0.5; }
 .postcard.got { border: 2px solid var(--text); background: rgba(255, 200, 80, 0.12); opacity: 1; }
+
+/* Photo mode: a slim bar at the bottom, and the share card shown over the frozen road. */
+.photo .photo-bar { position: absolute; left: 50%; bottom: calc(18px + var(--sab)); transform: translateX(-50%); display: flex; gap: 10px; align-items: center; padding: 8px 10px; flex-wrap: wrap; justify-content: center; }
+.photo .photo-hint { opacity: 0.8; }
+.photo-card { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: rgba(4, 4, 10, 0.78); padding: calc(16px + var(--sat)) 16px calc(16px + var(--sab)); }
+.photo-card[hidden] { display: none; }
+.photo-card img { max-width: min(92vw, 1100px); max-height: 74vh; image-rendering: pixelated; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+.photo-card-actions { display: flex; gap: 10px; }
+.photo .photo-bar { flex-direction: row; flex-wrap: nowrap; width: max-content; max-width: 96vw; }
+.photo .photo-bar .btn { width: auto; margin: 0; }
+.photo:has(.photo-card:not([hidden])) .photo-bar { display: none; }
+@media (max-width: 640px) { .photo .photo-hint { display: none; } }

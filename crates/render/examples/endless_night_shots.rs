@@ -77,6 +77,34 @@ fn main() {
             }
         }
     }
+    // `city` as the fifth argument: a downtown street, a harbour and an overpass knot.
+    if args.get(4).map(String::as_str) == Some("city") {
+        use apex_spec::city::{chunk_points, district, knot_site, District};
+        world.road.ensure(60_000.0);
+        let road = &world.road;
+        spots.clear();
+        let city_at = |s: f64| {
+            road.at(s).is_some_and(|p| {
+                road.biomes(p.pos[0]).len() == 1 && road.biome(p.pos[0]) == apex_spec::Biome::City
+            })
+        };
+        let find = |want: District| {
+            (0..25_000).map(|i| i as f64 * 2.0).find(|&s| {
+                city_at(s)
+                    && city_at(s + 300.0)
+                    && district(road, s) == want
+                    && district(road, s + 300.0) == want
+            })
+        };
+        spots.extend(find(District::Downtown).map(|s| ("downtown", s + 150.0)));
+        spots.extend(find(District::Harbour).map(|s| ("harbour", s + 150.0)));
+        if let Some(m) = (1..400u64)
+            .filter_map(|k| chunk_points(road, k).and_then(|p| knot_site(road, k, &p)))
+            .next()
+        {
+            spots.push(("knot", m.s - 60.0));
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 
@@ -166,6 +194,7 @@ fn main() {
                 }),
                 street_lights: street::nearest_lights(&lamps, camera.eye + fwd * 30.0, atmo.street),
                 range: world.range(),
+                sky_glow: world.sky_glow(),
                 ..Default::default()
             }
         };

@@ -101,6 +101,8 @@ pub struct Scene {
     /// Far mountain ranges drawn into the sky along the horizon: x = height, y = snow, z = flat tops (mesas),
     /// w = sharp ridges. All zero draws none. See [`crate::endless::range_for`].
     pub range: [f32; 4],
+    /// The orange glow a city casts up into the sky near the horizon, 0 none to 1 downtown.
+    pub sky_glow: f32,
 }
 
 impl Default for Scene {
@@ -118,6 +120,7 @@ impl Default for Scene {
             shadows: true,
             showroom: false,
             range: [0.0; 4],
+            sky_glow: 0.0,
         }
     }
 }

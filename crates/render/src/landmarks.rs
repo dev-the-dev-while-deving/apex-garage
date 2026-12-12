@@ -64,19 +64,7 @@ impl Kit<'_> {
     }
 }
 
-pub(crate) fn hash(seed: u64, a: u64) -> u64 {
-    let mut h = seed ^ a.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    h ^= h >> 33;
-    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    h ^= h >> 33;
-    h = h.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
-    h ^ (h >> 33)
-}
-
-/// A number in 0..1 from `h`, a different one for each `n`.
-pub(crate) fn unit(h: u64, n: u64) -> f32 {
-    (hash(h, n) >> 40) as f32 / (1u64 << 24) as f32
-}
+pub(crate) use apex_spec::tunnel::{hash, unit};
 
 pub(crate) const WHITE: [f32; 3] = [0.92, 0.90, 0.85];
 pub(crate) const TIMBER: [f32; 3] = [0.45, 0.30, 0.18];
