@@ -1288,7 +1288,7 @@ impl Renderer {
             outline: [outline as f32, outline_strength, cam.far, fog_density],
             grade: [saturation, contrast, dither, dither_size as f32],
             info: [palette_count as f32, low.0 as f32, low.1 as f32, atmo.stars],
-            bloom_info: [bloom_strength, 0.0, 0.0, 0.0],
+            bloom_info: [bloom_strength, atmo.wet, atmo.rain, 0.0],
             prev_view_proj: self.prev_view_proj.unwrap_or(view_proj).to_cols_array_2d(),
             film: [
                 self.film.flare * atmo.disc,

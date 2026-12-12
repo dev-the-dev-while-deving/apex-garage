@@ -23,8 +23,8 @@ struct Globals {
     lamp_pos: array<vec4f, 6>,   // headlights: xyz, w = strength (0 = off)
     lamp_dir: array<vec4f, 6>,   // xyz unit direction, w = range, m
     brake_glow: array<vec4f, 4>, // rear brake bounce: xyz world pos, w = intensity (0 = off)
-    street_pos: array<vec4f, 16>, // streetlights: xyz, w = strength (0 = off)
-    street_col: array<vec4f, 16>, // rgb, w = reach, m
+    street_pos: array<vec4f, 64>, // streetlights: xyz, w = strength (0 = off)
+    street_col: array<vec4f, 64>, // rgb, w = reach, m
     liveries: array<Livery, 16>,
 };
 
@@ -349,13 +349,18 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         }
 
         // Streetlights: soft pools of light under each lamp head (sodium orange, or a neon colour).
-        for (var si = 0u; si < 16u; si++) {
+        // The lights come nearest first, and off ones (w = 0) only at the end: stop at the first.
+        for (var si = 0u; si < 64u; si++) {
             let sp = g.street_pos[si];
-            if (sp.w > 0.0) {
-                let sc = g.street_col[si];
-                let to = sp.xyz - i.world;
-                let d = max(length(to), 1e-3);
-                let r = clamp(1.0 - (d * d) / (sc.w * sc.w), 0.0, 1.0);
+            if (sp.w <= 0.0) {
+                break;
+            }
+            let sc = g.street_col[si];
+            let to = sp.xyz - i.world;
+            let d2 = dot(to, to);
+            if (d2 < sc.w * sc.w) {
+                let d = max(sqrt(d2), 1e-3);
+                let r = clamp(1.0 - d2 / (sc.w * sc.w), 0.0, 1.0);
                 let face = 0.35 + 0.65 * max(dot(n, to / d), 0.0);
                 var pool = (r * r * 0.3 + r * r * r * r * 2.1) * face * sp.w;
                 if (steps > 0.5) {
@@ -479,9 +484,12 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         c = c * wet_darken + (sky_mirror * mirror_mix * 0.75 + g.sun_color.rgb * glint * (0.35 + 0.65 * puddle) * 0.65 * wet);
         // Streetlights mirrored in the wet tarmac: a glossy highlight that stretches towards the camera at a
         // grazing angle, the long shimmering reflections of a city street at night.
-        for (var si = 0u; si < 16u; si++) {
+        for (var si = 0u; si < 64u; si++) {
             let sp = g.street_pos[si];
-            if (sp.w > 0.0) {
+            if (sp.w <= 0.0) {
+                break;
+            }
+            {
                 let to_l = normalize(sp.xyz - i.world);
                 let h = normalize(to_l + view_dir);
                 let gloss = pow(max(dot(n, h), 0.0), 700.0 + 900.0 * puddle);

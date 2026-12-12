@@ -139,6 +139,32 @@ fn streets(
             );
             // The road-facing wall and its windows: a grid, some lit warm, some cool, most dark.
             let face = ground + left * side * (front - 0.06);
+            // Facade detail: a ledge at every floor, pilasters at the corners and a parapet on the roof.
+            let trim = [tint[0] * 1.9, tint[1] * 1.9, tint[2] * 1.9, 1.0];
+            let floors = ((tall - 4.0) / 3.6) as i32;
+            for row in 0..=floors.max(0) {
+                put(
+                    face + Vec3::Z * (p.z + 3.9 + row as f32 * 3.6) - left * side * 0.12,
+                    Vec3::new(width, 0.3, 0.16),
+                    yaw,
+                    trim,
+                );
+            }
+            for end in [-0.5f32, 0.5] {
+                put(
+                    face + f * (end * (width - 0.5)) + Vec3::Z * (p.z + tall * 0.5)
+                        - left * side * 0.15,
+                    Vec3::new(0.5, 0.36, tall),
+                    yaw,
+                    trim,
+                );
+            }
+            put(
+                centre + Vec3::Z * (p.z + tall + 0.45),
+                Vec3::new(width + 0.3, depth + 0.3, 0.9),
+                yaw,
+                trim,
+            );
             let warm = rng.next() < 0.6;
             let lit_share = rng.range(0.15, 0.5);
             let (cols, rows) = (((width - 2.0) / 3.0) as i32, ((tall - 4.0) / 3.6) as i32);

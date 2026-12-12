@@ -13,7 +13,7 @@ struct Post {
     outline: vec4f,     // x = thickness (px), y = strength, z = far distance, w = fog density
     grade: vec4f,       // x = saturation, y = contrast, z = dither, w = dither size
     info: vec4f,        // x = palette count, y = low-res width, z = low-res height, w = stars
-    bloom_info: vec4f,  // x = bloom strength, yzw = unused
+    bloom_info: vec4f,  // x = bloom strength, y = road wetness, z = rain, w = unused
     // Film look (cinematic shots only; every part is skipped at zero strength).
     prev_view_proj: mat4x4f,
     film: vec4f,   // x = flare, y = focus distance (m), z = depth of field, w = motion blur
@@ -225,6 +225,37 @@ fn wet_streak(uv: vec2f) -> vec3f {
     return sum * 0.4;
 }
 
+// Wet tarmac as a mirror: march up the screen to where the road ends behind this pixel (the foot of a wall, a
+// car or the horizon) and take the colour as far above that foot as this pixel is below it, which is where a
+// flat mirror would show it. Rain ripples the reflection sideways. Returns the colour and how much to show it.
+fn wet_mirror(pc: vec2i, d: f32) -> vec4f {
+    let far = p.outline.z;
+    var foot = 0;
+    for (var s = 1; s <= 40; s++) {
+        let q = pc - vec2i(0, s);
+        if (q.y < 0) {
+            break;
+        }
+        if (normal_at(q).z < 0.6 || depth_at(q) >= far * 0.999) {
+            foot = s;
+            break;
+        }
+    }
+    if (foot == 0) {
+        return vec4f(0.0);
+    }
+    let rain = p.bloom_info.z;
+    let wobble = sin(f32(pc.y) * 1.7 + p.camera_pos.w * 9.0) + 0.5 * sin(f32(pc.y) * 3.1 - p.camera_pos.w * 13.0);
+    let src = clamp_px(vec2i(pc.x + i32(round(wobble * (0.6 + 1.6 * rain))), pc.y - 2 * foot));
+    var col = textureLoad(color_tex, src, 0).rgb;
+    if (depth_at(src) >= far * 0.999) {
+        col = sky(vec2f(src) + 0.5);
+    }
+    // Strongest just below the foot, fading with the distance down from it and close to the camera.
+    let fade = (1.0 - f32(foot) / 41.0) * smoothstep(2.0, 12.0, d);
+    return vec4f(col, fade);
+}
+
 // Light trails: lights smear back along the way the camera has moved them across the screen.
 fn light_trail(frag: vec2f, d: f32, uv: vec2f) -> vec3f {
     var v = screen_motion(frag, min(d, 25.0)) * 1.6;
@@ -374,6 +405,13 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
 
     // Night look: wet streaks under the lights and light trails at speed, added like the bloom.
     if (p.night.x > 0.0 && !is_sky && normal_at(pc).z > 0.8) {
+        let wet = p.bloom_info.y;
+        if (wet > 0.0) {
+            let m = wet_mirror(pc, dc_raw);
+            // Only grey surfaces (tarmac, paving) mirror; grass and sand keep their colour.
+            let grey = 1.0 - clamp((max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) * 8.0, 0.0, 1.0);
+            c = mix(c, max(c, m.rgb * 0.9), min(m.a * wet * p.night.x * 0.85, 0.75) * grey);
+        }
         c = clamp(c + wet_streak(uv) * p.night.x, vec3f(0.0), vec3f(1.0));
     }
     if (p.night.y > 0.0) {
