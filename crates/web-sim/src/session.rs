@@ -13,7 +13,7 @@ use crate::laps::LapClock;
 use crate::race::{condition_for, grid_pose, Assists, Learned, Race, RaceConfig};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 81;
+pub const STATE_LEN: usize = 82;
 
 /// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
 const ENDLESS_AHEAD: f64 = 1500.0;
@@ -696,6 +696,13 @@ impl Session {
             .hybrid
             .as_ref()
             .map_or(-1.0, |h| (v.powertrain.store_j / h.store_j) as f32);
+        // Share of the tyres' load on the front axle, for the weight-transfer lesson.
+        let total: f64 = v.wheels.iter().map(|w| w.load).sum();
+        s[81] = if total > 1.0 {
+            ((v.wheels[0].load + v.wheels[1].load) / total) as f32
+        } else {
+            0.0
+        };
         s
     }
 

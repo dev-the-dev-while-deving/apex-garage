@@ -14,6 +14,7 @@ import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
 import { parseFlow, nearMissLabel } from './flow-hud.ts';
 import { dawnCard, booksFromState, readMemory } from './dawn.ts';
+import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
@@ -213,7 +214,7 @@ const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
   top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
   pull: 50, texture: 51, latG: 52, longG: 53, bump: 54, slide: 56, surface: 60,
-  draft: 64, brakeTemp: 65, brakeBite: 66, books: 68, store: 80,
+  draft: 64, brakeTemp: 65, brakeBite: 66, books: 68, store: 80, front: 81,
 } as const;
 /// The gear last frame, to hear each change (see drive-feel.ts's shiftOf).
 let lastGear = 0;
@@ -660,6 +661,7 @@ function startEndless() {
   journey.dawnShown = false;
   journey.driven = 0;
   resetForks();
+  nightMeter = new NightMeter();
   journey.sky = conditions.weather;
   journey.was = conditions.weather;
   journey.changedAt = 0;
@@ -849,6 +851,42 @@ function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
 }
 
 /// Draw tonight's route on a canvas: the road coloured by region, a ring where each fork was taken.
+/// Tonight's physics measurements (lessons.ts).
+let nightMeter = new NightMeter();
+
+/// The grip ring: every sampled moment of the night as a dot, cornering across and braking down, with rings at
+/// each g.
+function drawRing(canvas: HTMLCanvasElement, m: NightMeasures) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const { width: w, height: h } = canvas;
+  ctx.clearRect(0, 0, w, h);
+  const max = Math.max(1.5, Math.ceil(m.peakG));
+  const r = Math.min(w, h) / 2 - 6;
+  const cx = w / 2;
+  const cy = h / 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 1;
+  for (let g = 1; g <= max; g++) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, (r * g) / max, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
+  ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,138,76,0.75)';
+  for (const [lat, long] of m.dots) {
+    // Braking (negative long g) is drawn downwards, like the car's nose diving.
+    ctx.fillRect(cx + (lat / max) * r - 1, cy - (long / max) * r - 1, 2, 2);
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.font = '10px monospace';
+  ctx.fillText(`${max} G`, cx + r - 28, cy - 4);
+  ctx.fillText('BRAKE', cx + 4, cy + r - 2);
+}
+
 function drawMap(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -937,6 +975,7 @@ function updateJourney(s: Float32Array) {
   if (!paused && Math.abs(s[S.speed]) > 10 && !nightDone(journey.hour)) {
     journey.hour = advanceNight(journey.hour, step);
     journey.driven += step;
+    nightMeter.add({ kmh: Math.abs(s[S.speed]), latG: s[S.latG], longG: s[S.longG], brake: s[S.brake], frontShare: s[S.front] }, step);
   }
   const chapter = chapterAt(journey.hour).name;
   if (chapter !== journey.chapter) {
@@ -1147,6 +1186,14 @@ function showDawn(s: Float32Array) {
   txt('dawn-world', card.lesson.world);
   txt('dawn-engine', card.engine);
   txt('dawn-energy', card.fuel);
+  const measures = nightMeter.measures();
+  const phys = physicsLesson(physicsTopic(card.night, measures), measures);
+  txt('dawn-phys-title', phys.title);
+  txt('dawn-phys-fact', phys.fact);
+  txt('dawn-phys-world', phys.world);
+  const ring = $('dawn-ring') as HTMLCanvasElement;
+  ring.hidden = phys.topic !== 'ring';
+  if (phys.topic === 'ring') drawRing(ring, measures);
   $('dawn-hybrid').hidden = !card.hybrid;
   txt('dawn-hybrid', card.hybrid);
   paused = true;
