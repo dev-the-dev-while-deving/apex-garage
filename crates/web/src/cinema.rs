@@ -27,6 +27,8 @@ pub enum Shot {
     Reveal,
     /// Low on the far side of the car from a low sun, looking into it.
     Sun { from: Vec3 },
+    /// Mounted on the side of the car's body (1 left, -1 right), looking forward along its flank.
+    Side { side: f32 },
 }
 
 impl Shot {
@@ -39,6 +41,7 @@ impl Shot {
             Shot::Pan { .. } => "pan",
             Shot::Reveal => "reveal",
             Shot::Sun { .. } => "sun",
+            Shot::Side { .. } => "side",
         }
     }
 
@@ -66,9 +69,6 @@ pub struct Cues {
     pub viewpoint: bool,
     /// A point on the road about 80 m ahead and its flat direction, for placing pans.
     pub ahead: Option<(Vec3, Vec3)>,
-    /// A road point further on the faster the car goes (about four seconds out) and its flat direction, for
-    /// placing kerb-side cameras.
-    pub kerb: Option<(Vec3, Vec3)>,
     /// Direction to the sun, and how much of a sunset or sunrise it is (0 none, 1 low and in sight).
     pub sun: Vec3,
     pub sunset: f32,
@@ -198,8 +198,8 @@ pub struct Director {
     /// Seconds into the shot, and how long it will be held without a cue.
     age: f32,
     hold: f32,
-    /// Why the last cut happened (for the HUD and tests): "start", "hairpin", "viewpoint", "sunset", "next",
-    /// "kerb", or (kerb mode, nothing placeable ahead) "no kerb" / "kerb behind".
+    /// Why the last cut happened (for the HUD and tests): "start", "hairpin", "viewpoint", "sunset", "next"
+    /// or "side".
     pub reason: &'static str,
     /// Cuts so far: the page watches this to know when one happened.
     pub cuts: u32,
@@ -214,15 +214,14 @@ pub struct Director {
     /// Where the car was last frame: travelling shots move with it before easing, so easing only smooths the
     /// turns (easing world positions would leave the camera trailing by speed / rate).
     anchor: Vec3,
-    /// Kerb-side only (Dev, 2026-12-12): every shot is a low camera on the kerb ahead that the car sweeps past.
-    pub kerb_only: bool,
-    /// Which side of the road the next kerb camera stands on.
-    kerb_side: f32,
+    /// Body camera only (Dev, 2026-12-12): every shot is a camera mounted on the side of the car's body.
+    pub body_only: bool,
 }
 
-/// How far out from the road's edge a kerb camera stands, m, and how high.
-const KERB_OUT: f32 = 1.3;
-const KERB_UP: f32 = 0.85;
+/// Where the body camera is mounted, m from the car's centre: out to the side, back along it, and up.
+const BODY_OUT: f32 = 1.25;
+const BODY_BACK: f32 = 0.7;
+const BODY_UP: f32 = 0.42;
 
 impl Director {
     pub fn new(seed: u32) -> Self {
@@ -240,16 +239,15 @@ impl Director {
             film: Film::OFF,
             fresh: true,
             anchor: Vec3::ZERO,
-            kerb_only: false,
-            kerb_side: 1.0,
+            body_only: false,
         }
     }
 
-    /// The director the game uses: kerb-side shots only.
-    pub fn kerb(seed: u32) -> Self {
+    /// The director the game uses: the body camera only.
+    pub fn body(seed: u32) -> Self {
         Self {
-            kerb_only: true,
-            // Cut to the first kerb camera on the first frame.
+            body_only: true,
+            // Cut to the first body camera on the first frame.
             hold: 0.0,
             ..Self::new(seed)
         }
@@ -277,27 +275,16 @@ impl Director {
 
     /// The next ordinary shot: never the same kind as either of the last two.
     fn next_shot(&mut self, car: &Subject, cues: &Cues) {
-        if self.kerb_only {
-            if let Some((p, dir)) = cues.kerb.or(cues.ahead) {
-                if (p - car.pos).dot(car.fwd) > 25.0 {
-                    // Alternate sides, with an odd repeat so it doesn't feel mechanical.
-                    if self.rand() < 0.75 {
-                        self.kerb_side = -self.kerb_side;
-                    }
-                    let out = Vec3::new(-dir.y, dir.x, 0.0) * self.kerb_side;
-                    let half = apex_spec::endless::ROAD_WIDTH as f32 / 2.0;
-                    let eye = p + out * (half + KERB_OUT) + Vec3::Z * KERB_UP;
-                    self.cut(Shot::Roadside { eye }, "kerb", 30.0);
-                    return;
-                }
-            }
-            // Nothing placeable ahead yet (the cues are a moment old): a low shot beside the car until there is.
-            let why = if cues.kerb.is_none() {
-                "no kerb"
-            } else {
-                "kerb behind"
+        if self.body_only {
+            // Swap sides now and then, mostly keeping the same side for a while.
+            let flip = self.rand() < 0.6;
+            let side = match self.shot {
+                Shot::Side { side } if flip => -side,
+                Shot::Side { side } => side,
+                _ => 1.0,
             };
-            self.cut(Shot::Low, why, 1.0);
+            let hold = 9.0 + self.rand() * 5.0;
+            self.cut(Shot::Side { side }, "side", hold);
             return;
         }
         loop {
@@ -348,7 +335,7 @@ impl Director {
         let settled = self.age >= MIN_HOLD;
 
         // Cues first: a hairpin coming up, then the view, then a low sun.
-        if let (Some((apex, out)), true) = (cues.hairpin, settled) {
+        if let (Some((apex, out)), true) = (cues.hairpin, settled && !self.body_only) {
             // By straight-line distance: on a switchback the apex can sit off to the side, not dead ahead.
             let ahead = (apex - car.pos).length();
             if !matches!(self.shot, Shot::Roadside { .. }) && ahead > 30.0 && ahead < 120.0 {
@@ -357,7 +344,7 @@ impl Director {
             }
         }
         if settled
-            && !self.kerb_only
+            && !self.body_only
             && cues.viewpoint
             && self.since_view > VIEW_GAP
             && !self.shot.fixed()
@@ -366,7 +353,7 @@ impl Director {
             self.cut(Shot::Reveal, "viewpoint", 7.5);
         }
         if settled
-            && !self.kerb_only
+            && !self.body_only
             && cues.sunset > 0.5
             && self.since_sun > SUN_GAP
             && !self.shot.fixed()
@@ -380,8 +367,7 @@ impl Director {
         let done = match self.shot {
             Shot::Roadside { eye } | Shot::Pan { eye } => {
                 let past = (car.pos - eye).dot(car.fwd);
-                let far = if self.kerb_only { 420.0 } else { 160.0 };
-                past > 25.0 || (car.pos - eye).length() > far
+                past > 25.0 || (car.pos - eye).length() > 160.0
             }
             _ => false,
         };
@@ -390,6 +376,7 @@ impl Director {
         }
 
         let (side, fwd) = (Vec3::new(-car.fwd.y, car.fwd.x, 0.0), car.fwd);
+        let side_axis = side;
         let look = car.pos + Vec3::Z * 0.7;
         let t = self.age;
         let (mut target, ease) = match self.shot {
@@ -428,8 +415,6 @@ impl Director {
             Shot::Roadside { eye } | Shot::Pan { eye } => {
                 // Zoom in while the car is far, out as it passes.
                 let dist = (look - eye).length();
-                // Kerb cameras stand far ahead at speed: a longer lens keeps the car big enough on its way in.
-                let tightest = if self.kerb_only { 0.2 } else { 0.35 };
                 let zoom = if matches!(self.shot, Shot::Pan { .. }) {
                     28.0
                 } else {
@@ -440,7 +425,7 @@ impl Director {
                         eye,
                         target: look,
                         near: 0.1,
-                        fov_scale: (zoom / dist.max(1.0)).clamp(tightest, 1.0),
+                        fov_scale: (zoom / dist.max(1.0)).clamp(0.35, 1.0),
                         ..Default::default()
                     },
                     0.0,
@@ -461,6 +446,18 @@ impl Director {
                     3.0,
                 )
             }
+            Shot::Side { side } => (
+                // Fixed to the body: it moves with every turn and bump of the car.
+                Camera {
+                    eye: car.pos - fwd * BODY_BACK
+                        + side_axis * (side * BODY_OUT)
+                        + Vec3::Z * BODY_UP,
+                    target: car.pos + fwd * 14.0 + side_axis * (side * 0.5) + Vec3::Z * 0.35,
+                    near: 0.05,
+                    ..Default::default()
+                },
+                0.0,
+            ),
             Shot::Sun { from } => {
                 // On the car's far side from the sun, low, so the sun sits just above it in the frame.
                 let away = -from;
@@ -515,6 +512,7 @@ impl Director {
             Shot::Roadside { .. } => (0.75, 0.9),
             Shot::Pan { .. } => (0.5, 0.9),
             Shot::Sun { .. } => (0.7, 0.6),
+            Shot::Side { .. } => (0.0, 1.0),
         };
         let warm = cues.sunset.clamp(0.0, 1.0);
         let want = Film {
@@ -595,39 +593,36 @@ mod tests {
     }
 
     #[test]
-    fn kerb_mode_only_uses_kerb_cameras_beside_the_road() {
-        let mut d = Director::kerb(4);
+    fn body_mode_keeps_the_camera_on_the_side_of_the_car() {
+        let mut d = Director::body(4);
         let mut c = car();
+        let cues = Cues {
+            hairpin: Some((Vec3::new(60.0, 0.0, 0.0), Vec3::Y)),
+            viewpoint: true,
+            sunset: 1.0,
+            sun: Vec3::new(1.0, 0.0, 0.1),
+            ahead: Some((Vec3::new(80.0, 0.0, 0.0), Vec3::X)),
+            ..Default::default()
+        };
         let mut sides = Vec::new();
-        for _ in 0..40 {
-            let p = c.pos + Vec3::X * 100.0;
-            let cues = Cues {
-                kerb: Some((p, Vec3::X)),
-                viewpoint: true,
-                sunset: 1.0,
-                sun: Vec3::new(1.0, 0.0, 0.1),
-                ..Default::default()
+        for _ in 0..120 {
+            let frames = drive(&mut d, &mut c, &cues, 0.5);
+            let Shot::Side { side } = d.shot else {
+                panic!("{:?}", d.shot)
             };
-            drive(&mut d, &mut c, &cues, 0.5);
-            match d.shot {
-                Shot::Roadside { eye } => {
-                    // Just off the road's edge, low.
-                    assert!((eye.y.abs() - 5.8).abs() < 0.01, "{eye}");
-                    assert!(eye.z < 1.0);
-                    sides.push(eye.y.signum());
-                }
-                Shot::Low => {}
-                s => panic!("{s:?}"),
-            }
+            // Beside the body, a little behind its centre, low, looking ahead.
+            let cam = frames.last().unwrap().0;
+            let off = cam.eye - c.pos;
+            assert!(
+                (off.y - side * BODY_OUT).abs() < 0.01 && off.x < 0.0 && off.z < 0.5,
+                "{off}"
+            );
+            assert!(cam.target.x > c.pos.x + 10.0);
+            sides.push(side);
         }
         assert!(
             sides.contains(&1.0) && sides.contains(&-1.0),
-            "both kerbs get used"
-        );
-        assert!(
-            d.cuts >= 4,
-            "a cut each time the car passes (5 s at 25 m/s): {}",
-            d.cuts
+            "both sides get used"
         );
     }
 
@@ -690,43 +685,6 @@ mod tests {
             let p = cam.eye.lerp(c.pos + Vec3::Z * 0.7, i as f32 / 6.0);
             assert!(p.z >= hill(p), "sight line under the hill at {p}");
         }
-    }
-
-    #[test]
-    fn kerb_cameras_follow_each_other_along_a_real_road() {
-        let mut road = Endless::new(2024);
-        let mut d = Director::kerb(1);
-        let (dt, speed) = (1.0 / 60.0, 22.0);
-        let mut s = 200.0;
-        let mut cues = Cues::default();
-        let mut shots = Vec::new();
-        for i in 0..(60.0 / dt) as usize {
-            road.ensure(s + 600.0);
-            let p = road.at(s).unwrap();
-            let car = Subject {
-                pos: Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32),
-                fwd: Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0),
-                speed,
-            };
-            if i % 15 == 0 {
-                cues = Cues::default();
-                road_cues(&road, s, &mut cues);
-                cues.kerb = road.at(s + 88.0).map(|q| {
-                    (
-                        Vec3::new(q.pos[0] as f32, q.pos[1] as f32, q.z as f32),
-                        Vec3::new(q.dir[0] as f32, q.dir[1] as f32, 0.0),
-                    )
-                });
-            }
-            let before = d.cuts;
-            d.update(dt, &car, &cues, &|_| -1000.0);
-            if d.cuts != before {
-                shots.push(format!("{}:{}", d.shot.name(), d.reason));
-            }
-            s += speed as f64 * dt as f64;
-        }
-        let low = shots.iter().filter(|n| n.starts_with("low")).count();
-        assert!(low * 4 <= shots.len(), "mostly kerb shots: {shots:?}");
     }
 
     #[test]
