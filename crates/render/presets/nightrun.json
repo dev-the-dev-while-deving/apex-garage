@@ -27,7 +27,7 @@
   "contrast": 1.08,
   "fov_deg": 55,
   "hour": 23.5,
-  "wet": 0.75,
+  "wet": 0.15,
   "street_lamps": 1.0,
   "streaks": 0.6,
   "trails": 0.7,
