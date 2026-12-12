@@ -103,3 +103,41 @@ fn the_class_of_a_vehicle_file() {
     assert_eq!(c["class"], "C");
     assert!(vehicle_class("{").is_err());
 }
+
+#[test]
+fn vehicle_class_rejects_unvalidated_extreme_and_malformed_rpms() {
+    let mutate_engine = |f: fn(&mut serde_json::Value)| -> String {
+        let mut v: serde_json::Value = serde_json::from_str(apex_web_sim::MX5).unwrap();
+        for c in v["components"].as_array_mut().unwrap() {
+            if c.get("type").and_then(|t| t.as_str()) == Some("engine") {
+                f(c);
+            }
+        }
+        serde_json::to_string(&v).unwrap()
+    };
+
+    // Extreme redline_rpm previously caused an unbounded RPM sampling loop.
+    let extreme = mutate_engine(|c| {
+        c["redline_rpm"]["v"] = json!(1.0e18);
+    });
+    let err = vehicle_class(&extreme).unwrap_err();
+    assert!(err.contains("redline_rpm"), "{err}");
+
+    // Negative redline and idle RPMs are rejected.
+    let neg_redline = mutate_engine(|c| {
+        c["redline_rpm"]["v"] = json!(-7000.0);
+    });
+    assert!(vehicle_class(&neg_redline).is_err());
+
+    let neg_idle = mutate_engine(|c| {
+        c["idle_rpm"]["v"] = json!(-800.0);
+    });
+    assert!(vehicle_class(&neg_idle).is_err());
+
+    // Inverted idle >= redline is rejected.
+    let inverted = mutate_engine(|c| {
+        c["idle_rpm"]["v"] = json!(8000.0);
+        c["redline_rpm"]["v"] = json!(7500.0);
+    });
+    assert!(vehicle_class(&inverted).is_err());
+}
