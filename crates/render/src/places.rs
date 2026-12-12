@@ -399,3 +399,66 @@ fn crossing(e: &Endless, p: &Place, m: &mut MeshData) {
         );
     }
 }
+
+/// The colour of a region's sign panel at a fork, lit from within.
+pub fn region_colour(b: Biome) -> [f32; 3] {
+    match b {
+        Biome::Meadow => [0.55, 0.95, 0.45],
+        Biome::Forest => [0.25, 0.8, 0.4],
+        Biome::Desert => [1.0, 0.78, 0.4],
+        Biome::Alpine => [0.5, 0.8, 1.0],
+        Biome::Ghat => [0.3, 1.0, 0.6],
+        Biome::Pass => [0.92, 0.95, 1.0],
+        Biome::Canyon => [1.0, 0.45, 0.25],
+        Biome::City => [1.0, 0.35, 0.9],
+    }
+}
+
+/// A fork's sign gantry across the road: posts and a beam (lit mesh), and two glowing panels in the colours of the
+/// regions on offer, the left one over the left lane with an arrow up and left, the right one likewise (glow mesh).
+pub fn fork_gantry(e: &Endless, pts: &[RoadPoint], lit: &mut MeshData, glow: &mut MeshData) {
+    let (Some(a), Some(b)) = (pts.first(), pts.last()) else {
+        return;
+    };
+    let Some(f) = e.fork_after(a.pos[0] - 1.0) else {
+        return;
+    };
+    if f.x > b.pos[0] {
+        return;
+    }
+    let Some(q) = pts
+        .iter()
+        .min_by(|p, r| (p.pos[0] - f.x).abs().total_cmp(&(r.pos[0] - f.x).abs()))
+    else {
+        return;
+    };
+    let origin = Vec3::new(q.pos[0] as f32, q.pos[1] as f32, q.z as f32);
+    let yaw = Quat::from_rotation_z(q.dir[1].atan2(q.dir[0]) as f32);
+    let o = (EDGE + 1.2) as f32;
+    let mut k = Kit {
+        m: lit,
+        origin,
+        yaw,
+        cube: MeshData::unit_box(),
+    };
+    for y in [-o, o] {
+        k.block([0.45, 0.45, 7.2], [0.0, y, -1.0], DARK);
+    }
+    k.block([0.6, 2.0 * o + 0.4, 0.5], [0.0, 0.0, 6.2], DARK);
+    let mut g = Kit {
+        m: glow,
+        origin,
+        yaw,
+        cube: MeshData::unit_box(),
+    };
+    let half = (ROAD_WIDTH / 4.0) as f32;
+    for (side, b) in [(1.0f32, f.left), (-1.0, f.right)] {
+        let c = region_colour(b);
+        let dim = [c[0] * 0.35, c[1] * 0.35, c[2] * 0.35];
+        let y = side * half;
+        g.block([0.2, 3.6, 2.2], [-0.4, y, 4.0], dim);
+        // The arrow: a shaft and a head pointing up, over its lane.
+        g.block([0.12, 0.35, 1.0], [-0.55, y, 3.9], c);
+        g.spire(4, [0.12, 1.1], 0.7, [-0.55, y, 4.9], c);
+    }
+}

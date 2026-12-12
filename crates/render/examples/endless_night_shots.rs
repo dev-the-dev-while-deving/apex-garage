@@ -115,6 +115,20 @@ fn main() {
             spots.push(("knot", m.s - 60.0));
         }
     }
+    // `fork` as the fifth argument: the first fork's sign gantry, from 60 m and 25 m before it.
+    if args.get(4).map(String::as_str) == Some("fork") {
+        let road = &world.road;
+        spots.clear();
+        if let Some(f) = road.fork_after(0.0) {
+            if let Some(s) = (0..20_000)
+                .map(|i| i as f64 * 1.0)
+                .find(|&s| road.at(s).is_some_and(|p| p.pos[0] >= f.x))
+            {
+                spots.push(("fork-far", s - 70.0));
+                spots.push(("fork", s - 28.0));
+            }
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 

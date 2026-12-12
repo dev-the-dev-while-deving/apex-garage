@@ -689,6 +689,14 @@ impl Session {
         s
     }
 
+    /// Endless mode: take the fork that decides region `cell` (see [`apex_spec::endless::Endless::choose`]).
+    pub fn choose_fork(&mut self, cell: i64, right: bool) -> bool {
+        self.endless
+            .as_ref()
+            .and_then(|run| run.road.write().ok().map(|mut r| r.choose(cell, right)))
+            .unwrap_or(false)
+    }
+
     /// The whole run's energy books, across resets.
     pub fn run_ledger(&self) -> EnergyLedger {
         let mut e = self.ledger_before_reset.clone();

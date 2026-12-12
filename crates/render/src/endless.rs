@@ -623,6 +623,7 @@ impl EndlessScene {
                 &self.road, k, &pts, &tunnels, &mut mesh, &mut glow, &mut lamps,
             );
             crate::tunnel::build(&pts, &tunnels, &mut mesh, &mut glow, &mut lamps);
+            crate::places::fork_gantry(&self.road, &pts, &mut mesh, &mut glow);
             let id = self.upload(renderer, device, &mesh);
             let glow = (!glow.vertices.is_empty()).then(|| self.upload(renderer, device, &glow));
             self.chunks.insert(

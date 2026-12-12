@@ -1,5 +1,5 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
-// Messages in: start (mode, optional vehicle JSON, and an endless road's seed), controls, wetness, pause, reset,
+// Messages in: start (mode, optional vehicle JSON, and an endless road's seed), controls, wetness, pause, reset, fork,
 // traffic, stop, and garage requests (the stock car files; the dawn garage's setup sheet, builds and figures).
 // Messages out: ready, state (with the endless road's traffic), error, and garage answers (same id as the request).
 import init, { SimCore, stock_cars_json, upgrades_json, build_vehicle_json, performance_json } from './pkg/apex_web_sim.js';
@@ -11,6 +11,7 @@ type In =
   | { type: 'pause'; paused: boolean }
   | { type: 'wetness'; value: number }
   | { type: 'reset' }
+  | { type: 'fork'; cell: number; right: boolean }
   | { type: 'stop' }
   | { type: 'garage'; id: number; op: 'cars' | 'upgrades' | 'build' | 'perf'; a?: string; b?: string };
 
@@ -120,6 +121,10 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
         lastPost = 0;
         if (core && !timer) tick();
       }
+      break;
+    case 'fork':
+      // The endless road: the driver took a fork (the page decides, so the drawing and the physics agree).
+      core?.choose_fork(m.cell, m.right);
       break;
     case 'reset':
       core?.reset_to_track();

@@ -2010,6 +2010,32 @@ impl Game {
         self.world.endless.as_ref().map_or(-1, |e| e.biome() as i32)
     }
 
+    /// Endless mode: the next fork whose gantry stands after `x`, as `[gantry x, region cell, left biome, right
+    /// biome]` (biome indices into `apex_spec::Biome::ALL`). Empty off Endless mode.
+    pub fn endless_fork(&self, x: f32) -> Vec<f32> {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.fork_after(x as f64))
+            .map_or(Vec::new(), |f| {
+                vec![
+                    f.x as f32,
+                    f.cell as f32,
+                    f.left as i32 as f32,
+                    f.right as i32 as f32,
+                ]
+            })
+    }
+
+    /// Endless mode: take the fork that decides region `cell` (the right-hand region if `right`). False when it
+    /// is too late (the land there is drawn already) or off Endless mode.
+    pub fn choose_fork(&mut self, cell: i32, right: bool) -> bool {
+        self.world
+            .endless
+            .as_mut()
+            .is_some_and(|e| e.road.choose(cell as i64, right))
+    }
+
     /// Endless mode: the road point `ahead` metres on from the one nearest `(x, y)`, as `[x, y]` (empty off the
     /// road or off Endless mode). For test drivers and demo clips that steer along the road.
     pub fn endless_aim(&self, x: f32, y: f32, ahead: f32) -> Vec<f32> {
