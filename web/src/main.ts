@@ -14,6 +14,7 @@ import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
 import { parseFlow, nearMissLabel } from './flow-hud.ts';
 import { dawnCard, booksFromState, readMemory } from './dawn.ts';
+import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
@@ -102,6 +103,9 @@ interface Settings {
   music: number;
   /// Endless mode's traffic, as a share of the usual (0 none).
   traffic: number;
+  /// Your own music's volume, 0 to 1, and whether a music app plays beside the game instead.
+  ownVolume: number;
+  beside: boolean;
 }
 
 /// HUD text as last written, so a frame only touches the page where something changed: rewriting the same text
@@ -116,8 +120,11 @@ let rpmLit = -1;
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1 });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false });
 if (typeof settings.traffic !== 'number') settings.traffic = 1;
+if (typeof settings.ownVolume !== 'number') settings.ownVolume = 0.7;
+const ownMusic = new OwnMusic();
+if (typeof settings.beside !== 'boolean') settings.beside = false;
 if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
 if (!['slide', 'tilt', 'buttons'].includes(settings.touchSteer)) settings.touchSteer = 'slide';
 settings.curves = { ...DEFAULT_CURVES, ...settings.curves };
@@ -463,6 +470,11 @@ window.addEventListener('keydown', (e) => {
 
       if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
+      if (!MUSIC && endlessSeed !== null && k === 'KeyM' && ownMusic.playing) void ownMusic.next();
+      if (!MUSIC && endlessSeed !== null && k === 'KeyN') {
+        if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(endlessSeed);
+        else flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'ADD YOUR MUSIC IN SETTINGS > SOUND', 2500);
+      }
       if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
@@ -655,6 +667,7 @@ function startEndless() {
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
   if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
+  if (ownMusicOn()) ownMusic.start(endlessSeed);
   worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
@@ -1137,6 +1150,7 @@ function showDawn(s: Float32Array) {
   paused = true;
   touch.release();
   worker?.postMessage({ type: 'pause', paused: true });
+  ownMusic.setPaused(true);
   show('dawn');
 }
 
@@ -1144,6 +1158,7 @@ function showDawn(s: Float32Array) {
 function keepDriving() {
   paused = false;
   worker?.postMessage({ type: 'pause', paused: false });
+  ownMusic.setPaused(false);
   show('hud');
 }
 
@@ -1161,6 +1176,7 @@ function togglePause() {
   paused = !paused;
   touch.release();
   worker?.postMessage({ type: 'pause', paused });
+  ownMusic.setPaused(paused);
   if (paused) {
     fillPause();
     show('pause');
@@ -1175,6 +1191,7 @@ function quit() {
   finished = false;
   if (endlessSeed !== null) saveValue('apex.endless.best', endlessBest);
   leaveEndless();
+  ownMusic.stop();
   worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle });
   show('title');
 }
@@ -1337,7 +1354,12 @@ function syncSettings() {
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
   $<HTMLInputElement>('set-music').value = String(settings.music);
   $('set-music').parentElement!.hidden = !MUSIC;
-  audio.setVolume(settings.volume);
+  audio.setVolume(settings.volume * (settings.beside ? BESIDE_ENGINE : 1));
+  $<HTMLInputElement>('set-own-volume').value = String(settings.ownVolume);
+  $<HTMLInputElement>('set-beside').checked = settings.beside;
+  ownMusic.setVolume(settings.ownVolume);
+  if (settings.beside || !settings.sound) ownMusic.stop();
+  showOwnCount();
   updateMenuAudio();
 }
 
@@ -1380,6 +1402,46 @@ $<HTMLInputElement>('set-volume').oninput = (e) => {
   saveSettings();
   syncSettings();
 };
+// ---------- Your own music (own-music.ts) ----------
+
+function showOwnCount() {
+  const n = ownMusic.tracks.length;
+  txt('own-count', n ? `${n} SONG${n > 1 ? 'S' : ''}` : 'NO SONGS');
+}
+/// Whether your own music should play on this drive.
+function ownMusicOn(): boolean {
+  return settings.sound && !settings.beside && ownMusic.tracks.length > 0;
+}
+$<HTMLInputElement>('own-files').onchange = async (e) => {
+  const input = e.target as HTMLInputElement;
+  if (!input.files?.length) return;
+  try {
+    const n = await ownMusic.add(input.files);
+    if (!n) flash('NO MUSIC FILES IN THAT PICK', 2500);
+  } catch (err) {
+    console.warn('could not keep your music:', err);
+    flash('COULD NOT KEEP THOSE FILES IN THIS BROWSER', 3000);
+  }
+  input.value = '';
+  showOwnCount();
+};
+$('own-clear').onclick = async () => {
+  await ownMusic.clear();
+  showOwnCount();
+};
+$<HTMLInputElement>('set-own-volume').oninput = (e) => {
+  settings.ownVolume = Number((e.target as HTMLInputElement).value);
+  saveSettings();
+  ownMusic.setVolume(settings.ownVolume);
+};
+$<HTMLInputElement>('set-beside').onchange = (e) => {
+  settings.beside = (e.target as HTMLInputElement).checked;
+  saveSettings();
+  syncSettings();
+};
+ownMusic.onSong = (name) => { if (racing) flash(`♪ ${name.toUpperCase()}`, 3000); };
+void ownMusic.load().then(showOwnCount);
+
 // Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
 $('set-sound').addEventListener('change', () => {
   if (settings.sound) void audio.start();
@@ -1755,6 +1817,7 @@ if (new URLSearchParams(location.search).has('test')) {
     title: (biome: number, news: string) => regionTitle(biome, news),
     hour: (h: number) => { journey.hour = h; },
     fork: () => ({ next: nextFork, taken, decided: forkDecided, points: route.length }),
+    music: () => ownMusic.status(),
     takeFork: (right: boolean) => (nextFork && state ? takeFork(nextFork, right, [state[0], state[1]]) : null),
     style: (json: string) => game?.set_style(json),
   };
