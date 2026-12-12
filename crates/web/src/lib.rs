@@ -4,6 +4,7 @@
 //! passes the newest state to [`Game::set_state`] and calls [`Game::frame`] once per animation frame.
 
 mod cinema;
+pub mod flow;
 mod particles;
 
 pub use particles::{slide_past_grip, Effects, Particles, SkidMarks, TyreSource};
@@ -166,6 +167,9 @@ pub struct World {
     /// Streetlight posts along the circuit (drawn and lit by night looks).
     street_lamps: Vec<apex_render::StreetLamp>,
     pub endless: Option<EndlessScene>,
+    /// Endless mode's flow meter, and what it reported since the page last asked.
+    pub flow: flow::Flow,
+    flow_events: Vec<flow::Event>,
     /// Whether the endless world still needs its first full build.
     endless_fresh: bool,
     /// The garage's turntable, drawn instead of everything else while it is set.
@@ -536,6 +540,8 @@ impl World {
             view: View::Chase,
             camera_ready: false,
             endless: None,
+            flow: flow::Flow::default(),
+            flow_events: Vec::new(),
             endless_fresh: false,
             street_lamps: apex_render::street::track_lamps(&track),
             showroom: None,
@@ -755,6 +761,30 @@ impl World {
     }
 
     /// Emit and move particles, record persistent tyre skid marks, and update remote wheel motion for `dt` s.
+    /// Move the flow meter on (Endless mode only) and let the city's lights answer it.
+    pub fn update_flow(&mut self, dt: f32) {
+        let (Some(e), Some(t)) = (self.endless.as_mut(), self.traffic.as_ref()) else {
+            return;
+        };
+        let f = self.pose.rotation * Vec3::X;
+        let fwd = Vec3::new(f.x, f.y, 0.0).normalize_or(Vec3::X);
+        let cars: Vec<(Vec3, f32)> = t.vehicles().collect();
+        let off_road = self.surface.iter().filter(|&&s| s >= 2).count() >= 2;
+        let events = self.flow.update(
+            dt,
+            self.pose.position,
+            fwd,
+            self.motion.speed,
+            &cars,
+            off_road,
+        );
+        self.flow_events.extend(events);
+        if self.flow_events.len() > 16 {
+            self.flow_events.drain(..self.flow_events.len() - 16);
+        }
+        e.glow = 1.0 + 0.7 * self.flow.level;
+    }
+
     pub fn update_particles(&mut self, dt: f32) {
         if self.showroom.is_some() || dt <= 0.0 {
             return;
@@ -1134,6 +1164,8 @@ impl World {
             }
         }
         self.endless = seed.map(EndlessScene::new);
+        self.flow.reset();
+        self.flow_events.clear();
         self.cinema = None;
         self.endless_fresh = true;
         self.skids.clear();
@@ -1346,6 +1378,8 @@ impl World {
         let mut street_lights = Vec::new();
         let street = self.atmosphere.street;
         if let (true, Some(e)) = (street > 0.0, &self.endless) {
+            // In flow the street burns brighter.
+            let street = street * (1.0 + 0.8 * self.flow.level);
             // The endless road's own lights: streetlights, neon, tunnel lamps and the traffic's headlights.
             let eye = self.camera.eye;
             let fwd = (self.camera.target - eye).normalize_or_zero();
@@ -1941,6 +1975,28 @@ impl Game {
             .set_endless(&mut self.renderer, Some(seed as u64));
     }
 
+    /// Endless mode's flow meter: level (0-1), streak, best streak, drafting (0/1), then the number of events since
+    /// the last call and 3 numbers each: kind (1 near miss, 2 crash), how close (0-1), oncoming (0/1).
+    pub fn flow_state(&mut self) -> Vec<f32> {
+        let w = &mut self.world;
+        let mut out = vec![
+            w.flow.level,
+            w.flow.streak as f32,
+            w.flow.best as f32,
+            if w.flow.drafting { 1.0 } else { 0.0 },
+            w.flow_events.len() as f32,
+        ];
+        for e in w.flow_events.drain(..) {
+            out.extend(match e {
+                flow::Event::NearMiss { close, oncoming } => {
+                    [1.0, close, if oncoming { 1.0 } else { 0.0 }]
+                }
+                flow::Event::Crash => [2.0, 0.0, 0.0],
+            });
+        }
+        out
+    }
+
     /// The biome the car is driving through in Endless mode (index into `apex_spec::Biome::ALL`), or -1.
     pub fn endless_biome(&self) -> i32 {
         self.world.endless.as_ref().map_or(-1, |e| e.biome() as i32)
@@ -2113,6 +2169,7 @@ impl Game {
         }
         self.renderer.set_film(film, cut);
         self.world.update_particles(step);
+        self.world.update_flow(step);
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,

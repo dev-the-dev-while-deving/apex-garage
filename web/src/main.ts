@@ -12,6 +12,7 @@ import { Governor, pixelStep, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
+import { parseFlow, nearMissLabel } from './flow-hud.ts';
 import { skyFor, advanceClock, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
 import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
@@ -669,10 +670,44 @@ function leaveEndless() {
   cinema.reset();
   $('film-btn').setAttribute('aria-pressed', 'false');
   game?.clear_endless();
+  $('hud-flow').hidden = true;
   applyConditions();
 }
 
+/// When the flow call-out should fade, ms (performance.now).
+let flowCallUntil = 0;
+
+/// The flow meter: fill the bar and call out each near miss.
+function updateFlowHud() {
+  const g = game;
+  if (!g) return;
+  const f = parseFlow(g.flow_state());
+  const el = $('hud-flow');
+  el.hidden = false;
+  const pct = Math.round(f.level * 100);
+  $('flow-fill').style.width = `${pct}%`;
+  el.querySelector('.flow-bar')!.setAttribute('aria-valuenow', String(pct));
+  el.classList.toggle('hot', f.level > 0.66);
+  el.classList.toggle('draft', f.drafting);
+  const call = $('flow-call');
+  const now = performance.now();
+  const last = f.events[f.events.length - 1];
+  if (last) {
+    call.textContent = last.kind === 'crash' ? 'FLOW LOST' : nearMissLabel(last.close, last.oncoming, f.streak);
+    call.classList.toggle('crash', last.kind === 'crash');
+    call.classList.add('show');
+    flowCallUntil = now + 1100;
+  } else if (f.drafting && now > flowCallUntil) {
+    call.textContent = 'SLIPSTREAM';
+    call.classList.remove('crash');
+    call.classList.add('show');
+    flowCallUntil = now + 200;
+  }
+  if (now > flowCallUntil) call.classList.remove('show');
+}
+
 function updateEndlessHud(s: Float32Array) {
+  updateFlowHud();
   const km = Math.max(0, s[S.road]) / 1000;
   txt('hud-lap', km.toFixed(km < 10 ? 2 : 1));
   txt('hud-time', fmtTime(s[S.simTime]));
