@@ -107,6 +107,9 @@
     <div class="flow-bar" role="meter" aria-label="Flow" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="flow-fill"></i></div>
     <span class="flow-call" id="flow-call" aria-live="polite"></span>
   </div>
+  <div class="hud-fork box" id="hud-fork" role="status" hidden>
+    <span class="fork-side" id="fork-left"></span><span class="fork-mid" id="fork-dist"></span><span class="fork-side" id="fork-right"></span>
+  </div>
   <div class="album box" id="album" hidden aria-label="Postcard album">
     <span class="h2">POSTCARDS <span class="small" id="album-count"></span></span>
     <span class="small">Stop at chai stalls, dhabas, viewpoints and villages, and reach every region. Stamps stay in this browser.</span>
@@ -149,6 +152,8 @@
       <div class="kv line"><span>FUEL USED</span><span class="strong" id="p-fuel">-</span></div>
       <div class="kv line"><span>TERRAINS</span><span class="strong" id="p-biomes">-</span></div>
       <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>
+      <span class="label">TONIGHT'S ROUTE</span>
+      <canvas class="night-map" id="p-map" width="300" height="140" aria-label="Map of tonight's route"></canvas>
       <p class="body muted-text push">Esc or Start resumes. The physics stops while paused.</p>
     </div>
   </div>
@@ -170,6 +175,10 @@
       <span class="label">WHERE THE FUEL'S ENERGY WENT</span>
       <div class="dawn-bar" id="dawn-bar" role="img" aria-label="Where the fuel's energy went"></div>
       <div class="dawn-legend" id="dawn-legend"></div>
+    </div>
+    <div class="stack-8">
+      <span class="label" id="dawn-route">THE ROUTE</span>
+      <canvas class="night-map" id="dawn-map" width="560" height="150" aria-label="Map of the night's route"></canvas>
     </div>
     <p class="body dawn-judge" id="dawn-judge" hidden></p>
     <div class="card-inner stack-8 dawn-lesson">

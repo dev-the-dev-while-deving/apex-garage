@@ -199,6 +199,11 @@ impl SimCore {
         self.session.reset_to_track();
     }
 
+    /// Endless mode: take the fork that decides region `cell` (the right-hand region if `right`).
+    pub fn choose_fork(&mut self, cell: i32, right: bool) -> bool {
+        self.session.choose_fork(cell as i64, right)
+    }
+
     pub fn set_mode(&mut self, mode: &str) {
         self.session.set_mode(parse_mode(mode));
     }

@@ -14,6 +14,7 @@ import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
 import { parseFlow, nearMissLabel } from './flow-hud.ts';
 import { dawnCard, booksFromState, readMemory } from './dawn.ts';
+import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
@@ -646,6 +647,7 @@ function startEndless() {
   journey.chapter = '';
   journey.dawnShown = false;
   journey.driven = 0;
+  resetForks();
   journey.sky = conditions.weather;
   journey.was = conditions.weather;
   journey.changedAt = 0;
@@ -765,6 +767,105 @@ function updateEndlessHud(s: Float32Array) {
   tapeDeck.update(Math.abs(s[S.speed]), endlessBiome);
   updateRoadside(s, flashed);
   updateJourney(s);
+  updateForks(s);
+}
+
+// ---------- Forks and the night map (forks.ts) ----------
+
+/// Tonight's route, the forks taken, the next fork ahead and the last region cell decided.
+let route: MapPoint[] = [];
+let taken: Taken[] = [];
+let nextFork: Fork | null = null;
+let forkDecided = -1;
+
+function resetForks() {
+  route = [];
+  taken = [];
+  nextFork = null;
+  forkDecided = -1;
+  $('hud-fork').hidden = true;
+}
+
+function updateForks(s: Float32Array) {
+  if (!game) return;
+  const car: [number, number] = [s[0], s[1]];
+  record(route, { x: car[0], y: car[1], biome: Math.max(0, endlessBiome) });
+  if (!nextFork || nextFork.cell <= forkDecided) nextFork = readFork(game.endless_fork(car[0] - 1));
+  const f = nextFork;
+  const box = $('hud-fork');
+  if (!f || f.cell <= forkDecided) {
+    box.hidden = true;
+    return;
+  }
+  const ahead = f.x - car[0];
+  const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
+  if (ahead > ANNOUNCE_M) {
+    box.hidden = true;
+    return;
+  }
+  const [ln, rn] = [Game.biome_name(f.left), Game.biome_name(f.right)];
+  if (ahead > 0) {
+    box.hidden = false;
+    const left = $('fork-left');
+    const right = $('fork-right');
+    left.textContent = `◀ ${ln.toUpperCase()}`;
+    right.textContent = `${rn.toUpperCase()} ▶`;
+    left.style.color = REGION_COLOURS[f.left] ?? '';
+    right.style.color = REGION_COLOURS[f.right] ?? '';
+    const right_ = takesRight(offset);
+    left.classList.toggle('on', !right_);
+    right.classList.toggle('on', right_);
+    txt('fork-dist', ahead > 100 ? `FORK ${Math.round(ahead / 100) * 100} M` : 'FORK');
+    return;
+  }
+  // Under the gantry: the side of the road decides.
+  takeFork(f, takesRight(offset), car);
+}
+
+/// Take fork `f`, for the physics and the drawing alike.
+function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
+  forkDecided = f.cell;
+  $('hud-fork').hidden = true;
+  const ok = game?.choose_fork(f.cell, right) ?? false;
+  worker?.postMessage({ type: 'fork', cell: f.cell, right });
+  const biome = right ? f.right : f.left;
+  taken.push({ x: car[0], y: car[1], biome, right });
+  flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR CHOICE`, 3000);
+  nextFork = null;
+  return ok;
+}
+
+/// Draw tonight's route on a canvas: the road coloured by region, a ring where each fork was taken.
+function drawMap(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const { width: w, height: h } = canvas;
+  ctx.clearRect(0, 0, w, h);
+  if (route.length < 2) return;
+  const at = fitter(route, w, h, 10);
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  for (let i = 1; i < route.length; i++) {
+    const [ax, ay] = at(route[i - 1].x, route[i - 1].y);
+    const [bx, by] = at(route[i].x, route[i].y);
+    ctx.strokeStyle = REGION_COLOURS[route[i].biome] ?? '#ccc';
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 2;
+  for (const t of taken) {
+    const [x, y] = at(t.x, t.y);
+    ctx.strokeStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(x, y, 5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const end = route[route.length - 1];
+  const [ex, ey] = at(end.x, end.y);
+  ctx.fillStyle = '#ff8a4c';
+  ctx.fillRect(ex - 3, ey - 3, 6, 6);
 }
 
 /// The roadside: places ahead, stops with the camera panning round, postcards, fuel and checkpoints.
@@ -1024,6 +1125,8 @@ function showDawn(s: Float32Array) {
   const judged = [change ? `LAST NIGHT'S GARAGE CHANGE: ${change.toUpperCase()}.` : '', card.judgement?.text ?? ''].filter(Boolean).join(' ');
   $('dawn-judge').hidden = !judged;
   txt('dawn-judge', judged);
+  txt('dawn-route', taken.length ? `THE ROUTE · ${taken.length} FORK${taken.length > 1 ? 'S' : ''}, ${taken.map((t) => Game.biome_name(t.biome).toUpperCase()).join(', ')}` : 'THE ROUTE');
+  drawMap($('dawn-map') as HTMLCanvasElement);
   txt('dawn-lesson-title', card.lesson.title);
   txt('dawn-fact', card.lesson.fact);
   txt('dawn-change', card.lesson.change);
@@ -1169,6 +1272,7 @@ function fillPause() {
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
   $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
+  drawMap($('p-map') as HTMLCanvasElement);
 }
 
 // ---------- Controls and settings screen ----------
@@ -1650,6 +1754,8 @@ if (new URLSearchParams(location.search).has('test')) {
     cine: () => game?.cinematic_shot() ?? '',
     title: (biome: number, news: string) => regionTitle(biome, news),
     hour: (h: number) => { journey.hour = h; },
+    fork: () => ({ next: nextFork, taken, decided: forkDecided, points: route.length }),
+    takeFork: (right: boolean) => (nextFork && state ? takeFork(nextFork, right, [state[0], state[1]]) : null),
     style: (json: string) => game?.set_style(json),
   };
 }

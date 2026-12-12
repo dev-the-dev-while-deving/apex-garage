@@ -399,7 +399,25 @@ pub struct Endless {
     flight: Option<Flight>,
     next_site: f64,
     hills: VecDeque<Hill>,
+    /// Regions the driver chose at forks (see [`Endless::fork_at`]), by cell.
+    choices: std::collections::BTreeMap<i64, Biome>,
 }
+
+/// A fork in the road: where its sign gantry stands (x, m), the region cell it decides, and the two regions on
+/// offer (left lane, right lane). The left is the way the road would have gone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fork {
+    pub x: f64,
+    pub cell: i64,
+    pub left: Biome,
+    pub right: Biome,
+}
+
+/// Forks decide every other region, from the third on.
+const FORK_FIRST: i64 = 3;
+/// How far into the region two before the one it decides a fork's gantry stands, m along x: far enough back
+/// that the road and land of the decided region are not generated yet (the renderer runs about 2.6 km ahead).
+const FORK_INTO: f64 = 900.0;
 
 /// Size of the tight bends in twisty biomes (heading, radians) and their wavelength along the road, m.
 const BENDS: f64 = 0.42;
@@ -438,6 +456,7 @@ impl Endless {
             flight: None,
             next_site: 0.0,
             hills: VecDeque::new(),
+            choices: std::collections::BTreeMap::new(),
         };
         e.next_site = e.site_after(0.0);
         // Start level with the land, heading where the road wants to go.
@@ -987,7 +1006,70 @@ impl Endless {
             .map_or(Biome::Meadow, |b| b.0)
     }
 
+    /// The fork that decides region `cell`, if one does.
+    pub fn fork_for(&self, cell: i64) -> Option<Fork> {
+        if cell < FORK_FIRST || (cell - FORK_FIRST) % 2 != 0 {
+            return None;
+        }
+        let left = self.default_biome(cell);
+        let before = self.biome_of(cell - 1);
+        let options: Vec<Biome> = Biome::ALL
+            .iter()
+            .copied()
+            .filter(|&b| b != left && b != before)
+            .collect();
+        let right = options[(hash(self.seed ^ 0xF0, cell, 0) >> 20) as usize % options.len()];
+        Some(Fork {
+            x: (cell - 2) as f64 * BIOME_LENGTH + FORK_INTO,
+            cell,
+            left,
+            right,
+        })
+    }
+
+    /// The next fork whose gantry stands after `x`.
+    pub fn fork_after(&self, x: f64) -> Option<Fork> {
+        let first = ((x - FORK_INTO) / BIOME_LENGTH).floor() as i64 + 2;
+        (first.max(FORK_FIRST)..first.max(FORK_FIRST) + 3)
+            .filter_map(|c| self.fork_for(c))
+            .find(|f| f.x > x)
+    }
+
+    /// Take a fork: region `fork.cell` becomes `left` or `right`. Refused (false) once the land there has been
+    /// generated, so every copy of the road (physics and drawing) stays the same.
+    pub fn choose(&mut self, cell: i64, right: bool) -> bool {
+        let Some(f) = self.fork_for(cell) else {
+            return false;
+        };
+        if self.head.x > cell as f64 * BIOME_LENGTH - BIOME_BLEND - 50.0 {
+            return false;
+        }
+        self.choices
+            .insert(cell, if right { f.right } else { f.left });
+        true
+    }
+
     fn biome_of(&self, cell: i64) -> Biome {
+        if let Some(&b) = self.choices.get(&cell) {
+            return b;
+        }
+        let b = self.default_biome(cell);
+        // A chosen region is never repeated straight after.
+        match self.choices.get(&(cell - 1)) {
+            Some(&prev) if prev == b => {
+                let n = Biome::COUNTRY.len();
+                let i = Biome::COUNTRY
+                    .iter()
+                    .position(|&c| c == b)
+                    .map_or(0, |i| (i + 1) % n);
+                Biome::COUNTRY[i]
+            }
+            _ => b,
+        }
+    }
+
+    /// The region the road takes at `cell` when nobody chooses.
+    fn default_biome(&self, cell: i64) -> Biome {
         // The start is always a meadow, so the first kilometre is gentle, and the first city follows it.
         if cell <= 0 {
             return Biome::Meadow;
@@ -1360,6 +1442,35 @@ pub fn noise2(seed: u64, x: f64, y: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forks_offer_two_regions_and_the_choice_shapes_the_road_ahead() {
+        let mut e = Endless::new(7);
+        assert!(e.fork_for(4).is_none() && e.fork_for(2).is_none());
+        let f = e.fork_after(0.0).unwrap();
+        assert_eq!(f.cell, 3);
+        assert_ne!(f.left, f.right);
+        assert_eq!(e.biome_of(3), f.left);
+        // Drive (generate) up to the gantry, as the renderer would run ahead of it.
+        let s = f.x + 2600.0;
+        let mut drawing = Endless::new(7);
+        e.ensure(f.x);
+        drawing.ensure(s);
+        assert!(e.choose(3, true) && drawing.choose(3, true));
+        assert_eq!(e.biome(3.0 * BIOME_LENGTH + 1200.0), f.right);
+        e.ensure(s + 4000.0);
+        drawing.ensure(s + 4000.0);
+        let (a, b) = (e.at(s + 3000.0).unwrap(), drawing.at(s + 3000.0).unwrap());
+        assert!((a.pos[0] - b.pos[0]).abs() < 1e-9 && (a.z - b.z).abs() < 1e-9);
+        // Too late once the region is generated.
+        assert!(!e.choose(3, false));
+        let next = e.fork_after(f.x).unwrap();
+        assert_eq!(next.cell, 5);
+        assert_ne!(
+            e.biome(4.0 * BIOME_LENGTH + 1200.0),
+            e.biome(3.0 * BIOME_LENGTH + 1200.0)
+        );
+    }
 
     #[test]
     fn same_seed_same_world_however_it_is_streamed() {
