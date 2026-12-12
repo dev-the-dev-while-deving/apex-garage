@@ -64,6 +64,19 @@ impl Kind {
         )
     }
 
+    /// The wake it leaves: share of a following car's drag it takes away right behind it, and how far back the
+    /// wake reaches (the distance over which that falls to about a third), m. Estimated: road and wind-tunnel
+    /// tests find around half the drag gone a few metres behind a lorry, and much less behind a small car.
+    fn wake(self) -> (f64, f64) {
+        match self {
+            Kind::Hatch => (0.25, 12.0),
+            Kind::Van => (0.35, 16.0),
+            Kind::Truck => (0.5, 28.0),
+            Kind::Bus => (0.5, 30.0),
+            Kind::Auto => (0.12, 7.0),
+        }
+    }
+
     /// Speed the driver likes on an open road, m/s, before a little personal variation.
     fn cruise(self) -> f64 {
         match self {
@@ -392,6 +405,35 @@ impl Traffic {
         });
     }
 
+    /// Share of drag the traffic's wakes take from a car at `pos` heading `fwd` (unit, flat) whose nose is
+    /// `nose` m ahead of `pos`: 0 in clean air, up to [`apex_sim::vehicle::MAX_SLIPSTREAM`] tucked in behind a
+    /// truck. Only vehicles going the same way count; wakes overlap as `1 - product of (1 - each)`.
+    pub fn slipstream(&self, road: &Endless, pos: DVec3, fwd: DVec3, nose: f64) -> f64 {
+        let left = DVec3::new(-fwd.y, fwd.x, 0.0);
+        let mut clean = 1.0;
+        for c in &self.cars {
+            let Some((p, h)) = c.pose(road) else {
+                continue;
+            };
+            let heading = DVec3::new(h.cos(), h.sin(), 0.0);
+            if heading.dot(fwd) < 0.8 {
+                continue;
+            }
+            let rel = p - pos;
+            let (fp, _) = c.kind.size();
+            let gap = rel.dot(fwd) - fp.half_length - nose;
+            if gap < 0.0 {
+                continue;
+            }
+            let (share, reach) = c.kind.wake();
+            // Full shelter while lined up within the vehicle's width, fading out over a metre beyond it.
+            let side = rel.dot(left).abs() - fp.half_width;
+            let lined_up = (1.0 - side.max(0.0)).max(0.0);
+            clean *= 1.0 - share * (-gap / reach).exp() * lined_up;
+        }
+        (1.0 - clean).clamp(0.0, apex_sim::vehicle::MAX_SLIPSTREAM)
+    }
+
     /// The traffic for the renderer, [`STRIDE`] numbers each: `[x, y, z, heading, kind, paint, braking, hazard]`.
     pub fn state(&self, road: &Endless) -> Vec<f32> {
         let mut out = Vec::with_capacity(self.cars.len() * STRIDE);
@@ -410,5 +452,54 @@ impl Traffic {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A truck 6 m ahead of the car's nose, going the same way in the same lane.
+    fn lined_up(dir: f64, side: f64, gap: f64) -> f64 {
+        let mut road = Endless::new(3);
+        road.ensure(600.0);
+        let mut t = Traffic::new(3);
+        t.density = 0.0;
+        let s_car = 200.0;
+        let (truck, _) = Kind::Truck.size();
+        t.place(
+            s_car + 2.5 + truck.half_length + gap,
+            dir,
+            Kind::Truck,
+            16.0,
+        );
+        let me = Car {
+            s: s_car,
+            dir: 1.0,
+            speed: 0.0,
+            cruise: 0.0,
+            kind: Kind::Hatch,
+            paint: 0,
+            stopped: 0.0,
+            braking: false,
+        };
+        let (p, h) = me.pose(&road).unwrap();
+        let fwd = DVec3::new(h.cos(), h.sin(), 0.0);
+        let left = DVec3::new(-fwd.y, fwd.x, 0.0);
+        t.slipstream(&road, p + left * side, fwd, 2.5)
+    }
+
+    #[test]
+    fn a_truck_ahead_takes_drag_away_and_its_wake_fades_with_distance() {
+        let close = lined_up(1.0, 0.0, 3.0);
+        let far = lined_up(1.0, 0.0, 40.0);
+        assert!((0.35..0.6).contains(&close), "{close}");
+        assert!(far < 0.15 && far < close, "{far}");
+    }
+
+    #[test]
+    fn no_slipstream_beside_the_wake_or_from_oncoming_traffic() {
+        assert!(lined_up(1.0, 3.5, 3.0) < 1e-9);
+        assert!(lined_up(-1.0, 0.0, 3.0) < 1e-9);
     }
 }

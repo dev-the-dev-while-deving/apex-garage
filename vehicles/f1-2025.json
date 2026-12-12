@@ -376,7 +376,8 @@
       "max_torque_nm": {
         "v": 5000,
         "est": "Carbon-carbon brakes, sized to lock the fronts near 3 g at moderate speed; with downforce, braking peaks above 5 g. Needs a primary source."
-      }
+      },
+      "disc_material": "carbon"
     },
     {
       "type": "brakes",
@@ -388,7 +389,8 @@
       "max_torque_nm": {
         "v": 2400,
         "est": "Rear brake-by-wire shares braking with the MGU-K; modelled as friction only. Needs a primary source."
-      }
+      },
+      "disc_material": "carbon"
     },
     {
       "type": "steering",

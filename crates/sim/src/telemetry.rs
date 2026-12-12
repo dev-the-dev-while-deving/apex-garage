@@ -14,6 +14,9 @@ pub struct WheelTelemetry {
     pub compression_m: f64,
     pub contact: bool,
     pub rpm: f64,
+    /// Brake disc temperature, °C (ambient while brake heat is off).
+    #[serde(default)]
+    pub brake_temp_c: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

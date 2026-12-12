@@ -1,4 +1,5 @@
-//! The state a car wears in over a race: tyre temperature, wear and flat spots, body damage, and fuel left.
+//! The state a car wears in over a race: tyre temperature, wear and flat spots, brake temperature, body damage,
+//! and fuel left.
 //!
 //! All of it is off by default ([`Condition::default`]), so the validation runs and the racing line, which measure
 //! the car as published, always see fresh tyres at working temperature and an undamaged car. A race session
@@ -9,6 +10,7 @@
 //! a couple of hundred kilometres at race pace, and contact damage that costs pace without stopping the car.
 
 use crate::contact::Kick;
+use apex_spec::DiscMaterial;
 use glam::{DQuat, DVec3};
 
 /// Air and track temperature the tyres start at and cool towards, °C (estimated: a mild day).
@@ -32,6 +34,70 @@ const WEAR_PER_J: f64 = 1.0 / 400.0e6;
 /// A locked wheel at speed grinds a flat spot: share per metre slid (estimated: a 1 s lock at 30 m/s leaves a
 /// noticeable 0.06).
 const FLAT_PER_M: f64 = 0.002;
+
+/// How one kind of brake disc heats, cools and grips (every value estimated: no published data for these cars).
+struct DiscModel {
+    /// Heat capacity of the disc, pads and the hot part of the caliper, J/K.
+    heat_capacity: f64,
+    /// Cooling to the air: conductance at rest and its growth with speed, W/K and W/K per m/s.
+    cool_still: f64,
+    cool_per_ms: f64,
+    /// Braking effect as a share of full: `cold` at ambient, rising to 1 at `warm_c`, full up to `fade_c`, then
+    /// falling to `faded` at `fade_c + fade_span` and staying there.
+    cold: f64,
+    warm_c: f64,
+    fade_c: f64,
+    fade_span: f64,
+    faded: f64,
+}
+
+/// Cast iron road brakes: about 9 kg of disc, near full bite from cold, fading past 550 °C (estimated from typical
+/// road-car brake behaviour).
+const IRON: DiscModel = DiscModel {
+    heat_capacity: 4_500.0,
+    cool_still: 4.0,
+    cool_per_ms: 1.6,
+    cold: 0.92,
+    warm_c: 150.0,
+    fade_c: 550.0,
+    fade_span: 250.0,
+    faded: 0.6,
+};
+
+/// Carbon-carbon racing brakes: a light disc that heats hundreds of degrees in one stop and cools fast in the
+/// ducted airflow; works best from about 400 to 1,000 °C (the window teams quote), weak when cold (estimated:
+/// real cold carbon bites worse, but 0.7 keeps a cold first stop safe).
+const CARBON: DiscModel = DiscModel {
+    heat_capacity: 2_000.0,
+    cool_still: 10.0,
+    cool_per_ms: 5.0,
+    cold: 0.7,
+    warm_c: 400.0,
+    fade_c: 1_000.0,
+    fade_span: 200.0,
+    faded: 0.7,
+};
+
+fn disc_model(m: DiscMaterial) -> &'static DiscModel {
+    match m {
+        DiscMaterial::Iron => &IRON,
+        DiscMaterial::Carbon => &CARBON,
+    }
+}
+
+/// Braking effect of a disc of material `m` at `temp_c`, share of full (1 in its working range).
+pub fn brake_effect(m: DiscMaterial, temp_c: f64) -> f64 {
+    let d = disc_model(m);
+    if temp_c < d.warm_c {
+        let t = ((temp_c - AMBIENT_C) / (d.warm_c - AMBIENT_C)).clamp(0.0, 1.0);
+        d.cold + (1.0 - d.cold) * t
+    } else if temp_c <= d.fade_c {
+        1.0
+    } else {
+        let t = ((temp_c - d.fade_c) / d.fade_span).min(1.0);
+        1.0 - (1.0 - d.faded) * t
+    }
+}
 
 /// One tyre's condition.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,18 +167,35 @@ pub struct ConditionModel {
     pub damage: bool,
     /// Damage also hurts the car: power, drag and wheel alignment (Realistic mode).
     pub mechanical_damage: bool,
+    /// Brake discs heat as they brake and cool in the airflow; cold or overheated brakes bite less.
+    pub brake_heat: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Condition {
     pub model: ConditionModel,
     /// FL, FR, RL, RR.
     pub tyres: [TyreCondition; 4],
+    /// Brake disc temperature per wheel, °C (FL, FR, RL, RR). Starts at the ambient temperature.
+    pub brake_temp_c: [f64; 4],
     pub damage: Damage,
     /// Fuel left, L. `None`: an endless supply (the default, and every mode but endurance races).
     pub fuel_l: Option<f64>,
     /// Fuel burnt since the car was made, L (counted whether or not the tank is limited).
     pub fuel_burnt_l: f64,
+}
+
+impl Default for Condition {
+    fn default() -> Self {
+        Self {
+            model: ConditionModel::default(),
+            tyres: [TyreCondition::default(); 4],
+            brake_temp_c: [AMBIENT_C; 4],
+            damage: Damage::default(),
+            fuel_l: None,
+            fuel_burnt_l: 0.0,
+        }
+    }
 }
 
 impl Condition {
@@ -150,6 +233,29 @@ impl Condition {
         self.mechanical().map_or(1.0, |d| {
             1.0 - 0.35 * d.front.min(1.0) - 0.1 * d.rear.min(1.0)
         })
+    }
+
+    /// Braking effect of wheel `i`'s brake (disc material `m`) at its temperature: 1 when brake heat is off.
+    pub fn brake_scale(&self, i: usize, m: DiscMaterial) -> f64 {
+        if self.model.brake_heat {
+            brake_effect(m, self.brake_temp_c[i])
+        } else {
+            1.0
+        }
+    }
+
+    /// Advance the brake discs by `dt`: `work[i]` is the heat brake `i` took in over the step (J), `disc[i]` its
+    /// material, `speed` the car's speed (m/s).
+    pub fn update_brakes(&mut self, dt: f64, work: [f64; 4], disc: [DiscMaterial; 4], speed: f64) {
+        if !self.model.brake_heat {
+            return;
+        }
+        for i in 0..4 {
+            let d = disc_model(disc[i]);
+            let t = &mut self.brake_temp_c[i];
+            let cool = (d.cool_still + d.cool_per_ms * speed.abs()) * (*t - AMBIENT_C) * dt;
+            *t = (*t + (work[i].max(0.0) - cool) / d.heat_capacity).max(AMBIENT_C - 30.0);
+        }
     }
 
     /// Drag multiplier: a damaged nose catches air.
@@ -334,6 +440,35 @@ mod tests {
             DQuat::IDENTITY,
         );
         assert_eq!(before, c.damage);
+    }
+
+    #[test]
+    fn carbon_brakes_heat_in_a_big_stop_and_cool_on_the_straight() {
+        let mut c = Condition::default();
+        c.enable(ConditionModel {
+            brake_heat: true,
+            ..Default::default()
+        });
+        let carbon = [DiscMaterial::Carbon; 4];
+        // Cold carbon bites less; iron barely notices.
+        assert!(c.brake_scale(0, DiscMaterial::Carbon) < 0.75);
+        assert!(c.brake_scale(0, DiscMaterial::Iron) > 0.9);
+        // A 300 to 80 km/h stop in 2 s on an 800 kg car: about 2.6 MJ, most of it into the front brakes.
+        for k in 0..2_000 {
+            let speed = 83.0 - 61.0 * k as f64 / 2_000.0;
+            c.update_brakes(0.001, [500.0, 500.0, 300.0, 300.0], carbon, speed);
+        }
+        let hot = c.brake_temp_c[0];
+        assert!((350.0..900.0).contains(&hot), "{hot}");
+        assert_eq!(c.brake_scale(0, DiscMaterial::Carbon), 1.0);
+        // Ten seconds of straight at 250 km/h cools it a long way.
+        for _ in 0..10_000 {
+            c.update_brakes(0.001, [0.0; 4], carbon, 70.0);
+        }
+        assert!(c.brake_temp_c[0] < hot - 200.0, "{}", c.brake_temp_c[0]);
+        // Held on hard for long enough, they fade.
+        assert!(brake_effect(DiscMaterial::Carbon, 1_250.0) < 0.8);
+        assert!(brake_effect(DiscMaterial::Iron, 750.0) < 0.75);
     }
 
     #[test]

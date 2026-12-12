@@ -32,7 +32,7 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 | `params` | Converts a spec into the numbers the physics reads. Sandbox mode edits these live. | A new component type in the spec gets a params struct here. |
 | `vehicle` | The car: suspension, tyres, powertrain, brakes, steering, aero, assists. | See "Adding to the model" below. |
 | `tyre` | Magic-formula tyre with load sensitivity, a friction ellipse for combined slip, separate cornering and braking/traction grip, relaxation lengths, and camber thrust. | Pressure and aligning torque behind the same `forces` call. |
-| `condition` | Per-tyre tread temperature (slip heating and air cooling around an 85 °C optimum), progressive tread wear, lock-up flat spots, contact damage, and fuel remaining (off in stock validation runs; enabled in races). | Carcass temperature layers and pit-stop tyre changes. |
+| `condition` | Per-tyre tread temperature (slip heating and air cooling around an 85 °C optimum), progressive tread wear, lock-up flat spots, brake disc temperature, contact damage, and fuel remaining (off in stock validation runs; enabled in races and Endless). | Carcass temperature layers and pit-stop tyre changes. |
 | `powertrain` | Engine (including first-order turbo lag via `boost_share` and `spool_s`), clutch and gearbox state. | Electric motors and hybrids become another power source feeding the same clutch/gearbox interface. |
 | `energy` | The energy ledger. | New loss types are new fields; the balance check catches any that are missed. |
 | `mode` | Realistic, Fun and Sandbox, and the assists each turns on. | New modes are new `ModeSettings`. |
@@ -40,7 +40,7 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 
 ## The model, each substep
 
-1. **Steering.** The road-wheel angle follows the input at up to 3 rad/s. Ackermann geometry steers the inside wheel more. Fun mode reduces lock at speed.
+1. **Steering.** The road-wheel angle follows the input at up to 3 rad/s. Ackermann geometry steers the inside wheel more. Fun mode's grip-aware steering caps the lock at speed so the front tyres run at most 1.15 times their peak slip angle (below).
 2. **Suspension.** Each corner is ray-cast down to the ground. The spring, separate bump and rebound damping, the anti-roll bar (on the left/right compression difference) and a bump stop at full travel give the strut force. The suspension geometry adds the share of the tyre forces the links carry straight into the body (below). The ground pushes back along its normal, which is what a massless wheel on a linkage passes to the body.
 3. **Assists.** ABS, traction control and stability control (Fun mode) adjust brake and throttle.
 4. **Powertrain.** Engine torque comes from the full-throttle curve and an engine-braking friction model. The clutch is either locked, where the engine's inertia joins the driven wheels, or slipping, where it transmits up to its capacity with the torque following the slip direction. The gearbox and final drive apply their efficiency. The differential is open, limited-slip or locked.
@@ -120,6 +120,42 @@ Fuel use comes from an indicated efficiency chosen so that brake efficiency at f
 the engine's `peak_efficiency`. Part throttle loses some efficiency to pumping, and fuel is cut on a closed
 throttle above idle.
 
+## Grip-aware steering (Fun mode)
+
+A keyboard or a touch screen can only ask for full lock or none, and full lock at speed scrubs the front tyres
+far past their grip. Fun mode used to divide the lock by `1 + (speed / 25 m/s)^2` and add 15% grip to make up
+for it. It now works out where the front axle is heading, `atan((v_lat + a x yaw rate) / v_long)` with `a` the
+distance from the centre of gravity to the front axle, and caps the road-wheel angle within 1.15 times the
+front tyres' peak slip angle of that heading. A full press then asks for the most cornering the tyres can give
+at any speed, downforce or wetness. The cap only ever reduces what the driver asked for, so the car never steers
+itself, and because it is centred on the heading, a counter-steer to catch a slide still works. Grip is as
+specified in every mode.
+
+## Brakes: temperature
+
+Each brake disc carries a temperature. Its brake work heats it (all of it, as booked in the energy ledger), and
+the air cools it at a conductance that grows with speed. A disc bites fully in its working range and less outside
+it. All values are estimates:
+
+| Disc | Heat capacity | Cooling | Bite cold (25 °C) | Full bite | Faded |
+|---|---|---|---|---|---|
+| Iron (road cars, the default) | 4.5 kJ/K | 4 + 1.6 x speed W/K | 0.92 | 150 to 550 °C | 0.6 at 800 °C |
+| Carbon (`"disc_material": "carbon"`) | 2.0 kJ/K | 10 + 5 x speed W/K | 0.7 | 400 to 1,000 °C | 0.7 at 1,200 °C |
+
+Real cold carbon bites worse than 0.7; the floor keeps a cold first stop safe. A 300 to 80 km/h stop takes an F1
+front disc from cold to about 500 °C, and ten seconds at 250 km/h cools it by several hundred degrees. Brake heat
+is on in races and Endless, and off in the validation runs.
+
+## Slipstream
+
+`Vehicle::slipstream` is the share of aero drag the air ahead takes away, up to 0.6. Whoever knows where the
+other vehicles are sets it each frame; in Endless, the road's traffic does (`apex-web-sim`'s `Traffic::slipstream`).
+Each vehicle going the same way leaves a wake that takes `share x exp(-gap / reach) x lined-up` of the drag,
+where `gap` is from its tail to the car's nose and `lined-up` is 1 within its width, fading to 0 a metre beyond.
+Wakes overlap as `1 - product of (1 - each)`. Estimated shares and reaches: lorry 0.5 over 28 m, bus 0.5 over 30 m,
+van 0.35 over 16 m, hatchback 0.25 over 12 m, auto-rickshaw 0.12 over 7 m. The drag force itself is reduced, so the
+energy books see the saving.
+
 ## Car-to-car contact
 
 `contact::collide` treats each car's footprint as a rectangle round its centre of gravity (body length and width
@@ -134,7 +170,7 @@ height in `contact_j`. Offline there is only the ghost, which never collides.
 | Mode | Grip | Assists |
 |---|---|---|
 | Realistic | As specified | None. Automatic clutch only if the driver doesn't use the clutch pedal. |
-| Fun | +15% | ABS, traction control, stability control, automatic gears, speed-sensitive steering. |
+| Fun | As specified | ABS, traction control, stability control, automatic gears, grip-aware steering. |
 | Sandbox | As specified | Starts like Realistic. Any parameter (`Vehicle::params`) or assist (`Vehicle::settings`) can be changed live. |
 
 The automatic clutch works like an automated manual. It holds the engine near peak-torque rpm while pulling

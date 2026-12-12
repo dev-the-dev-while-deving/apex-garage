@@ -135,6 +135,7 @@ pub fn condition_for(mode: Mode, wear: f64) -> ConditionModel {
             flat_spots: false,
             damage: true,
             mechanical_damage: false,
+            brake_heat: true,
         },
         Mode::Realistic | Mode::Sandbox => ConditionModel {
             tyre_heat: true,
@@ -142,6 +143,7 @@ pub fn condition_for(mode: Mode, wear: f64) -> ConditionModel {
             flat_spots: true,
             damage: true,
             mechanical_damage: true,
+            brake_heat: true,
         },
     }
 }
