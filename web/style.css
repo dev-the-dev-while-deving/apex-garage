@@ -651,4 +651,5 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 .hud-fork .fork-side.on { background: rgba(255, 255, 255, 0.14); }
 .hud-fork .fork-mid { color: var(--text); }
 .night-map { width: 100%; height: auto; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); image-rendering: pixelated; }
+.dawn-ring { width: 200px; height: 200px; align-self: center; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); }
 @media (max-width: 640px) { .hud-fork { font-size: 10px; gap: 6px; } }
