@@ -13,7 +13,7 @@ import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
 import { parseFlow, nearMissLabel } from './flow-hud.ts';
-import { skyFor, advanceClock, weatherFade, stepWetness, type Sky } from './journey.ts';
+import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
 import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { TouchControls, buzz, type TouchSteer } from './touch.ts';
@@ -603,7 +603,7 @@ let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
 /// The endless run's sky: the clock and the distance it was last moved at, the weather now and the weather it is
 /// rolling in over (since `changedAt`), and the water on the road sent to the physics.
-const journey = { hour: 12, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0 };
+const journey = { hour: NIGHT_START, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0, tickAt: 0, chapter: '', dawnShown: false };
 /// Postcards stamped on endless runs (all runs, this browser), and the run's roadside stops, fuel and checkpoints.
 let postcards = new Set<string>(loadArray<unknown>('apex.postcards').filter((k): k is string => typeof k === 'string'));
 let roadside = new Roadside(postcards);
@@ -630,8 +630,12 @@ function startEndless() {
   placesAt = -1e9;
   roadsideAt = 0;
   wasPanning = false;
-  journey.hour = conditions.hour >= 0 ? conditions.hour : new Date().getHours() + new Date().getMinutes() / 60;
+  // Every run is one night: it starts in the golden hour at 19:00 and ends at sunrise.
+  journey.hour = NIGHT_START;
   journey.road = 0;
+  journey.tickAt = 0;
+  journey.chapter = '';
+  journey.dawnShown = false;
   journey.sky = conditions.weather;
   journey.was = conditions.weather;
   journey.changedAt = 0;
@@ -802,11 +806,21 @@ const SKY_NEWS: Record<Sky, string> = { clear: ' · SKIES CLEARING', cloudy: ' �
 /// the road's water about once a second.
 function updateJourney(s: Float32Array) {
   const now = performance.now();
-  const road = Math.max(0, s[S.road]);
-  // The clock runs with new road only (not backing up), and ignores a jump such as a reset to the start.
-  const moved = road - journey.road;
-  if (moved > 0 && moved < 500) journey.hour = advanceClock(journey.hour, moved / 1000);
-  journey.road = road;
+  // The clock runs with driving time (while the car moves and the game isn't paused), dusk to dawn.
+  const step = journey.tickAt ? Math.min((now - journey.tickAt) / 1000, 0.1) : 0;
+  journey.tickAt = now;
+  journey.road = Math.max(0, s[S.road]);
+  if (!paused && Math.abs(s[S.speed]) > 10) journey.hour = advanceNight(journey.hour, step);
+  const chapter = chapterAt(journey.hour).name;
+  if (chapter !== journey.chapter) {
+    if (journey.chapter) flash(`${chapter} · ${clockText(journey.hour)}`, 3000);
+    journey.chapter = chapter;
+  }
+  if (!journey.dawnShown && nightDone(journey.hour)) {
+    journey.dawnShown = true;
+    flash('SUNRISE · THE NIGHT IS DONE', 5000);
+  }
+  txt('hud-clock', clockText(journey.hour));
   const fading = journey.was !== journey.sky ? weatherFade(now - journey.changedAt) : 0;
   game?.set_sky(journey.hour, journey.sky, journey.was, fading);
   if (now - journey.lastAt < 1000) return;

@@ -1,16 +1,11 @@
-// Endless mode's journey: the sky changes as you drive. Each new stretch of land brings weather that suits it
+// Endless mode's journey: one night, dusk to dawn. Each new stretch of land brings weather that suits it
 // (monsoon rain and mist on the ghats, cloud on the passes, clear skies over the desert and canyons), and the
-// clock runs with the distance, so a long run drives on through sunset and night into the next morning. The
-// clock lingers over sunset and sunrise and hurries through the dead of night, so night is a stretch of the
-// drive rather than most of it.
+// clock runs with driving time through five chapters, from golden hour at 19:00 to sunrise at 06:30, about 25
+// minutes in all, with midnight the longest.
 // Pure functions, so the page and the tests agree.
 
 export type Sky = 'clear' | 'cloudy' | 'rain' | 'fog';
 
-/// Hours of in-game time per kilometre driven at the clock's normal pace.
-export const HOURS_PER_KM = 0.3;
-
-/// Chance of clear, cloudy, rain and fog, per biome (meadow, forest, desert, alpine, ghat, pass, canyon, city).
 const ODDS: readonly (readonly [number, number, number, number])[] = [
   [0.6, 0.25, 0.1, 0.05],
   [0.45, 0.25, 0.15, 0.15],
@@ -58,25 +53,67 @@ function smoothstep(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/// How fast the clock runs at `hour`, relative to [`HOURS_PER_KM`]: a little slower while the sun is low (golden
-/// hour, sunset, dusk and dawn), three times as fast in the dead of night.
-export function clockPace(hour: number): number {
-  const e = sunElevation(hour);
-  const linger = 1 - smoothstep(8, 16, Math.abs(e - 2));
-  const deep = smoothstep(-10, -20, e);
-  return (1 - 0.35 * linger) * (1 + 2 * deep);
+/// One chapter of the night: its name, the hours after 19:00 it starts at, how many hours it covers and how
+/// many minutes of driving it lasts. Midnight, the Night Run look at its best, gets the longest share.
+export interface Chapter { readonly name: string; readonly from: number; readonly hours: number; readonly minutes: number }
+
+export const CHAPTERS: readonly Chapter[] = [
+  { name: 'DUSK', from: 0, hours: 1.5, minutes: 4 },
+  { name: 'EVENING', from: 1.5, hours: 2.5, minutes: 4 },
+  { name: 'MIDNIGHT', from: 4, hours: 4.5, minutes: 9 },
+  { name: 'SMALL HOURS', from: 8.5, hours: 1.5, minutes: 4 },
+  { name: 'DAWN', from: 10, hours: 1.5, minutes: 4 },
+];
+
+/// The night starts at 19:00 (golden hour) and ends at 06:30, just after sunrise.
+export const NIGHT_START = 19;
+export const NIGHT_HOURS = 11.5;
+/// Minutes of driving from dusk to dawn.
+export const NIGHT_MINUTES = CHAPTERS.reduce((m, c) => m + c.minutes, 0);
+
+/// Hours since 19:00 at clock time `hour` (0 to 24), 0 to 24.
+export function nightHours(hour: number): number {
+  return (((hour - NIGHT_START) % 24) + 24) % 24;
 }
 
-/// The clock after driving `km` more kilometres from `hour` (0 to 24).
-export function advanceClock(hour: number, km: number): number {
-  let h = hour;
-  let left = Math.max(0, km);
-  while (left > 0) {
-    const step = Math.min(left, 0.05);
-    h += step * HOURS_PER_KM * clockPace(h);
+function chapterOf(n: number): Chapter {
+  let c = CHAPTERS[0];
+  for (const ch of CHAPTERS) if (n >= ch.from) c = ch;
+  return c;
+}
+
+/// The chapter of the night at clock time `hour`.
+export function chapterAt(hour: number): Chapter {
+  const n = nightHours(hour);
+  return chapterOf(n >= 12 ? 0 : Math.min(n, NIGHT_HOURS));
+}
+
+/// Whether the night is over (06:30 reached).
+export function nightDone(hour: number): boolean {
+  return nightHours(hour) >= NIGHT_HOURS - 1e-6 && nightHours(hour) < 12;
+}
+
+/// The clock after `seconds` more of driving from `hour`. It runs on driving time, not distance, so a night lasts
+/// about [`NIGHT_MINUTES`] whatever the pace, each chapter at its own rate, and it stops at 06:30.
+export function advanceNight(hour: number, seconds: number): number {
+  let n = nightHours(hour);
+  if (n >= 12) n = 0;
+  let left = Math.max(0, seconds);
+  while (left > 1e-9 && n < NIGHT_HOURS) {
+    const c = chapterOf(n);
+    const rate = c.hours / (c.minutes * 60);
+    const toEnd = (c.from + c.hours - n) / rate;
+    const step = Math.min(left, Math.max(toEnd, 1e-6));
+    n = Math.min(NIGHT_HOURS, n + step * rate);
     left -= step;
   }
-  return ((h % 24) + 24) % 24;
+  return (NIGHT_START + n) % 24;
+}
+
+/// A clock time as "HH:MM".
+export function clockText(hour: number): string {
+  const m = Math.floor((((hour % 24) + 24) % 24) * 60);
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 }
 
 /// How much of the old weather still shows `ms` after the sky started to change (1 all, 0 none): a new sky

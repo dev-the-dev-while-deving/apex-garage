@@ -46,6 +46,9 @@ pub struct Conditions {
     pub weather: Weather,
     pub was: Weather,
     pub fading: f32,
+    /// A journey's own clock (hours, 0-24): the endless night runs from dusk to dawn, so this overrides even a
+    /// look's fixed hour, which `hour` does not.
+    pub clock: Option<f32>,
 }
 
 impl Conditions {
@@ -56,6 +59,7 @@ impl Conditions {
             weather,
             was: weather,
             fading: 0.0,
+            clock: None,
         }
     }
 }
@@ -306,8 +310,9 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
     // How far from the look's own day the clock has taken the sky (0 midday colours, 1 night), and how dark it is.
     let (mut dusk, mut dark) = (0.0, 0.0);
 
-    // A look with its own clock (a night look) keeps it, whatever the race's time of day.
-    if let Some(hour) = base.hour.or(c.hour) {
+    // A look with its own clock (a night look) keeps it, whatever the race's time of day, unless a journey's clock
+    // (the endless night, dusk to dawn) moves it.
+    if let Some(hour) = c.clock.or(base.hour).or(c.hour) {
         let e = sun_elevation(hour);
         let (t, h, l, amb) = sky_at(e, (day.top, day.horizon, day.light, base.ambient));
         (day.top, day.horizon, day.ambient) = (t, h, amb);
@@ -569,6 +574,7 @@ mod tests {
                 weather: Weather::Rain,
                 was: Weather::Clear,
                 fading: 1.0 - k as f32 / 100.0,
+                clock: None,
             };
             let now = apply(&base, &c);
             assert!(jump(&last, &now) < 0.04, "step {k}");
@@ -583,8 +589,36 @@ mod tests {
                 weather: Weather::Rain,
                 was: Weather::Clear,
                 fading: 1.0,
+                clock: None,
             },
         );
         assert_eq!(start.0.sky_top, clear.0.sky_top);
+    }
+
+    #[test]
+    fn the_night_look_follows_a_journey_clock_from_dusk_to_dawn() {
+        let night = StyleDials::preset("nightrun").unwrap();
+        let journey = |h: f32| {
+            apply(
+                &night,
+                &Conditions {
+                    clock: Some(h),
+                    ..Conditions::new(None, Weather::Clear)
+                },
+            )
+        };
+        let own = apply(&night, &Conditions::new(Some(12.0), Weather::Clear));
+        // Without a journey clock the look keeps its own midnight, whatever the hour asked for.
+        assert_eq!(own, journey(23.5));
+        let (dusk, midnight, dawn) = (journey(19.0), journey(0.5), journey(6.5));
+        assert!(dusk.0.ambient > midnight.0.ambient && dawn.0.ambient > midnight.0.ambient);
+        assert!(midnight.1.street > 0.99 && midnight.1.night > 0.99);
+        // Golden hour before sunset and after sunrise: the streetlights are off.
+        assert!(
+            dusk.1.street < 0.05 && dawn.1.street < 0.05,
+            "{} {}",
+            dusk.1.street,
+            dawn.1.street
+        );
     }
 }
