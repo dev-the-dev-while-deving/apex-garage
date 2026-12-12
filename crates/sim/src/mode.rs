@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum Mode {
     /// Raw physics, the same that is checked against real-world data. No assists except the automatic clutch.
     Realistic,
-    /// Assists on and a little extra grip: anti-lock brakes, traction and stability control, automatic gears.
+    /// Assists on, with the real grip: anti-lock brakes, traction and stability control, automatic gears and
+    /// grip-aware steering.
     Fun,
     /// Realistic physics, with every parameter and assist editable live through `Vehicle::params` and `Vehicle::settings`.
     Sandbox,
@@ -22,7 +23,8 @@ pub struct ModeSettings {
     pub traction_control: bool,
     pub stability_control: bool,
     pub auto_shift: bool,
-    /// Reduce steering lock at speed, so keyboard steering stays controllable.
+    /// Grip-aware steering: at speed, cap the lock near the front tyres' peak slip angle, so a full keyboard or
+    /// touch press asks for the most cornering the tyres can give.
     pub speed_sensitive_steering: bool,
 }
 
@@ -38,7 +40,7 @@ impl Mode {
                 speed_sensitive_steering: false,
             },
             Mode::Fun => ModeSettings {
-                grip_scale: 1.15,
+                grip_scale: 1.0,
                 abs: true,
                 traction_control: true,
                 stability_control: true,

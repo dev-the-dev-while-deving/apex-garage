@@ -455,6 +455,17 @@
             "disc_diameter_mm": {
               "$ref": "#/$defs/Q"
             },
+            "disc_material": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DiscMaterial"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the discs are made of, which sets the temperature they work at. Defaults to cast iron."
+            },
             "max_torque_nm": {
               "$ref": "#/$defs/Q",
               "description": "Maximum braking torque for the whole axle."
@@ -718,6 +729,21 @@
         "locked"
       ],
       "type": "string"
+    },
+    "DiscMaterial": {
+      "description": "Brake disc material.",
+      "oneOf": [
+        {
+          "const": "iron",
+          "description": "Cast iron, as on road cars: works from cold, fades when very hot.",
+          "type": "string"
+        },
+        {
+          "const": "carbon",
+          "description": "Carbon-carbon, as on racing cars: weak when cold, at its best from about 400 to 1,000 °C.",
+          "type": "string"
+        }
+      ]
     },
     "EngineLayout": {
       "description": "Cylinder layout.",

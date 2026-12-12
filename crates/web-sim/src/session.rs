@@ -13,7 +13,7 @@ use crate::laps::LapClock;
 use crate::race::{condition_for, grid_pose, Assists, Learned, Race, RaceConfig};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 64;
+pub const STATE_LEN: usize = 68;
 
 /// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
 const ENDLESS_AHEAD: f64 = 1500.0;
@@ -236,7 +236,14 @@ impl Session {
         let kick = run
             .traffic
             .step(dt, &road, self.world.vehicle(self.car), fp, run.s);
+        let v = self.world.vehicle(self.car);
+        let f = v.forward();
+        let fwd = apex_sim::DVec3::new(f.x, f.y, 0.0).normalize_or(apex_sim::DVec3::X);
+        let draft = run
+            .traffic
+            .slipstream(&road, v.body.pos, fwd, fp.half_length);
         drop(road);
+        self.world.vehicle_mut(self.car).slipstream = draft;
         if let Some(k) = kick {
             self.apply_kick(&k);
         }
@@ -541,6 +548,9 @@ impl Session {
     /// | 47 | redline rpm |
     /// | 48 | endless road: distance along it, m (-1 on a circuit) |
     /// | 49 | endless road: furthest reached, m (-1 on a circuit) |
+    /// | 64 | slipstream: share of aero drag taken away, 0-0.6 |
+    /// | 65 | hottest brake disc, °C |
+    /// | 66 | weakest brake's bite, share of full (cold or faded brakes below 1) |
     pub fn state(&self) -> [f32; STATE_LEN] {
         let v = self.world.vehicle(self.car);
         let t = v.telemetry();
@@ -642,6 +652,18 @@ impl Session {
             let v_lat = (flat - fwd * v_long).length();
             s[56 + i] = (w.omega * c.tyre.radius - v_long).hypot(v_lat) as f32;
         }
+        // Slipstream and brakes, for the HUD: share of drag the air ahead takes away, the hottest brake disc, °C,
+        // and the weakest brake's bite (1 in its working range).
+        s[64] = v.slipstream as f32;
+        s[65] = v
+            .condition
+            .brake_temp_c
+            .iter()
+            .copied()
+            .fold(f64::MIN, f64::max) as f32;
+        s[66] = (0..4)
+            .map(|i| v.condition.brake_scale(i, v.params.corners[i].disc))
+            .fold(1.0, f64::min) as f32;
         s
     }
 }

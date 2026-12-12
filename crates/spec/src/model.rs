@@ -73,6 +73,19 @@ pub enum Axle {
     Rear,
 }
 
+/// Brake disc material.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscMaterial {
+    /// Cast iron, as on road cars: works from cold, fades when very hot.
+    #[default]
+    Iron,
+    /// Carbon-carbon, as on racing cars: weak when cold, at its best from about 400 to 1,000 °C.
+    Carbon,
+}
+
 /// Kind of vehicle. Only cars for now; the component model is not car-specific.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -248,6 +261,9 @@ pub enum Component {
         disc_diameter_mm: Q,
         /// Maximum braking torque for the whole axle.
         max_torque_nm: Q,
+        /// What the discs are made of, which sets the temperature they work at. Defaults to cast iron.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disc_material: Option<DiscMaterial>,
     },
     /// Steering system.
     Steering { ratio: Q, lock_to_lock_turns: Q },

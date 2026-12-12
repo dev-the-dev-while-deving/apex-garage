@@ -72,6 +72,9 @@ pub struct Vehicle {
     pub energy: EnergyLedger,
     /// Tyre temperature and wear, damage and fuel (all off unless a race switches them on).
     pub condition: crate::condition::Condition,
+    /// Share of aero drag the air ahead takes away: 0 in clean air, up to about 0.5 tucked in behind a truck.
+    /// Set each frame by whoever knows where the other vehicles are (see `apex-web-sim`'s traffic).
+    pub slipstream: f64,
     steer_angle: f64,
     tc_scale: f64,
     accel: DVec3,
@@ -98,6 +101,7 @@ impl Vehicle {
             controls: Controls::default(),
             energy: EnergyLedger::default(),
             condition: Default::default(),
+            slipstream: 0.0,
             steer_angle: 0.0,
             tc_scale: 1.0,
             accel: DVec3::ZERO,
@@ -304,12 +308,12 @@ impl Vehicle {
         let vel_before = self.body.vel;
         let ang_vel_before = self.body.ang_vel;
 
-        // --- Steering, with optional speed sensitivity and Ackermann geometry.
-        let mut steer_cmd = c.steer;
-        if s.speed_sensitive_steering {
-            steer_cmd /= 1.0 + (vx.abs() / 25.0).powi(2);
+        // --- Steering, with optional grip-aware lock and Ackermann geometry.
+        let mut target = c.steer * p.max_steer;
+        if s.speed_sensitive_steering && vx > STEER_ASSIST_FROM {
+            target = grip_limited_steer(target, self.front_kinematic_angle(vx), p);
         }
-        let target = steer_cmd * p.max_steer + self.condition.steer_offset();
+        let target = target + self.condition.steer_offset();
         self.steer_angle += (target - self.steer_angle).clamp(-STEER_RATE * dt, STEER_RATE * dt);
         let delta = self.steer_angle;
         for (i, cp) in p.corners.iter().enumerate() {
@@ -640,6 +644,7 @@ impl Vehicle {
         let mut slip_work = [0.0f64; 4];
         let mut roll_work = [0.0f64; 4];
         let mut slide = [0.0f64; 4];
+        let mut brake_work = [0.0f64; 4];
         let fuel_before = self.energy.fuel_kg;
         for i in 0..4 {
             let cp = &p.corners[i];
@@ -651,12 +656,15 @@ impl Vehicle {
             if cp.axle == Axle::Rear {
                 brake += c.handbrake * cp.brake_torque * 2.0;
             }
+            brake *= self.condition.brake_scale(i, cp.disc);
+            let brakes_before = self.energy.brakes_j;
             let Some(k) = contacts[i].as_ref() else {
                 // In the air: only drive and brake act.
                 let new = brake_step(w.omega, a * drive[i], a * brake);
                 wheel_mid[i] = 0.5 * (w.omega + new);
                 self.energy.brakes_j +=
                     drive[i] * wheel_mid[i] * dt - 0.5 * i_eff * (new * new - w.omega * w.omega);
+                brake_work[i] = self.energy.brakes_j - brakes_before;
                 w.omega = new;
                 w.fx = 0.0;
                 w.fy = 0.0;
@@ -720,6 +728,7 @@ impl Vehicle {
             wheel_mid[i] = omega_mid;
             self.energy.brakes_j += (drive[i] - roll - fx * r) * omega_mid * dt
                 - 0.5 * i_eff * (new * new - w.omega * w.omega);
+            brake_work[i] = self.energy.brakes_j - brakes_before;
             self.energy.rolling_j += roll * omega_mid * dt;
             roll_work[i] = roll * omega_mid * dt;
             if (new * r).abs() < 0.05 * v_long.abs() {
@@ -800,6 +809,7 @@ impl Vehicle {
             * env.air_density
             * p.aero.drag_area
             * self.condition.drag_scale()
+            * (1.0 - self.slipstream.clamp(0.0, MAX_SLIPSTREAM))
             * v.length()
             * v;
         body.apply_force(drag);
@@ -844,7 +854,21 @@ impl Vehicle {
         let fuel_l = (self.energy.fuel_kg - fuel_before) / crate::energy::PETROL_DENSITY;
         self.condition
             .update(dt, slip_work, roll_work, body.vel.length(), slide, fuel_l);
+        let discs = std::array::from_fn(|i| p.corners[i].disc);
+        self.condition
+            .update_brakes(dt, brake_work, discs, body.vel.length());
         self.time += dt;
+    }
+
+    /// The steer angle at which the front tyres would run at zero slip angle right now, rad: where the front
+    /// axle is actually heading relative to the car, from its sideways speed and yaw rate.
+    fn front_kinematic_angle(&self, vx: f64) -> f64 {
+        let up = self.up();
+        let left = up.cross(self.forward());
+        let vy = self.body.vel.dot(left);
+        let yaw = self.body.ang_vel.dot(up);
+        let a = self.params.corners[0].mount.x;
+        ((vy + a * yaw) / vx.max(1.0)).atan()
     }
 
     pub fn telemetry(&self) -> Telemetry {
@@ -863,6 +887,7 @@ impl Vehicle {
                 compression_m: w.compression,
                 contact: w.contact,
                 rpm: omega_to_rpm(w.omega),
+                brake_temp_c: self.condition.brake_temp_c[i],
             }
         });
         Telemetry {
@@ -884,6 +909,33 @@ impl Vehicle {
             litres_per_100km: self.energy.litres_per_100km(),
             kwh_per_100km: self.energy.kwh_per_100km(),
         }
+    }
+}
+
+/// Speed above which the grip-aware steering acts, m/s: below it the full lock is always available.
+const STEER_ASSIST_FROM: f64 = 4.0;
+/// How far past the front tyres' peak slip angle the grip-aware steering lets the driver go (estimated: a little
+/// past the peak, so the limit can be felt and a slide caught, without scrubbing the front into understeer).
+const STEER_PAST_PEAK: f64 = 1.15;
+/// Most drag a slipstream can take away (estimated; wind-tunnel and road tests find up to about half for a car
+/// tucked close behind a lorry).
+pub const MAX_SLIPSTREAM: f64 = 0.6;
+
+/// Grip-aware steering (Fun mode): cap the road-wheel angle `target` so the front tyres never run far past their
+/// peak slip angle, given where the front axle is heading now (`kinematic`, from
+/// [`Vehicle::front_kinematic_angle`]). At low speed the cap is wider than the lock, so it changes nothing; at
+/// speed a full keyboard press asks for the most cornering the tyres can give, whatever the grip, downforce or
+/// weather, instead of a fixed share of the lock. The cap only ever reduces what the driver asked for, so the car
+/// never steers itself, and it is centred on the heading, so a counter-steer to catch a slide is still possible.
+fn grip_limited_steer(target: f64, kinematic: f64, p: &VehicleParams) -> f64 {
+    let limit = STEER_PAST_PEAK * p.corners[0].tyre.peak_tan_alpha.atan();
+    let (lo, hi) = (kinematic - limit, kinematic + limit);
+    if target > hi && target > 0.0 {
+        hi.max(0.0)
+    } else if target < lo && target < 0.0 {
+        lo.min(0.0)
+    } else {
+        target
     }
 }
 
@@ -1075,5 +1127,67 @@ mod tests {
             fun_locked, 0,
             "ABS must prevent front wheel lockup while braking in reverse"
         );
+    }
+}
+
+#[cfg(test)]
+mod steer_tests {
+    use super::*;
+    use crate::ground::FlatGround;
+    use crate::world::World;
+
+    const F1: &str = include_str!("../../../vehicles/f1-2025.json");
+
+    /// The F1 in Fun mode at `speed` m/s, full left from straight for 3 s with the throttle holding speed:
+    /// the most lateral g over any 0.5 s and the worst rear slip angle, degrees.
+    fn full_lock(speed: f64) -> (f64, f64) {
+        let spec = apex_spec::parse_vehicle(F1).unwrap();
+        let mut world = World::new(Box::new(FlatGround::default()), Environment::default());
+        let id = world.add_spec(&spec, Mode::Fun, 0.0, 0.0, 0.0).unwrap();
+        world.vehicle_mut(id).body.vel = DVec3::new(speed, 0.0, 0.0);
+        for _ in 0..60 {
+            world.step(1.0 / 60.0);
+        }
+        let (mut best, mut worst_rear) = (0.0f64, 0.0f64);
+        let mut window = std::collections::VecDeque::new();
+        for _ in 0..180 {
+            let v = world.vehicle(id);
+            let throttle = ((speed - v.forward_speed()) * 0.5).clamp(0.0, 1.0);
+            world.set_controls(
+                id,
+                Controls {
+                    steer: 1.0,
+                    throttle,
+                    ..Default::default()
+                },
+            );
+            world.step(1.0 / 60.0);
+            let t = world.vehicle(id).telemetry();
+            window.push_back(t.lat_accel_g.abs());
+            if window.len() > 30 {
+                window.pop_front();
+            }
+            best = best.max(window.iter().sum::<f64>() / window.len() as f64);
+            worst_rear = worst_rear.max(
+                t.wheels[2]
+                    .slip_angle_deg
+                    .abs()
+                    .max(t.wheels[3].slip_angle_deg.abs()),
+            );
+        }
+        (best, worst_rear)
+    }
+
+    #[test]
+    fn full_lock_at_speed_corners_hard_without_spinning() {
+        // A held keyboard press at 72, 144 and 216 km/h: the car pulls hard (more as downforce builds) and the
+        // rear never steps out far, where the old fixed share of the lock let the fronts scrub at low speed.
+        let mut last = 0.0;
+        for speed in [20.0, 40.0, 60.0] {
+            let (g, rear) = full_lock(speed);
+            assert!(g > 1.4 && g > last, "{speed} m/s: {g:.2} g");
+            assert!(rear < 9.0, "{speed} m/s: rear slip {rear:.1} deg");
+            last = g;
+        }
     }
 }

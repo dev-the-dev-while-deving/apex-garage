@@ -203,6 +203,7 @@ const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
   top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
   pull: 50, texture: 51, latG: 52, longG: 53, bump: 54, slide: 56, surface: 60,
+  draft: 64, brakeTemp: 65, brakeBite: 66,
 } as const;
 /// The gear last frame, to hear each change (see drive-feel.ts's shiftOf).
 let lastGear = 0;
@@ -938,6 +939,17 @@ function updateHud(s: Float32Array, now: number) {
     const g = s[S.grip + i];
     el.className = g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '';
   });
+  // Slipstream: how much drag the vehicle ahead is taking away. Brakes: cold carbon bites less, overcooked
+  // brakes fade (both from the physics).
+  const draft = s[S.draft] ?? 0;
+  $('hud-draft').hidden = !(draft > 0.05);
+  if (draft > 0.05) txt('hud-draft', `SLIPSTREAM -${Math.round(draft * 100)}% DRAG`);
+  const bite = s[S.brakeBite] ?? 1;
+  $('hud-brakes').hidden = !(bite < 0.97);
+  if (bite < 0.97) {
+    txt('hud-brakes', s[S.brakeTemp] > 500 ? 'BRAKES FADING' : 'BRAKES COLD');
+    $('hud-brakes').className = `chip ${s[S.brakeTemp] > 500 ? 'active' : ''}`;
+  }
   if (!$('hud-assists').hidden) {
     $('as-abs').className = `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`;
     $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;

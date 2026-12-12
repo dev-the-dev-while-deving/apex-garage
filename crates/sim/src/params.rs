@@ -196,8 +196,10 @@ pub struct CornerParams {
     pub tyre: TyreModel,
     pub wheel_inertia: f64,
     pub suspension: SuspensionParams,
-    /// Brake torque for this wheel at full pedal.
+    /// Brake torque for this wheel at full pedal, with the disc in its working range.
     pub brake_torque: f64,
+    /// What the brake disc is made of (sets its working temperature, see `condition`).
+    pub disc: apex_spec::DiscMaterial,
     pub driven: bool,
     pub steered: bool,
 }
@@ -393,8 +395,12 @@ impl VehicleParams {
                     }))
                 }
             };
-            let brake_torque = match v.component(bslot) {
-                Some(Component::Brakes { max_torque_nm, .. }) => max_torque_nm.v / 2.0,
+            let (brake_torque, disc) = match v.component(bslot) {
+                Some(Component::Brakes {
+                    max_torque_nm,
+                    disc_material,
+                    ..
+                }) => (max_torque_nm.v / 2.0, disc_material.unwrap_or_default()),
                 _ => {
                     return Err(ParamsError::Missing(if axle == Axle::Front {
                         "brakes.front"
@@ -423,6 +429,7 @@ impl VehicleParams {
                 wheel_inertia,
                 suspension,
                 brake_torque,
+                disc,
                 driven: axle == driven_axle,
                 steered: axle == Axle::Front,
             });
