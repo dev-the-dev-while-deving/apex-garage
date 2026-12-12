@@ -14,6 +14,7 @@ import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
 import { parseFlow, nearMissLabel } from './flow-hud.ts';
 import { dawnCard, booksFromState, readMemory } from './dawn.ts';
+import { chaseOrbit, glide, GLIDE_S, headingOf, titleOrbit, type Orbit } from './title.ts';
 import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
@@ -352,8 +353,8 @@ async function boot() {
       bakedFor = null;
     };
     await loadCar();
-    // A quiet demo session so the title screen has the car behind it.
-    worker.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle });
+    // The title screen is the start of tonight's road, built behind the menu.
+    prepareTitle();
     show('title');
     requestAnimationFrame(loop);
   } catch (e) {
@@ -635,8 +636,55 @@ let placesAt = -1e9;
 let roadsideAt = 0;
 let wasPanning = false;
 
+// ---------- The title screen: tonight's road, waiting (title.ts) ----------
+
+/// The road the title screen shows, and the settings it was started with: DRIVE carries on from it unless they
+/// changed.
+let titleRoad: { seed: number; traffic: number; at: number } | null = null;
+/// The glide from the title orbit to the chase camera, while it runs.
+let gliding: { from: Orbit; at: number } | null = null;
+/// The sim's clock when this run began: a run carried on from the title screen started its clock there.
+let runClockFrom = 0;
+
+function prepareTitle() {
+  if (!worker) return;
+  const seed = (Math.random() * 0xffffffff) >>> 0;
+  titleRoad = { seed, traffic: settings.traffic, at: performance.now() };
+  gliding = null;
+  conditions.weather = 'clear';
+  applyConditions();
+  game?.set_endless(seed);
+  game?.set_sky(NIGHT_START, 'clear', 'clear', 0);
+  worker.postMessage({ type: 'start', wetness: 0, mode, vehicle, endless: seed, traffic: settings.traffic });
+}
+
+function carHeading(s: Float32Array): number {
+  return headingOf(s[3], s[4], s[5], s[6]);
+}
+
+/// The camera on the title screen (circling the car) and during the glide into the drive.
+function titleCamera(now: number) {
+  if (!game || !state) return;
+  const heading = carHeading(state);
+  if (screen === 'title' && titleRoad) {
+    const o = titleOrbit(heading, (now - titleRoad.at) / 1000);
+    game.set_camera_rig(4, 0, o.yaw, o.pitch, o.dist);
+  } else if (gliding) {
+    const t = (now - gliding.at) / 1000 / GLIDE_S;
+    if (t >= 1) {
+      gliding = null;
+      aimRig();
+      return;
+    }
+    const o = glide(gliding.from, chaseOrbit(heading), t);
+    game.set_camera_rig(4, 0, o.yaw, o.pitch, o.dist);
+  }
+}
+
 function startEndless() {
   if (!worker) return;
+  // From the title screen the road is already there: carry on from it, gliding into the drive.
+  const fromTitle = screen === 'title' && titleRoad !== null && titleRoad.traffic === settings.traffic && state !== null;
   finished = false;
   paused = false;
   racing = true;
@@ -644,8 +692,15 @@ function startEndless() {
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
-  endlessSeed = (Math.random() * 0xffffffff) >>> 0;
-  game?.set_endless(endlessSeed);
+  endlessSeed = fromTitle && titleRoad ? titleRoad.seed : (Math.random() * 0xffffffff) >>> 0;
+  runClockFrom = fromTitle && state ? state[S.simTime] : 0;
+  if (fromTitle && titleRoad && state) {
+    gliding = { from: titleOrbit(carHeading(state), (performance.now() - titleRoad.at) / 1000), at: performance.now() };
+  } else {
+    gliding = null;
+    game?.set_endless(endlessSeed);
+  }
+  titleRoad = null;
   endlessBiome = 0;
   endlessTrail = [0];
   endlessMilestone = 5000;
@@ -670,7 +725,7 @@ function startEndless() {
   driveMusic.attach(menuAudio.context);
   if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
   if (ownMusicOn()) ownMusic.start(endlessSeed);
-  worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
+  if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
   $('p-mode').textContent = label;
@@ -681,8 +736,20 @@ function startEndless() {
   $('hud-offtrack').hidden = true;
   // The run opens on its first title moment (it says what the old start banner did).
   clearTimeout(titleTimer);
-  titleTimer = window.setTimeout(() => regionTitle(Math.max(0, game?.endless_biome() ?? 0), 'HOW FAR CAN YOU GO?'), 1200);
+  titleTimer = window.setTimeout(() => regionTitle(Math.max(0, game?.endless_biome() ?? 0), 'HOW FAR CAN YOU GO?'), gliding ? GLIDE_S * 1000 : 1200);
   show('hud');
+  if (gliding) {
+    // The menu slides away over the moving picture while the HUD fades in.
+    const title = $('title');
+    title.hidden = false;
+    title.classList.add('leaving');
+    $('hud').classList.add('arriving');
+    window.setTimeout(() => {
+      title.classList.remove('leaving');
+      if (screen !== 'title') title.hidden = true;
+      $('hud').classList.remove('arriving');
+    }, GLIDE_S * 1000);
+  }
 }
 
 /// The cinematic camera on or off (endless road only): the director takes the camera, bars slide in.
@@ -752,7 +819,7 @@ function updateEndlessHud(s: Float32Array) {
   updateFlowHud();
   const km = Math.max(0, s[S.road]) / 1000;
   txt('hud-lap', km.toFixed(km < 10 ? 2 : 1));
-  txt('hud-time', fmtTime(s[S.simTime]));
+  txt('hud-time', fmtTime(Math.max(0, s[S.simTime] - runClockFrom)));
   const furthest = s[S.furthest];
   if (furthest > endlessBest) {
     endlessBest = furthest;
@@ -1241,7 +1308,7 @@ function quit() {
   if (endlessSeed !== null) saveValue('apex.endless.best', endlessBest);
   leaveEndless();
   ownMusic.stop();
-  worker?.postMessage({ type: 'start', wetness: wetness(), mode: 'fun', vehicle });
+  prepareTitle();
   show('title');
 }
 
@@ -1677,6 +1744,7 @@ function loop(now: number) {
   if (calibration) pollCalibration();
 
   if (!game || contextLost || renderFault) return;
+  titleCamera(now);
   if (state) {
     game.set_state(state);
     if (screen === 'hud') {

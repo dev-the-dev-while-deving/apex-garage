@@ -653,3 +653,16 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 .night-map { width: 100%; height: auto; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); image-rendering: pixelated; }
 .dawn-ring { width: 200px; height: 200px; align-self: center; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); }
 @media (max-width: 640px) { .hud-fork { font-size: 10px; gap: 6px; } }
+
+/* The title screen is tonight's road waiting behind the menu: the menu sits on a shade, not a wall, and slides
+   away over the moving picture when you DRIVE (title.ts). */
+#title .side { background: linear-gradient(90deg, rgba(10, 12, 16, 0.92) 0%, rgba(10, 12, 16, 0.78) 62%, rgba(10, 12, 16, 0) 100%); border-right: none; width: min(640px, 100%); }
+#title.leaving { pointer-events: none; animation: title-leave 0.9s cubic-bezier(0.6, 0, 0.8, 0.4) forwards; }
+#title.leaving .side { animation: side-leave 0.9s cubic-bezier(0.6, 0, 0.8, 0.4) forwards; }
+@keyframes title-leave { to { opacity: 0; } }
+@keyframes side-leave { to { transform: translateX(-40%); } }
+#hud.arriving > * { animation: hud-arrive 1.6s ease-out both; }
+@keyframes hud-arrive { 0%, 45% { opacity: 0; } 100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  #title.leaving, #title.leaving .side, #hud.arriving > * { animation-duration: 0.01s; }
+}

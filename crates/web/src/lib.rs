@@ -1847,9 +1847,11 @@ impl Game {
             _ => Rig::Driver,
         };
         let w = &mut self.world;
-        // Changing who or how is a cut; turning the orbit is not.
+        // Changing who or how is a cut; turning the orbit is not, and nor is handing an orbit back to the driver's
+        // view: the page glides the orbit round behind the car first, and the chase camera eases in from there.
         let same_kind = std::mem::discriminant(&w.rig) == std::mem::discriminant(&rig);
-        if !same_kind || !matches!(rig, Rig::Orbit { .. }) && w.rig != rig {
+        let glide = matches!(w.rig, Rig::Orbit { .. }) && rig == Rig::Driver;
+        if !glide && (!same_kind || !matches!(rig, Rig::Orbit { .. }) && w.rig != rig) {
             w.camera_ready = false;
             w.tv_spot = None;
         }
