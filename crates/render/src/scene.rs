@@ -98,6 +98,9 @@ pub struct Scene {
     pub shadows: bool,
     /// Studio showroom lighting and backdrop mode.
     pub showroom: bool,
+    /// Far mountain ranges drawn into the sky along the horizon: x = height, y = snow, z = flat tops (mesas),
+    /// w = sharp ridges. All zero draws none. See [`crate::endless::range_for`].
+    pub range: [f32; 4],
 }
 
 impl Default for Scene {
@@ -114,6 +117,7 @@ impl Default for Scene {
             time_s: 0.0,
             shadows: true,
             showroom: false,
+            range: [0.0; 4],
         }
     }
 }

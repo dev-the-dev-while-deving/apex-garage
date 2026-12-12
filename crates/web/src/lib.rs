@@ -1425,6 +1425,8 @@ impl World {
             time_s: self.time_s,
             shadows: true,
             showroom: false,
+            // Far mountain ranges on the endless road's horizon (none on circuits).
+            range: self.endless.as_ref().map_or([0.0; 4], |e| e.range()),
         }
     }
 }
@@ -2055,7 +2057,7 @@ impl Game {
             return false;
         }
         if w.cinema.is_none() {
-            w.cinema = Some(cinema::Director::new(seed));
+            w.cinema = Some(cinema::Director::body(seed));
         }
         true
     }

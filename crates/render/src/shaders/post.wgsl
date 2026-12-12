@@ -22,6 +22,8 @@ struct Post {
     sun_px: vec4f, // the sun's place on the low-res image (xy), w = 1 when it is in front of the camera
     // Night look: x = wet streaks, y = light trails, z = film grain, w = vignette (all 0 = off).
     night: vec4f,
+    // Far mountain ranges: x = height, y = snow, z = flat tops, w = sharp ridges (all 0 = none).
+    range: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> p: Post;
@@ -97,6 +99,78 @@ fn fbm_cloud(pos: vec2f) -> f32 {
         amp *= 0.46;
     }
     return v;
+}
+
+// Ridge height (as the sine of its elevation) of one far range layer `k` at azimuth `a` seen from the camera.
+// Layers sit at fixed distances, so as the car moves they slide past each other (parallax).
+fn ridge(k: i32, a: f32) -> f32 {
+    let dist = array<f32, 3>(26000.0, 12000.0, 5200.0)[k];
+    let cam = p.camera_pos.xy;
+    // The world point in this direction on the layer's circle, as the camera's offset moves it.
+    let at = vec2f(cos(a), sin(a)) * dist + cam;
+    let q = at / array<f32, 3>(9000.0, 4600.0, 2100.0)[k] + vec2f(f32(k) * 31.7, f32(k) * -17.3);
+    var h = 0.0;
+    var amp = 0.55;
+    var f = q;
+    for (var o = 0; o < 5; o++) {
+        let n = vnoise2(f);
+        // Sharp ridges fold the big shapes into crests; the fine octaves stay soft so peaks don't turn to needles.
+        let r = 1.0 - abs(2.0 * n - 1.0);
+        let sharp = select(0.0, p.range.w, o < 2);
+        h += mix(n, r * r, sharp) * amp;
+        f = f * 2.1 + vec2f(5.1, 9.7);
+        amp *= 0.42;
+    }
+    // Flat tops: mesas cut off flat with steep sides.
+    let mesa = smoothstep(0.44, 0.5, h) * 0.66;
+    h = mix(h, mesa, p.range.z);
+    let scale = array<f32, 3>(1.0, 0.7, 0.45)[k];
+    // Normalised so the tallest peaks reach about `range.x`; every layer keeps a foot below the horizon.
+    return max((h - 0.2) / 0.45, 0.0) * p.range.x * scale - 0.01;
+}
+
+// The far ranges in this direction: colour and cover (0 = sky). Far layers are paler (haze), near ones darker;
+// snow on the high parts catches the moon (or sun) on the faces towards it, with a bright rim along the crest.
+fn far_range(dir: vec3f) -> vec4f {
+    if (p.range.x <= 0.0 || dir.z > p.range.x * 1.8 + 0.02 || dir.z < -0.05) {
+        return vec4f(0.0);
+    }
+    let a = atan2(dir.y, dir.x);
+    let night = p.sky_horizon.w;
+    let light_az = atan2(p.sun_dir.y, p.sun_dir.x);
+    let light_up = clamp(p.sun_dir.z * 4.0 + 0.6, 0.0, 1.0) * p.sun_dir.w;
+    for (var k = 2; k >= 0; k--) {
+        let h = ridge(k, a);
+        if (dir.z < h) {
+            // Slope along the ridge, and whether it faces the light.
+            let e = 0.004;
+            let slope = (ridge(k, a + e) - ridge(k, a - e)) / (2.0 * e);
+            let side = sin(light_az - a);
+            // Low-poly faces: the side towards the light lit, the other in shade, a soft step between.
+            let lit = smoothstep(-0.05, 0.05, -slope * side) * light_up;
+            let depth = f32(2 - k) / 2.0; // 0 near .. 1 far
+            let rock_night = mix(vec3f(0.018, 0.022, 0.045), vec3f(0.06, 0.07, 0.12), depth);
+            let rock_day = mix(vec3f(0.20, 0.23, 0.26), vec3f(0.42, 0.48, 0.58), depth);
+            var col = mix(rock_day, rock_night, night);
+            col += mix(p.sun_color.rgb * 0.16, vec3f(0.025, 0.03, 0.05), night) * lit;
+            // Snow above the snowline (a share of the layer's height), banded so it reads as pixel art.
+            let top = p.range.x * array<f32, 3>(1.0, 0.7, 0.45)[k];
+            let snowline = mix(0.75, 0.5, p.range.y) * top;
+            let snow = p.range.y * step(snowline + 0.006 * vnoise2(vec2f(a * 400.0, f32(k))), dir.z);
+            let snow_lit = floor((0.2 + 0.8 * lit) * 3.0 + 0.5) / 3.0;
+            let snow_col = mix(vec3f(0.80, 0.84, 0.90), vec3f(0.12, 0.15, 0.25), night)
+                + mix(p.sun_color.rgb * 0.25, vec3f(0.42, 0.48, 0.6), night) * snow_lit;
+            col = mix(col, snow_col * mix(1.0, 0.82, depth), snow * mix(0.55, 1.0, snow_lit));
+            // Moonlit rim along the crest on the faces towards the light.
+            let rim = smoothstep(0.004, 0.0, h - dir.z) * (0.3 + 0.7 * lit);
+            col += mix(p.sun_color.rgb * 0.18, vec3f(0.22, 0.28, 0.40), night) * rim;
+            // Haze: far layers and the feet of every layer fade into the horizon colour.
+            let haze = clamp(depth * 0.55 + exp(-(dir.z + 0.02) * 60.0) * 0.6, 0.0, 0.85);
+            col = mix(col, p.sky_horizon.rgb, haze);
+            return vec4f(col, 1.0);
+        }
+    }
+    return vec4f(0.0);
 }
 
 fn sky(frag: vec2f) -> vec3f {
@@ -181,6 +255,10 @@ fn sky(frag: vec2f) -> vec3f {
             c = mix(c, cloud_col, density * horizon_fade * mix(0.90, 0.96, cover));
         }
     }
+
+    // The far ranges stand in front of the sky, the stars and the clouds.
+    let range = far_range(dir);
+    c = mix(c, range.rgb, range.a);
 
     return clamp(c, vec3f(0.0), vec3f(1.0));
 }

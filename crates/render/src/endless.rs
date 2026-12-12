@@ -730,6 +730,44 @@ impl EndlessScene {
     }
 }
 
+/// The far mountain ranges drawn on the horizon for a biome (see [`crate::scene::Scene::range`]): height (the
+/// sine of the highest peaks' elevation), snow, flat tops and sharp ridges.
+pub fn biome_range(b: Biome) -> [f32; 4] {
+    match b {
+        // Far snowy peaks beyond the fields.
+        Biome::Meadow => [0.09, 0.55, 0.0, 0.7],
+        Biome::Forest => [0.13, 0.65, 0.0, 0.8],
+        // Low mesas on the skyline.
+        Biome::Desert => [0.06, 0.0, 0.85, 0.1],
+        // Snow-capped peaks all round.
+        Biome::Alpine => [0.24, 0.85, 0.0, 0.9],
+        // Steep green escarpment ridges.
+        Biome::Ghat => [0.16, 0.0, 0.0, 0.6],
+        // The highest, most jagged and snowiest.
+        Biome::Pass => [0.3, 1.0, 0.0, 1.0],
+        // Tall flat-topped mesas.
+        Biome::Canyon => [0.12, 0.0, 1.0, 0.25],
+        // Dark hills behind the towers.
+        Biome::City => [0.05, 0.2, 0.0, 0.5],
+    }
+}
+
+impl EndlessScene {
+    /// The far ranges where the car is, blended across biome borders.
+    pub fn range(&self) -> [f32; 4] {
+        let Some(p) = self.road.at(self.s) else {
+            return biome_range(Biome::Meadow);
+        };
+        let mut out = [0.0; 4];
+        for (b, w) in self.road.biomes(p.pos[0]) {
+            for (o, v) in out.iter_mut().zip(biome_range(b)) {
+                *o += v * w as f32;
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
