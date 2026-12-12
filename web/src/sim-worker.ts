@@ -1,8 +1,8 @@
 // The physics worker: runs the simulation on its own thread so drawing and the page never slow it down.
 // Messages in: start (mode, optional vehicle JSON, and an endless road's seed), controls, wetness, pause, reset,
-// traffic, stop, and garage requests ('cars' only: the stock car files).
+// traffic, stop, and garage requests (the stock car files; the dawn garage's setup sheet, builds and figures).
 // Messages out: ready, state (with the endless road's traffic), error, and garage answers (same id as the request).
-import init, { SimCore, stock_cars_json } from './pkg/apex_web_sim.js';
+import init, { SimCore, stock_cars_json, upgrades_json, build_vehicle_json, performance_json } from './pkg/apex_web_sim.js';
 
 type In =
   | { type: 'start'; mode: string; vehicle?: string; endless?: number; wetness?: number; traffic?: number }
@@ -12,10 +12,15 @@ type In =
   | { type: 'wetness'; value: number }
   | { type: 'reset' }
   | { type: 'stop' }
-  | { type: 'garage'; id: number; op: 'cars'; a?: string; b?: string };
+  | { type: 'garage'; id: number; op: 'cars' | 'upgrades' | 'build' | 'perf'; a?: string; b?: string };
 
-function garage(op: string): string {
+function garage(op: string, a = '', b = ''): string {
   if (op === 'cars') return stock_cars_json();
+  // The dawn garage: the setup sheet that fits a car, a car built from its base file and upgrades, and the
+  // before/after figures.
+  if (op === 'upgrades') return upgrades_json(a);
+  if (op === 'build') return build_vehicle_json(a, b);
+  if (op === 'perf') return performance_json(a);
   throw new Error(`unknown garage call ${op}`);
 }
 
@@ -122,7 +127,7 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
       break;
     case 'garage':
       try {
-        ctx.postMessage({ type: 'garage', id: m.id, result: garage(m.op) });
+        ctx.postMessage({ type: 'garage', id: m.id, result: garage(m.op, m.a, m.b) });
       } catch (err) {
         ctx.postMessage({ type: 'garage', id: m.id, error: err instanceof Error ? err.message : String(err) });
       }

@@ -1,0 +1,33 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-wing-high",
+  "name": "High-downforce wings",
+  "description": "Steeper wings for twisty roads: more grip in fast corners, slower on the straights. Values are estimates.",
+  "category": "aero",
+  "group": "wing",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "scale": 1.2,
+      "est": "High-downforce wings, as run at tight circuits: about a fifth more downforce. Front wing downforce x1.2."
+    },
+    {
+      "slot": "aero",
+      "field": "lift_area_rear_m2",
+      "scale": 1.2,
+      "est": "High-downforce wings, as run at tight circuits: about a fifth more downforce. Rear wing downforce x1.2; the car's own wings make about 1355 kg of downforce at 250 km/h, these about 1626 kg."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "scale": 1.12,
+      "est": "High-downforce wings, as run at tight circuits: about a fifth more downforce. Drag coefficient x1.12 (0.8 to 0.90): wing angle trades downforce for drag at roughly this ratio on a modern F1 car."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

@@ -14,6 +14,7 @@ import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
 import { parseFlow, nearMissLabel } from './flow-hud.ts';
 import { dawnCard, booksFromState, readMemory } from './dawn.ts';
+import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
 import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
@@ -21,7 +22,7 @@ import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
-import { loadObject, loadArray, loadNumber, saveValue } from './storage.ts';
+import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -212,7 +213,7 @@ let lastGear = 0;
 // ---------- Elements ----------
 
 const canvas = $<HTMLCanvasElement>('view');
-const screens = ['loading', 'title', 'hud', 'pause', 'controls', 'photo', 'dawn'];
+const screens = ['loading', 'title', 'hud', 'pause', 'controls', 'photo', 'dawn', 'garage'];
 let screen = 'loading';
 let controlsReturn = 'title';
 /// Where Escape goes from each menu screen: one step back up the menu tree.
@@ -223,7 +224,7 @@ function show(name: string) {
   if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
   updateMenuAudio();
-  for (const id of screens) $(id).hidden = id !== name && !((name === 'pause' || name === 'dawn') && id === 'hud');
+  for (const id of screens) $(id).hidden = id !== name && !((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
   // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
   const first = $(name).querySelector<HTMLElement>('.primary:not([disabled]):not([hidden])') ?? $(name).querySelector<HTMLElement>('button:not([disabled])');
   if (name === 'pause') pushDialog($('pause'), first);
@@ -377,7 +378,14 @@ async function loadCar() {
     const cars = JSON.parse(await workerCall('cars')) as { id: string; name?: string }[];
     const f1 = cars.find((c) => c.id.startsWith('f1'));
     if (!f1) throw new Error('no F1 car in the stock cars');
-    vehicle = JSON.stringify(f1);
+    baseVehicle = JSON.stringify(f1);
+    vehicle = baseVehicle;
+    try {
+      setupFiles = JSON.parse(await workerCall('upgrades', f1.id)) as Record<string, unknown>[];
+      vehicle = await buildSetup(drivenSetup);
+    } catch (e) {
+      console.warn('could not load the setup sheet:', e);
+    }
     $('car-name').textContent = 'F1 CAR';
     game?.set_vehicle(vehicle);
   } catch (e) {
@@ -870,6 +878,120 @@ const SLICE_COLOURS: Record<string, string> = {
   drivetrain: '#c79bff', engineBraking: '#ff9ec7', other: '#4a5268', kept: '#e8eaf0',
 };
 
+// ---------- The dawn garage (garage.ts) ----------
+
+/// The F1 car's own file, its setup sheet (upgrade files), the setup the next night is driven on, the one being
+/// tried in the garage, and the name of the change made before the night now being driven.
+let baseVehicle = '';
+let setupFiles: Record<string, unknown>[] = [];
+let drivenSetup: Setup = readSetup(loadObject<object>('apex.setup', {}));
+let garageSetup: Setup = {};
+let garageSeq = 0;
+let drivenPerf: Record<string, number> | null = null;
+
+/// The car built from the base file and a setup's upgrade files.
+async function buildSetup(setup: Setup): Promise<string> {
+  const parts = partsFor(setup, setupFiles);
+  if (!parts.length || !baseVehicle) return baseVehicle || vehicle;
+  try {
+    return await workerCall('build', baseVehicle, JSON.stringify(parts));
+  } catch (e) {
+    console.warn('could not build the setup, driving the car as it comes:', e);
+    return baseVehicle;
+  }
+}
+
+function openGarage() {
+  garageSetup = { ...drivenSetup };
+  drivenPerf = null;
+  renderGarage();
+  show('garage');
+}
+
+function optionName(group: string, id: string): string {
+  return setupSheet(setupFiles).find((g) => g.group === group)?.options.find((o) => o.id === id)?.name ?? '';
+}
+
+function renderGarage() {
+  const sheet = setupSheet(setupFiles);
+  const changed = changes(drivenSetup, garageSetup);
+  const root = $('garage-sheet');
+  root.replaceChildren();
+  for (const g of sheet) {
+    const row = document.createElement('div');
+    row.className = `garage-group${changed.includes(g.group) ? ' changed' : ''}`;
+    const label = document.createElement('span');
+    label.className = 'label';
+    label.textContent = g.label;
+    const chips = document.createElement('div');
+    chips.className = 'chips';
+    chips.setAttribute('role', 'radiogroup');
+    chips.setAttribute('aria-label', g.label);
+    const chosen = garageSetup[g.group] ?? '';
+    for (const o of g.options) {
+      const b = document.createElement('button');
+      b.className = 'chip-btn';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(o.id === chosen));
+      b.textContent = o.name.toUpperCase();
+      b.onclick = () => { garageSetup = pick(drivenSetup, g.group, o.id); renderGarage(); };
+      chips.append(b);
+    }
+    const desc = document.createElement('p');
+    desc.className = 'body muted-text';
+    desc.textContent = g.options.find((o) => o.id === chosen)?.description ?? '';
+    row.append(label, chips, desc);
+    root.append(row);
+  }
+  $('garage-drive').textContent = changed.length ? 'DRIVE THE NEXT NIGHT WITH THIS CHANGE' : 'DRIVE THE NEXT NIGHT';
+  void testStrip(changed);
+}
+
+/// The before/after figures for the change being tried (the physics drives both cars on a test strip).
+async function testStrip(changed: string[]) {
+  const seq = ++garageSeq;
+  const out = $('garage-figures');
+  txt('garage-test-title', changed.length ? `TEST STRIP · ${optionName(changed[0], garageSetup[changed[0]] ?? '').toUpperCase() || 'BACK TO STANDARD'}` : 'TEST STRIP · THE CAR AS YOU DROVE IT');
+  out.textContent = 'TESTING...';
+  try {
+    const sheet = async (setup: Setup) => {
+      const car = await buildSetup(setup);
+      return { ...(JSON.parse(await workerCall('perf', car)) as Record<string, number>), downforce_250_kg: downforceKg(car) };
+    };
+    if (!drivenPerf) drivenPerf = await sheet(drivenSetup);
+    const after = changed.length ? await sheet(garageSetup) : drivenPerf;
+    if (seq !== garageSeq) return;
+    out.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'garage-fig label';
+    head.append(...['', 'LAST NIGHT', changed.length ? 'WITH THE CHANGE' : ''].map((t) => Object.assign(document.createElement('span'), { textContent: t })));
+    out.append(head);
+    for (const f of figures(drivenPerf, after)) {
+      const row = document.createElement('div');
+      row.className = 'garage-fig';
+      const a = Object.assign(document.createElement('span'), { textContent: changed.length ? f.after : '' });
+      if (f.better !== null) a.className = f.better ? 'up' : 'down';
+      row.append(Object.assign(document.createElement('span'), { textContent: f.label }), Object.assign(document.createElement('span'), { textContent: f.before }), a);
+      out.append(row);
+    }
+  } catch (e) {
+    if (seq === garageSeq) out.textContent = `The test strip failed: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+async function driveFromGarage() {
+  const changed = changes(drivenSetup, garageSetup);
+  saveValue('apex.setup.change', changed.length ? optionName(changed[0], garageSetup[changed[0]] ?? '') || 'Back to standard' : '');
+  drivenSetup = { ...garageSetup };
+  saveValue('apex.setup', drivenSetup);
+  vehicle = await buildSetup(drivenSetup);
+  game?.set_vehicle(vehicle);
+  startEndless();
+}
+
+$('garage-drive').onclick = () => { void driveFromGarage(); };
+$('garage-back').onclick = () => show('dawn');
+
 /// Sunrise: stop the night, add it up, and show the dawn card (dawn.ts).
 function showDawn(s: Float32Array) {
   nightsDone += 1;
@@ -898,8 +1020,10 @@ function showDawn(s: Float32Array) {
     item.append(dot, `${sl.label} ${Math.round(sl.share * 100)}%`);
     legend.append(item);
   }
-  $('dawn-judge').hidden = !card.judgement;
-  txt('dawn-judge', card.judgement?.text ?? '');
+  const change = loadString('apex.setup.change', '');
+  const judged = [change ? `LAST NIGHT'S GARAGE CHANGE: ${change.toUpperCase()}.` : '', card.judgement?.text ?? ''].filter(Boolean).join(' ');
+  $('dawn-judge').hidden = !judged;
+  txt('dawn-judge', judged);
   txt('dawn-lesson-title', card.lesson.title);
   txt('dawn-fact', card.lesson.fact);
   txt('dawn-change', card.lesson.change);
@@ -1262,7 +1386,8 @@ for (const b of all('[data-action]')) {
       case 'restart': startEndless(); break;
       case 'quit': quit(); break;
       case 'photo': enterPhoto(); break;
-      case 'next-night': startEndless(); break;
+      case 'next-night': saveValue('apex.setup.change', ''); startEndless(); break;
+      case 'garage': openGarage(); break;
       case 'keep-driving': keepDriving(); break;
     }
   });

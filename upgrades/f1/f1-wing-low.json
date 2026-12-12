@@ -1,0 +1,33 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-wing-low",
+  "name": "Low-downforce wings",
+  "description": "Flatter wings for fast roads: faster on the straights, less grip in quick corners. Values are estimates.",
+  "category": "aero",
+  "group": "wing",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "aero",
+      "field": "lift_area_front_m2",
+      "scale": 0.75,
+      "est": "Low-downforce wings, as run at the fastest circuits: about a quarter less downforce. Front wing downforce x0.75."
+    },
+    {
+      "slot": "aero",
+      "field": "lift_area_rear_m2",
+      "scale": 0.75,
+      "est": "Low-downforce wings, as run at the fastest circuits: about a quarter less downforce. Rear wing downforce x0.75; the car's own wings make about 1355 kg of downforce at 250 km/h, these about 1016 kg."
+    },
+    {
+      "slot": "aero",
+      "field": "drag_coefficient",
+      "scale": 0.85,
+      "est": "Low-downforce wings, as run at the fastest circuits: about a quarter less downforce. Drag coefficient x0.85 (0.8 to 0.68): wing angle trades downforce for drag at roughly this ratio on a modern F1 car."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

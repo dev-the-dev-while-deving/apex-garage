@@ -1,0 +1,63 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-springs-stiff",
+  "name": "Stiff springs and bars",
+  "description": "Stiffer springs and anti-roll bars: sharper and flatter, but harsher over bumps. Values are estimates.",
+  "category": "suspension",
+  "group": "springs",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "suspension.front",
+      "field": "spring_rate_n_per_m",
+      "scale": 1.2,
+      "est": "A stiff setup, about a fifth up on springs and a third up on the bars. Springs x1.2."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 1.3,
+      "est": "A stiff setup, about a fifth up on springs and a third up on the bars. Anti-roll bar x1.3."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "damper_bump_ns_per_m",
+      "scale": 1.1,
+      "est": "A stiff setup, about a fifth up on springs and a third up on the bars. Dampers x1.1 to match the springs."
+    },
+    {
+      "slot": "suspension.front",
+      "field": "damper_rebound_ns_per_m",
+      "scale": 1.1,
+      "est": "A stiff setup, about a fifth up on springs and a third up on the bars. Dampers x1.1 to match the springs."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "spring_rate_n_per_m",
+      "scale": 1.2,
+      "est": "A stiff setup, about a fifth up on springs and a third up on the bars. Springs x1.2."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "anti_roll_bar_n_per_m",
+      "scale": 1.3,
+      "est": "A stiff setup, about a fifth up on springs and a third up on the bars. Anti-roll bar x1.3."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "damper_bump_ns_per_m",
+      "scale": 1.1,
+      "est": "A stiff setup, about a fifth up on springs and a third up on the bars. Dampers x1.1 to match the springs."
+    },
+    {
+      "slot": "suspension.rear",
+      "field": "damper_rebound_ns_per_m",
+      "scale": 1.1,
+      "est": "A stiff setup, about a fifth up on springs and a third up on the bars. Dampers x1.1 to match the springs."
+    }
+  ],
+  "look": {},
+  "sources": []
+}

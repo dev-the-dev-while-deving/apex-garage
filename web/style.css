@@ -631,3 +631,16 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 .dawn-lesson { border: 2px solid var(--accent); padding: 14px; }
 .dawn-judge { border-left: 4px solid var(--good); padding-left: 10px; }
 .dawn-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+/* Dawn garage */
+.garage-panel { width: min(720px, 100%); max-height: 100%; overflow-y: auto; }
+.garage-group { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; align-items: start; }
+.garage-group .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.garage-group .chip-btn { min-height: 36px; padding: 6px 10px; font-size: 11px; }
+.garage-group .body { grid-column: 2; font-size: 13px; }
+.garage-group.changed .label { color: var(--accent); }
+.garage-test { border: 2px solid var(--line-2); padding: 12px; }
+.garage-fig { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; font-size: 13px; }
+.garage-fig .up { color: var(--good); }
+.garage-fig .down { color: var(--warn); }
+@media (max-width: 560px) { .garage-group { grid-template-columns: 1fr; } .garage-group .body { grid-column: 1; } }

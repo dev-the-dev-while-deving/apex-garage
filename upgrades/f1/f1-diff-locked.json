@@ -1,0 +1,21 @@
+{
+  "format": "apex-upgrade/0.1",
+  "id": "f1-diff-locked",
+  "name": "Locked differential",
+  "description": "The rear wheels held closer together: strong traction out of slow corners, pushes on entry. Values are estimates.",
+  "category": "diff",
+  "group": "diff",
+  "fits": [
+    "f1-2025"
+  ],
+  "changes": [
+    {
+      "slot": "differential",
+      "field": "locking",
+      "set": 0.7,
+      "est": "A tighter limited-slip setting, as run for traction. Locking from 0.45 to 0.7."
+    }
+  ],
+  "look": {},
+  "sources": []
+}
