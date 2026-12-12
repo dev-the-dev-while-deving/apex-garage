@@ -92,6 +92,10 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
     let h = hash(e.seed() ^ 0x1A4D, k);
     let mid = pts[pts.len() / 2];
     let biome = e.biome(mid.pos[0]);
+    // The city builds its own streets.
+    if biome == Biome::City {
+        return;
+    }
     // About one chunk in three has a landmark; the passes' flags a little more often.
     let chance = if biome == Biome::Pass { 0.45 } else { 0.33 };
     if unit(h, 0) > chance {
@@ -139,6 +143,7 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
         Biome::Ghat => chai_stall(&mut kit),
         Biome::Pass => stone_hut(&mut kit),
         Biome::Canyon => filling_station(&mut kit),
+        Biome::City => {}
     }
 }
 
@@ -360,6 +365,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), Biome::ALL.len(), "landmarks in {seen:?}");
+        // Every biome but the city, which builds its own streets.
+        assert_eq!(seen.len(), Biome::ALL.len() - 1, "landmarks in {seen:?}");
     }
 }

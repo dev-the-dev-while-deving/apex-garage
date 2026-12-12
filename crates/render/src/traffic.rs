@@ -131,23 +131,31 @@ pub fn vehicle_mesh(kind: usize, paint: [f32; 3]) -> MeshData {
 
 /// Two lamps at the back (brake lights or hazards, tinted when drawn), 1 m apart on a 1 m-long vehicle: placed by
 /// scaling to the vehicle's size.
-fn lamps_mesh() -> MeshData {
+fn lamps_mesh(x: f32) -> MeshData {
     let mut m = MeshData::default();
     for y in [-0.42, 0.42] {
         m.push_box(
             Vec3::new(0.08, 0.14, 0.12),
             Quat::IDENTITY,
-            Vec3::new(-0.5, y, 0.0),
+            Vec3::new(x, y, 0.0),
             [1.0; 3],
         );
     }
     m
 }
 
+/// Tail lights burning when not braking, a dim red.
+const TAIL: [f32; 4] = [0.6, 0.06, 0.05, 0.0];
+/// Brake lights.
+const BRAKE: [f32; 4] = [1.0, 0.12, 0.08, 0.0];
+/// Headlights.
+const HEAD: [f32; 4] = [1.0, 0.93, 0.78, 0.0];
+
 /// The meshes for traffic and the vehicles to draw this frame.
 pub struct TrafficView {
     meshes: Vec<MeshId>,
     lamps: MeshId,
+    heads: MeshId,
     cars: Vec<[f32; STRIDE]>,
     time: f32,
 }
@@ -158,10 +166,12 @@ impl TrafficView {
             .flat_map(|k| (0..PAINTS).map(move |p| (k, p)))
             .map(|(k, p)| renderer.add_mesh(device, &vehicle_mesh(k, PAINT[p])))
             .collect();
-        let lamps = renderer.add_mesh(device, &lamps_mesh());
+        let lamps = renderer.add_mesh(device, &lamps_mesh(-0.5));
+        let heads = renderer.add_mesh(device, &lamps_mesh(0.5));
         Self {
             meshes,
             lamps,
+            heads,
             cars: Vec::new(),
             time: 0.0,
         }
@@ -171,6 +181,22 @@ impl TrafficView {
     pub fn set(&mut self, state: &[f32], time: f32) {
         self.time = time;
         self.cars = state.as_chunks::<STRIDE>().0.to_vec();
+    }
+
+    /// Each vehicle's headlights as a light: a pool on the road a few metres ahead of it.
+    pub fn headlamps(&self) -> impl Iterator<Item = crate::street::StreetLamp> + '_ {
+        self.cars.iter().map(|c| {
+            let kind = (c[4] as usize).min(KINDS - 1);
+            let (sin, cos) = c[3].sin_cos();
+            let ahead = HALF_LENGTH[kind] + 4.0;
+            let at = Vec3::new(c[0] + cos * ahead, c[1] + sin * ahead, c[2] + 1.2);
+            crate::street::StreetLamp {
+                foot: at,
+                head: at,
+                color: [0.95, 0.88, 0.72],
+                reach: 9.0,
+            }
+        })
     }
 
     pub fn items(&self, out: &mut Vec<DrawItem>) {
@@ -186,27 +212,39 @@ impl TrafficView {
                 model: place,
                 color: [1.0; 4],
             });
+            // Lights are always on (it is always night): tail lights brighten under braking, hazards blink
+            // amber over them.
             let hazard = c[7] > 0.5 && (self.time * 1.6).fract() < 0.5;
-            if c[6] > 0.5 || hazard {
-                let len = HALF_LENGTH[kind] * 2.0 + 0.1;
-                let width = if kind == 4 { 1.2 } else { 2.0 };
-                let model = place
+            let len = HALF_LENGTH[kind] * 2.0 + 0.1;
+            let width = if kind == 4 { 1.2 } else { 2.0 };
+            let model = place
+                * Mat4::from_scale_rotation_translation(
+                    Vec3::new(len, width, 1.0),
+                    Quat::IDENTITY,
+                    Vec3::new(0.0, 0.0, 0.9),
+                );
+            let col = if hazard {
+                [1.0, 0.6, 0.1, 0.0]
+            } else if c[6] > 0.5 {
+                BRAKE
+            } else {
+                TAIL
+            };
+            out.push(DrawItem {
+                mesh: self.lamps,
+                model,
+                color: col,
+            });
+            out.push(DrawItem {
+                mesh: self.heads,
+                model: place
                     * Mat4::from_scale_rotation_translation(
-                        Vec3::new(len, width, 1.0),
+                        Vec3::new(len, width * 0.95, 1.0),
                         Quat::IDENTITY,
-                        Vec3::new(0.0, 0.0, 0.9),
-                    );
-                let col = if hazard {
-                    [1.0, 0.6, 0.1, 0.0]
-                } else {
-                    [1.0, 0.12, 0.08, 0.0]
-                };
-                out.push(DrawItem {
-                    mesh: self.lamps,
-                    model,
-                    color: col,
-                });
-            }
+                        Vec3::new(0.0, 0.0, 0.75),
+                    ),
+                color: HEAD,
+            });
         }
     }
 }

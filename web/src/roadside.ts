@@ -12,7 +12,7 @@ export const Kind = { Village: 1, Viewpoint: 2, Stall: 3, Fuel: 4, Checkpoint: 5
 export interface Place { s: number; kind: number; side: number; len: number; biome: number }
 
 /// Biome names by index (as `apex_spec::Biome::ALL`).
-export const BIOMES = ['Meadow', 'Forest', 'Desert', 'Alpine', 'Ghat', 'Pass', 'Canyon'];
+export const BIOMES = ['Meadow', 'Forest', 'Desert', 'Alpine', 'Ghat', 'Pass', 'Canyon', 'City'];
 
 /// Tank size and what a run starts with, L. A quarter tank, so the first filling stations matter.
 export const TANK_L = 45;
@@ -82,7 +82,8 @@ export function stampLabel(key: string): string {
 /// Album pages: every region, then what can be stopped at in each (some regions have no viewpoints or villages).
 export function albumKeys(): string[] {
   const keys = BIOMES.map((b) => `region:${b}`);
-  for (const b of BIOMES) keys.push(`village:${b}`, `view:${b}`, `${b === 'Ghat' || b === 'Pass' ? 'chai' : 'dhaba'}:${b}`);
+  // The city has no villages, viewpoints or stalls.
+  for (const b of BIOMES.filter((b) => b !== 'City')) keys.push(`village:${b}`, `view:${b}`, `${b === 'Ghat' || b === 'Pass' ? 'chai' : 'dhaba'}:${b}`);
   return keys;
 }
 

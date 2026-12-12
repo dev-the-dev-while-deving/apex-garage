@@ -1345,7 +1345,27 @@ impl World {
         let (lamp, extra_lamps) = self.lamps();
         let mut street_lights = Vec::new();
         let street = self.atmosphere.street;
-        if street > 0.0 && self.endless.is_none() {
+        if let (true, Some(e)) = (street > 0.0, &self.endless) {
+            // The endless road's own lights: streetlights, neon, tunnel lamps and the traffic's headlights.
+            let eye = self.camera.eye;
+            let fwd = (self.camera.target - eye).normalize_or_zero();
+            let near =
+                |l: &apex_render::StreetLamp| (l.head - eye).length_squared() < 600.0 * 600.0;
+            let mut lamps: Vec<apex_render::StreetLamp> =
+                e.lamps().filter(|l| near(l)).copied().collect();
+            apex_render::street::lamp_items(
+                &lamps,
+                eye,
+                420.0,
+                street,
+                renderer.box_mesh(),
+                &mut items,
+            );
+            if let Some(t) = &self.traffic {
+                lamps.extend(t.headlamps().filter(near));
+            }
+            street_lights = apex_render::street::nearest_lights(&lamps, eye + fwd * 30.0, street);
+        } else if street > 0.0 {
             let eye = self.camera.eye;
             let fwd = (self.camera.target - eye).normalize_or_zero();
             apex_render::street::lamp_items(

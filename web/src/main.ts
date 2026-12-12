@@ -18,7 +18,7 @@ import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
-import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE } from './roadside.ts';
+import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, saveValue } from './storage.ts';
 
 // Initialize Vercel Web Analytics
@@ -907,7 +907,7 @@ function fillPause() {
   $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
   $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
   const kinds = new Set(endlessTrail).size;
-  $('p-biomes').textContent = `${endlessTrail.length} crossed · ${kinds} of 7 kinds`;
+  $('p-biomes').textContent = `${endlessTrail.length} crossed · ${kinds} of ${BIOMES.length} kinds`;
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
   $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;

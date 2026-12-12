@@ -179,6 +179,8 @@ impl Traffic {
             Biome::Ghat => 8.0,
             Biome::Pass => 4.0,
             Biome::Canyon => 3.0,
+            // The city is the busiest: traffic to weave through under the neon.
+            Biome::City => 10.0,
         };
         (n * self.density).round() as usize
     }

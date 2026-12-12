@@ -205,6 +205,8 @@ impl Ground for EndlessGround {
             {
                 Surface::SAND
             }
+            // The city's verges are paved.
+            apex_spec::Patch::Grass if e.biome(x) == apex_spec::Biome::City => Surface::KERB,
             apex_spec::Patch::Grass | apex_spec::Patch::Gravel => Surface::GRASS,
         };
         let (height, n) = e.height_normal(x, y);

@@ -12,6 +12,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::MeshData;
 use crate::scene::{DrawItem, MeshId};
+use crate::street::StreetLamp;
 use crate::Renderer;
 
 /// Side of a land tile, m.
@@ -96,6 +97,15 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
                 [0.40, 0.46, 0.32]
             };
             shade(c, 0.95 + 0.06 * n)
+        }
+        Biome::City => {
+            // Dark paving slabs between the blocks.
+            let c = if stripe {
+                [0.13, 0.13, 0.15]
+            } else {
+                [0.11, 0.11, 0.13]
+            };
+            shade(c, 0.94 + 0.06 * n)
         }
         Biome::Canyon => {
             // Banded red rock on the walls, pale sand on the floor and the mesa tops.
@@ -206,6 +216,7 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         Biome::Ghat => 30,
         Biome::Pass => 6,
         Biome::Canyon => 4,
+        Biome::City => 0,
     };
     let cone = MeshData::cone(6);
     let cube = MeshData::unit_box();
@@ -370,10 +381,14 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
 
 /// Parapet blocks on the drop-off side of mountain roads (ghats and passes), painted in alternating yellow and
 /// white as on Indian ghat roads. Only scenery: the physics does not know about them.
-pub fn roadside(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
+pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut MeshData) {
     const OUT: f64 = EDGE + 0.9;
     let cube = MeshData::unit_box();
     for (i, p) in pts.iter().enumerate().step_by(2) {
+        // The city has pavements and the tunnels walls instead.
+        if crate::tunnel::inside(tunnels, p.s, 2.0) || e.biome(p.pos[0]) == Biome::City {
+            continue;
+        }
         let mountain = matches!(e.biome(p.pos[0]), Biome::Ghat | Biome::Pass) || p.hairpin;
         let left = [-p.dir[1], p.dir[0]];
         for side in [-1.0, 1.0] {
@@ -474,11 +489,18 @@ struct Tile {
     cell: f64,
 }
 
+/// A built road chunk: its solid mesh, the glowing parts (city lights, tunnel strips) and its lights.
+struct Chunk {
+    mesh: MeshId,
+    glow: Option<MeshId>,
+    lamps: Vec<StreetLamp>,
+}
+
 /// The endless world as the renderer sees it: the generator plus the tiles and road chunks built so far.
 pub struct EndlessScene {
     pub road: Endless,
     tiles: HashMap<(i32, i32), Tile>,
-    chunks: HashMap<u64, MeshId>,
+    chunks: HashMap<u64, Chunk>,
     free: Vec<MeshId>,
     /// Distance along the road of the car, m.
     s: f64,
@@ -539,8 +561,9 @@ impl EndlessScene {
             .filter(|&k| k < lo || k > hi)
             .collect();
         for k in stale {
-            if let Some(id) = self.chunks.remove(&k) {
-                self.free.push(id);
+            if let Some(c) = self.chunks.remove(&k) {
+                self.free.push(c.mesh);
+                self.free.extend(c.glow);
             }
         }
         // Every chunk in view is generated in full before it is built: a chunk built while the road ahead was
@@ -555,12 +578,28 @@ impl EndlessScene {
             let Some(pts) = chunk_points(&self.road, k) else {
                 continue;
             };
+            let (s0, s1) = (pts[0].s, pts[pts.len() - 1].s);
+            let tunnels = crate::tunnel::tunnels(&self.road, s0 - 200.0, s1 + 200.0);
             let mut mesh = road_mesh(&pts);
-            roadside(&self.road, &pts, &mut mesh);
+            let mut glow = MeshData::default();
+            let mut lamps = Vec::new();
+            roadside(&self.road, &pts, &tunnels, &mut mesh);
             crate::landmarks::landmarks(&self.road, k, &pts, &mut mesh);
-            crate::places::places(&self.road, &pts, &mut mesh);
+            crate::places::places(&self.road, &pts, &tunnels, &mut mesh);
+            crate::city::endless(
+                &self.road, k, &pts, &tunnels, &mut mesh, &mut glow, &mut lamps,
+            );
+            crate::tunnel::build(&pts, &tunnels, &mut mesh, &mut glow, &mut lamps);
             let id = self.upload(renderer, device, &mesh);
-            self.chunks.insert(k, id);
+            let glow = (!glow.vertices.is_empty()).then(|| self.upload(renderer, device, &glow));
+            self.chunks.insert(
+                k,
+                Chunk {
+                    mesh: id,
+                    glow,
+                    lamps,
+                },
+            );
         }
 
         // Land tiles within view, at the detail their distance calls for.
@@ -617,7 +656,22 @@ impl EndlessScene {
             color: [1.0; 4],
         };
         out.extend(self.tiles.values().map(|t| item(t.mesh)));
-        out.extend(self.chunks.values().map(|&m| item(m)));
+        for c in self.chunks.values() {
+            out.push(item(c.mesh));
+            if let Some(g) = c.glow {
+                // Unlit, so the lights glow and bloom.
+                out.push(DrawItem {
+                    mesh: g,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, 0.0],
+                });
+            }
+        }
+    }
+
+    /// The streetlights, neon signs and tunnel lamps of the road built so far.
+    pub fn lamps(&self) -> impl Iterator<Item = &StreetLamp> {
+        self.chunks.values().flat_map(|c| c.lamps.iter())
     }
 
     /// Height of the ground, m.
