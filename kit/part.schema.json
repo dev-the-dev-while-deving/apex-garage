@@ -114,6 +114,17 @@
               "$ref": "#/$defs/Q",
               "description": "Fuel energy per kilogram."
             },
+            "hybrid": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Hybrid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A motor-generator on the crank with its own energy store (an F1 MGU-K and battery). The torque curve\nthen includes the motor's share; it falls away while the store is empty."
+            },
             "idle_rpm": {
               "$ref": "#/$defs/Q"
             },
@@ -329,6 +340,17 @@
             },
             "shape": {
               "$ref": "#/$defs/TyreShape"
+            },
+            "tread_depth_mm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Q"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tread depth, mm: grooves that clear water from under the tyre. A slick has none and aquaplanes at a\nmuch lower speed on standing water. Defaults to 6 mm (a part-worn road tyre)."
             },
             "type": {
               "const": "tyre",
@@ -844,6 +866,40 @@
           "type": "string"
         }
       ]
+    },
+    "Hybrid": {
+      "description": "A motor-generator on the crankshaft with an energy store: it adds power when there is energy stored and\nrecovers it under braking.",
+      "properties": {
+        "efficiency": {
+          "$ref": "#/$defs/Q",
+          "description": "One-way efficiency between the crank and the store (motor or generator, inverter and battery together)."
+        },
+        "exhaust_recovery_kw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Q"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Power recovered from the exhaust at full throttle and sent to the store (an F1 MGU-H), kW."
+        },
+        "motor_kw": {
+          "$ref": "#/$defs/Q",
+          "description": "Most power the motor gives, and takes back as a generator, kW."
+        },
+        "store_mj": {
+          "$ref": "#/$defs/Q",
+          "description": "Usable energy store, MJ."
+        }
+      },
+      "required": [
+        "motor_kw",
+        "store_mj",
+        "efficiency"
+      ],
+      "type": "object"
     },
     "Q": {
       "description": "A value with its provenance. Units are part of the field name (`mass_kg`, `torque_nm`).",

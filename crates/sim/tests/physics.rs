@@ -667,7 +667,8 @@ fn ground_effect_downforce_rises_then_stalls() {
 fn wet_road_stops_longer() {
     // Wet asphalt keeps about 0.7 of dry grip, so a stop from 100 km/h takes roughly 1/0.7 as far (a little
     // less, as drag and rolling resistance do not change; more, as the pedal has a narrower window to work in). Road
-    // tests of wet braking on summer tyres report 30 to 70% longer.
+    // tests of wet braking on summer tyres report 30 to 70% longer. Wetness 1 also has water standing on the road,
+    // where a road tyre starts to aquaplane at motorway speeds, so it may take up to 90% longer.
     let car = mx5();
     let dry = validation::braking(&car, Mode::Realistic).unwrap();
     let wet = validation::braking_in(
@@ -681,7 +682,7 @@ fn wet_road_stops_longer() {
     .unwrap();
     let ratio = wet.distance_m / dry.distance_m;
     assert!(
-        (1.3..1.7).contains(&ratio),
+        (1.3..1.9).contains(&ratio),
         "wet {:.1} m vs dry {:.1} m",
         wet.distance_m,
         dry.distance_m
@@ -901,4 +902,124 @@ fn launch_trace_matches_the_quarter_mile_run() {
     assert!(trace
         .windows(2)
         .all(|w| w[1][0] > w[0][0] && w[1][1] >= w[0][1] - 1e-6));
+}
+
+fn f1() -> apex_spec::Vehicle {
+    apex_spec::parse_vehicle(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vehicles/f1-2025.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_f1_hybrid_store_runs_down_flat_out_and_fills_under_braking() {
+    let mut world = World::default();
+    let id = world.add_spec(&f1(), Mode::Fun, 0.0, 0.0, 0.0).unwrap();
+    let env = world.env;
+    let full = world
+        .vehicle(id)
+        .params
+        .engine
+        .hybrid
+        .as_ref()
+        .unwrap()
+        .store_j;
+    assert_eq!(world.vehicle(id).powertrain.store_j, full);
+    world.vehicle_mut(id).set_rolling(&env, 150.0 / 3.6, 4);
+    world.set_controls(
+        id,
+        Controls {
+            throttle: 1.0,
+            ..Default::default()
+        },
+    );
+    for _ in 0..12 * 60 {
+        world.step(1.0 / 60.0);
+    }
+    let car = world.vehicle(id);
+    let flat_out = car.powertrain.store_j;
+    assert!(
+        car.energy.electric_j > 1.0e6,
+        "deployed {:.0} J",
+        car.energy.electric_j
+    );
+    assert!(
+        flat_out < full - 0.5e6,
+        "store {flat_out:.0} of {full:.0} J"
+    );
+    world.set_controls(
+        id,
+        Controls {
+            brake: 0.8,
+            ..Default::default()
+        },
+    );
+    for _ in 0..90 {
+        world.step(1.0 / 60.0);
+    }
+    let car = world.vehicle(id);
+    assert!(
+        car.energy.harvest_j > 1.0e5,
+        "harvested {:.0} J",
+        car.energy.harvest_j
+    );
+    assert!(
+        car.powertrain.store_j > flat_out,
+        "the store fills again under braking"
+    );
+    let scale = car.energy.crank_work_j.abs().max(1.0);
+    assert!(
+        car.energy_balance_error(&env).abs() / scale < 0.005,
+        "balance error {:.0} J",
+        car.energy_balance_error(&env)
+    );
+}
+
+#[test]
+fn an_empty_store_takes_the_mgu_k_away() {
+    let p = VehicleParams::from_spec(&f1()).unwrap();
+    let e = &p.engine;
+    let rpm = 11000.0;
+    let electric = e.electric_torque(rpm);
+    let kw = electric * rpm * std::f64::consts::TAU / 60.0 / 1000.0;
+    assert!(
+        (115.0..=121.0).contains(&kw),
+        "MGU-K {kw:.0} kW at {rpm} rpm"
+    );
+    assert!(e.electric_torque(4000.0) <= 0.5 * e.full_torque(4000.0) + 1e-9);
+    // Fuel pays for the V6 only.
+    let ice_only = apex_sim::params::EngineParams {
+        hybrid: None,
+        ..e.clone()
+    };
+    assert!(e.fuel_power(rpm, 1.0) < ice_only.fuel_power(rpm, 1.0));
+}
+
+#[test]
+fn slicks_aquaplane_in_standing_water_and_treaded_tyres_hold_on_longer() {
+    let damp = Environment {
+        wetness: 0.4,
+        ..Default::default()
+    };
+    assert_eq!(
+        damp.aquaplane_loss(80.0, 0.0),
+        0.0,
+        "no standing water, no aquaplaning"
+    );
+    let flood = Environment {
+        wetness: 1.0,
+        ..Default::default()
+    };
+    let v = 200.0 / 3.6;
+    assert!(flood.aquaplane_loss(v, 0.0) > flood.aquaplane_loss(v, 6.0));
+    assert!(flood.aquaplane_loss(v, 0.0) > flood.aquaplane_loss(30.0, 0.0));
+    assert!(flood.aquaplane_loss(1000.0, 0.0) <= 0.5);
+    assert!(
+        flood.aquaplane_loss(50.0 / 3.6, 6.0) < 0.05,
+        "a road tyre in town barely notices"
+    );
 }

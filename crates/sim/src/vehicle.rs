@@ -86,7 +86,8 @@ pub struct Vehicle {
 impl Vehicle {
     pub fn new(params: VehicleParams, mode: Mode) -> Self {
         let body = RigidBody::new(params.mass, params.inertia);
-        let powertrain = PowertrainState::new(params.engine.idle_rpm);
+        let mut powertrain = PowertrainState::new(params.engine.idle_rpm);
+        powertrain.store_j = params.engine.hybrid.as_ref().map_or(0.0, |h| h.store_j);
         let wheels = std::array::from_fn(|_| WheelState {
             abs_scale: 1.0,
             ..Default::default()
@@ -157,6 +158,12 @@ impl Vehicle {
             };
         }
         self.powertrain = PowertrainState::new(self.params.engine.idle_rpm);
+        self.powertrain.store_j = self
+            .params
+            .engine
+            .hybrid
+            .as_ref()
+            .map_or(0.0, |h| h.store_j);
         self.steer_angle = 0.0;
         self.tc_scale = 1.0;
         self.pending_shift = 0;
@@ -373,6 +380,8 @@ impl Vehicle {
             rolling: f64,
         }
         let mut contacts: [Option<Contact>; 4] = [None, None, None, None];
+        // Aquaplaning goes with how fast the tyres meet the water.
+        let speed = self.body.vel.length();
         let mut strut = [0.0f64; 4];
         let mut damper_force = [0.0f64; 4];
         for (i, cp) in p.corners.iter().enumerate() {
@@ -408,7 +417,9 @@ impl Vehicle {
                     point: centre - n * r,
                     normal: n,
                     n_up,
-                    grip: hit.surface.grip * env.wet_grip(hit.surface.grip),
+                    grip: hit.surface.grip
+                        * env.wet_grip(hit.surface.grip)
+                        * (1.0 - env.aquaplane_loss(speed, p.corners[i].tyre.tread_mm)),
                     rolling: hit.surface.rolling,
                 });
             } else {
@@ -593,7 +604,22 @@ impl Vehicle {
         }
         pt.boost = eng.spool(pt.boost, throttle, rpm, dt);
         let boost = pt.boost;
-        let t_eng = eng.torque_on_boost(rpm, throttle, boost);
+        // Hybrid: the curve counts on the motor's share; it gives only what the store (and the exhaust recovering
+        // energy live) can pay for, and under braking it runs as a generator into the store.
+        let e_max = eng.electric_torque(rpm);
+        let mut deploy = 0.0;
+        let mut harvest = 0.0;
+        if let Some(h) = &eng.hybrid {
+            let omega = pt.engine_omega.max(idle_omega);
+            let live = h.exhaust_w * throttle * dt;
+            deploy = (throttle * e_max).min((pt.store_j + live) * h.efficiency / (omega * dt));
+            let geared = ratio != 0.0 && engagement >= 0.999 && !driven.is_empty();
+            if geared && throttle < 0.05 && c.brake > 0.05 {
+                let room = (h.store_j - pt.store_j).max(0.0) / h.efficiency;
+                harvest = (e_max * (2.0 * c.brake).min(1.0)).min(room / (omega * dt));
+            }
+        }
+        let t_eng = eng.torque_on_boost(rpm, throttle, boost) - throttle * e_max + deploy - harvest;
         pt.effective_throttle = throttle;
         pt.engine_torque = t_eng;
         let capacity = engagement * tr.clutch_capacity;
@@ -615,6 +641,13 @@ impl Vehicle {
             ratio * t_flow * tr.efficiency
         } else {
             ratio * t_flow / tr.efficiency
+        };
+        // Brake by wire: the generator's pull on the driven wheels comes off their brakes, so the pedal stops the
+        // car the same whatever the store is doing.
+        let regen_brake = if driven.is_empty() {
+            0.0
+        } else {
+            harvest * ratio.abs() / driven.len() as f64
         };
         let mut drive = [0.0f64; 4];
         if !driven.is_empty() {
@@ -657,6 +690,9 @@ impl Vehicle {
                 brake += c.handbrake * cp.brake_torque * 2.0;
             }
             brake *= self.condition.brake_scale(i, cp.disc);
+            if cp.driven {
+                brake = (brake - regen_brake).max(0.0);
+            }
             let brakes_before = self.energy.brakes_j;
             let Some(k) = contacts[i].as_ref() else {
                 // In the air: only drive and brake act.
@@ -779,8 +815,21 @@ impl Vehicle {
         let engine_mid = 0.5 * (engine_omega_before + self.powertrain.engine_omega);
         let crank = t_eng * engine_mid * dt;
         self.energy.crank_work_j += crank;
-        if crank < 0.0 {
-            self.energy.engine_braking_j += -crank;
+        let combustion = (t_eng - deploy + harvest) * engine_mid * dt;
+        if combustion < 0.0 {
+            self.energy.engine_braking_j += -combustion;
+        }
+        if let Some(h) = &eng.hybrid {
+            let w = engine_mid.max(0.0);
+            let out = deploy * w * dt;
+            let back = harvest * w * dt;
+            self.energy.electric_j += out;
+            self.energy.harvest_j += back;
+            let pt = &mut self.powertrain;
+            pt.store_j = (pt.store_j - out / h.efficiency
+                + back * h.efficiency
+                + h.exhaust_w * throttle * dt)
+                .clamp(0.0, h.store_j);
         }
         let fuel = eng.fuel_power_on_boost(omega_to_rpm(engine_mid), throttle, boost) * dt;
         self.energy.fuel_j += fuel;

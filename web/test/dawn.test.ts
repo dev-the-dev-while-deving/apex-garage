@@ -5,9 +5,9 @@ import { booksFromState, whereItWent, dawnCard, judge, pickTopic, readMemory, to
 const night: NightBooks = { fuel: 400, crank: 120, drag: 60, rolling: 8, brakes: 30, tyres: 10, drivetrain: 6, engineBraking: 3, other: 1, km: 90 };
 
 test('the books come out of the physics state at 68', () => {
-  const s = new Float32Array(80);
-  [400, 120, 60, 8, 30, 10, 6, 3, 1, 90].forEach((v, i) => { s[68 + i] = v; });
-  assert.deepEqual(booksFromState(s), night);
+  const s = new Float32Array(81);
+  [400, 120, 60, 8, 30, 10, 6, 3, 1, 90, 2, 3].forEach((v, i) => { s[68 + i] = v; });
+  assert.deepEqual(booksFromState(s), { ...night, harvest: 2, electric: 3 });
 });
 
 test('where the energy went adds up to the whole, biggest first', () => {
@@ -50,4 +50,14 @@ test('a stored memory is checked before it is trusted', () => {
   assert.equal(readMemory(null), null);
   assert.equal(readMemory({ topic: 'paint', share: 1, kmh: 1 }), null);
   assert.deepEqual(readMemory({ topic: 'tyres', share: 0.1, kmh: 150 }), { topic: 'tyres', share: 0.1, kmh: 150 });
+});
+
+test('the hybrid line shows what the MGU-K caught and gave, and only for a hybrid', async () => {
+  const { hybridLine } = await import('../src/dawn.ts');
+  const base = booksFromState([100, 40, 15, 3, 6, 2, 1, 1, 0.5, 30], 0);
+  assert.equal(hybridLine(base), '');
+  const line = hybridLine({ ...base, harvest: 2, electric: 3 });
+  assert.match(line, /caught 2\.0 MJ/);
+  assert.match(line, /25%/);
+  assert.match(line, /gave 3\.0 MJ/);
 });

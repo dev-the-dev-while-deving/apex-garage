@@ -13,7 +13,7 @@ use crate::laps::LapClock;
 use crate::race::{condition_for, grid_pose, Assists, Learned, Race, RaceConfig};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 80;
+pub const STATE_LEN: usize = 81;
 
 /// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
 const ENDLESS_AHEAD: f64 = 1500.0;
@@ -686,6 +686,16 @@ impl Session {
         s[75] = mj(e.engine_braking_j);
         s[76] = mj(e.dampers_j + e.body_ground_j + e.aero_lift_j);
         s[77] = (e.distance_m / 1000.0) as f32;
+        // Hybrid: energy the generator caught under braking, energy the motor gave the crank, and how full the
+        // store is (-1 without one).
+        s[78] = mj(e.harvest_j);
+        s[79] = mj(e.electric_j);
+        s[80] = v
+            .params
+            .engine
+            .hybrid
+            .as_ref()
+            .map_or(-1.0, |h| (v.powertrain.store_j / h.store_j) as f32);
         s
     }
 

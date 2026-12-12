@@ -146,7 +146,36 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             left_bank,
             boost_share,
             spool_s,
+            hybrid,
         } => {
+            if let Some(h) = hybrid {
+                c.num(
+                    p("hybrid.motor_kw"),
+                    &h.motor_kw,
+                    (1.0, 2000.0),
+                    (10.0, 400.0),
+                );
+                c.num(
+                    p("hybrid.store_mj"),
+                    &h.store_mj,
+                    (0.01, 500.0),
+                    (0.5, 300.0),
+                );
+                c.num(
+                    p("hybrid.efficiency"),
+                    &h.efficiency,
+                    (0.5, 1.0),
+                    (0.8, 0.98),
+                );
+                if let Some(e) = &h.exhaust_recovery_kw {
+                    c.num(
+                        p("hybrid.exhaust_recovery_kw"),
+                        e,
+                        (0.0, 500.0),
+                        (0.0, 120.0),
+                    );
+                }
+            }
             if let Some(b) = boost_share {
                 c.num(p("boost_share"), b, (0.0, 0.8), (0.15, 0.5));
             }
@@ -282,8 +311,12 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             relaxation_length_long_m,
             relaxation_length_lat_m,
             camber_stiffness_ratio,
+            tread_depth_mm,
             ..
         } => {
+            if let Some(q) = tread_depth_mm {
+                c.num(p("tread_depth_mm"), q, (0.0, 30.0), (0.0, 10.0));
+            }
             c.num(
                 p("nominal_load_n"),
                 nominal_load_n,

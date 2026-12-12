@@ -104,6 +104,21 @@ pub struct Source {
     pub note: Option<String>,
 }
 
+/// A motor-generator on the crankshaft with an energy store: it adds power when there is energy stored and
+/// recovers it under braking.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Hybrid {
+    /// Most power the motor gives, and takes back as a generator, kW.
+    pub motor_kw: Q,
+    /// Usable energy store, MJ.
+    pub store_mj: Q,
+    /// One-way efficiency between the crank and the store (motor or generator, inverter and battery together).
+    pub efficiency: Q,
+    /// Power recovered from the exhaust at full throttle and sent to the store (an F1 MGU-H), kW.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exhaust_recovery_kw: Option<Q>,
+}
+
 /// Magic-formula tyre shape factors `[B, C, E]` for longitudinal and lateral force.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TyreShape {
@@ -174,6 +189,10 @@ pub enum Component {
         /// negligible.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spool_s: Option<Q>,
+        /// A motor-generator on the crank with its own energy store (an F1 MGU-K and battery). The torque curve
+        /// then includes the motor's share; it falls away while the store is empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hybrid: Option<Box<Hybrid>>,
     },
     /// Gearbox. Forward ratios from first gear up.
     Transmission {
@@ -224,6 +243,10 @@ pub enum Component {
         /// radian gives, compared with one radian of slip angle. Road tyres are around 0.05 to 0.15. Defaults to 0.1.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camber_stiffness_ratio: Option<Q>,
+        /// Tread depth, mm: grooves that clear water from under the tyre. A slick has none and aquaplanes at a
+        /// much lower speed on standing water. Defaults to 6 mm (a part-worn road tyre).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tread_depth_mm: Option<Q>,
     },
     /// Suspension for one axle. Rates are measured at the wheel (wheel rates), per side.
     Suspension {

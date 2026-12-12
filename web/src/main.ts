@@ -213,7 +213,7 @@ const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
   top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
   pull: 50, texture: 51, latG: 52, longG: 53, bump: 54, slide: 56, surface: 60,
-  draft: 64, brakeTemp: 65, brakeBite: 66, books: 68,
+  draft: 64, brakeTemp: 65, brakeBite: 66, books: 68, store: 80,
 } as const;
 /// The gear last frame, to hear each change (see drive-feel.ts's shiftOf).
 let lastGear = 0;
@@ -1147,6 +1147,8 @@ function showDawn(s: Float32Array) {
   txt('dawn-world', card.lesson.world);
   txt('dawn-engine', card.engine);
   txt('dawn-energy', card.fuel);
+  $('dawn-hybrid').hidden = !card.hybrid;
+  txt('dawn-hybrid', card.hybrid);
   paused = true;
   touch.release();
   worker?.postMessage({ type: 'pause', paused: true });
@@ -1266,6 +1268,13 @@ function updateHud(s: Float32Array, now: number) {
   $('hud-draft').hidden = !(draft > 0.05);
   if (draft > 0.05) txt('hud-draft', `SLIPSTREAM -${Math.round(draft * 100)}% DRAG`);
   const bite = s[S.brakeBite] ?? 1;
+  // The hybrid store: shown while it is not full, lit while it runs out.
+  const store = s[S.store];
+  $('hud-ers').hidden = !(store >= 0 && store < 0.98);
+  if (store >= 0 && store < 0.98) {
+    txt('hud-ers', store < 0.05 ? 'BATTERY EMPTY -120 KW' : `BATTERY ${Math.round(store * 100)}%`);
+    $('hud-ers').className = `chip ${store < 0.05 ? 'active' : ''}`;
+  }
   $('hud-brakes').hidden = !(bite < 0.97);
   if (bite < 0.97) {
     txt('hud-brakes', s[S.brakeTemp] > 500 ? 'BRAKES FADING' : 'BRAKES COLD');

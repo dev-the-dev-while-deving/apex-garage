@@ -29,11 +29,16 @@ pub struct TyreModel {
     /// Slip ratio and tangent of slip angle at which the force peaks, cached from the shape.
     pub peak_kappa: f64,
     pub peak_tan_alpha: f64,
+    /// Tread depth, mm (0 for a slick): sets the speed it aquaplanes at on standing water.
+    pub tread_mm: f64,
 }
 
 /// Below this speed (m/s) the tyre adds damping that fades out linearly, so a stopped tyre's deflection spring
 /// doesn't ring. Above it the tyre is purely its relaxation-length model.
 pub const LOW_SPEED: f64 = 1.5;
+
+/// Tread depth for specs that don't give one, mm (estimated: a part-worn road tyre; new ones have about 8).
+pub const DEFAULT_TREAD_MM: f64 = 6.0;
 
 /// Default relaxation lengths for specs that don't give them, m.
 pub const DEFAULT_RELAX_LONG: f64 = 0.15;
@@ -125,8 +130,10 @@ impl TyreModel {
                 relaxation_length_long_m,
                 relaxation_length_lat_m,
                 camber_stiffness_ratio,
+                tread_depth_mm,
                 ..
             } => Self::new_shaped(Self {
+                tread_mm: tread_depth_mm.as_ref().map_or(DEFAULT_TREAD_MM, |q| q.v),
                 radius: rim_in.v * 0.0254 / 2.0 + width_mm.v * aspect_pct.v / 100.0 / 1000.0,
                 peak_mu: peak_mu.v,
                 peak_mu_long: peak_mu_long.as_ref().map_or(peak_mu.v, |m| m.v),

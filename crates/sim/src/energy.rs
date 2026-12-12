@@ -39,6 +39,13 @@ pub struct EnergyLedger {
     /// The body itself touching the ground (a roll-over, a hard landing): scraping and impacts.
     #[serde(default)]
     pub body_ground_j: f64,
+    /// Work the hybrid motor put into the crank from its store (included in `crank_work_j`).
+    #[serde(default)]
+    pub electric_j: f64,
+    /// Work the hybrid generator took from the crank into its store under braking (included in `crank_work_j`
+    /// as a negative): energy the brakes did not have to turn into heat.
+    #[serde(default)]
+    pub harvest_j: f64,
 }
 
 impl EnergyLedger {
@@ -72,6 +79,8 @@ impl EnergyLedger {
         self.distance_m += o.distance_m;
         self.contact_j += o.contact_j;
         self.body_ground_j += o.body_ground_j;
+        self.electric_j += o.electric_j;
+        self.harvest_j += o.harvest_j;
     }
 
     pub fn fuel_litres(&self) -> f64 {

@@ -17,12 +17,16 @@ export interface NightBooks {
   /// Dampers, the body scraping the ground, aero lift.
   other: number;
   km: number;
+  /// Hybrid: energy caught under braking, and energy the motor gave the crank (0 without one).
+  harvest?: number;
+  electric?: number;
 }
 
 export function booksFromState(s: ArrayLike<number>, at = 68): NightBooks {
   return {
     fuel: s[at], crank: s[at + 1], drag: s[at + 2], rolling: s[at + 3], brakes: s[at + 4], tyres: s[at + 5],
     drivetrain: s[at + 6], engineBraking: s[at + 7], other: s[at + 8], km: s[at + 9],
+    harvest: s[at + 10] ?? 0, electric: s[at + 11] ?? 0,
   };
 }
 
@@ -140,6 +144,15 @@ export function engineLine(b: NightBooks): string {
   return `Only ${eff}% of the fuel's energy turned the crank; the rest left as heat through the radiators and exhaust. A modern F1 power unit turns about half its fuel into work, a road petrol engine about a third at best.`;
 }
 
+/// The hybrid line: what the MGU-K caught and gave back, or '' for a car without one.
+export function hybridLine(b: NightBooks): string {
+  const caught = b.harvest ?? 0;
+  const gave = b.electric ?? 0;
+  if (gave < 0.05 && caught < 0.05) return '';
+  const share = b.brakes + caught > 0 ? Math.round((caught / (b.brakes + caught)) * 100) : 0;
+  return `The MGU-K caught ${caught.toFixed(1)} MJ under braking, ${share}% of the stopping the brakes would otherwise have turned into heat, and gave ${gave.toFixed(1)} MJ back to the wheels. An electric car's regenerative braking does the same on your street, and lifts and buses use the trick too.`;
+}
+
 /// The fuel line: the night's fuel in real-world terms.
 export function fuelLine(b: NightBooks, litres: number): string {
   const kwh = b.fuel / 3.6;
@@ -156,6 +169,8 @@ export interface DawnCard {
   readonly judgement: Judgement | null;
   readonly lesson: Lesson;
   readonly engine: string;
+  /// The hybrid line ('' without one).
+  readonly hybrid: string;
   readonly fuel: string;
   /// What to remember for the next sunrise.
   readonly memory: NightMemory;
@@ -173,6 +188,7 @@ export function dawnCard(b: NightBooks, litres: number, minutes: number, night: 
     judgement,
     lesson: lesson(topic, b),
     engine: engineLine(b),
+    hybrid: hybridLine(b),
     fuel: fuelLine(b, litres),
     memory: { topic, share: topicShare(b, topic), kmh },
   };
