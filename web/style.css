@@ -666,3 +666,14 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 @media (prefers-reduced-motion: reduce) {
   #title.leaving, #title.leaving .side, #hud.arriving > * { animation-duration: 0.01s; }
 }
+
+/* The first drives' controls guide (guide.ts): bottom centre, between the HUD corners; mid-screen over touch controls. */
+.guide { position: absolute; left: 50%; bottom: calc(24px + var(--sab)); transform: translateX(-50%); width: min(380px, 86vw); gap: 8px; pointer-events: none; transition: opacity 0.6s; }
+.guide.touch { bottom: auto; top: 46%; transform: translate(-50%, -50%); width: min(300px, 70vw); }
+.guide.out { opacity: 0; }
+.guide-rows { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: center; }
+.guide-rows .keycap { justify-self: end; white-space: nowrap; }
+.guide-goal { font-family: var(--sans); line-height: 1.4; color: var(--text); }
+body.cine .guide { opacity: 0; }
+@media (max-height: 520px) { .guide { gap: 4px; padding: 6px 10px; } .guide-rows { gap: 3px 10px; } .guide-goal { display: none; } }
+@media (prefers-reduced-motion: reduce) { .guide { transition: none; } }
