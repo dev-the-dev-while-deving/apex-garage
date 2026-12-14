@@ -63,12 +63,20 @@ pub struct HybridParams {
 const ELECTRIC_SHARE_CAP: f64 = 0.5;
 
 impl EngineParams {
+    /// Upper RPM limit used when sampling an engine's operating range.
+    /// Exceeds `apex_spec::validate_vehicle`'s 25,000 RPM limit with headroom for sandbox edits
+    /// while ensuring sampling loops always terminate quickly.
+    pub const MAX_SAMPLE_RPM: f64 = 50_000.0;
+
     pub fn full_torque(&self, rpm: f64) -> f64 {
         self.torque_scale * self.curve_torque(rpm)
     }
 
     fn curve_torque(&self, rpm: f64) -> f64 {
         let p = &self.torque_curve;
+        if p.is_empty() {
+            return 0.0;
+        }
         if rpm <= p[0][0] {
             return p[0][1];
         }
@@ -90,6 +98,30 @@ impl EngineParams {
 
     pub fn peak_torque(&self) -> f64 {
         self.torque_scale * self.torque_curve.iter().map(|p| p[1]).fold(0.0, f64::max)
+    }
+
+    /// Peak full-throttle crank power sampled every 50 rpm from idle to redline: `(watts, rpm)`.
+    /// Bounded so malformed or non-finite RPM bounds cannot loop indefinitely.
+    pub fn peak_power(&self) -> (f64, f64) {
+        if !self.idle_rpm.is_finite() || !self.redline_rpm.is_finite() {
+            return (0.0, 0.0);
+        }
+        let lo = self.idle_rpm.clamp(0.0, Self::MAX_SAMPLE_RPM);
+        let hi = self.redline_rpm.clamp(0.0, Self::MAX_SAMPLE_RPM);
+        if lo > hi {
+            return (0.0, 0.0);
+        }
+        let step = 50.0;
+        let steps = ((hi - lo) / step).floor() as usize;
+        let mut best = (0.0_f64, 0.0_f64);
+        for i in 0..=steps {
+            let rpm = lo + i as f64 * step;
+            let w = self.full_torque(rpm) * rpm * std::f64::consts::TAU / 60.0;
+            if w.is_finite() && w > best.0 {
+                best = (w, rpm);
+            }
+        }
+        best
     }
 
     /// Engine friction and pumping torque when closed-throttle (engine braking).
@@ -497,5 +529,48 @@ impl VehicleParams {
                 },
             ),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EngineParams;
+
+    fn sample_engine(idle_rpm: f64, redline_rpm: f64) -> EngineParams {
+        EngineParams {
+            torque_curve: vec![[1000.0, 150.0], [4500.0, 200.0], [7500.0, 170.0]],
+            idle_rpm,
+            redline_rpm,
+            inertia: 0.15,
+            peak_efficiency: 0.35,
+            fuel_energy_j_per_kg: 44.0e6,
+            torque_scale: 1.0,
+            displacement_l: Some(2.0),
+            boost_share: 0.0,
+            spool_s: 0.0,
+        }
+    }
+
+    #[test]
+    fn peak_power_handles_malformed_and_extreme_rpm_bounds() {
+        let valid = sample_engine(800.0, 7500.0).peak_power();
+        assert!(valid.0 > 130_000.0 && valid.1 > 6000.0, "{valid:?}");
+
+        // Extreme redline is clamped instead of looping indefinitely.
+        let extreme = sample_engine(800.0, 1.0e18).peak_power();
+        assert!(extreme.0.is_finite() && extreme.1 <= EngineParams::MAX_SAMPLE_RPM);
+
+        // Non-finite, negative, or inverted bounds return cleanly without panicking or looping.
+        assert_eq!(sample_engine(f64::NAN, 7500.0).peak_power(), (0.0, 0.0));
+        assert_eq!(sample_engine(800.0, f64::NAN).peak_power(), (0.0, 0.0));
+        assert_eq!(sample_engine(800.0, f64::INFINITY).peak_power(), (0.0, 0.0));
+        assert_eq!(
+            sample_engine(f64::NEG_INFINITY, 7500.0).peak_power(),
+            (0.0, 0.0)
+        );
+        assert_eq!(sample_engine(8000.0, 7500.0).peak_power(), (0.0, 0.0));
+        assert_eq!(sample_engine(-500.0, -100.0).peak_power(), (0.0, 0.0));
+        let neg_idle = sample_engine(-500.0, 7500.0).peak_power();
+        assert!(neg_idle.0.is_finite() && neg_idle.0 > 0.0);
     }
 }

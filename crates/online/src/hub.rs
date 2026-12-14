@@ -134,5 +134,13 @@ pub fn check_build(payload: &Value) -> Result<Value, String> {
 /// The class of a finished vehicle file (what a player brings to an online room).
 pub fn vehicle_class(vehicle: &str) -> Result<Value, String> {
     let car = apex_spec::parse_vehicle(vehicle).map_err(|e| e.to_string())?;
+    let report = apex_spec::validate_vehicle(&car);
+    let errors: Vec<String> = report
+        .errors()
+        .map(|i| format!("{}: {}", i.path, i.message))
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!("this car has problems: {}", errors.join("; ")));
+    }
     garage::class_of(&car).map_err(|e| e.to_string())
 }
