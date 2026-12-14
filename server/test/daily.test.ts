@@ -115,6 +115,7 @@ async function loadWorkerAndObjects() {
               export function track_key() { return '0'.repeat(16); }
               export function hub_check() { return JSON.stringify({ ok: true, car: 'test', class: 'C', pi: 100 }); }
               export function vehicle_class() { return JSON.stringify({ pi: 100, class: 'C' }); }
+              export function rebuild_vehicle() { return JSON.stringify({ ok: true, vehicle: '{}', custom: false, class: 'C', pi: 100, parts: 0 }); }
               export function event_info(kind, ev) { return JSON.stringify({ kind, ev }); }
               export class RunJudge {
                 constructor(_kind, _ev, inputs) {

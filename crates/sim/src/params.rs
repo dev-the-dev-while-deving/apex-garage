@@ -548,6 +548,7 @@ mod tests {
             displacement_l: Some(2.0),
             boost_share: 0.0,
             spool_s: 0.0,
+            hybrid: None,
         }
     }
 
