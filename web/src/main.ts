@@ -12,7 +12,7 @@ import { Governor, pixelStep, effectsFor, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
-import { parseFlow, nearMissLabel } from './flow-hud.ts';
+import { parseFlow, FlowHud } from './flow-hud.ts';
 import { dawnCard, booksFromState, readMemory } from './dawn.ts';
 import { chaseOrbit, glide, GLIDE_S, headingOf, titleOrbit, type Orbit } from './title.ts';
 import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
@@ -110,15 +110,54 @@ interface Settings {
   beside: boolean;
 }
 
-/// HUD text as last written, so a frame only touches the page where something changed: rewriting the same text
-/// every frame still makes the browser restyle the HUD, which shows on slow laptops.
+/// HUD text, element lookup, hidden and class caches so a frame only touches the page where something changed:
+/// rewriting identical text, attributes or classes each frame triggers browser restyles on slow laptops.
 const hudText = new Map<string, string>();
+const hudEls = new Map<string, HTMLElement>();
+const hudHidden = new WeakMap<HTMLElement, boolean>();
+const hudClass = new WeakMap<HTMLElement, string>();
 function txt(id: string, value: string) {
   if (hudText.get(id) === value) return;
   hudText.set(id, value);
-  $(id).textContent = value;
+  let el = hudEls.get(id);
+  if (!el) {
+    el = $(id);
+    hudEls.set(id, el);
+  }
+  el.textContent = value;
+}
+function setHidden(el: HTMLElement, hidden: boolean) {
+  if (hudHidden.get(el) === hidden) return;
+  hudHidden.set(el, hidden);
+  el.hidden = hidden;
+}
+function setClass(el: HTMLElement, cls: string) {
+  if (hudClass.get(el) === cls) return;
+  hudClass.set(el, cls);
+  el.className = cls;
 }
 let rpmLit = -1;
+
+// Cached driving HUD nodes (resolved once at module init to avoid per-frame DOM queries).
+const hudFlowEl = $('hud-flow');
+const flowHud = new FlowHud({
+  root: hudFlowEl,
+  bar: hudFlowEl.querySelector<HTMLElement>('.flow-bar')!,
+  fill: $('flow-fill'),
+  call: $('flow-call'),
+});
+const hudDeltaEl = $('hud-delta');
+const hudAssistsEl = $('hud-assists');
+const asAbsEl = $('as-abs');
+const asTcEl = $('as-tc');
+const asEscEl = $('as-esc');
+const hudMessageEl = $('hud-message');
+const hudDraftEl = $('hud-draft');
+const hudErsEl = $('hud-ers');
+const hudBrakesEl = $('hud-brakes');
+const hudForkEl = $('hud-fork');
+const forkLeftEl = $('fork-left');
+const forkRightEl = $('fork-right');
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
@@ -779,40 +818,15 @@ function leaveEndless() {
   cinema.reset();
   $('film-btn').setAttribute('aria-pressed', 'false');
   game?.clear_endless();
-  $('hud-flow').hidden = true;
+  flowHud.hide();
   applyConditions();
 }
-
-/// When the flow call-out should fade, ms (performance.now).
-let flowCallUntil = 0;
 
 /// The flow meter: fill the bar and call out each near miss.
 function updateFlowHud() {
   const g = game;
   if (!g) return;
-  const f = parseFlow(g.flow_state());
-  const el = $('hud-flow');
-  el.hidden = false;
-  const pct = Math.round(f.level * 100);
-  $('flow-fill').style.width = `${pct}%`;
-  el.querySelector('.flow-bar')!.setAttribute('aria-valuenow', String(pct));
-  el.classList.toggle('hot', f.level > 0.66);
-  el.classList.toggle('draft', f.drafting);
-  const call = $('flow-call');
-  const now = performance.now();
-  const last = f.events[f.events.length - 1];
-  if (last) {
-    call.textContent = last.kind === 'crash' ? 'FLOW LOST' : nearMissLabel(last.close, last.oncoming, f.streak);
-    call.classList.toggle('crash', last.kind === 'crash');
-    call.classList.add('show');
-    flowCallUntil = now + 1100;
-  } else if (f.drafting && now > flowCallUntil) {
-    call.textContent = 'SLIPSTREAM';
-    call.classList.remove('crash');
-    call.classList.add('show');
-    flowCallUntil = now + 200;
-  }
-  if (now > flowCallUntil) call.classList.remove('show');
+  flowHud.update(parseFlow(g.flow_state()), performance.now());
 }
 
 function updateEndlessHud(s: Float32Array) {
@@ -859,13 +873,17 @@ let route: MapPoint[] = [];
 let taken: Taken[] = [];
 let nextFork: Fork | null = null;
 let forkDecided = -1;
+let shownForkCell = -1;
+let forkRightOn: boolean | null = null;
 
 function resetForks() {
   route = [];
   taken = [];
   nextFork = null;
   forkDecided = -1;
-  $('hud-fork').hidden = true;
+  shownForkCell = -1;
+  forkRightOn = null;
+  setHidden(hudForkEl, true);
 }
 
 function updateForks(s: Float32Array) {
@@ -874,29 +892,32 @@ function updateForks(s: Float32Array) {
   record(route, { x: car[0], y: car[1], biome: Math.max(0, endlessBiome) });
   if (!nextFork || nextFork.cell <= forkDecided) nextFork = readFork(game.endless_fork(car[0] - 1));
   const f = nextFork;
-  const box = $('hud-fork');
   if (!f || f.cell <= forkDecided) {
-    box.hidden = true;
+    setHidden(hudForkEl, true);
     return;
   }
   const ahead = f.x - car[0];
   const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
   if (ahead > ANNOUNCE_M) {
-    box.hidden = true;
+    setHidden(hudForkEl, true);
     return;
   }
-  const [ln, rn] = [Game.biome_name(f.left), Game.biome_name(f.right)];
   if (ahead > 0) {
-    box.hidden = false;
-    const left = $('fork-left');
-    const right = $('fork-right');
-    left.textContent = `◀ ${ln.toUpperCase()}`;
-    right.textContent = `${rn.toUpperCase()} ▶`;
-    left.style.color = REGION_COLOURS[f.left] ?? '';
-    right.style.color = REGION_COLOURS[f.right] ?? '';
+    setHidden(hudForkEl, false);
+    if (f.cell !== shownForkCell) {
+      shownForkCell = f.cell;
+      const [ln, rn] = [Game.biome_name(f.left), Game.biome_name(f.right)];
+      txt('fork-left', `◀ ${ln.toUpperCase()}`);
+      txt('fork-right', `${rn.toUpperCase()} ▶`);
+      forkLeftEl.style.color = REGION_COLOURS[f.left] ?? '';
+      forkRightEl.style.color = REGION_COLOURS[f.right] ?? '';
+    }
     const right_ = takesRight(offset);
-    left.classList.toggle('on', !right_);
-    right.classList.toggle('on', right_);
+    if (right_ !== forkRightOn) {
+      forkRightOn = right_;
+      forkLeftEl.classList.toggle('on', !right_);
+      forkRightEl.classList.toggle('on', right_);
+    }
     txt('fork-dist', ahead > 100 ? `FORK ${Math.round(ahead / 100) * 100} M` : 'FORK');
     return;
   }
@@ -907,7 +928,7 @@ function updateForks(s: Float32Array) {
 /// Take fork `f`, for the physics and the drawing alike.
 function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
   forkDecided = f.cell;
-  $('hud-fork').hidden = true;
+  setHidden(hudForkEl, true);
   const ok = game?.choose_fork(f.cell, right) ?? false;
   worker?.postMessage({ type: 'fork', cell: f.cell, right });
   const biome = right ? f.right : f.left;
@@ -1003,7 +1024,7 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
   const fuel = roadside.fuel;
   const ahead = roadside.ahead(road, Kind.Fuel);
   txt('hud-delta', `FUEL ${fuel.toFixed(1)} L${ahead !== null && fuel < TANK_L * 0.6 ? ` · STATION ${(ahead / 1000).toFixed(1)} KM` : ''}${roadside.checkpoints > 0 ? ` · CP ${roadside.checkpoints}` : ''}`);
-  $('hud-delta').className = fuel < LOW_L ? 'warn small' : 'good small';
+  setClass(hudDeltaEl, fuel < LOW_L ? 'warn small' : 'good small');
   // Stopped at a stall, viewpoint or village: the camera swings slowly round the car and the view.
   if (roadside.panning && !cinema.on) {
     game.set_camera_rig(4, 0, 2.2 + roadside.panT * 0.16, 0.18, 13);
@@ -1076,10 +1097,11 @@ const assists = (): Assists => modeAssists(mode);
 
 function showAssistChips() {
   const a = assists();
-  $('hud-assists').hidden = !(a.abs || a.traction_control || a.stability_control);
-  $('as-abs').hidden = !a.abs;
-  $('as-tc').hidden = !a.traction_control;
-  $('as-esc').hidden = !a.stability_control;
+  setHidden(hudAssistsEl, !(a.abs || a.traction_control || a.stability_control));
+  setHidden(asAbsEl, !a.abs);
+  setHidden(asTcEl, !a.traction_control);
+  setHidden(asEscEl, !a.stability_control);
+  setClass(asEscEl, 'chip on');
   // Fun mode shifts for you; the others get gear buttons above the pedals.
   touch.showShift(mode !== 'fun');
   touch.release();
@@ -1326,9 +1348,8 @@ function cycleView() {
 }
 
 function flash(text: string, ms: number) {
-  const el = $('hud-message');
-  el.textContent = text;
-  el.hidden = false;
+  hudMessageEl.textContent = text;
+  setHidden(hudMessageEl, false);
   messageUntil = performance.now() + ms;
 }
 
@@ -1374,32 +1395,31 @@ function updateHud(s: Float32Array, now: number) {
   txt('hud-fuel', l100 > 0 && l100 < 200 ? `${l100.toFixed(1)} L/100` : '-');
   tyreEls.forEach((el, i) => {
     const g = s[S.grip + i];
-    el.className = g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '';
+    setClass(el, g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '');
   });
   // Slipstream: how much drag the vehicle ahead is taking away. Brakes: cold carbon bites less, overcooked
   // brakes fade (both from the physics).
   const draft = s[S.draft] ?? 0;
-  $('hud-draft').hidden = !(draft > 0.05);
+  setHidden(hudDraftEl, !(draft > 0.05));
   if (draft > 0.05) txt('hud-draft', `SLIPSTREAM -${Math.round(draft * 100)}% DRAG`);
   const bite = s[S.brakeBite] ?? 1;
   // The hybrid store: shown while it is not full, lit while it runs out.
   const store = s[S.store];
-  $('hud-ers').hidden = !(store >= 0 && store < 0.98);
+  setHidden(hudErsEl, !(store >= 0 && store < 0.98));
   if (store >= 0 && store < 0.98) {
     txt('hud-ers', store < 0.05 ? 'BATTERY EMPTY -120 KW' : `BATTERY ${Math.round(store * 100)}%`);
-    $('hud-ers').className = `chip ${store < 0.05 ? 'active' : ''}`;
+    setClass(hudErsEl, `chip ${store < 0.05 ? 'active' : ''}`);
   }
-  $('hud-brakes').hidden = !(bite < 0.97);
+  setHidden(hudBrakesEl, !(bite < 0.97));
   if (bite < 0.97) {
     txt('hud-brakes', s[S.brakeTemp] > 500 ? 'BRAKES FADING' : 'BRAKES COLD');
-    $('hud-brakes').className = `chip ${s[S.brakeTemp] > 500 ? 'active' : ''}`;
+    setClass(hudBrakesEl, `chip ${s[S.brakeTemp] > 500 ? 'active' : ''}`);
   }
-  if (!$('hud-assists').hidden) {
-    $('as-abs').className = `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`;
-    $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;
-    $('as-esc').className = 'chip on';
+  if (hudHidden.get(hudAssistsEl) !== true) {
+    setClass(asAbsEl, `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`);
+    setClass(asTcEl, `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`);
   }
-  if (now > messageUntil) $('hud-message').hidden = true;
+  if (now > messageUntil) setHidden(hudMessageEl, true);
 }
 
 function fillPause() {
