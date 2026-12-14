@@ -35,12 +35,39 @@ export function musicLevel(volume: number, paused: boolean): number {
 // ---------- Storage (IndexedDB) ----------
 
 const DB = 'apex-music';
-const STORE = 'songs';
+const DB_VERSION = 2;
+const LEGACY_STORE = 'songs';
+const META_STORE = 'meta';
+const BLOB_STORE = 'blobs';
 
 function open(): Promise<IDBDatabase> {
   return new Promise((ok, fail) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
+    const req = indexedDB.open(DB, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      const tx = req.transaction!;
+      const meta = db.objectStoreNames.contains(META_STORE)
+        ? tx.objectStore(META_STORE)
+        : db.createObjectStore(META_STORE, { keyPath: 'id', autoIncrement: true });
+      const blobs = db.objectStoreNames.contains(BLOB_STORE)
+        ? tx.objectStore(BLOB_STORE)
+        : db.createObjectStore(BLOB_STORE, { keyPath: 'id' });
+      if (db.objectStoreNames.contains(LEGACY_STORE)) {
+        const curReq = tx.objectStore(LEGACY_STORE).openCursor();
+        curReq.onsuccess = () => {
+          const cursor = curReq.result;
+          if (cursor) {
+            const row = cursor.value as { id?: number; name: string; blob?: Blob };
+            const id = row.id ?? (cursor.key as number);
+            meta.put({ id, name: row.name });
+            if (row.blob !== undefined) blobs.put({ id, blob: row.blob });
+            cursor.continue();
+          } else {
+            db.deleteObjectStore(LEGACY_STORE);
+          }
+        };
+      }
+    };
     req.onsuccess = () => ok(req.result);
     req.onerror = () => fail(req.error);
   });
@@ -71,11 +98,14 @@ export class OwnMusic {
   async load(): Promise<void> {
     try {
       const db = await open();
-      const tx = db.transaction(STORE, 'readonly');
-      const req = tx.objectStore(STORE).getAll();
-      await done(tx);
-      this.tracks = (req.result as { id: number; name: string }[]).map((r) => ({ id: r.id, name: r.name }));
-      db.close();
+      try {
+        const tx = db.transaction(META_STORE, 'readonly');
+        const req = tx.objectStore(META_STORE).getAll();
+        await done(tx);
+        this.tracks = (req.result as { id: number; name: string }[]).map((r) => ({ id: r.id, name: r.name }));
+      } finally {
+        db.close();
+      }
     } catch (e) {
       console.warn('could not read your music:', e);
     }
@@ -86,11 +116,25 @@ export class OwnMusic {
     const list = Array.from(files).filter((f) => f.type.startsWith('audio/') || /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|webm)$/i.test(f.name));
     if (!list.length) return 0;
     const db = await open();
-    const tx = db.transaction(STORE, 'readwrite');
-    for (const f of list) tx.objectStore(STORE).add({ name: songName(f.name), blob: f });
-    await done(tx);
-    db.close();
-    await this.load();
+    const added: Track[] = [];
+    try {
+      const tx = db.transaction([META_STORE, BLOB_STORE], 'readwrite');
+      const meta = tx.objectStore(META_STORE);
+      const blobs = tx.objectStore(BLOB_STORE);
+      for (const f of list) {
+        const name = songName(f.name);
+        const req = meta.add({ name });
+        req.onsuccess = () => {
+          const id = req.result as number;
+          blobs.put({ id, blob: f });
+          added.push({ id, name });
+        };
+      }
+      await done(tx);
+    } finally {
+      db.close();
+    }
+    this.tracks.push(...added);
     this.order = [];
     return list.length;
   }
@@ -99,10 +143,14 @@ export class OwnMusic {
   async clear(): Promise<void> {
     this.stop();
     const db = await open();
-    const tx = db.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).clear();
-    await done(tx);
-    db.close();
+    try {
+      const tx = db.transaction([META_STORE, BLOB_STORE], 'readwrite');
+      tx.objectStore(META_STORE).clear();
+      tx.objectStore(BLOB_STORE).clear();
+      await done(tx);
+    } finally {
+      db.close();
+    }
     this.tracks = [];
     this.order = [];
   }
@@ -138,11 +186,15 @@ export class OwnMusic {
     const t = this.tracks[this.order[this.at]];
     try {
       const db = await open();
-      const tx = db.transaction(STORE, 'readonly');
-      const req = tx.objectStore(STORE).get(t.id);
-      await done(tx);
-      db.close();
-      const blob = (req.result as { blob?: Blob } | undefined)?.blob;
+      let blob: Blob | undefined;
+      try {
+        const tx = db.transaction(BLOB_STORE, 'readonly');
+        const req = tx.objectStore(BLOB_STORE).get(t.id);
+        await done(tx);
+        blob = (req.result as { blob?: Blob } | undefined)?.blob;
+      } finally {
+        db.close();
+      }
       if (!blob || !this.playing) return;
       if (!this.audio) {
         this.audio = new Audio();

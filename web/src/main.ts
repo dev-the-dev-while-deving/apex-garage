@@ -233,6 +233,7 @@ function show(name: string) {
   const prev = screen;
   if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
+  if (name === 'controls') void ensureOwnMusicLoaded();
   updateMenuAudio();
   for (const id of screens) $(id).hidden = id !== name && !((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
   // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
@@ -356,6 +357,7 @@ async function boot() {
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
     show('title');
+    if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
     requestAnimationFrame(loop);
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
@@ -474,8 +476,17 @@ window.addEventListener('keydown', (e) => {
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
       if (!MUSIC && endlessSeed !== null && k === 'KeyM' && ownMusic.playing) void ownMusic.next();
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') {
-        if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(endlessSeed);
-        else flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'ADD YOUR MUSIC IN SETTINGS > SOUND', 2500);
+        if (ownMusic.playing) ownMusic.stop();
+        else if (settings.beside) flash('PLAYING BESIDE ANOTHER APP', 2500);
+        else if (!settings.sound) flash('ADD YOUR MUSIC IN SETTINGS > SOUND', 2500);
+        else {
+          const seed = endlessSeed;
+          void ensureOwnMusicLoaded().then(() => {
+            if (!racing || endlessSeed !== seed) return;
+            if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(seed);
+            else flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'ADD YOUR MUSIC IN SETTINGS > SOUND', 2500);
+          });
+        }
       }
       if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
@@ -724,7 +735,12 @@ function startEndless() {
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
   if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
-  if (ownMusicOn()) ownMusic.start(endlessSeed);
+  if (settings.sound && !settings.beside) {
+    const seed = endlessSeed;
+    void ensureOwnMusicLoaded().then(() => {
+      if (racing && endlessSeed === seed && ownMusicOn()) ownMusic.start(seed);
+    });
+  }
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
@@ -1527,6 +1543,11 @@ $<HTMLInputElement>('set-volume').oninput = (e) => {
 };
 // ---------- Your own music (own-music.ts) ----------
 
+let ownMusicLoaded: Promise<void> | null = null;
+function ensureOwnMusicLoaded(): Promise<void> {
+  if (!ownMusicLoaded) ownMusicLoaded = ownMusic.load().then(showOwnCount);
+  return ownMusicLoaded;
+}
 function showOwnCount() {
   const n = ownMusic.tracks.length;
   txt('own-count', n ? `${n} SONG${n > 1 ? 'S' : ''}` : 'NO SONGS');
@@ -1539,6 +1560,7 @@ $<HTMLInputElement>('own-files').onchange = async (e) => {
   const input = e.target as HTMLInputElement;
   if (!input.files?.length) return;
   try {
+    await ensureOwnMusicLoaded();
     const n = await ownMusic.add(input.files);
     if (!n) flash('NO MUSIC FILES IN THAT PICK', 2500);
   } catch (err) {
@@ -1549,6 +1571,7 @@ $<HTMLInputElement>('own-files').onchange = async (e) => {
   showOwnCount();
 };
 $('own-clear').onclick = async () => {
+  await ensureOwnMusicLoaded();
   await ownMusic.clear();
   showOwnCount();
 };
@@ -1561,9 +1584,9 @@ $<HTMLInputElement>('set-beside').onchange = (e) => {
   settings.beside = (e.target as HTMLInputElement).checked;
   saveSettings();
   syncSettings();
+  if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
 };
 ownMusic.onSong = (name) => { if (racing) flash(`♪ ${name.toUpperCase()}`, 3000); };
-void ownMusic.load().then(showOwnCount);
 
 // Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
 $('set-sound').addEventListener('change', () => {
@@ -1574,6 +1597,7 @@ for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', '
     settings[key] = (e.target as HTMLInputElement).checked;
     saveSettings();
     syncSettings();
+    if (key === 'sound' && settings.sound && !settings.beside) void ensureOwnMusicLoaded();
   };
 }
 for (const b of all('[data-tsteer]')) b.onclick = async () => {
