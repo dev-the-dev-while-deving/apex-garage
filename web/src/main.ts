@@ -28,6 +28,7 @@ import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
 import { runBoot } from './boot.ts';
+import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -327,7 +328,7 @@ canvas.addEventListener('webglcontextrestored', () => {
     } catch (err) {
       renderFault = true;
       console.error('could not restore graphics context:', err);
-      fail('The graphics context was lost and could not be restored. Reload the page to continue.');
+      fail('the graphics context was lost and could not be restored');
     }
   })();
 });
@@ -344,7 +345,7 @@ function startWorkers() {
   worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
   worker.onmessage = onWorker;
   worker.onerror = (e) => {
-    const err = new Error(`The physics worker stopped: ${e.message || 'unknown error'}`);
+    const err = new Error(`the physics worker stopped: ${e.message || 'unknown error'}`);
     workerError = err;
     clearPendingCarRequests(err);
     fail(err.message);
@@ -362,15 +363,23 @@ function startWorkers() {
 
 async function boot() {
   const text = $('loading-text');
+  let failed = false;
   try {
     await runBoot({
       initRenderer: async () => {
         await init();
         updateViewSize();
-        const g = await Game.create(canvas);
+        if (!failed && !workerError) text.textContent = 'Starting the graphics…';
+        let g: Game;
+        try {
+          g = await Game.create(canvas);
+        } catch (e) {
+          throw new StartError('graphics', e);
+        }
         game = g;
         configureRenderer(g);
         $('backend-tag').textContent = `V1.0 · ${g.backend()}`;
+        if (!failed && !workerError) text.textContent = 'Building tonight\'s road…';
         return g;
       },
       startWorkers,
@@ -378,7 +387,10 @@ async function boot() {
       applyVehicle: (g, v) => {
         g.set_vehicle(v);
       },
-      clearPending: clearPendingCarRequests,
+      clearPending: (err) => {
+        failed = true;
+        clearPendingCarRequests(err);
+      },
     });
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
@@ -386,13 +398,38 @@ async function boot() {
     requestAnimationFrame(loop);
     text.textContent = '';
   } catch (e) {
-    fail(e instanceof Error ? e.message : String(e));
+    if (e instanceof StartError) fail(e.detail, e.kind);
+    else fail(e instanceof Error ? e.message : String(e));
   }
 }
 
-function fail(message: string) {
+/// A start-up step that failed, and which kind: the graphics (the browser or device can't draw the game) or
+/// anything else.
+class StartError extends Error {
+  constructor(readonly kind: 'graphics' | 'other', cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+  get detail(): string { return this.message; }
+}
+
+/// Stop on the loading screen with a plain explanation, what to try, and a button to try again. The technical
+/// reason stays on a small line underneath for anyone reporting it.
+function fail(message: string, kind: 'graphics' | 'other' = 'other') {
   show('loading');
-  $('loading-text').textContent = `This browser couldn't start the game: ${message}. It needs WebGPU or WebGL2.`;
+  const graphics = kind === 'graphics';
+  $('loading-text').textContent = graphics ? 'This browser can\'t draw the game.' : 'The game stopped while starting.';
+  const help = $('loading-help');
+  help.textContent = graphics
+    ? 'Apex Garage needs WebGPU or WebGL2. Try the latest Chrome, Edge, Firefox or Safari, check that hardware acceleration is on in the browser\'s settings, or play on another device.'
+    : 'Reloading usually fixes it. If it keeps happening, try another browser or device.';
+  help.hidden = false;
+  const detail = $('loading-detail');
+  detail.textContent = message ? `Details: ${message}` : '';
+  detail.hidden = !message;
+  const retry = $('loading-retry');
+  retry.hidden = false;
+  retry.onclick = () => location.reload();
+  retry.focus({ preventScroll: true });
 }
 
 // ---------- The car ----------
@@ -527,6 +564,10 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => { keys.clear(); touch.release(); });
+// Leaving the tab or app mid-drive pauses, so the car isn't left driving itself.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && isDriving()) togglePause();
+});
 
 const touch = new TouchControls($('touch'));
 touch.setMode(settings.touchSteer);
@@ -767,6 +808,7 @@ function startEndless() {
   // The run opens on its first title moment (it says what the old start banner did).
   clearTimeout(titleTimer);
   titleTimer = window.setTimeout(() => regionTitle(Math.max(0, game?.endless_biome() ?? 0), 'HOW FAR CAN YOU GO?'), gliding ? GLIDE_S * 1000 : 1200);
+  startGuide();
   show('hud');
   if (gliding) {
     // The menu slides away over the moving picture while the HUD fades in.
@@ -1337,6 +1379,7 @@ function quit() {
   finished = false;
   if (endlessSeed !== null) saveValue('apex.endless.best', endlessBest);
   leaveEndless();
+  stopGuide();
   ownMusic.stop();
   prepareTitle();
   show('title');
@@ -1353,6 +1396,45 @@ function cycleView() {
   saveSettings();
   syncSettings();
   flash(['CHASE CAMERA', 'FAR CAMERA', 'BONNET CAMERA', 'COCKPIT'][settings.view], 1000);
+}
+
+// ---------- First drives' controls guide (guide.ts) ----------
+
+/// How many runs have shown the guide (in this browser).
+let guideRuns = loadNumber('apex.guide.runs', 0);
+/// The guide on this run: seconds driven (pauses don't count) and when last counted, or null when it is not up.
+let guideRun: { t: number; last: number } | null = null;
+
+function startGuide() {
+  const box = $('hud-guide');
+  if (!guideDue(guideRuns)) { box.hidden = true; guideRun = null; return; }
+  guideRuns++;
+  saveValue('apex.guide.runs', guideRuns);
+  const padOn = typeof navigator.getGamepads === 'function' && [...navigator.getGamepads()].some((p) => p?.connected);
+  const device = deviceFor(settings.touch, padOn);
+  $('guide-rows').replaceChildren(...guideRows(device, settings.touchSteer).flatMap(([action, key]) =>
+    [el('span', 'label', action), el('span', 'keycap', key)]));
+  $('guide-goal').textContent = GUIDE_GOAL;
+  box.classList.toggle('touch', device === 'touch');
+  box.classList.remove('out');
+  box.hidden = false;
+  guideRun = { t: 0, last: performance.now() };
+}
+
+function updateGuide(s: Float32Array, now: number) {
+  if (!guideRun) return;
+  guideRun.t += Math.min(0.1, Math.max(0, (now - guideRun.last) / 1000));
+  guideRun.last = now;
+  if (guideUp(guideRun.t, Math.max(0, s[S.road]))) return;
+  guideRun = null;
+  const box = $('hud-guide');
+  box.classList.add('out');
+  window.setTimeout(() => { if (!guideRun) box.hidden = true; }, 700);
+}
+
+function stopGuide() {
+  guideRun = null;
+  $('hud-guide').hidden = true;
 }
 
 function flash(text: string, ms: number) {
@@ -1397,6 +1479,7 @@ function updateHud(s: Float32Array, now: number) {
   txt('hud-rpm-text', `${Math.round(rpm / 50) * 50} RPM`);
 
   updateEndlessHud(s);
+  updateGuide(s, now);
 
   // Every few frames is plenty for the rest.
   if (++hudTick % 6) return;
@@ -1813,7 +1896,7 @@ function loop(now: number) {
     console.error('renderer frame failed:', e);
     if (racing && !paused) togglePause();
     notify('bad', 'GRAPHICS STOPPED', 'The renderer hit an error. Reload the page to continue.', { key: 'webgl', ms: 0 });
-    fail('The renderer stopped unexpectedly. Reload the page to continue.');
+    fail(e instanceof Error ? e.message : String(e));
     return;
   }
 
