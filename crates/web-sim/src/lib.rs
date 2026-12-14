@@ -468,6 +468,20 @@ pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
         .map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// The dawn garage's test-strip figures for a vehicle file (empty means the standard car), as JSON.
+#[wasm_bindgen]
+pub fn strip_performance_json(vehicle: &str) -> Result<String, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        MX5
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    garage::strip_performance(&car)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
 /// The drag strip's computer driver launching a car (empty means the standard car) in `mode` over `distance_m`:
 /// `[t, d, kmh, t, d, kmh, ...]` every 50 ms from the moment it is on the throttle (see
 /// [`apex_sim::validation::launch_trace`]).

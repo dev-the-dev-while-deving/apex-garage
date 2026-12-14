@@ -412,6 +412,20 @@ pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
     }))
 }
 
+/// The dawn garage's test-strip figures: runs acceleration, braking and cornering in realistic mode without
+/// computing the unused racing-line class score.
+pub fn strip_performance(car: &Vehicle) -> Result<Value, ParamsError> {
+    let acceleration = validation::acceleration(car, apex_sim::Mode::Realistic, 120.0)?;
+    let braking = validation::braking(car, apex_sim::Mode::Realistic)?;
+    let cornering = validation::cornering(car, apex_sim::Mode::Realistic, 60.0, 2)?;
+    Ok(json!({
+        "zero_to_100_kmh_s": acceleration.zero_to_100_kmh_s,
+        "top_speed_kmh": acceleration.top_speed_kmh,
+        "braking_100_0_m": braking.distance_m,
+        "max_lateral_g": cornering.max_lateral_g,
+    }))
+}
+
 /// The car's efficiency: the NEDC drive cycle in Realistic mode (see [`apex_sim::cycle`]), as
 /// `{l_per_100km, mj_per_km, engine_efficiency, rms_error_kmh, losses_mj: {...}}`. The share hub's efficiency
 /// boards use the same run, repeated on the server.

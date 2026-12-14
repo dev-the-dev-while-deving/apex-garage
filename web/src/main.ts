@@ -19,6 +19,7 @@ import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './l
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
+import { GaragePerfCache, isPerfCancelled } from './garage-perf.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
 import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
@@ -339,6 +340,7 @@ async function boot() {
     worker.onmessage = onWorker;
     worker.onerror = (e) => {
       const err = new Error(`The physics worker stopped: ${e.message || 'unknown error'}`);
+      garagePerf.cancelPending();
       for (const w of carWaiting.values()) w.fail(err);
       carWaiting.clear();
       fail(err.message);
@@ -388,7 +390,11 @@ async function loadCar() {
     const cars = JSON.parse(await workerCall('cars')) as { id: string; name?: string }[];
     const f1 = cars.find((c) => c.id.startsWith('f1'));
     if (!f1) throw new Error('no F1 car in the stock cars');
-    baseVehicle = JSON.stringify(f1);
+    const nextBase = JSON.stringify(f1);
+    if (nextBase !== baseVehicle) {
+      baseVehicle = nextBase;
+      garagePerf.clear();
+    }
     vehicle = baseVehicle;
     try {
       setupFiles = JSON.parse(await workerCall('upgrades', f1.id)) as Record<string, unknown>[];
@@ -1107,7 +1113,7 @@ let setupFiles: Record<string, unknown>[] = [];
 let drivenSetup: Setup = readSetup(loadObject<object>('apex.setup', {}));
 let garageSetup: Setup = {};
 let garageSeq = 0;
-let drivenPerf: Record<string, number> | null = null;
+const garagePerf = new GaragePerfCache();
 
 /// The car built from the base file and a setup's upgrade files.
 async function buildSetup(setup: Setup): Promise<string> {
@@ -1123,7 +1129,6 @@ async function buildSetup(setup: Setup): Promise<string> {
 
 function openGarage() {
   garageSetup = { ...drivenSetup };
-  drivenPerf = null;
   renderGarage();
   show('garage');
 }
@@ -1154,7 +1159,11 @@ function renderGarage() {
       b.setAttribute('role', 'radio');
       b.setAttribute('aria-checked', String(o.id === chosen));
       b.textContent = o.name.toUpperCase();
-      b.onclick = () => { garageSetup = pick(drivenSetup, g.group, o.id); renderGarage(); };
+      b.onclick = () => {
+        if (o.id === chosen) return;
+        garageSetup = pick(drivenSetup, g.group, o.id);
+        renderGarage();
+      };
       chips.append(b);
     }
     const desc = document.createElement('p');
@@ -1170,23 +1179,26 @@ function renderGarage() {
 /// The before/after figures for the change being tried (the physics drives both cars on a test strip).
 async function testStrip(changed: string[]) {
   const seq = ++garageSeq;
+  garagePerf.cancelPending();
   const out = $('garage-figures');
   txt('garage-test-title', changed.length ? `TEST STRIP · ${optionName(changed[0], garageSetup[changed[0]] ?? '').toUpperCase() || 'BACK TO STANDARD'}` : 'TEST STRIP · THE CAR AS YOU DROVE IT');
   out.textContent = 'TESTING...';
   try {
-    const sheet = async (setup: Setup) => {
+    const baseKey = baseVehicle || vehicle;
+    const sheet = (setup: Setup) => garagePerf.get(baseKey, setup, async () => {
       const car = await buildSetup(setup);
       return { ...(JSON.parse(await workerCall('perf', car)) as Record<string, number>), downforce_250_kg: downforceKg(car) };
-    };
-    if (!drivenPerf) drivenPerf = await sheet(drivenSetup);
-    const after = changed.length ? await sheet(garageSetup) : drivenPerf;
+    });
+    const before = await sheet(drivenSetup);
+    if (seq !== garageSeq) return;
+    const after = changed.length ? await sheet(garageSetup) : before;
     if (seq !== garageSeq) return;
     out.replaceChildren();
     const head = document.createElement('div');
     head.className = 'garage-fig label';
     head.append(...['', 'LAST NIGHT', changed.length ? 'WITH THE CHANGE' : ''].map((t) => Object.assign(document.createElement('span'), { textContent: t })));
     out.append(head);
-    for (const f of figures(drivenPerf, after)) {
+    for (const f of figures(before, after)) {
       const row = document.createElement('div');
       row.className = 'garage-fig';
       const a = Object.assign(document.createElement('span'), { textContent: changed.length ? f.after : '' });
@@ -1195,11 +1207,13 @@ async function testStrip(changed: string[]) {
       out.append(row);
     }
   } catch (e) {
-    if (seq === garageSeq) out.textContent = `The test strip failed: ${e instanceof Error ? e.message : String(e)}`;
+    if (seq === garageSeq && !isPerfCancelled(e)) out.textContent = `The test strip failed: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 
 async function driveFromGarage() {
+  garageSeq += 1;
+  garagePerf.cancelPending();
   const changed = changes(drivenSetup, garageSetup);
   saveValue('apex.setup.change', changed.length ? optionName(changed[0], garageSetup[changed[0]] ?? '') || 'Back to standard' : '');
   drivenSetup = { ...garageSetup };
@@ -1210,7 +1224,11 @@ async function driveFromGarage() {
 }
 
 $('garage-drive').onclick = () => { void driveFromGarage(); };
-$('garage-back').onclick = () => show('dawn');
+$('garage-back').onclick = () => {
+  garageSeq += 1;
+  garagePerf.cancelPending();
+  show('dawn');
+};
 
 /// Sunrise: stop the night, add it up, and show the dawn card (dawn.ts).
 function showDawn(s: Float32Array) {
