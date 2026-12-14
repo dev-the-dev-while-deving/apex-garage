@@ -250,6 +250,7 @@ export class Daily extends DurableObject {
         code TEXT NOT NULL, name TEXT NOT NULL, inputs TEXT NOT NULL, at INTEGER NOT NULL, ticks INTEGER NOT NULL,
         result TEXT);
       CREATE INDEX IF NOT EXISTS queue_pending ON queue (pid, result);
+      CREATE INDEX IF NOT EXISTS queue_finished ON queue (at) WHERE result IS NOT NULL;
       CREATE TABLE IF NOT EXISTS budget (day INTEGER PRIMARY KEY, used INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS player_budget (day INTEGER NOT NULL, pid TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (day, pid));
     `);
@@ -258,8 +259,12 @@ export class Daily extends DurableObject {
   private pruneFinished(now = Date.now(), force = false) {
     if (!force && now - this.lastPrune < 60_000) return;
     this.lastPrune = now;
+    const sql = this.ctx.storage.sql;
+    const today = dayOf(now);
+    sql.exec('DELETE FROM budget WHERE day < ?', today - 2);
+    sql.exec('DELETE FROM player_budget WHERE day < ?', today - 2);
     // Results are kept an hour for browsers to collect.
-    this.ctx.storage.sql.exec('DELETE FROM queue WHERE result IS NOT NULL AND at < ?', now - 3_600_000);
+    sql.exec('DELETE FROM queue WHERE result IS NOT NULL AND at < ?', now - 3_600_000);
   }
 
   private board(day: number, pid: string): DailyBoard {
@@ -300,7 +305,7 @@ export class Daily extends DurableObject {
   }
 
   /// Keep a judged run if it beats the player's best for its day or week. Answers whether it did, and its place.
-  private keep(q: QueuedRun, time: number, laps: number[]): { better: boolean; rank: number; entries: number } {
+  private keep(q: QueuedRunMeta, time: number, laps: number[]): { better: boolean; rank: number; entries: number } {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     if (q.kind === 'daily') {
@@ -318,8 +323,11 @@ export class Daily extends DurableObject {
     const old = sql.exec<{ time: number }>('SELECT time FROM wruns WHERE week = ? AND pid = ?', q.ev, q.pid).toArray()[0];
     const better = !old || time < Number(old.time);
     if (better) {
+      const row = sql.exec<{ inputs: string }>('SELECT inputs FROM queue WHERE id = ?', q.id).toArray()[0];
+      const inputs = row ? String(row.inputs) : '';
+      if (!inputs) throw new Error('that run is not readable');
       sql.exec('INSERT OR REPLACE INTO wruns (week, pid, code, name, time, laps, inputs, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        q.ev, q.pid, q.code, q.name, time, JSON.stringify(laps), q.inputs, now);
+        q.ev, q.pid, q.code, q.name, time, JSON.stringify(laps), inputs, now);
     } else {
       sql.exec('UPDATE wruns SET name = ? WHERE week = ? AND pid = ?', q.name, q.ev, q.pid);
     }
@@ -375,10 +383,8 @@ export class Daily extends DurableObject {
       return;
     }
     sql.exec('INSERT INTO budget (day, used) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET used = used + 1', today);
-    sql.exec('DELETE FROM budget WHERE day < ?', today - 2);
-    sql.exec('DELETE FROM player_budget WHERE day < ?', today - 2);
-    this.pruneFinished(now, true);
-    const q = sql.exec('SELECT id, kind, ev, pid, code, name, inputs FROM queue WHERE result IS NULL ORDER BY id LIMIT 1').toArray()[0] as unknown as QueuedRun | undefined;
+    this.pruneFinished(now, false);
+    const q = sql.exec('SELECT id, kind, ev, pid, code, name FROM queue WHERE result IS NULL ORDER BY id LIMIT 1').toArray()[0] as unknown as QueuedRunMeta | undefined;
     if (!q) {
       this.judging?.judge.free();
       this.judging = null;
@@ -399,7 +405,8 @@ export class Daily extends DurableObject {
     if (this.judging?.ticket !== Number(q.id)) {
       try { this.judging?.judge.free(); } catch { /* poisoned */ }
       this.judging = null;
-      const inputs = decodeInputs(String(q.inputs));
+      const row = sql.exec<{ inputs: string }>('SELECT inputs FROM queue WHERE id = ?', q.id).toArray()[0];
+      const inputs = row ? decodeInputs(String(row.inputs)) : null;
       try {
         if (!inputs) throw new Error('that run is not readable');
         this.judging = { ticket: Number(q.id), judge: new RunJudge(String(q.kind), Number(q.ev), inputs) };
@@ -414,7 +421,7 @@ export class Daily extends DurableObject {
         if (r.done) {
           this.judging.judge.free();
           this.judging = null;
-          if (r.ok) result = { state: 'done', ok: true, time: r.time!, ...this.keep({ ...q, ev: Number(q.ev) }, r.time!, r.laps ?? []) };
+          if (r.ok) result = { state: 'done', ok: true, time: r.time!, ...this.keep({ ...q, id: Number(q.id), ev: Number(q.ev) }, r.time!, r.laps ?? []) };
           else result = { state: 'done', ok: false, error: r.error ?? 'the run did not count' };
         }
       } catch (e) {
@@ -482,4 +489,5 @@ export class Daily extends DurableObject {
   }
 }
 
-interface QueuedRun { id: number; kind: string; ev: number; pid: string; code: string; name: string; inputs: string }
+interface QueuedRunMeta { id: number; kind: string; ev: number; pid: string; code: string; name: string }
+interface QueuedRun extends QueuedRunMeta { inputs: string }
