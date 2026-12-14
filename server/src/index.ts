@@ -19,7 +19,7 @@
 
 import { isLimit, troubleBody } from './status';
 import { DurableObject } from 'cloudflare:workers';
-import { initSync, RaceReferee, track_key, hub_check, vehicle_class, event_info } from '../pkg/apex_online.js';
+import { initSync, RaceReferee, track_key, hub_check, rebuild_vehicle, vehicle_class, event_info } from '../pkg/apex_online.js';
 // Wrangler turns .wasm imports into a compiled WebAssembly.Module.
 import wasm from '../pkg/apex_online_bg.wasm';
 import {
@@ -27,11 +27,12 @@ import {
   recordBoardLap, planGhostKeep, publicBoard, publicGhosts, ghostStorageKey,
   type PublicRoom, type GhostLap, type BoardEntry, type StoredGhostMeta,
 } from './rank';
-import { bearer, parseToken, cleanName, cleanText, cleanPayload, buildFingerprint, MessageBudget, CLASS_IDS } from './community';
+import { bearer, parseToken, cleanName, cleanText, cleanPayload, buildFingerprint, MessageBudget, CLASS_IDS, sha256Hex } from './community';
 import { MAX_SAVE } from './objects';
 import { dayOf, dayOpen, decodeInputs, weekOf, weekOpen, friendCode, validCode, cleanCodes, KEEP_WEEKS } from './daily';
 import { lookOf, type Look } from './look';
 import { checkPose, type RefPos } from './relay';
+import { resolveJoinVehicle, ratedField, type ResolvedVehicle } from './join';
 
 export { Account, Hub, Limits, Daily } from './objects';
 
@@ -117,14 +118,14 @@ async function body(req: Request): Promise<any> {
   return text ? JSON.parse(text) : {};
 }
 
-/// Who is sending a run: the signed-in player, or a browser id no account has claimed. Answers [id, name].
-async function runner(env: Env, req: Request, b: any): Promise<[string, string] | null> {
+/// Who is sending a run: the signed-in player, or a browser id no account has claimed.
+async function runner(env: Env, req: Request, b: any): Promise<{ pid: string; name: string; authed: boolean } | null> {
   const who = await signedIn(env, bearer(req));
-  if (who) return [who.id, who.name];
+  if (who) return { pid: who.id, name: who.name, authed: true };
   if (!validPid(b.pid)) return null;
   const r = await account(env, b.pid).fetch('https://account/exists');
   if (((await r.json()) as { exists: boolean }).exists) return null;
-  return [b.pid, cleanName(b.name)];
+  return { pid: b.pid, name: cleanName(b.name), authed: false };
 }
 
 /// The daily challenge and the weekly event.
@@ -172,7 +173,22 @@ async function eventRoutes(req: Request, env: Env, url: URL): Promise<Response |
   const who = await runner(env, req, b);
   if (!who) return reply({ error: 'Sign in to send runs as this player.' }, 401);
   if (!(await allowed(env, req, 'daily', 30, 3_600_000))) return reply({ error: 'Too many runs sent from here. Try again in a while.' }, 429);
-  const run = { kind: weekly ? 'weekly' : 'daily', ev, pid: who[0], code: await friendCode(who[0]), name: who[1], inputs: b.inputs, ticks: inputs.length, claim: Number(b.claim) > 0 ? Number(b.claim) : 0 };
+  const ip = req.headers.get('cf-connecting-ip') ?? 'local';
+  const ipKey = `ip:${await sha256Hex(ip)}`;
+  const quotaKey = who.authed ? `acct:${who.pid}` : ipKey;
+  const run = {
+    kind: weekly ? 'weekly' : 'daily',
+    ev,
+    pid: who.pid,
+    code: await friendCode(who.pid),
+    name: who.name,
+    inputs: b.inputs,
+    ticks: inputs.length,
+    claim: Number(b.claim) > 0 ? Number(b.claim) : 0,
+    ipKey,
+    quotaKey,
+    authed: who.authed,
+  };
   return withCors(await daily(env).fetch('https://daily/queue', post(run)));
 }
 
@@ -195,8 +211,11 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
     }
     if (!(await allowed(env, req, 'hub-item', 120, 60_000))) return reply({ error: 'Too many requests from here. Try again in a moment.' }, 429);
     const id = path.slice(5);
-    const countDl = url.searchParams.get('get') === '1' && (await allowed(env, req, `hub-dl:${id}`, 1, 86_400_000));
-    return withCors(await hub(env).fetch(`https://hub/item?id=${id}&get=${countDl ? 1 : 0}`));
+    const res = await hub(env).fetch(`https://hub/item?id=${id}&get=0`);
+    if (res.ok && url.searchParams.get('get') === '1' && (await allowed(env, req, `hub-dl:${id}`, 1, 86_400_000))) {
+      await hub(env).fetch('https://hub/download', post({ id }));
+    }
+    return withCors(res);
   }
   if (!['/account', '/account/name', '/save', '/hub'].includes(path) && !path.startsWith('/hub/')) return null;
   const who = await signedIn(env, bearer(req));
@@ -347,18 +366,6 @@ function capOf(v: unknown): string {
   return CLASS_IDS.includes(String(v)) ? String(v) : '';
 }
 
-/// Measure a player's car for its class (once, when they join: the car can't change while they are in).
-function measure(p: Player) {
-  try {
-    const c = JSON.parse(vehicle_class(p.vehicle)) as { pi: number; class: string };
-    p.pi = c.pi;
-    p.cls = c.class;
-  } catch {
-    p.pi = null;
-    p.cls = '';
-  }
-}
-
 const clean = (name: unknown) => cleanName(name);
 /// A track's name as other players see it in the lobby list.
 const trackTitle = (v: unknown, fallback: string) => cleanText(v, 40, fallback, "'");
@@ -445,11 +452,18 @@ export class Room extends DurableObject<Env> {
     if (!p) {
       if (m.t === 'join' && !this.joining.has(id)) {
         this.joining.add(id);
-        // A car with the player's own parts races unrated (the browser says so; see web/src/garage.ts).
-        void (m.custom === true ? Promise.resolve('') : this.identify(m))
+        let resolved: ResolvedVehicle;
+        try {
+          resolved = resolveJoinVehicle(m, rebuild_vehicle, vehicle_class);
+        } catch (err) {
+          this.joining.delete(id);
+          throw err;
+        }
+        // Derive `custom` strictly on the server: only verified stock/catalogue builds run identify() and race rated.
+        void (resolved.custom ? Promise.resolve('') : this.identify(m))
           .then((pid) => {
             if (!this.openSockets.has(id)) return;
-            this.join(id, ws, m, pid);
+            this.join(id, ws, m, pid, resolved);
           })
           .catch((err) => {
             if (this.openSockets.has(id)) send(ws, { t: 'err', msg: err instanceof Error ? err.message : String(err) });
@@ -510,16 +524,15 @@ export class Room extends DurableObject<Env> {
     }
   }
 
-  private join(id: number, ws: WebSocket, m: any, claimed: string) {
+  private join(id: number, ws: WebSocket, m: any, claimed: string, resolved: ResolvedVehicle) {
     if (!this.openSockets.has(id)) return;
     if (this.players.length >= 8) throw new Error('the room is full (8 players)');
-    const pid = claimed && !this.players.some((q) => q.pid === claimed) ? claimed : '';
+    const pid = !resolved.custom && claimed && !this.players.some((q) => q.pid === claimed) ? claimed : '';
     const p: Player = {
-      id, ws, pid, rating: START_RATING, name: clean(m.name), car: '', build: label(m.build, 'stock'),
-      vehicle: String(m.vehicle ?? ''), look: lookOf(m.look), racing: false, verified: [], pi: null, cls: '',
-      custom: m.custom === true,
+      id, ws, pid, rating: START_RATING, name: clean(m.name), car: '', build: label(resolved.buildLabel, 'stock'),
+      vehicle: resolved.vehicle, look: lookOf(m.look), racing: false, verified: [], pi: resolved.pi, cls: resolved.cls,
+      custom: resolved.custom,
     };
-    measure(p);
     if (this.players.length === 0) {
       // The first player opens the room: validate car and track atomically before committing room state.
       const nextSetup: Setup = {
@@ -734,11 +747,7 @@ export class Room extends DurableObject<Env> {
 
   /// Update the ratings of everyone who raced: finishers by place, the rest sharing last.
   private async rate(order: { id: number; finish: number | null }[]) {
-    const finishers = order.filter((o) => o.finish !== null).length;
-    const field = order
-      .map((o, i) => ({ o, i, p: this.players.find((q) => q.id === o.id) }))
-      .filter((x) => x.p && x.p.pid && x.p.racing)
-      .map(({ o, i, p }) => ({ pid: p!.pid, name: p!.name, place: o.finish !== null ? i + 1 : finishers + 1 }));
+    const field = ratedField(order, this.players);
     if (field.length < 2) return;
     try {
       const r = await ratings(this.env).fetch('https://ratings/', { method: 'POST', body: JSON.stringify({ results: field }) });
@@ -755,6 +764,7 @@ export class Room extends DurableObject<Env> {
 
   /// A player's ghost of a lap the referee counted: kept with the track's leaderboard if it is among the fastest.
   private async shareGhost(p: Player, m: any) {
+    if (p.custom) return send(p.ws, { t: 'err', msg: 'Custom cars cannot share ghosts to the leaderboard.' });
     const time = Number(m.time);
     const lap = p.verified.find((t) => Math.abs(t - time) < 0.02);
     if (lap === undefined) return send(p.ws, { t: 'err', msg: 'That lap was not counted, so its ghost was not shared.' });

@@ -541,6 +541,17 @@ pub fn class_json(vehicle: &str) -> Result<String, JsError> {
         vehicle
     };
     let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    let report = apex_spec::validate_vehicle(&car);
+    let errors: Vec<String> = report
+        .errors()
+        .map(|i| format!("{}: {}", i.path, i.message))
+        .collect();
+    if !errors.is_empty() {
+        return Err(JsError::new(&format!(
+            "this car has problems: {}",
+            errors.join("; ")
+        )));
+    }
     garage::class_of(&car)
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e.to_string()))
