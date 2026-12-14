@@ -71,6 +71,9 @@ async function ensureReady(): Promise<void> {
   await ready;
 }
 
+// Start fetching and compiling the physics WASM as soon as the worker loads.
+void ensureReady().catch(() => {});
+
 ctx.onmessage = async (e: MessageEvent<In>) => {
   const m = e.data;
   try {

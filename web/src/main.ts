@@ -27,10 +27,15 @@ import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
+import { runBoot } from './boot.ts';
 
 // Initialize Vercel Web Analytics
 inject();
 watchNetwork();
+
+// Activate the preloaded Google Fonts stylesheet without render-blocking HTML parse or violating CSP.
+const fontsLink = document.getElementById('fonts-css') as HTMLLinkElement | null;
+if (fontsLink && fontsLink.rel !== 'stylesheet') fontsLink.rel = 'stylesheet';
 
 // ---------- Small helpers ----------
 
@@ -327,40 +332,62 @@ canvas.addEventListener('webglcontextrestored', () => {
   })();
 });
 
+let workerError: Error | null = null;
+
+function clearPendingCarRequests(err: Error) {
+  for (const w of carWaiting.values()) w.fail(err);
+  carWaiting.clear();
+}
+
+function startWorkers() {
+  workerError = null;
+  worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = onWorker;
+  worker.onerror = (e) => {
+    const err = new Error(`The physics worker stopped: ${e.message || 'unknown error'}`);
+    workerError = err;
+    clearPendingCarRequests(err);
+    fail(err.message);
+  };
+  soundWorker = new Worker(new URL('./sound-worker.js', import.meta.url), { type: 'module' });
+  soundWorker.onmessage = (e) => {
+    if (e.data.error) console.warn('engine sound bake failed:', e.data.error);
+    else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
+  };
+  soundWorker.onerror = (e) => {
+    console.warn('sound worker failed:', e.message || e);
+    bakedFor = null;
+  };
+}
+
 async function boot() {
   const text = $('loading-text');
   try {
-    await init();
-    updateViewSize();
-    game = await Game.create(canvas);
-    configureRenderer(game);
-    $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
-    worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = onWorker;
-    worker.onerror = (e) => {
-      const err = new Error(`The physics worker stopped: ${e.message || 'unknown error'}`);
-      for (const w of carWaiting.values()) w.fail(err);
-      carWaiting.clear();
-      fail(err.message);
-    };
-    soundWorker = new Worker(new URL('./sound-worker.js', import.meta.url), { type: 'module' });
-    soundWorker.onmessage = (e) => {
-      if (e.data.error) console.warn('engine sound bake failed:', e.data.error);
-      else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
-    };
-    soundWorker.onerror = (e) => {
-      console.warn('sound worker failed:', e.message || e);
-      bakedFor = null;
-    };
-    await loadCar();
+    await runBoot({
+      initRenderer: async () => {
+        await init();
+        updateViewSize();
+        const g = await Game.create(canvas);
+        game = g;
+        configureRenderer(g);
+        $('backend-tag').textContent = `V1.0 · ${g.backend()}`;
+        return g;
+      },
+      startWorkers,
+      loadCar,
+      applyVehicle: (g, v) => {
+        g.set_vehicle(v);
+      },
+      clearPending: clearPendingCarRequests,
+    });
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
     show('title');
     requestAnimationFrame(loop);
+    text.textContent = '';
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
   }
-  text.textContent = '';
 }
 
 function fail(message: string) {
@@ -383,7 +410,7 @@ function workerCall(op: string, a = '', b = ''): Promise<string> {
 }
 
 /// The one car in the game for now: the F1 car (Dev, 2026-12-11). The player's own designed car replaces it later.
-async function loadCar() {
+async function loadCar(): Promise<string> {
   try {
     const cars = JSON.parse(await workerCall('cars')) as { id: string; name?: string }[];
     const f1 = cars.find((c) => c.id.startsWith('f1'));
@@ -394,12 +421,15 @@ async function loadCar() {
       setupFiles = JSON.parse(await workerCall('upgrades', f1.id)) as Record<string, unknown>[];
       vehicle = await buildSetup(drivenSetup);
     } catch (e) {
+      if (workerError) throw workerError;
       console.warn('could not load the setup sheet:', e);
     }
     $('car-name').textContent = 'F1 CAR';
-    game?.set_vehicle(vehicle);
+    return vehicle;
   } catch (e) {
+    if (workerError) throw workerError;
     console.warn('could not load the F1 car, driving the standard car:', e);
+    return '';
   }
 }
 

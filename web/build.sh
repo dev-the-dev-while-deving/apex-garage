@@ -45,16 +45,17 @@ HASH=$(cat "$OUT"/pkg/* | sha256sum | cut -c1-10)
 mv "$OUT/pkg" "$OUT/pkg-$HASH"
 sed -i "s#\./pkg/#./pkg-$HASH/#g" "$OUT/main.js" "$OUT/sim-worker.js" "$OUT/sound-worker.js"
 sed -i "s#\"pkg/#\"pkg-$HASH/#g" "$OUT/index.html"
-grep -q "pkg-$HASH/" "$OUT/main.js" && grep -q "pkg-$HASH/" "$OUT/sim-worker.js" && grep -q "pkg-$HASH/" "$OUT/sound-worker.js" && grep -q "pkg-$HASH/" "$OUT/index.html" || { echo "pkg rename missed an import" >&2; exit 1; }
+grep -q "pkg-$HASH/" "$OUT/main.js" && grep -q "pkg-$HASH/" "$OUT/sim-worker.js" && grep -q "pkg-$HASH/" "$OUT/sound-worker.js" && grep -q "pkg-$HASH/apex_web_sim.js" "$OUT/index.html" && grep -q "pkg-$HASH/apex_web_sim_bg.wasm" "$OUT/index.html" || { echo "pkg rename missed an import" >&2; exit 1; }
 
-# Content-hash the worker scripts after their pkg/ imports are rewritten, then update main.js before hashing it.
+# Content-hash the worker scripts after their pkg/ imports are rewritten, then update main.js and index.html before hashing main.js.
 SIM_HASH=$(sha256sum "$OUT/sim-worker.js" | cut -c1-10)
 mv "$OUT/sim-worker.js" "$OUT/sim-worker-$SIM_HASH.js"
 SOUND_HASH=$(sha256sum "$OUT/sound-worker.js" | cut -c1-10)
 mv "$OUT/sound-worker.js" "$OUT/sound-worker-$SOUND_HASH.js"
 sed -i "s#\./sim-worker\.js#./sim-worker-$SIM_HASH.js#g" "$OUT/main.js"
 sed -i "s#\./sound-worker\.js#./sound-worker-$SOUND_HASH.js#g" "$OUT/main.js"
-grep -q "sim-worker-$SIM_HASH.js" "$OUT/main.js" && grep -q "sound-worker-$SOUND_HASH.js" "$OUT/main.js" || { echo "worker rename missed a reference" >&2; exit 1; }
+sed -i "s#\"sim-worker\.js\"#\"sim-worker-$SIM_HASH.js\"#g" "$OUT/index.html"
+grep -q "sim-worker-$SIM_HASH.js" "$OUT/main.js" && grep -q "sim-worker-$SIM_HASH.js" "$OUT/index.html" && grep -q "sound-worker-$SOUND_HASH.js" "$OUT/main.js" || { echo "worker rename missed a reference" >&2; exit 1; }
 
 # Content-hash main.js and style.css and rewrite index.html to reference them.
 MAIN_HASH=$(sha256sum "$OUT/main.js" | cut -c1-10)
