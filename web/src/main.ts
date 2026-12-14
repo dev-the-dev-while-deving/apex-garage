@@ -18,6 +18,7 @@ import { chaseOrbit, glide, GLIDE_S, headingOf, titleOrbit, type Orbit } from '.
 import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { LiveRadio, STATIONS, station, credit } from './live-radio.ts';
+import { MusicPanel, type PlayerView } from './player.ts';
 import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
@@ -511,22 +512,9 @@ window.addEventListener('keydown', (e) => {
 
       if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
-      if (!MUSIC && endlessSeed !== null && k === 'KeyM' && radio.playing) void radio.next();
-      else if (!MUSIC && endlessSeed !== null && k === 'KeyM' && ownMusic.playing) void ownMusic.next();
-      if (!MUSIC && endlessSeed !== null && k === 'KeyN') {
-        if (radioOn() || radio.playing) { ownMusic.stop(); radio.attach(menuAudio.context); radio.toggle(settings.radio); }
-        else if (ownMusic.playing) ownMusic.stop();
-        else if (settings.beside) flash('PLAYING BESIDE ANOTHER APP', 2500);
-        else if (!settings.sound) flash('PICK A LIVE STATION OR ADD MUSIC IN SETTINGS > SOUND', 2500);
-        else {
-          const seed = endlessSeed;
-          void ensureOwnMusicLoaded().then(() => {
-            if (!racing || endlessSeed !== seed || radioOn() || radio.playing) return;
-            if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(seed);
-            else flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A LIVE STATION OR ADD MUSIC IN SETTINGS > SOUND', 2500);
-          });
-        }
-      }
+      if (!MUSIC && endlessSeed !== null && k === 'KeyM') musicNext();
+      if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
+      if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
       if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
@@ -782,9 +770,14 @@ function startEndless() {
   else if (settings.sound && !settings.beside) {
     const seed = endlessSeed;
     void ensureOwnMusicLoaded().then(() => {
-      if (racing && endlessSeed === seed && !radioOn() && ownMusicOn()) ownMusic.start(seed);
+      if (racing && endlessSeed === seed && !radioOn() && ownMusicOn()) {
+        ownMusic.start(seed);
+        refreshPlayer();
+      }
     });
   }
+  $('hud-player').hidden = MUSIC;
+  refreshPlayer();
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
@@ -835,6 +828,8 @@ function leaveEndless() {
   endlessSeed = null;
   showAlbum(false);
   tapeDeck.eject();
+  $('hud-player').hidden = true;
+  player.toggleList(false);
   clearTimeout(titleTimer);
   game?.set_cinematic(false, 0);
   cinema.reset();
@@ -1638,7 +1633,7 @@ $<HTMLInputElement>('set-volume').oninput = (e) => {
 
 let ownMusicLoaded: Promise<void> | null = null;
 function ensureOwnMusicLoaded(): Promise<void> {
-  if (!ownMusicLoaded) ownMusicLoaded = ownMusic.load().then(showOwnCount);
+  if (!ownMusicLoaded) ownMusicLoaded = ownMusic.load().then(() => { showOwnCount(); refreshPlayer(); });
   return ownMusicLoaded;
 }
 function showOwnCount() {
@@ -1680,7 +1675,7 @@ $<HTMLInputElement>('set-beside').onchange = (e) => {
   syncSettings();
   if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
 };
-ownMusic.onSong = (name) => { if (racing) flash(`♪ ${name.toUpperCase()}`, 3000); };
+ownMusic.onSong = () => refreshPlayer();
 
 // ---------- Live radio (live-radio.ts) ----------
 
@@ -1701,12 +1696,8 @@ function radioOn(): boolean {
       saveSettings();
       syncSettings();
       // Changing station on a drive tunes straight in.
-      if (racing && endlessSeed !== null && radioOn()) {
-        ownMusic.stop();
-        radio.attach(menuAudio.context);
-        radio.stop();
-        void radio.start(s.id);
-      }
+      if (racing && endlessSeed !== null && radioOn()) tuneIn(s.id);
+      refreshPlayer();
     };
     row.appendChild(b);
   }
@@ -1717,12 +1708,119 @@ radio.onSong = (t) => {
     link.textContent = 'COULD NOT REACH THE STATION';
     link.removeAttribute('href');
     if (racing) flash('LIVE RADIO COULD NOT CONNECT', 3000);
+    refreshPlayer();
     return;
   }
   link.textContent = `NOW PLAYING: ${credit(t)} (OPEN ON AUDIUS)`;
   link.href = t.link;
-  if (racing) flash(`♪ ${credit(t).toUpperCase()} · AUDIUS`, 3500);
+  refreshPlayer();
 };
+// ---------- The music player on the drive screen (player.ts) ----------
+
+function tuneIn(id: string) {
+  ownMusic.stop();
+  radio.attach(menuAudio.context);
+  radio.stop();
+  void radio.start(id);
+}
+/// Next song on whatever is playing (M).
+function musicNext() {
+  if (settings.radio && radio.playing) void radio.next();
+  else if (!settings.radio && ownMusic.playing) void ownMusic.next();
+  refreshPlayer();
+}
+/// Music on or off (N).
+function musicToggle() {
+  if (radioOn() || radio.playing) { ownMusic.stop(); radio.attach(menuAudio.context); radio.toggle(settings.radio); }
+  else if (ownMusic.playing) ownMusic.stop();
+  else if (settings.beside || !settings.sound) {
+    flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A STATION IN THE PLAYER (TOP RIGHT)', 2500);
+    player.toggleList(false);
+  } else {
+    const seed = endlessSeed;
+    void ensureOwnMusicLoaded().then(() => {
+      if (!racing || endlessSeed !== seed || radioOn() || radio.playing) return;
+      if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(seed ?? 1);
+      else {
+        flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A STATION IN THE PLAYER (TOP RIGHT)', 2500);
+        player.toggleList(false);
+      }
+      refreshPlayer();
+    });
+  }
+  refreshPlayer();
+}
+/// The player's picker: a live station, 'own' for your own songs.
+function chooseMusic(id: string) {
+  if (!id) return;
+  settings.beside = false;
+  if (id === 'own') {
+    settings.radio = '';
+    radio.stop();
+    if (ownMusic.tracks.length && settings.sound && !ownMusic.playing) ownMusic.start(endlessSeed ?? 1);
+  } else if (station(id)) {
+    settings.radio = id;
+    if (settings.sound) tuneIn(id);
+  }
+  saveSettings();
+  syncSettings();
+  refreshPlayer();
+}
+const player = new MusicPanel($('hud-player'), {
+  toggle: musicToggle,
+  next: musicNext,
+  prev: () => {
+    if (settings.radio) radio.prev();
+    else ownMusic.prev(endlessSeed ?? 1);
+    refreshPlayer();
+  },
+  pick: (at) => {
+    if (settings.radio) { ownMusic.stop(); radio.attach(menuAudio.context); radio.pick(at); }
+    else ownMusic.pick(at, endlessSeed ?? 1);
+    refreshPlayer();
+  },
+  choose: chooseMusic,
+});
+/// What the player shows now.
+function playerView(): PlayerView {
+  const own = ownMusic.tracks.length > 0;
+  const choice = settings.radio || (own && !settings.beside ? 'own' : '');
+  const choices = [
+    ...(choice ? [] : [{ id: '', name: 'PICK MUSIC…' }]),
+    ...(own ? [{ id: 'own', name: 'YOUR SONGS' }] : []),
+    ...STATIONS.map((s) => ({ id: s.id, name: `LIVE · ${s.name}` })),
+  ];
+  if (settings.radio) {
+    const t = radio.now;
+    const st = station(settings.radio)!;
+    return {
+      choice, choices,
+      title: t && radio.stationId === st.id ? t.title : radio.playing ? 'TUNING IN…' : st.name,
+      sub: t && radio.stationId === st.id ? `${t.artist} · AUDIUS` : 'TRENDING THIS WEEK ON AUDIUS',
+      link: t && radio.stationId === st.id ? t.link : '',
+      playing: radio.playing,
+      queue: radio.queue(8).map((q) => ({ at: q.at, title: q.track.title, sub: q.track.artist })),
+    };
+  }
+  if (choice === 'own') {
+    const t = ownMusic.now;
+    return {
+      choice, choices,
+      title: t ? t.name : 'YOUR SONGS',
+      sub: `${ownMusic.tracks.length} SONG${ownMusic.tracks.length > 1 ? 'S' : ''} IN THIS BROWSER`,
+      link: '',
+      playing: ownMusic.playing,
+      queue: ownMusic.queue(8).map((q) => ({ at: q.at, title: q.track.name, sub: 'YOUR SONG' })),
+    };
+  }
+  return { choice, choices, title: 'NO MUSIC', sub: settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A LIVE STATION ABOVE', link: '', playing: false, queue: [] };
+}
+function refreshPlayer() {
+  if (endlessSeed === null || MUSIC) return;
+  player.render(playerView());
+}
+// The play state can change on its own (a song ends, a station fails), so check once a second.
+window.setInterval(refreshPlayer, 1000);
 
 // Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
 $('set-sound').addEventListener('change', () => {
@@ -2103,6 +2201,7 @@ if (new URLSearchParams(location.search).has('test')) {
     fork: () => ({ next: nextFork, taken, decided: forkDecided, points: route.length }),
     music: () => ownMusic.status(),
     radio: () => radio.status(),
+    player: () => playerView(),
     takeFork: (right: boolean) => (nextFork && state ? takeFork(nextFork, right, [state[0], state[1]]) : null),
     style: (json: string) => game?.set_style(json),
   };

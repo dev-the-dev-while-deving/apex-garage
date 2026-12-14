@@ -6,6 +6,7 @@
 // The station and track picking is pure, so the tests can check it without the network or audio.
 
 import { safeOut } from './limiter.ts';
+import { upcoming } from './player.ts';
 
 export const RADIO_APP = 'apex-garage';
 const API = 'https://api.audius.co/v1';
@@ -227,10 +228,37 @@ export class LiveRadio {
     }
   }
 
-  /// Radio on (at `id`) or off.
+  /// Radio on (at `id`) or off. Off keeps the chart and place, so on again carries on with the same song.
   toggle(id: string) {
     if (this.playing) this.stop();
-    else void this.start(id);
+    else if (this.audio?.src && this.list.length && this.st?.id === id) {
+      this.playing = true;
+      this.fails = 0;
+      void this.audio.play().then(() => this.apply(FADE_IN, true), () => this.skipAfterError());
+    } else void this.start(id);
+  }
+
+  /// The songs coming up after this one, in order, with their place on the chart for `pick`.
+  queue(n: number): { at: number; track: RadioTrack }[] {
+    return upcoming(this.at, this.list.length, n).map((i) => ({ at: i, track: this.list[i] }));
+  }
+
+  /// Play the chart's song at `i` now.
+  pick(i: number) {
+    if (!this.list.length) return;
+    this.at = (((i - 1) % this.list.length) + this.list.length) % this.list.length;
+    this.playing = true;
+    void this.next();
+  }
+
+  /// Back to the song before this one.
+  prev() {
+    this.pick(this.at - 1);
+  }
+
+  /// The station tuned in, '' for none.
+  get stationId(): string {
+    return this.st?.id ?? '';
   }
 
   /// For tests: is a song playing, its loudness and how far in.
