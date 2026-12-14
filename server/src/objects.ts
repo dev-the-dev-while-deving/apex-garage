@@ -6,7 +6,7 @@ import {
   sha256Hex, sameText, cleanName, Limiter, escapeLike, voteRefusal, reportRefusal, hubQuery, buildFingerprint, itemId,
   HIDE_AFTER_REPORTS, PRIOR_STARS, PRIOR_VOTES, type HubPayload,
 } from './community';
-import { KEEP_DAYS, TOP, KEEP_WEEKS, WEEK_TOP, MAX_QUEUE, MAX_PENDING_PER_PLAYER, DAY_MS, dayOf, judgeLimits, cleanCodes, decodeInputs, type DailyBoard, type WeekBoard, type Ticket } from './daily';
+import { KEEP_DAYS, TOP, KEEP_WEEKS, WEEK_TOP, MAX_QUEUE, MAX_PENDING_PER_PLAYER, MAX_PENDING_PER_IP, DAY_MS, dayOf, judgeLimits, judgeIpLimit, cleanCodes, decodeInputs, type DailyBoard, type WeekBoard, type Ticket } from './daily';
 import { RunJudge } from '../pkg/apex_online.js';
 
 /// Largest saved game, bytes.
@@ -234,12 +234,16 @@ export class Daily extends DurableObject {
   private judging: { ticket: number; judge: RunJudge } | null = null;
   /// Ticks replayed per alarm, and alarms a day (global and per player; see `judgeLimits`).
   private limits: { ticks: number; perDay: number; perPlayer: number };
+  /// Daily alarms allowed from one IP address (for signed-in traffic; unauthenticated is capped at `limits.perPlayer`).
+  private ipLimit: number;
   /// Last time finished queue entries were pruned.
   private lastPrune = 0;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
-    this.limits = judgeLimits(env as Record<string, unknown>);
+    const e = (env ?? {}) as Record<string, unknown>;
+    this.limits = judgeLimits(e);
+    this.ipLimit = judgeIpLimit(e, this.limits);
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS runs (
         day INTEGER NOT NULL, pid TEXT NOT NULL, name TEXT NOT NULL, time REAL NOT NULL, laps TEXT NOT NULL,
@@ -253,10 +257,27 @@ export class Daily extends DurableObject {
       CREATE TABLE IF NOT EXISTS queue (
         id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ev INTEGER NOT NULL, pid TEXT NOT NULL,
         code TEXT NOT NULL, name TEXT NOT NULL, inputs TEXT NOT NULL, at INTEGER NOT NULL, ticks INTEGER NOT NULL,
-        result TEXT);
+        result TEXT, ip_key TEXT NOT NULL DEFAULT '', quota_key TEXT NOT NULL DEFAULT '', authed INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS queue_pending ON queue (pid, result);
       CREATE TABLE IF NOT EXISTS budget (day INTEGER PRIMARY KEY, used INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS player_budget (day INTEGER NOT NULL, pid TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (day, pid));
+      CREATE TABLE IF NOT EXISTS ip_budget (day INTEGER NOT NULL, ip_key TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (day, ip_key));
+    `);
+    const cols = new Set(
+      this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(queue)').toArray().map((c) => String(c.name)),
+    );
+    if (!cols.has('ip_key')) {
+      this.ctx.storage.sql.exec("ALTER TABLE queue ADD COLUMN ip_key TEXT NOT NULL DEFAULT ''");
+    }
+    if (!cols.has('quota_key')) {
+      this.ctx.storage.sql.exec("ALTER TABLE queue ADD COLUMN quota_key TEXT NOT NULL DEFAULT ''");
+    }
+    if (!cols.has('authed')) {
+      this.ctx.storage.sql.exec('ALTER TABLE queue ADD COLUMN authed INTEGER NOT NULL DEFAULT 0');
+    }
+    this.ctx.storage.sql.exec(`
+      CREATE INDEX IF NOT EXISTS queue_pending_ip ON queue (ip_key, result);
+      CREATE INDEX IF NOT EXISTS queue_pending_quota ON queue (quota_key, result);
     `);
   }
 
@@ -341,6 +362,10 @@ export class Daily extends DurableObject {
     return Number(this.ctx.storage.sql.exec<{ used: number }>('SELECT used FROM player_budget WHERE day = ? AND pid = ?', day, pid).toArray()[0]?.used ?? 0);
   }
 
+  private ipUsed(day: number, ipKey: string): number {
+    return Number(this.ctx.storage.sql.exec<{ used: number }>('SELECT used FROM ip_budget WHERE day = ? AND ip_key = ?', day, ipKey).toArray()[0]?.used ?? 0);
+  }
+
   private ticket(id: number): Ticket {
     this.pruneFinished();
     const sql = this.ctx.storage.sql;
@@ -382,24 +407,39 @@ export class Daily extends DurableObject {
     sql.exec('INSERT INTO budget (day, used) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET used = used + 1', today);
     sql.exec('DELETE FROM budget WHERE day < ?', today - 2);
     sql.exec('DELETE FROM player_budget WHERE day < ?', today - 2);
+    sql.exec('DELETE FROM ip_budget WHERE day < ?', today - 2);
     this.pruneFinished(now, true);
-    const q = sql.exec('SELECT id, kind, ev, pid, code, name, inputs FROM queue WHERE result IS NULL ORDER BY id LIMIT 1').toArray()[0] as unknown as QueuedRun | undefined;
+    const q = sql.exec('SELECT id, kind, ev, pid, code, name, inputs, ip_key, quota_key, authed FROM queue WHERE result IS NULL ORDER BY id LIMIT 1').toArray()[0] as unknown as QueuedRun | undefined;
     if (!q) {
       this.judging?.judge.free();
       this.judging = null;
       return;
     }
-    if (this.playerUsed(today, String(q.pid)) >= this.limits.perPlayer) {
+    const quotaKey = String(q.quota_key || q.pid);
+    const ipKey = String(q.ip_key || '');
+    const ipLimit = Number(q.authed) ? this.ipLimit : this.limits.perPlayer;
+    const playerOver = this.playerUsed(today, quotaKey) >= this.limits.perPlayer;
+    const ipOver = ipKey !== '' && this.ipUsed(today, ipKey) >= ipLimit;
+    if (playerOver || ipOver) {
       if (this.judging?.ticket === Number(q.id)) {
         try { this.judging.judge.free(); } catch { /* poisoned */ }
         this.judging = null;
       }
-      const fail: Ticket = { state: 'done', ok: false, error: 'You have used your daily run-checking allowance. Try again tomorrow.' };
+      const fail: Ticket = {
+        state: 'done',
+        ok: false,
+        error: playerOver
+          ? 'You have used your daily run-checking allowance. Try again tomorrow.'
+          : 'Too many runs have been checked from here today. Try again tomorrow.',
+      };
       sql.exec('UPDATE queue SET result = ?, inputs = ?, at = ? WHERE id = ?', JSON.stringify(fail), '', Date.now(), q.id);
       if (this.waiting() > 0) await this.ctx.storage.setAlarm(Date.now());
       return;
     }
-    sql.exec('INSERT INTO player_budget (day, pid, used) VALUES (?, ?, 1) ON CONFLICT (day, pid) DO UPDATE SET used = used + 1', today, String(q.pid));
+    sql.exec('INSERT INTO player_budget (day, pid, used) VALUES (?, ?, 1) ON CONFLICT (day, pid) DO UPDATE SET used = used + 1', today, quotaKey);
+    if (ipKey) {
+      sql.exec('INSERT INTO ip_budget (day, ip_key, used) VALUES (?, ?, 1) ON CONFLICT (day, ip_key) DO UPDATE SET used = used + 1', today, ipKey);
+    }
     let result: Ticket | null = null;
     if (this.judging?.ticket !== Number(q.id)) {
       try { this.judging?.judge.free(); } catch { /* poisoned */ }
@@ -447,7 +487,7 @@ export class Daily extends DurableObject {
         return r ? json({ name: String(r.name), time: Number(r.time), inputs: String(r.inputs) }) : json({ error: 'no such run' }, 404);
       }
       case '/queue': {
-        const b = (await req.json()) as QueuedRun & { ticks: number; claim: number };
+        const b = (await req.json()) as QueuedRun & { ticks: number; claim: number; ipKey?: string; quotaKey?: string; authed?: boolean };
         const now = Date.now();
         this.pruneFinished(now);
         // The browser has timed the run itself: one that can't beat the player's best isn't worth replaying here.
@@ -457,18 +497,43 @@ export class Daily extends DurableObject {
           const entries = b.kind === 'daily' ? this.board(b.ev, '').entries : this.weekBoard(b.ev, '', []).entries;
           return json({ ticket: 0, state: 'done', ok: true, time: b.claim, better: false, rank: rank?.rank ?? 0, entries });
         }
+        const ipKey = typeof b.ipKey === 'string' ? b.ipKey : '';
+        const authed = Boolean(b.authed);
+        const quotaKey = typeof b.quotaKey === 'string' && b.quotaKey ? b.quotaKey : (ipKey && !authed ? ipKey : b.pid);
         const pendingMine = Number(this.ctx.storage.sql.exec<{ n: number }>(
           'SELECT COUNT(*) AS n FROM queue WHERE pid = ? AND result IS NULL', b.pid).one().n);
         if (pendingMine >= MAX_PENDING_PER_PLAYER) {
           return json({ error: 'You already have runs waiting to be checked. Wait for them to finish.' }, 429);
         }
-        if (this.playerUsed(dayOf(now), b.pid) >= this.limits.perPlayer) {
+        if (quotaKey !== b.pid) {
+          const pendingQuota = Number(this.ctx.storage.sql.exec<{ n: number }>(
+            'SELECT COUNT(*) AS n FROM queue WHERE quota_key = ? AND result IS NULL', quotaKey).one().n);
+          if (pendingQuota >= MAX_PENDING_PER_PLAYER) {
+            return json({ error: 'You already have runs waiting to be checked. Wait for them to finish.' }, 429);
+          }
+        }
+        if (ipKey) {
+          const pendingIpLimit = authed ? MAX_PENDING_PER_IP : MAX_PENDING_PER_PLAYER;
+          const pendingIp = Number(this.ctx.storage.sql.exec<{ n: number }>(
+            'SELECT COUNT(*) AS n FROM queue WHERE ip_key = ? AND result IS NULL', ipKey).one().n);
+          if (pendingIp >= pendingIpLimit) {
+            return json({ error: 'Too many runs from here are waiting to be checked. Wait for them to finish.' }, 429);
+          }
+        }
+        const today = dayOf(now);
+        if (this.playerUsed(today, quotaKey) >= this.limits.perPlayer) {
           return json({ error: 'You have used your daily run-checking allowance. Try again tomorrow.' }, 429);
+        }
+        if (ipKey) {
+          const ipLimit = authed ? this.ipLimit : this.limits.perPlayer;
+          if (this.ipUsed(today, ipKey) >= ipLimit) {
+            return json({ error: 'Too many runs have been checked from here today. Try again tomorrow.' }, 429);
+          }
         }
         if (this.waiting() >= MAX_QUEUE) return json({ error: 'Lots of runs are being checked right now. Try again in a minute.' }, 503);
         const id = Number(this.ctx.storage.sql.exec<{ id: number }>(
-          'INSERT INTO queue (kind, ev, pid, code, name, inputs, at, ticks) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
-          b.kind, b.ev, b.pid, b.code, b.name, b.inputs, now, b.ticks).one().id);
+          'INSERT INTO queue (kind, ev, pid, code, name, inputs, at, ticks, ip_key, quota_key, authed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+          b.kind, b.ev, b.pid, b.code, b.name, b.inputs, now, b.ticks, ipKey, quotaKey, authed ? 1 : 0).one().id);
         if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now);
         return json({ ticket: id, ...this.ticket(id) });
       }
@@ -479,7 +544,7 @@ export class Daily extends DurableObject {
         this.ctx.storage.sql.exec('DELETE FROM runs WHERE pid = ?', b.pid);
         this.ctx.storage.sql.exec('DELETE FROM wruns WHERE pid = ?', b.pid);
         this.ctx.storage.sql.exec('DELETE FROM queue WHERE pid = ?', b.pid);
-        this.ctx.storage.sql.exec('DELETE FROM player_budget WHERE pid = ?', b.pid);
+        this.ctx.storage.sql.exec('DELETE FROM player_budget WHERE pid = ? OR pid = ?', b.pid, `acct:${b.pid}`);
         return json({ ok: true });
       }
     }
@@ -487,4 +552,4 @@ export class Daily extends DurableObject {
   }
 }
 
-interface QueuedRun { id: number; kind: string; ev: number; pid: string; code: string; name: string; inputs: string }
+interface QueuedRun { id: number; kind: string; ev: number; pid: string; code: string; name: string; inputs: string; ip_key?: string; quota_key?: string; authed?: number }

@@ -27,7 +27,7 @@ import {
   recordBoardLap, planGhostKeep, publicBoard, publicGhosts, ghostStorageKey,
   type PublicRoom, type GhostLap, type BoardEntry, type StoredGhostMeta,
 } from './rank';
-import { bearer, parseToken, cleanName, cleanText, cleanPayload, buildFingerprint, MessageBudget, CLASS_IDS } from './community';
+import { bearer, parseToken, cleanName, cleanText, cleanPayload, buildFingerprint, MessageBudget, CLASS_IDS, sha256Hex } from './community';
 import { MAX_SAVE } from './objects';
 import { dayOf, dayOpen, decodeInputs, weekOf, weekOpen, friendCode, validCode, cleanCodes, KEEP_WEEKS } from './daily';
 import { lookOf, type Look } from './look';
@@ -117,14 +117,14 @@ async function body(req: Request): Promise<any> {
   return text ? JSON.parse(text) : {};
 }
 
-/// Who is sending a run: the signed-in player, or a browser id no account has claimed. Answers [id, name].
-async function runner(env: Env, req: Request, b: any): Promise<[string, string] | null> {
+/// Who is sending a run: the signed-in player, or a browser id no account has claimed.
+async function runner(env: Env, req: Request, b: any): Promise<{ pid: string; name: string; authed: boolean } | null> {
   const who = await signedIn(env, bearer(req));
-  if (who) return [who.id, who.name];
+  if (who) return { pid: who.id, name: who.name, authed: true };
   if (!validPid(b.pid)) return null;
   const r = await account(env, b.pid).fetch('https://account/exists');
   if (((await r.json()) as { exists: boolean }).exists) return null;
-  return [b.pid, cleanName(b.name)];
+  return { pid: b.pid, name: cleanName(b.name), authed: false };
 }
 
 /// The daily challenge and the weekly event.
@@ -172,7 +172,22 @@ async function eventRoutes(req: Request, env: Env, url: URL): Promise<Response |
   const who = await runner(env, req, b);
   if (!who) return reply({ error: 'Sign in to send runs as this player.' }, 401);
   if (!(await allowed(env, req, 'daily', 30, 3_600_000))) return reply({ error: 'Too many runs sent from here. Try again in a while.' }, 429);
-  const run = { kind: weekly ? 'weekly' : 'daily', ev, pid: who[0], code: await friendCode(who[0]), name: who[1], inputs: b.inputs, ticks: inputs.length, claim: Number(b.claim) > 0 ? Number(b.claim) : 0 };
+  const ip = req.headers.get('cf-connecting-ip') ?? 'local';
+  const ipKey = `ip:${await sha256Hex(ip)}`;
+  const quotaKey = who.authed ? `acct:${who.pid}` : ipKey;
+  const run = {
+    kind: weekly ? 'weekly' : 'daily',
+    ev,
+    pid: who.pid,
+    code: await friendCode(who.pid),
+    name: who.name,
+    inputs: b.inputs,
+    ticks: inputs.length,
+    claim: Number(b.claim) > 0 ? Number(b.claim) : 0,
+    ipKey,
+    quotaKey,
+    authed: who.authed,
+  };
   return withCors(await daily(env).fetch('https://daily/queue', post(run)));
 }
 
