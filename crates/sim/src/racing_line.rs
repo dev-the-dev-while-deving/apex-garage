@@ -67,13 +67,7 @@ impl CarLimits {
         let brake = validation::braking_in(spec, Mode::Realistic, env)?;
         let corner = validation::cornering_in(spec, Mode::Realistic, 60.0, 2, env)?;
         let v0: f64 = 100.0 / 3.6;
-        let e = &p.engine;
-        let mut peak: f64 = 0.0;
-        let mut rpm = e.idle_rpm;
-        while rpm <= e.redline_rpm {
-            peak = peak.max(e.full_torque(rpm) * rpm * std::f64::consts::TAU / 60.0);
-            rpm += 50.0;
-        }
+        let peak = p.engine.peak_power().0;
         // Load on the driven axle limits traction, and accelerating moves load rearward by a h / L of the
         // weight: a rear-drive car gains traction as it squats, a front-drive car loses some. With grip mu on the
         // driven axle's load m g (s + k a h / (g L)), a = mu g s / (1 - k mu h / L), k = +1 rear, -1 front.
