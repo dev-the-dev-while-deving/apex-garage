@@ -141,6 +141,11 @@ export class Hub extends DurableObject {
         const { payload, ...rest } = row;
         return json({ ...rest, payload: JSON.parse(String(payload)) });
       }
+      case '/download': {
+        const b = (await req.json()) as { id: string };
+        this.sql('UPDATE items SET downloads = downloads + 1 WHERE id = ? AND hidden = 0', String(b.id ?? ''));
+        return json({ ok: true });
+      }
       case '/precheck': {
         // Fast check before running synchronous WASM hub_check: daily quota and duplicate fingerprint.
         const b = (await req.json()) as { author: string; fingerprint: string };

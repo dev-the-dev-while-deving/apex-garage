@@ -195,8 +195,11 @@ async function community(req: Request, env: Env, url: URL): Promise<Response | n
     }
     if (!(await allowed(env, req, 'hub-item', 120, 60_000))) return reply({ error: 'Too many requests from here. Try again in a moment.' }, 429);
     const id = path.slice(5);
-    const countDl = url.searchParams.get('get') === '1' && (await allowed(env, req, `hub-dl:${id}`, 1, 86_400_000));
-    return withCors(await hub(env).fetch(`https://hub/item?id=${id}&get=${countDl ? 1 : 0}`));
+    const res = await hub(env).fetch(`https://hub/item?id=${id}&get=0`);
+    if (res.ok && url.searchParams.get('get') === '1' && (await allowed(env, req, `hub-dl:${id}`, 1, 86_400_000))) {
+      await hub(env).fetch('https://hub/download', post({ id }));
+    }
+    return withCors(res);
   }
   if (!['/account', '/account/name', '/save', '/hub'].includes(path) && !path.startsWith('/hub/')) return null;
   const who = await signedIn(env, bearer(req));
