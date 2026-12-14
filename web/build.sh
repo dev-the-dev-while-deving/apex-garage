@@ -8,12 +8,12 @@ export PATH="$PWD/.tools:$HOME/.cargo/bin:$PATH"
 ROOT=..
 OUT=dist
 
-cargo build --manifest-path "$ROOT/Cargo.toml" --release --target wasm32-unknown-unknown -p apex-web -p apex-web-sim
+cargo build --manifest-path "$ROOT/Cargo.toml" --profile wasm-release --no-default-features --target wasm32-unknown-unknown -p apex-web -p apex-web-sim
 
 rm -rf "$OUT"
 mkdir -p "$OUT/pkg"
 for crate in apex_web apex_web_sim; do
-  wasm-bindgen --target web --out-dir "$OUT/pkg" "$ROOT/target/wasm32-unknown-unknown/release/$crate.wasm"
+  wasm-bindgen --target web --out-dir "$OUT/pkg" "$ROOT/target/wasm32-unknown-unknown/wasm-release/$crate.wasm"
 done
 # Type declarations for the TypeScript checker (src/pkg is generated, not committed).
 mkdir -p src/pkg && cp "$OUT"/pkg/*.d.ts src/pkg/ && rm "$OUT"/pkg/*.d.ts
@@ -21,7 +21,7 @@ mkdir -p src/pkg && cp "$OUT"/pkg/*.d.ts src/pkg/ && rm "$OUT"/pkg/*.d.ts
 # the ones rustc's wasm32 target emits. A module wasm-opt cannot handle ships as built rather than failing the build.
 if command -v wasm-opt >/dev/null; then
   for f in "$OUT"/pkg/*.wasm; do
-    if wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
+    if wasm-opt -Os --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
         --enable-reference-types --enable-multivalue "$f" -o "$f.opt"; then
       echo "wasm-opt: $(basename "$f") $(stat -c%s "$f") -> $(stat -c%s "$f.opt") bytes"
       mv "$f.opt" "$f"
@@ -31,6 +31,7 @@ if command -v wasm-opt >/dev/null; then
     fi
   done
 fi
+node check-wasm-assets.mjs "$OUT/pkg"
 
 npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/*
 for w in sim-worker sound-worker; do

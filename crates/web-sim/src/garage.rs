@@ -3,10 +3,13 @@
 //! through the worker and the tests can call them directly.
 
 use apex_sim::{validation, ParamsError, VehicleParams};
-use apex_spec::{Component, Part, Report, Severity, Vehicle};
+#[cfg(feature = "full-catalog")]
+use apex_spec::{Component, Report, Severity};
+use apex_spec::{Part, Vehicle};
 use serde_json::{json, Value};
 
 /// Every part that ships with the game. Kept in `parts/`, checked by the validator in CI and by the tests.
+#[cfg(feature = "full-catalog")]
 pub const CATALOGUE: &[&str] = &[
     include_str!("../../../parts/engine-i3-1500.json"),
     include_str!("../../../parts/engine-i4-2000-hirev.json"),
@@ -58,6 +61,7 @@ fn is_upgrade(v: &Value) -> bool {
         .is_some_and(|f| f.starts_with("apex-upgrade/"))
 }
 
+#[cfg(feature = "full-catalog")]
 fn issues(r: &Report, severity: Severity) -> Vec<Value> {
     r.issues
         .iter()
@@ -66,6 +70,7 @@ fn issues(r: &Report, severity: Severity) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(feature = "full-catalog")]
 fn report_json(r: &Report) -> Value {
     json!({
         "errors": issues(r, Severity::Error),
@@ -78,6 +83,7 @@ fn report_json(r: &Report) -> Value {
 
 /// Check a part file. Always answers: `ok` is false when the file can't be read or has errors.
 /// Gives the part's id, name, description and slot when it could be read.
+#[cfg(feature = "full-catalog")]
 pub fn check_part(text: &str) -> Value {
     let part: Part = match apex_spec::parse_part(text) {
         Ok(p) => p,
@@ -105,6 +111,7 @@ pub fn check_part(text: &str) -> Value {
 /// What a part changes on a car: each number of the part's slot that differs, with the car's value before and
 /// after (after adapting an upgrade to this car), as JSON `[{field, before, after}]`. Lists (gear ratios) are
 /// summed up by their first and last entries.
+#[cfg(feature = "full-catalog")]
 pub fn part_changes(base: &str, part: &str) -> Result<Value, String> {
     let car = apex_spec::parse_vehicle(base).map_err(|e| e.to_string())?;
     if let Ok(v) = serde_json::from_str::<Value>(part) {
@@ -157,6 +164,7 @@ pub fn part_changes(base: &str, part: &str) -> Result<Value, String> {
 
 /// What an upgrade changes on a car: every changed number, as `[{field, before, after}]` with the slot in front
 /// of the field ("aero lift_area_rear_m2").
+#[cfg(feature = "full-catalog")]
 fn upgrade_changes(car: &Vehicle, v: Value) -> Result<Value, String> {
     let u: apex_spec::Upgrade = serde_json::from_value(v).map_err(|e| format!("upgrade: {e}"))?;
     let mut after = car.clone();
@@ -250,6 +258,7 @@ fn peak_power(p: &VehicleParams) -> (f64, f64) {
 
 /// A dyno sheet: the engine's full-throttle torque and power from idle to the redline, at the crank and (through
 /// the gearbox's efficiency) at the wheels, every 100 rpm.
+#[cfg(feature = "full-catalog")]
 pub fn dyno(car: &Vehicle) -> Result<Value, ParamsError> {
     let p = VehicleParams::from_spec(car)?;
     let e = &p.engine;
@@ -287,9 +296,11 @@ pub fn dyno(car: &Vehicle) -> Result<Value, ParamsError> {
 }
 
 /// The circuit performance classes are measured on (not raced).
+#[cfg(feature = "full-catalog")]
 pub const CLASS_TRACK: &str = include_str!("../../../tracks/class-reference.json");
 
 /// Performance classes, slowest first, with the lowest index each starts at.
+#[cfg(feature = "full-catalog")]
 pub const CLASSES: &[(&str, u32)] = &[
     ("D", 100),
     ("C", 400),
@@ -301,6 +312,7 @@ pub const CLASSES: &[(&str, u32)] = &[
 ];
 
 /// The class a performance index falls in.
+#[cfg(feature = "full-catalog")]
 pub fn class_name(pi: u32) -> &'static str {
     CLASSES
         .iter()
@@ -312,16 +324,19 @@ pub fn class_name(pi: u32) -> &'static str {
 /// The performance index (100 to 999) for an estimated lap of the class circuit, s. It rises 52 points for every
 /// 1 m/s of average speed, from 420 for the stock MX-5 (a lap at 34.75 m/s), so the stock road cars spread from C to
 /// A and anything near a racing car reaches X.
+#[cfg(feature = "full-catalog")]
 pub fn performance_index(lap_s: f64, length_m: f64) -> u32 {
     let v = length_m / lap_s.max(1.0);
     (420.0 + 52.0 * (v - 34.75)).round().clamp(100.0, 999.0) as u32
 }
 
+#[cfg(feature = "full-catalog")]
 fn class_track() -> &'static apex_spec::Track {
     static TRACK: std::sync::OnceLock<apex_spec::Track> = std::sync::OnceLock::new();
     TRACK.get_or_init(|| apex_spec::parse_track(CLASS_TRACK).expect("the class circuit loads"))
 }
 
+#[cfg(feature = "full-catalog")]
 fn class_from_limits(limits: &apex_sim::racing_line::CarLimits) -> Value {
     let line = apex_sim::racing_line::racing_line(class_track(), limits);
     let lap = apex_sim::racing_line::lap_time(&line);
@@ -337,6 +352,7 @@ fn class_from_limits(limits: &apex_sim::racing_line::CarLimits) -> Value {
 
 /// Build [`apex_sim::racing_line::CarLimits`] from already-completed braking and cornering runs, matching
 /// [`apex_sim::racing_line::CarLimits::from_spec`] identically without re-running the tests.
+#[cfg(feature = "full-catalog")]
 fn limits_from_runs(
     p: &VehicleParams,
     brake: &validation::BrakingRun,
@@ -372,6 +388,7 @@ fn limits_from_runs(
 
 /// A car's class: its estimated flying lap of the class circuit from the racing line its limits allow, and the
 /// index and class that lap gives. The same for every player, so online rooms can limit cars by it.
+#[cfg(feature = "full-catalog")]
 pub fn class_of(car: &Vehicle) -> Result<Value, ParamsError> {
     let limits = apex_sim::racing_line::CarLimits::from_spec(car)?;
     Ok(class_from_limits(&limits))
@@ -386,12 +403,8 @@ pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
     let acceleration = validation::acceleration(car, apex_sim::Mode::Realistic, 120.0)?;
     let braking = validation::braking(car, apex_sim::Mode::Realistic)?;
     let cornering = validation::cornering(car, apex_sim::Mode::Realistic, 60.0, 2)?;
-    let limits = limits_from_runs(&p, &braking, &cornering);
-    let class = class_from_limits(&limits);
-    Ok(json!({
-        "pi": class["pi"],
-        "lap_s": class["lap_s"],
-        "class": class["class"],
+    #[cfg_attr(not(feature = "full-catalog"), allow(unused_mut))]
+    let mut out = json!({
         "mass_kg": p.mass,
         "front_weight_pct": 100.0 * p.cg_to_rear / p.wheelbase,
         "peak_power_kw": kw,
@@ -409,12 +422,24 @@ pub fn performance(car: &Vehicle) -> Result<Value, ParamsError> {
         "understeer_deg_per_g": cornering.understeer_gradient_deg_per_g,
         "max_squat_deg": acceleration.max_squat_deg,
         "max_dive_deg": braking.max_dive_deg,
-    }))
+    });
+    #[cfg(feature = "full-catalog")]
+    {
+        let limits = limits_from_runs(&p, &braking, &cornering);
+        let class = class_from_limits(&limits);
+        if let Some(o) = out.as_object_mut() {
+            o.insert("pi".into(), class["pi"].clone());
+            o.insert("lap_s".into(), class["lap_s"].clone());
+            o.insert("class".into(), class["class"].clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The car's efficiency: the NEDC drive cycle in Realistic mode (see [`apex_sim::cycle`]), as
 /// `{l_per_100km, mj_per_km, engine_efficiency, rms_error_kmh, losses_mj: {...}}`. The share hub's efficiency
 /// boards use the same run, repeated on the server.
+#[cfg(feature = "full-catalog")]
 pub fn efficiency(car: &apex_spec::Vehicle) -> Result<serde_json::Value, String> {
     let r = apex_sim::cycle::drive(
         car,
@@ -446,6 +471,7 @@ pub fn efficiency(car: &apex_spec::Vehicle) -> Result<serde_json::Value, String>
 
 /// The hard limits of the test drive: past these a part has broken the car, whatever its file says. Loose on
 /// purpose (an F1 car stays inside them); the validator's ranges catch ordinary mistakes first.
+#[cfg(feature = "full-catalog")]
 const DRIVE_LIMITS: DriveLimits = DriveLimits {
     min_zero_to_100_s: 1.2,
     max_top_speed_kmh: 450.0,
@@ -455,6 +481,7 @@ const DRIVE_LIMITS: DriveLimits = DriveLimits {
     max_energy_error: 0.01,
 };
 
+#[cfg(feature = "full-catalog")]
 struct DriveLimits {
     min_zero_to_100_s: f64,
     max_top_speed_kmh: f64,
@@ -469,6 +496,7 @@ struct DriveLimits {
 /// energy books closing, and nothing past [`DRIVE_LIMITS`]. Answers
 /// `{ok, errors: [text], warnings: [text], figures: [{key, before, after}]}`, the figures for the car without and
 /// with the part.
+#[cfg(feature = "full-catalog")]
 pub fn test_drive(base: &str, part: &str) -> Value {
     let fail = |e: String| json!({ "ok": false, "errors": [e], "warnings": [], "figures": [] });
     let stock = match apex_spec::parse_vehicle(base) {
@@ -616,6 +644,7 @@ mod tests {
         assert!(num(&with("f1-wing-high"), "max_lateral_g") >= num(&base, "max_lateral_g"));
     }
 
+    #[cfg(feature = "full-catalog")]
     #[test]
     fn malformed_custom_part_adaptation_returns_error_without_panicking() {
         let mut mx5_part: Value = serde_json::from_str(

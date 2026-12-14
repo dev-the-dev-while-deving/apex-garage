@@ -2,6 +2,7 @@
 //! simulation down. The page sends controls; the worker steps the physics and posts back [`Session::state`].
 
 pub mod bake;
+#[cfg(feature = "full-catalog")]
 pub mod daily;
 pub mod garage;
 pub mod laps;
@@ -16,9 +17,17 @@ use wasm_bindgen::prelude::*;
 
 pub use session::{parse_mode, Session, STATE_LEN};
 
-/// The standard car and the test track, built in.
+/// The standard road car, built in when the full catalog is enabled.
+#[cfg(feature = "full-catalog")]
 pub const MX5: &str = include_str!("../../../vehicles/mx5-nd2.json");
+/// The V1.0 F1 car, always built in.
+pub const F1_2025: &str = include_str!("../../../vehicles/f1-2025.json");
+#[cfg(feature = "full-catalog")]
+const DEFAULT_VEHICLE: &str = MX5;
+#[cfg(not(feature = "full-catalog"))]
+const DEFAULT_VEHICLE: &str = F1_2025;
 /// Every car the garage offers as a starting point, the standard car first.
+#[cfg(feature = "full-catalog")]
 pub const STOCK_CARS: &[&str] = &[
     MX5,
     include_str!("../../../vehicles/hot-hatch-gti-mk8.json"),
@@ -26,12 +35,18 @@ pub const STOCK_CARS: &[&str] = &[
     include_str!("../../../vehicles/flat6-cayman-gt4.json"),
     include_str!("../../../vehicles/v8-gt-amg-gt.json"),
     include_str!("../../../vehicles/v10-supercar-lfa.json"),
-    include_str!("../../../vehicles/f1-2025.json"),
+    F1_2025,
 ];
+/// V1.0 browser builds ship only the F1 car.
+#[cfg(not(feature = "full-catalog"))]
+pub const STOCK_CARS: &[&str] = &[F1_2025];
 pub const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
+#[cfg(feature = "full-catalog")]
 pub const HILL_LOOP: &str = include_str!("../../../tracks/hill-loop.json");
+#[cfg(feature = "full-catalog")]
 pub const PROVING_GROUND: &str = include_str!("../../../tracks/proving-ground.json");
 /// Real circuits, laid out from public map data (see each file's `source`).
+#[cfg(feature = "full-catalog")]
 pub const REAL_TRACKS: &[&str] = &[
     include_str!("../../../tracks/silverstone.json"),
     include_str!("../../../tracks/suzuka.json"),
@@ -71,7 +86,7 @@ impl SimCore {
     #[wasm_bindgen(constructor)]
     pub fn new(mode: &str, vehicle: &str, track: &str) -> Result<SimCore, JsError> {
         let text = if vehicle.trim().is_empty() {
-            MX5
+            DEFAULT_VEHICLE
         } else {
             vehicle
         };
@@ -89,7 +104,7 @@ impl SimCore {
     /// A session on the endless road generated from `seed` (see [`apex_spec::Endless`]).
     pub fn endless(mode: &str, vehicle: &str, seed: u32) -> Result<SimCore, JsError> {
         let text = if vehicle.trim().is_empty() {
-            MX5
+            DEFAULT_VEHICLE
         } else {
             vehicle
         };
@@ -310,6 +325,7 @@ impl SimCore {
 }
 
 /// Pack driver inputs for an online tick: see [`online::pack`].
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn pack_input(
     throttle: f64,
@@ -352,6 +368,7 @@ pub fn check_track(text: &str) -> serde_json::Value {
 }
 
 /// See [`check_track`].
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn check_track_json(text: &str) -> String {
     check_track(text).to_string()
@@ -359,6 +376,7 @@ pub fn check_track_json(text: &str) -> String {
 
 /// An event's challenge: `kind` "daily" with a day number (days since 1970-01-01 UTC), or "weekly" with a week
 /// number. See [`daily::event`].
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn event_json(kind: &str, id: u32) -> Result<String, JsError> {
     daily::event(kind, id)
@@ -368,6 +386,7 @@ pub fn event_json(kind: &str, id: u32) -> Result<String, JsError> {
 
 /// Time an event run from its packed inputs exactly as the server will (see [`daily::judge`]):
 /// `{ok: true, time, laps}` or `{ok: false, error}`.
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn event_judge_json(kind: &str, id: u32, inputs: &[u32]) -> String {
     let r = daily::event(kind, id)
@@ -381,6 +400,7 @@ pub fn event_judge_json(kind: &str, id: u32, inputs: &[u32]) -> String {
 
 /// The ghost of an event run, replayed from its packed inputs (see [`daily::run_ghost`]): flat
 /// `[time, x, y, z, qx, qy, qz, qw]` samples.
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn event_ghost(kind: &str, id: u32, inputs: &[u32]) -> Result<Vec<f32>, JsError> {
     let c = daily::event(kind, id).ok_or_else(|| JsError::new("no such event"))?;
@@ -388,6 +408,7 @@ pub fn event_ghost(kind: &str, id: u32, inputs: &[u32]) -> Result<Vec<f32>, JsEr
 }
 
 /// The built-in tracks, as a JSON array of track files.
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn stock_tracks_json() -> String {
     let mut all = vec![TEST_LOOP, HILL_LOOP, PROVING_GROUND];
@@ -402,10 +423,11 @@ pub fn stock_cars_json() -> String {
 }
 
 /// What a part changes on a vehicle (empty means the standard car): see [`garage::part_changes`].
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn part_changes_json(vehicle: &str, part: &str) -> Result<String, JsError> {
     let base = if vehicle.trim().is_empty() {
-        MX5
+        DEFAULT_VEHICLE
     } else {
         vehicle
     };
@@ -421,6 +443,7 @@ pub fn upgrades_json(car_id: &str) -> String {
 }
 
 /// Every built-in part file, as a JSON array.
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn parts_catalogue_json() -> String {
     format!("[{}]", garage::CATALOGUE.join(","))
@@ -428,6 +451,7 @@ pub fn parts_catalogue_json() -> String {
 
 /// Check an uploaded part file. Answers a report as JSON: `ok`, `errors`, `warnings`, and the part's id, name and
 /// slot when it could be read.
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn check_part_json(text: &str) -> String {
     garage::check_part(text).to_string()
@@ -435,10 +459,11 @@ pub fn check_part_json(text: &str) -> String {
 
 /// The upload checker's test drive: fit one part to a vehicle (empty means the standard car), drive both, and
 /// check the physics still holds. See [`garage::test_drive`].
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn test_drive_json(vehicle: &str, part: &str) -> String {
     let base = if vehicle.trim().is_empty() {
-        MX5
+        DEFAULT_VEHICLE
     } else {
         vehicle
     };
@@ -449,7 +474,11 @@ pub fn test_drive_json(vehicle: &str, part: &str) -> String {
 /// vehicle file as JSON.
 #[wasm_bindgen]
 pub fn build_vehicle_json(base: &str, parts: &str) -> Result<String, JsError> {
-    let base = if base.trim().is_empty() { MX5 } else { base };
+    let base = if base.trim().is_empty() {
+        DEFAULT_VEHICLE
+    } else {
+        base
+    };
     let car = garage::build_vehicle(base, parts).map_err(|e| JsError::new(&e))?;
     serde_json::to_string(&car).map_err(|e| JsError::new(&e.to_string()))
 }
@@ -458,7 +487,7 @@ pub fn build_vehicle_json(base: &str, parts: &str) -> Result<String, JsError> {
 #[wasm_bindgen]
 pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
     let text = if vehicle.trim().is_empty() {
-        MX5
+        DEFAULT_VEHICLE
     } else {
         vehicle
     };
@@ -471,10 +500,11 @@ pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
 /// The drag strip's computer driver launching a car (empty means the standard car) in `mode` over `distance_m`:
 /// `[t, d, kmh, t, d, kmh, ...]` every 50 ms from the moment it is on the throttle (see
 /// [`apex_sim::validation::launch_trace`]).
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn drag_run(vehicle: &str, mode: &str, distance_m: f64) -> Result<Vec<f32>, JsError> {
     let text = if vehicle.trim().is_empty() {
-        MX5
+        DEFAULT_VEHICLE
     } else {
         vehicle
     };
@@ -490,10 +520,11 @@ pub fn drag_run(vehicle: &str, mode: &str, distance_m: f64) -> Result<Vec<f32>, 
 }
 
 /// The dyno sheet for a vehicle file (empty means the standard car): see [`garage::dyno`].
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn dyno_json(vehicle: &str) -> Result<String, JsError> {
     let text = if vehicle.trim().is_empty() {
-        MX5
+        DEFAULT_VEHICLE
     } else {
         vehicle
     };
@@ -505,10 +536,11 @@ pub fn dyno_json(vehicle: &str) -> Result<String, JsError> {
 
 /// The NEDC drive cycle for a vehicle file (empty means the standard car): fuel per distance and where the
 /// energy went. See [`apex_sim::cycle`]. Takes about a second.
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn cycle_json(vehicle: &str) -> Result<String, JsError> {
     let text = if vehicle.trim().is_empty() {
-        MX5
+        DEFAULT_VEHICLE
     } else {
         vehicle
     };
@@ -519,10 +551,11 @@ pub fn cycle_json(vehicle: &str) -> Result<String, JsError> {
 }
 
 /// A vehicle file's performance class (empty means the standard car): see [`garage::class_of`].
+#[cfg(feature = "full-catalog")]
 #[wasm_bindgen]
 pub fn class_json(vehicle: &str) -> Result<String, JsError> {
     let text = if vehicle.trim().is_empty() {
-        MX5
+        DEFAULT_VEHICLE
     } else {
         vehicle
     };
@@ -537,7 +570,7 @@ pub fn class_json(vehicle: &str) -> Result<String, JsError> {
 #[wasm_bindgen]
 pub fn bake_engine_sound(vehicle: &str) -> Result<Vec<f32>, JsError> {
     let text = if vehicle.trim().is_empty() {
-        MX5
+        DEFAULT_VEHICLE
     } else {
         vehicle
     };

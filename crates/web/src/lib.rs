@@ -19,7 +19,7 @@ use apex_render::{
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
 
-const MX5: &str = include_str!("../../../vehicles/mx5-nd2.json");
+const F1_2025: &str = include_str!("../../../vehicles/f1-2025.json");
 const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
 /// Cap cached rival car mesh sets so online lobbies cannot grow GPU memory without bound.
 const MAX_OTHER_MESHES: usize = 16;
@@ -501,7 +501,7 @@ impl Showroom {
 
 impl World {
     pub fn new(renderer: &mut Renderer, device: &wgpu::Device) -> Result<Self, String> {
-        let spec = apex_spec::parse_vehicle(MX5).map_err(|e| e.to_string())?;
+        let spec = apex_spec::parse_vehicle(F1_2025).map_err(|e| e.to_string())?;
         let track = apex_spec::parse_track(TEST_LOOP).map_err(|e| e.to_string())?;
         let dims = CarDims::from_spec(&spec).ok_or("vehicle has no body or tyres")?;
         let meshes = CarMeshes::new(renderer, device, &dims);
@@ -2292,7 +2292,7 @@ mod rig_tests {
 
     #[test]
     fn remote_motion_estimates_wheel_spin_steer_and_braking() {
-        let spec = apex_spec::parse_vehicle(MX5).unwrap();
+        let spec = apex_spec::parse_vehicle(F1_2025).unwrap();
         let dims = CarDims::from_spec(&spec).unwrap();
         let mut m = RemoteMotion::default();
         let dt = 1.0 / 60.0;

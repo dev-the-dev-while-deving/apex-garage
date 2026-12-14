@@ -13,7 +13,8 @@ use crate::model::{provenance_note, Component, Part, Provenance, Source, Vehicle
 pub const UPGRADE_FORMAT: &str = "apex-upgrade/0.1";
 
 /// An upgrade file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Upgrade {
     pub format: String,
     pub id: String,
@@ -43,7 +44,8 @@ pub struct Upgrade {
 /// One change to one number of the car: exactly one of `add`, `scale`, `set` or `shape`, with the reasoning
 /// (`est`) or a source (`src`) behind it. `set` may also give a value the car does not have yet (a turbo kit's
 /// spool time on an engine that had none).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Change {
     /// The component's slot, as in a vehicle file: "aero", "body", "tyre.front", ...
     pub slot: String,
@@ -70,7 +72,8 @@ pub struct Change {
 
 /// What an upgrade adds to the car's looks. The renderer draws the named body pieces of the car's kit
 /// (tools/blender/cars.py) in place of the group's stock piece, and moves the body and wheels as given.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Look {
     /// The upgrade's group, filled in when it is fitted.
     #[serde(default, skip_serializing_if = "String::is_empty")]
