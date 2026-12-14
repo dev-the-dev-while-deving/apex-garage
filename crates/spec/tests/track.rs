@@ -351,3 +351,61 @@ fn corners_have_gravel_on_the_outside() {
         .count();
     assert!(gravel > 100, "{gravel}");
 }
+
+#[test]
+fn oversized_chord_length_is_rejected_before_sampling() {
+    let points: Vec<[f64; 2]> = (0..20)
+        .map(|i| {
+            if i % 2 == 0 {
+                [-20_000.0, -20_000.0]
+            } else {
+                [20_000.0, 20_000.0]
+            }
+        })
+        .collect();
+    let t = custom(&points);
+    let problems = t.problems();
+    assert!(
+        problems.iter().any(|p| p.contains("longer than 50 km")),
+        "{problems:?}"
+    );
+    assert!(t.centreline(1.0).is_empty());
+}
+
+#[test]
+fn too_many_control_points_are_rejected() {
+    let count = apex_spec::MAX_CONTROL_POINTS + 1;
+    let radius = 500.0;
+    let points: Vec<[f64; 2]> = (0..count)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * i as f64 / count as f64;
+            [radius * angle.cos(), radius * angle.sin()]
+        })
+        .collect();
+    let t = custom(&points);
+    let problems = t.problems();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&apex_spec::MAX_CONTROL_POINTS.to_string())),
+        "{problems:?}"
+    );
+    assert!(t.centreline(1.0).is_empty());
+}
+
+#[test]
+fn centreline_guards_against_non_finite_and_overflow() {
+    let nan_track = custom(&[[0.0, 0.0], [f64::NAN, 0.0], [100.0, 100.0], [0.0, 100.0]]);
+    assert!(nan_track.centreline(1.0).is_empty());
+
+    let inf_track = custom(&[
+        [0.0, 0.0],
+        [f64::INFINITY, 0.0],
+        [100.0, 100.0],
+        [0.0, 100.0],
+    ]);
+    assert!(inf_track.centreline(1.0).is_empty());
+
+    let overflow_track = custom(&[[-1e308, 0.0], [1e308, 0.0], [1e308, 100.0], [-1e308, 100.0]]);
+    assert!(overflow_track.centreline(1.0).is_empty());
+}
