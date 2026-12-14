@@ -19,6 +19,15 @@ pub const DEFAULT_RUNOFF: f64 = 12.0;
 /// Two stretches of road this far apart in height may cross: one runs over the other on a bridge, m.
 pub const BRIDGE_CLEARANCE: f64 = 5.0;
 
+/// Most control points a track may have. Real circuits use under 200.
+pub const MAX_CONTROL_POINTS: usize = 2_000;
+
+/// Longest circuit allowed, m.
+pub const MAX_LENGTH_M: f64 = 50_000.0;
+
+/// Defensive ceiling on dense 0.5 m samples in [`Track::centreline`], well above a 50 km circuit (100,000 samples).
+const MAX_DENSE_SAMPLES: usize = 200_000;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "TrackFile", into = "TrackFile")]
 pub struct Track {
@@ -177,14 +186,34 @@ impl Track {
     pub fn centreline(&self, spacing: f64) -> Vec<CentrePoint> {
         let cp = &self.control_points;
         let n = cp.len();
-        if n < 3 {
+        if !(3..=MAX_CONTROL_POINTS).contains(&n) {
             return Vec::new();
+        }
+        let mut planned_dense: usize = 0;
+        for i in 0..n {
+            let p1 = cp[i];
+            let p2 = cp[(i + 1) % n];
+            if !(p1[0].is_finite() && p1[1].is_finite() && p2[0].is_finite() && p2[1].is_finite()) {
+                return Vec::new();
+            }
+            let d = dist(p1, p2);
+            if !d.is_finite() {
+                return Vec::new();
+            }
+            let seg_f = (d / 0.5).ceil().max(1.0);
+            if !seg_f.is_finite() || seg_f > MAX_DENSE_SAMPLES as f64 {
+                return Vec::new();
+            }
+            planned_dense = planned_dense.saturating_add(seg_f as usize);
+            if planned_dense > MAX_DENSE_SAMPLES {
+                return Vec::new();
+            }
         }
         let at = |i: isize| cp[i.rem_euclid(n as isize) as usize];
         let zat = |i: isize| self.height(i.rem_euclid(n as isize) as usize);
         // Dense Catmull-Rom sampling, then resample at even spacing.
-        let mut dense: Vec<[f64; 2]> = Vec::new();
-        let mut dense_z: Vec<f64> = Vec::new();
+        let mut dense: Vec<[f64; 2]> = Vec::with_capacity(planned_dense);
+        let mut dense_z: Vec<f64> = Vec::with_capacity(planned_dense);
         for i in 0..n as isize {
             let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
             let seg = ((p2[0] - p1[0]).hypot(p2[1] - p1[1]) / 0.5).ceil().max(1.0) as usize;
@@ -204,6 +233,9 @@ impl Track {
         let total: f64 = (0..dense.len())
             .map(|i| dist(dense[i], dense[(i + 1) % dense.len()]))
             .sum();
+        if !total.is_finite() {
+            return Vec::new();
+        }
         let count = (total / spacing.max(0.1)).round().max(3.0) as usize;
         let step = total / count as f64;
         let mut pts = Vec::with_capacity(count);
@@ -281,39 +313,57 @@ impl Track {
         let n = self.control_points.len();
         if n < 4 {
             out.push(format!("{n} control points; a circuit needs at least 4"));
-        }
-        for i in 0..n {
-            let (a, b) = (self.control_points[i], self.control_points[(i + 1) % n]);
-            if !(a[0].is_finite() && a[1].is_finite())
-                || a[0].abs() > 20_000.0
-                || a[1].abs() > 20_000.0
-            {
-                out.push(format!(
-                    "control point {i} is not within 20 km of the origin"
-                ));
-            } else if dist(a, b) < 2.0 {
-                out.push(format!(
-                    "control points {i} and {} are closer than 2 m",
-                    (i + 1) % n
-                ));
-            }
-        }
-        for (i, &h) in self.heights_m.iter().enumerate() {
-            if !h.is_finite() || h.abs() > 200.0 {
-                out.push(format!(
-                    "control point {i} height {h} is outside -200 to 200 m"
-                ));
-            }
-        }
-        if self.heights_m.len() > n {
+        } else if n > MAX_CONTROL_POINTS {
             out.push(format!(
-                "{} heights for {n} control points",
-                self.heights_m.len()
+                "{n} control points; a circuit may have at most {MAX_CONTROL_POINTS}"
             ));
+        }
+        if n <= MAX_CONTROL_POINTS {
+            let mut chord_len = 0.0;
+            let mut coords_ok = true;
+            for i in 0..n {
+                let (a, b) = (self.control_points[i], self.control_points[(i + 1) % n]);
+                if !(a[0].is_finite() && a[1].is_finite())
+                    || a[0].abs() > 20_000.0
+                    || a[1].abs() > 20_000.0
+                {
+                    coords_ok = false;
+                    out.push(format!(
+                        "control point {i} is not within 20 km of the origin"
+                    ));
+                } else {
+                    let d = dist(a, b);
+                    if d < 2.0 {
+                        out.push(format!(
+                            "control points {i} and {} are closer than 2 m",
+                            (i + 1) % n
+                        ));
+                    }
+                    if d.is_finite() {
+                        chord_len += d;
+                    }
+                }
+            }
+            if coords_ok && n >= 4 && chord_len > MAX_LENGTH_M {
+                out.push("the circuit is longer than 50 km".into());
+            }
+            for (i, &h) in self.heights_m.iter().enumerate() {
+                if !h.is_finite() || h.abs() > 200.0 {
+                    out.push(format!(
+                        "control point {i} height {h} is outside -200 to 200 m"
+                    ));
+                }
+            }
+            if self.heights_m.len() > n {
+                out.push(format!(
+                    "{} heights for {n} control points",
+                    self.heights_m.len()
+                ));
+            }
         }
         if out.is_empty() {
             let len = self.length();
-            if len > 50_000.0 {
+            if len > MAX_LENGTH_M {
                 out.push("the circuit is longer than 50 km".into());
             } else if len < 200.0 {
                 out.push(format!(
