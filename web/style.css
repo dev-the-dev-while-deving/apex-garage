@@ -695,3 +695,4 @@ body.cine .guide { opacity: 0; }
 .player-queue button:hover, .player-queue button:focus-visible { border-color: var(--accent); }
 .player-empty { font-size: 10px; color: var(--muted); padding: 4px 6px; }
 @media (max-width: 760px) { .player { width: 160px; } }
+.player-queue::before { content: 'UP NEXT · CLICK ONE TO PLAY IT'; font-size: 9px; color: var(--accent); padding: 2px 6px 4px; }
