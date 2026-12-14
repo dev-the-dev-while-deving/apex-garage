@@ -17,6 +17,7 @@ import { dawnCard, booksFromState, readMemory } from './dawn.ts';
 import { chaseOrbit, glide, GLIDE_S, headingOf, titleOrbit, type Orbit } from './title.ts';
 import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
+import { LiveRadio, STATIONS, station, credit } from './live-radio.ts';
 import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
@@ -27,6 +28,7 @@ import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
+import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -108,6 +110,8 @@ interface Settings {
   /// Your own music's volume, 0 to 1, and whether a music app plays beside the game instead.
   ownVolume: number;
   beside: boolean;
+  /// Live radio station (live-radio.ts), '' for none. When one is picked it plays instead of your own files.
+  radio: string;
 }
 
 /// HUD text as last written, so a frame only touches the page where something changed: rewriting the same text
@@ -122,10 +126,12 @@ let rpmLit = -1;
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false, radio: '' });
 if (typeof settings.traffic !== 'number') settings.traffic = 1;
 if (typeof settings.ownVolume !== 'number') settings.ownVolume = 0.7;
 const ownMusic = new OwnMusic();
+const radio = new LiveRadio();
+if (typeof settings.radio !== 'string' || (settings.radio && !station(settings.radio))) settings.radio = '';
 if (typeof settings.beside !== 'boolean') settings.beside = false;
 if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
 if (!['slide', 'tilt', 'buttons'].includes(settings.touchSteer)) settings.touchSteer = 'slide';
@@ -323,7 +329,7 @@ canvas.addEventListener('webglcontextrestored', () => {
     } catch (err) {
       renderFault = true;
       console.error('could not restore graphics context:', err);
-      fail('The graphics context was lost and could not be restored. Reload the page to continue.');
+      fail('the graphics context was lost and could not be restored');
     }
   })();
 });
@@ -333,13 +339,18 @@ async function boot() {
   try {
     await init();
     updateViewSize();
-    game = await Game.create(canvas);
+    text.textContent = 'Starting the graphics…';
+    try {
+      game = await Game.create(canvas);
+    } catch (e) {
+      throw new StartError('graphics', e);
+    }
     configureRenderer(game);
     $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
     worker.onerror = (e) => {
-      const err = new Error(`The physics worker stopped: ${e.message || 'unknown error'}`);
+      const err = new Error(`the physics worker stopped: ${e.message || 'unknown error'}`);
       for (const w of carWaiting.values()) w.fail(err);
       carWaiting.clear();
       fail(err.message);
@@ -353,21 +364,47 @@ async function boot() {
       console.warn('sound worker failed:', e.message || e);
       bakedFor = null;
     };
+    text.textContent = 'Building tonight\'s road…';
     await loadCar();
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
     show('title');
     if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
     requestAnimationFrame(loop);
+    text.textContent = '';
   } catch (e) {
-    fail(e instanceof Error ? e.message : String(e));
+    if (e instanceof StartError) fail(e.detail, e.kind);
+    else fail(e instanceof Error ? e.message : String(e));
   }
-  text.textContent = '';
 }
 
-function fail(message: string) {
+/// A start-up step that failed, and which kind: the graphics (the browser or device can't draw the game) or
+/// anything else.
+class StartError extends Error {
+  constructor(readonly kind: 'graphics' | 'other', cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+  get detail(): string { return this.message; }
+}
+
+/// Stop on the loading screen with a plain explanation, what to try, and a button to try again. The technical
+/// reason stays on a small line underneath for anyone reporting it.
+function fail(message: string, kind: 'graphics' | 'other' = 'other') {
   show('loading');
-  $('loading-text').textContent = `This browser couldn't start the game: ${message}. It needs WebGPU or WebGL2.`;
+  const graphics = kind === 'graphics';
+  $('loading-text').textContent = graphics ? 'This browser can\'t draw the game.' : 'The game stopped while starting.';
+  const help = $('loading-help');
+  help.textContent = graphics
+    ? 'Apex Garage needs WebGPU or WebGL2. Try the latest Chrome, Edge, Firefox or Safari, check that hardware acceleration is on in the browser\'s settings, or play on another device.'
+    : 'Reloading usually fixes it. If it keeps happening, try another browser or device.';
+  help.hidden = false;
+  const detail = $('loading-detail');
+  detail.textContent = message ? `Details: ${message}` : '';
+  detail.hidden = !message;
+  const retry = $('loading-retry');
+  retry.hidden = false;
+  retry.onclick = () => location.reload();
+  retry.focus({ preventScroll: true });
 }
 
 // ---------- The car ----------
@@ -474,17 +511,19 @@ window.addEventListener('keydown', (e) => {
 
       if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
-      if (!MUSIC && endlessSeed !== null && k === 'KeyM' && ownMusic.playing) void ownMusic.next();
+      if (!MUSIC && endlessSeed !== null && k === 'KeyM' && radio.playing) void radio.next();
+      else if (!MUSIC && endlessSeed !== null && k === 'KeyM' && ownMusic.playing) void ownMusic.next();
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') {
-        if (ownMusic.playing) ownMusic.stop();
+        if (radioOn() || radio.playing) { ownMusic.stop(); radio.attach(menuAudio.context); radio.toggle(settings.radio); }
+        else if (ownMusic.playing) ownMusic.stop();
         else if (settings.beside) flash('PLAYING BESIDE ANOTHER APP', 2500);
-        else if (!settings.sound) flash('ADD YOUR MUSIC IN SETTINGS > SOUND', 2500);
+        else if (!settings.sound) flash('PICK A LIVE STATION OR ADD MUSIC IN SETTINGS > SOUND', 2500);
         else {
           const seed = endlessSeed;
           void ensureOwnMusicLoaded().then(() => {
-            if (!racing || endlessSeed !== seed) return;
+            if (!racing || endlessSeed !== seed || radioOn() || radio.playing) return;
             if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(seed);
-            else flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'ADD YOUR MUSIC IN SETTINGS > SOUND', 2500);
+            else flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A LIVE STATION OR ADD MUSIC IN SETTINGS > SOUND', 2500);
           });
         }
       }
@@ -508,6 +547,10 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => { keys.clear(); touch.release(); });
+// Leaving the tab or app mid-drive pauses, so the car isn't left driving itself.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && isDriving()) togglePause();
+});
 
 const touch = new TouchControls($('touch'));
 touch.setMode(settings.touchSteer);
@@ -735,10 +778,11 @@ function startEndless() {
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
   if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
-  if (settings.sound && !settings.beside) {
+  if (radioOn()) { radio.attach(menuAudio.context); void radio.start(settings.radio); }
+  else if (settings.sound && !settings.beside) {
     const seed = endlessSeed;
     void ensureOwnMusicLoaded().then(() => {
-      if (racing && endlessSeed === seed && ownMusicOn()) ownMusic.start(seed);
+      if (racing && endlessSeed === seed && !radioOn() && ownMusicOn()) ownMusic.start(seed);
     });
   }
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
@@ -753,6 +797,7 @@ function startEndless() {
   // The run opens on its first title moment (it says what the old start banner did).
   clearTimeout(titleTimer);
   titleTimer = window.setTimeout(() => regionTitle(Math.max(0, game?.endless_biome() ?? 0), 'HOW FAR CAN YOU GO?'), gliding ? GLIDE_S * 1000 : 1200);
+  startGuide();
   show('hud');
   if (gliding) {
     // The menu slides away over the moving picture while the HUD fades in.
@@ -1283,6 +1328,7 @@ function showDawn(s: Float32Array) {
   touch.release();
   worker?.postMessage({ type: 'pause', paused: true });
   ownMusic.setPaused(true);
+  radio.setPaused(true);
   show('dawn');
 }
 
@@ -1291,6 +1337,7 @@ function keepDriving() {
   paused = false;
   worker?.postMessage({ type: 'pause', paused: false });
   ownMusic.setPaused(false);
+  radio.setPaused(false);
   show('hud');
 }
 
@@ -1309,6 +1356,7 @@ function togglePause() {
   touch.release();
   worker?.postMessage({ type: 'pause', paused });
   ownMusic.setPaused(paused);
+  radio.setPaused(paused);
   if (paused) {
     fillPause();
     show('pause');
@@ -1323,7 +1371,9 @@ function quit() {
   finished = false;
   if (endlessSeed !== null) saveValue('apex.endless.best', endlessBest);
   leaveEndless();
+  stopGuide();
   ownMusic.stop();
+  radio.stop();
   prepareTitle();
   show('title');
 }
@@ -1339,6 +1389,45 @@ function cycleView() {
   saveSettings();
   syncSettings();
   flash(['CHASE CAMERA', 'FAR CAMERA', 'BONNET CAMERA', 'COCKPIT'][settings.view], 1000);
+}
+
+// ---------- First drives' controls guide (guide.ts) ----------
+
+/// How many runs have shown the guide (in this browser).
+let guideRuns = loadNumber('apex.guide.runs', 0);
+/// The guide on this run: seconds driven (pauses don't count) and when last counted, or null when it is not up.
+let guideRun: { t: number; last: number } | null = null;
+
+function startGuide() {
+  const box = $('hud-guide');
+  if (!guideDue(guideRuns)) { box.hidden = true; guideRun = null; return; }
+  guideRuns++;
+  saveValue('apex.guide.runs', guideRuns);
+  const padOn = typeof navigator.getGamepads === 'function' && [...navigator.getGamepads()].some((p) => p?.connected);
+  const device = deviceFor(settings.touch, padOn);
+  $('guide-rows').replaceChildren(...guideRows(device, settings.touchSteer).flatMap(([action, key]) =>
+    [el('span', 'label', action), el('span', 'keycap', key)]));
+  $('guide-goal').textContent = GUIDE_GOAL;
+  box.classList.toggle('touch', device === 'touch');
+  box.classList.remove('out');
+  box.hidden = false;
+  guideRun = { t: 0, last: performance.now() };
+}
+
+function updateGuide(s: Float32Array, now: number) {
+  if (!guideRun) return;
+  guideRun.t += Math.min(0.1, Math.max(0, (now - guideRun.last) / 1000));
+  guideRun.last = now;
+  if (guideUp(guideRun.t, Math.max(0, s[S.road]))) return;
+  guideRun = null;
+  const box = $('hud-guide');
+  box.classList.add('out');
+  window.setTimeout(() => { if (!guideRun) box.hidden = true; }, 700);
+}
+
+function stopGuide() {
+  guideRun = null;
+  $('hud-guide').hidden = true;
 }
 
 function flash(text: string, ms: number) {
@@ -1383,6 +1472,7 @@ function updateHud(s: Float32Array, now: number) {
   txt('hud-rpm-text', `${Math.round(rpm / 50) * 50} RPM`);
 
   updateEndlessHud(s);
+  updateGuide(s, now);
 
   // Every few frames is plenty for the rest.
   if (++hudTick % 6) return;
@@ -1497,7 +1587,10 @@ function syncSettings() {
   $<HTMLInputElement>('set-own-volume').value = String(settings.ownVolume);
   $<HTMLInputElement>('set-beside').checked = settings.beside;
   ownMusic.setVolume(settings.ownVolume);
+  radio.setVolume(settings.ownVolume);
   if (settings.beside || !settings.sound) ownMusic.stop();
+  if (settings.beside || !settings.sound || !settings.radio) radio.stop();
+  for (const b of all('[data-radio]')) b.setAttribute('aria-checked', String(b.dataset.radio === settings.radio));
   showOwnCount();
   updateMenuAudio();
 }
@@ -1579,6 +1672,7 @@ $<HTMLInputElement>('set-own-volume').oninput = (e) => {
   settings.ownVolume = Number((e.target as HTMLInputElement).value);
   saveSettings();
   ownMusic.setVolume(settings.ownVolume);
+  radio.setVolume(settings.ownVolume);
 };
 $<HTMLInputElement>('set-beside').onchange = (e) => {
   settings.beside = (e.target as HTMLInputElement).checked;
@@ -1587,6 +1681,48 @@ $<HTMLInputElement>('set-beside').onchange = (e) => {
   if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
 };
 ownMusic.onSong = (name) => { if (racing) flash(`♪ ${name.toUpperCase()}`, 3000); };
+
+// ---------- Live radio (live-radio.ts) ----------
+
+/// Whether a live station should play on this drive.
+function radioOn(): boolean {
+  return settings.sound && !settings.beside && !!settings.radio;
+}
+{
+  const row = $('radio-stations');
+  for (const s of [{ id: '', name: 'OFF' }, ...STATIONS]) {
+    const b = document.createElement('button');
+    b.className = 'chip-btn';
+    b.setAttribute('role', 'radio');
+    b.dataset.radio = s.id;
+    b.textContent = s.name;
+    b.onclick = () => {
+      settings.radio = s.id;
+      saveSettings();
+      syncSettings();
+      // Changing station on a drive tunes straight in.
+      if (racing && endlessSeed !== null && radioOn()) {
+        ownMusic.stop();
+        radio.attach(menuAudio.context);
+        radio.stop();
+        void radio.start(s.id);
+      }
+    };
+    row.appendChild(b);
+  }
+}
+radio.onSong = (t) => {
+  const link = $<HTMLAnchorElement>('radio-now');
+  if (!t) {
+    link.textContent = 'COULD NOT REACH THE STATION';
+    link.removeAttribute('href');
+    if (racing) flash('LIVE RADIO COULD NOT CONNECT', 3000);
+    return;
+  }
+  link.textContent = `NOW PLAYING: ${credit(t)} (OPEN ON AUDIUS)`;
+  link.href = t.link;
+  if (racing) flash(`♪ ${credit(t).toUpperCase()} · AUDIUS`, 3500);
+};
 
 // Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
 $('set-sound').addEventListener('change', () => {
@@ -1807,7 +1943,7 @@ function loop(now: number) {
     console.error('renderer frame failed:', e);
     if (racing && !paused) togglePause();
     notify('bad', 'GRAPHICS STOPPED', 'The renderer hit an error. Reload the page to continue.', { key: 'webgl', ms: 0 });
-    fail('The renderer stopped unexpectedly. Reload the page to continue.');
+    fail(e instanceof Error ? e.message : String(e));
     return;
   }
 
@@ -1966,6 +2102,7 @@ if (new URLSearchParams(location.search).has('test')) {
     hour: (h: number) => { journey.hour = h; },
     fork: () => ({ next: nextFork, taken, decided: forkDecided, points: route.length }),
     music: () => ownMusic.status(),
+    radio: () => radio.status(),
     takeFork: (right: boolean) => (nextFork && state ? takeFork(nextFork, right, [state[0], state[1]]) : null),
     style: (json: string) => game?.set_style(json),
   };
