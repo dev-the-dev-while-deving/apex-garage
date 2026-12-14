@@ -381,6 +381,82 @@ struct Near {
     kerb: bool,
 }
 
+/// Stack-allocated biome weights at a coordinate (1 biome, or 2 while blending across a border).
+#[derive(Clone, Copy)]
+pub struct BiomeWeights {
+    items: [(Biome, f64); 2],
+    len: usize,
+}
+
+impl BiomeWeights {
+    fn one(b: Biome) -> Self {
+        Self {
+            items: [(b, 1.0), (b, 0.0)],
+            len: 1,
+        }
+    }
+
+    fn two(a: (Biome, f64), b: (Biome, f64)) -> Self {
+        Self {
+            items: [a, b],
+            len: 2,
+        }
+    }
+}
+
+impl std::ops::Deref for BiomeWeights {
+    type Target = [(Biome, f64)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.items[..self.len]
+    }
+}
+
+impl std::fmt::Debug for BiomeWeights {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+impl PartialEq for BiomeWeights {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl IntoIterator for BiomeWeights {
+    type Item = (Biome, f64);
+    type IntoIter = std::iter::Take<std::array::IntoIter<(Biome, f64), 2>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter().take(self.len)
+    }
+}
+
+impl<'a> IntoIterator for &'a BiomeWeights {
+    type Item = &'a (Biome, f64);
+    type IntoIter = std::slice::Iter<'a, (Biome, f64)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// Reusable scratch buffers for road proximity queries on [`Endless`].
+#[derive(Default)]
+pub struct RoadQueryScratch {
+    ranges: Vec<(usize, usize)>,
+    idx: Vec<usize>,
+    ds: Vec<f64>,
+    near: Vec<Near>,
+}
+
+impl RoadQueryScratch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// A seeded endless road and its land.
 pub struct Endless {
     seed: u64,
@@ -982,19 +1058,19 @@ impl Endless {
     }
 
     /// Which biomes are at `x`, with weights that sum to 1 (one biome, or two while blending).
-    pub fn biomes(&self, x: f64) -> Vec<(Biome, f64)> {
+    pub fn biomes(&self, x: f64) -> BiomeWeights {
         let cell = (x / BIOME_LENGTH).floor();
         let f = x - cell * BIOME_LENGTH;
         let here = self.biome_of(cell as i64);
         if f < BIOME_LENGTH - BIOME_BLEND {
-            return vec![(here, 1.0)];
+            return BiomeWeights::one(here);
         }
         let next = self.biome_of(cell as i64 + 1);
         let t = smooth((f - (BIOME_LENGTH - BIOME_BLEND)) / BIOME_BLEND);
         if next == here {
-            vec![(here, 1.0)]
+            BiomeWeights::one(here)
         } else {
-            vec![(here, 1.0 - t), (next, t)]
+            BiomeWeights::two((here, 1.0 - t), (next, t))
         }
     }
 
@@ -1186,17 +1262,33 @@ impl Endless {
         }
     }
 
-    /// The closest point of each separate stretch of road within `reach` of `(x, y)`.
-    fn near(&self, x: f64, y: f64, reach: f64, out: &mut Vec<Near>) {
-        out.clear();
-        let mut ranges = Vec::new();
-        self.spans(x, y, reach + STEP, &mut ranges);
-        for (lo, hi) in ranges {
-            self.near_in(x, y, reach, lo, hi, out);
+    /// The closest point of each separate stretch of road within `reach` of `(x, y)`, reusing `scratch`.
+    fn near_with_scratch(&self, x: f64, y: f64, reach: f64, scratch: &mut RoadQueryScratch) {
+        scratch.near.clear();
+        self.spans(x, y, reach + STEP, &mut scratch.ranges);
+        for k in 0..scratch.ranges.len() {
+            let (lo, hi) = scratch.ranges[k];
+            self.near_in(x, y, reach, lo, hi, scratch);
         }
     }
 
-    fn near_in(&self, x: f64, y: f64, reach: f64, lo: usize, hi: usize, out: &mut Vec<Near>) {
+    /// The closest point of each separate stretch of road within `reach` of `(x, y)`.
+    fn near(&self, x: f64, y: f64, reach: f64, out: &mut Vec<Near>) {
+        let mut scratch = RoadQueryScratch::default();
+        std::mem::swap(&mut scratch.near, out);
+        self.near_with_scratch(x, y, reach, &mut scratch);
+        std::mem::swap(&mut scratch.near, out);
+    }
+
+    fn near_in(
+        &self,
+        x: f64,
+        y: f64,
+        reach: f64,
+        lo: usize,
+        hi: usize,
+        scratch: &mut RoadQueryScratch,
+    ) {
         if hi <= lo + 1 {
             return;
         }
@@ -1206,16 +1298,24 @@ impl Endless {
             let p = self.pts[i].pos;
             (p[0] - x).powi(2) + (p[1] - y).powi(2)
         };
-        let idx: Vec<usize> = (lo..hi).step_by(C).chain(std::iter::once(hi - 1)).collect();
-        let ds: Vec<f64> = idx.iter().map(|&i| d2(i)).collect();
+        scratch.idx.clear();
+        scratch.idx.extend((lo..hi).step_by(C));
+        if scratch.idx.last().copied() != Some(hi - 1) {
+            scratch.idx.push(hi - 1);
+        }
+        scratch.ds.clear();
+        scratch.ds.extend(scratch.idx.iter().map(|&i| d2(i)));
         let slack = reach + C as f64 * STEP;
-        for j in 0..idx.len() {
-            let left = j == 0 || ds[j] <= ds[j - 1];
-            let right = j + 1 == idx.len() || ds[j] < ds[j + 1];
-            if !(left && right) || ds[j] > slack * slack {
+        for j in 0..scratch.idx.len() {
+            let left = j == 0 || scratch.ds[j] <= scratch.ds[j - 1];
+            let right = j + 1 == scratch.idx.len() || scratch.ds[j] < scratch.ds[j + 1];
+            if !(left && right) || scratch.ds[j] > slack * slack {
                 continue;
             }
-            let (a, b) = (idx[j].saturating_sub(C).max(lo), (idx[j] + C).min(hi - 1));
+            let (a, b) = (
+                scratch.idx[j].saturating_sub(C).max(lo),
+                (scratch.idx[j] + C).min(hi - 1),
+            );
             let mut best: Option<Near> = None;
             for i in a..b.max(a + 1) {
                 if i + 1 >= self.pts.len() {
@@ -1227,7 +1327,7 @@ impl Endless {
                 }
             }
             if let Some(n) = best.filter(|n| n.d <= reach) {
-                out.push(n);
+                scratch.near.push(n);
             }
         }
     }
@@ -1319,6 +1419,30 @@ impl Endless {
         self.blend(x, y, &v)
     }
 
+    /// Ground height at `(x, y)` together with [`Endless::road_near_low`] at `reach`, computed from a
+    /// single road proximity scan reusing `scratch`.
+    pub fn height_and_road_near_low(
+        &self,
+        x: f64,
+        y: f64,
+        reach: f64,
+        scratch: &mut RoadQueryScratch,
+    ) -> (f64, Option<(f64, f64)>) {
+        let query_reach = (EDGE + SPREAD).max(reach);
+        self.near_with_scratch(x, y, query_reach, scratch);
+        let h = self.blend(x, y, &scratch.near);
+        let mut road: Option<(f64, f64)> = None;
+        for n in &scratch.near {
+            if n.d <= reach {
+                road = Some(match road {
+                    Some((d, z)) => (d.min(n.d), z.min(n.z)),
+                    None => (n.d, n.z),
+                });
+            }
+        }
+        (h, road)
+    }
+
     fn blend(&self, x: f64, y: f64, near: &[Near]) -> f64 {
         if let Some(n) = near
             .iter()
@@ -1331,6 +1455,9 @@ impl Endless {
         let (mut num, mut den) = (W_GROUND * land, W_GROUND);
         let fade = |n: &Near| (1.0 - (n.d - EDGE).max(1e-6) / SPREAD).max(0.0);
         for (i, n) in near.iter().enumerate() {
+            if n.d > EDGE + SPREAD {
+                continue;
+            }
             let beyond = (n.d - EDGE).max(1e-6);
             let f = fade(n);
             // Inside a bend (above all a hairpin) two minima of the same stretch can lie close together, and the
@@ -1660,6 +1787,77 @@ mod tests {
             e.trim(s as f64 - 2000.0);
         }
         assert!(e.road().len() < 3000, "{} points kept", e.road().len());
+    }
+
+    #[test]
+    fn height_and_road_near_low_matches_separate_queries() {
+        let mut scratch = RoadQueryScratch::new();
+        let reaches = [
+            EDGE + 1.5 * 4.0,
+            EDGE + 1.5 * 8.0,
+            EDGE + 1.5 * 16.0,
+            EDGE + SPREAD + 20.0,
+        ];
+        for seed in [1u64, 7, 2024] {
+            let mut e = Endless::new(seed);
+            e.ensure(60_000.0);
+            let mut tested_hairpin = false;
+            for s in (100..59_000).step_by(313) {
+                let p = e.at(s as f64).unwrap();
+                if p.hairpin {
+                    tested_hairpin = true;
+                }
+                let left = [-p.dir[1], p.dir[0]];
+                for offset in [-45.0, -14.0, -4.0, 0.0, 8.0, 22.0, 75.0] {
+                    let (x, y) = (p.pos[0] + left[0] * offset, p.pos[1] + left[1] * offset);
+                    let expected_h = e.height(x, y);
+                    for &reach in &reaches {
+                        let expected_road = e.road_near_low(x, y, reach);
+                        let (got_h, got_road) =
+                            e.height_and_road_near_low(x, y, reach, &mut scratch);
+                        assert!(
+                            (got_h - expected_h).abs() < 1e-12,
+                            "seed {seed} s {s} offset {offset} reach {reach}: height {got_h} != {expected_h}"
+                        );
+                        match (got_road, expected_road) {
+                            (Some((gd, gz)), Some((ed, ez))) => {
+                                assert!(
+                                    (gd - ed).abs() < 1e-12 && (gz - ez).abs() < 1e-12,
+                                    "seed {seed} s {s} offset {offset} reach {reach}: road ({gd}, {gz}) != ({ed}, {ez})"
+                                );
+                            }
+                            (None, None) => {}
+                            (g, ex) => panic!(
+                                "seed {seed} s {s} offset {offset} reach {reach}: road {g:?} != {ex:?}"
+                            ),
+                        }
+                    }
+                }
+            }
+            if seed == 2024 {
+                assert!(tested_hairpin, "expected to sample hairpin points");
+            }
+        }
+    }
+
+    #[test]
+    fn biome_weights_behaves_as_slice_and_iterator() {
+        let e = Endless::new(7);
+        let pure = e.biomes(100.0);
+        assert_eq!(pure.len(), 1);
+        assert_eq!(pure[0], (Biome::Meadow, 1.0));
+        assert_eq!(
+            pure.into_iter().collect::<Vec<_>>(),
+            vec![(Biome::Meadow, 1.0)]
+        );
+
+        let blend = e.biomes(BIOME_LENGTH - BIOME_BLEND * 0.5);
+        assert_eq!(blend.len(), 2);
+        assert_eq!(blend[0].0, Biome::Meadow);
+        assert_eq!(blend[1].0, Biome::City);
+        assert!((blend[0].1 + blend[1].1 - 1.0).abs() < 1e-12);
+        let collected: Vec<_> = blend.into_iter().collect();
+        assert_eq!(collected.as_slice(), &*blend);
     }
 }
 

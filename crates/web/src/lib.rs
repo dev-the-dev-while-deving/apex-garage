@@ -137,6 +137,39 @@ impl RemoteMotion {
     }
 }
 
+/// Tile budgets for Endless mode: frame 1 covers the immediate 4 m ring around the car,
+/// subsequent warmup frames stream distant 8 m / 16 m tiles in bounded batches, and steady state
+/// builds two tiles per frame.
+const ENDLESS_INITIAL_BUDGET: usize = 12;
+const ENDLESS_WARMUP_BUDGET: usize = 6;
+const ENDLESS_STEADY_BUDGET: usize = 2;
+
+/// Streaming phase for Endless mode land tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndlessWarmup {
+    Initial,
+    Streaming,
+    Steady,
+}
+
+impl EndlessWarmup {
+    fn budget(self) -> usize {
+        match self {
+            Self::Initial => ENDLESS_INITIAL_BUDGET,
+            Self::Streaming => ENDLESS_WARMUP_BUDGET,
+            Self::Steady => ENDLESS_STEADY_BUDGET,
+        }
+    }
+
+    fn advance(&mut self, waiting: usize) {
+        *self = match (*self, waiting) {
+            (_, 0) => Self::Steady,
+            (Self::Initial | Self::Streaming, _) => Self::Streaming,
+            (Self::Steady, _) => Self::Steady,
+        };
+    }
+}
+
 /// The renderer plus what it draws, independent of the browser so it can be tested natively.
 pub struct World {
     pub track: MeshId,
@@ -170,8 +203,8 @@ pub struct World {
     /// Endless mode's flow meter, and what it reported since the page last asked.
     pub flow: flow::Flow,
     flow_events: Vec<flow::Event>,
-    /// Whether the endless world still needs its first full build.
-    endless_fresh: bool,
+    /// Streaming warmup phase for Endless mode land tiles.
+    endless_warmup: EndlessWarmup,
     /// The garage's turntable, drawn instead of everything else while it is set.
     pub showroom: Option<Showroom>,
     /// The canvas's width over its height and the look's field of view, from the last frame.
@@ -542,7 +575,7 @@ impl World {
             endless: None,
             flow: flow::Flow::default(),
             flow_events: Vec::new(),
-            endless_fresh: false,
+            endless_warmup: EndlessWarmup::Steady,
             street_lamps: apex_render::street::track_lamps(&track),
             showroom: None,
             aspect: 16.0 / 9.0,
@@ -1168,18 +1201,23 @@ impl World {
         self.flow.reset();
         self.flow_events.clear();
         self.cinema = None;
-        self.endless_fresh = true;
+        self.endless_warmup = if seed.is_some() {
+            EndlessWarmup::Initial
+        } else {
+            EndlessWarmup::Steady
+        };
         self.skids.clear();
         self.camera_ready = false;
     }
 
-    /// Build the endless world around the car: everything in view the first time, then two tiles a frame.
+    /// Build the endless world around the car: immediate near ring on frame 1, bounded batches while
+    /// distant tiles warm up, then two tiles a frame in steady state.
     pub fn update_endless(&mut self, renderer: &mut Renderer, device: &wgpu::Device) {
         let car = self.pose.position;
         if let Some(e) = &mut self.endless {
-            let budget = if self.endless_fresh { 1000 } else { 2 };
-            e.update(renderer, device, car, budget);
-            self.endless_fresh = false;
+            let budget = self.endless_warmup.budget();
+            let waiting = e.update(renderer, device, car, budget);
+            self.endless_warmup.advance(waiting);
         }
     }
 
@@ -2317,5 +2355,24 @@ mod rig_tests {
             m.update(pos, rot, &dims, dt);
         }
         assert!(m.braking > 0.25, "expected braking glow, got {}", m.braking);
+    }
+
+    #[test]
+    fn endless_warmup_bounds_initial_and_streaming_budgets() {
+        let mut w = EndlessWarmup::Initial;
+        assert_eq!(w.budget(), ENDLESS_INITIAL_BUDGET);
+        w.advance(108);
+        assert_eq!(w, EndlessWarmup::Streaming);
+        assert_eq!(w.budget(), ENDLESS_WARMUP_BUDGET);
+        w.advance(42);
+        assert_eq!(w, EndlessWarmup::Streaming);
+        assert_eq!(w.budget(), ENDLESS_WARMUP_BUDGET);
+        w.advance(0);
+        assert_eq!(w, EndlessWarmup::Steady);
+        assert_eq!(w.budget(), ENDLESS_STEADY_BUDGET);
+        // Once in steady state, new tiles waiting while driving keep the steady budget.
+        w.advance(5);
+        assert_eq!(w, EndlessWarmup::Steady);
+        assert_eq!(w.budget(), ENDLESS_STEADY_BUDGET);
     }
 }
