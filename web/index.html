@@ -347,6 +347,11 @@
         <div class="row gap-12 dial"><label for="set-volume" class="w160">ENGINE VOLUME</label><input id="set-volume" type="range" min="0" max="1.5" step="0.05"></div>
         <div class="row gap-12 dial"><label for="set-music" class="w160">MENU MUSIC</label><input id="set-music" type="range" min="0" max="1" step="0.05"></div>
         <div class="stack-8">
+          <div class="bar"><span class="label">LIVE RADIO</span><span class="label">FROM AUDIUS</span></div>
+          <div class="row gap-6 wrap" role="radiogroup" aria-label="Live radio station" id="radio-stations"></div>
+          <a class="body muted-text" id="radio-now" target="_blank" rel="noopener">PICK A STATION TO STREAM THIS WEEK'S TRENDING TRACKS WHILE YOU DRIVE</a>
+        </div>
+        <div class="stack-8">
           <div class="bar"><span class="label">YOUR MUSIC</span><span class="label" id="own-count">NO SONGS</span></div>
           <div class="row gap-8 wrap">
             <label class="btn small" for="own-files">ADD MUSIC FILES</label>
@@ -355,7 +360,7 @@
           </div>
           <div class="row gap-12 dial"><label for="set-own-volume" class="w160">MUSIC VOLUME</label><input id="set-own-volume" type="range" min="0" max="1" step="0.05"></div>
           <label class="kv check"><span>PLAY BESIDE ANOTHER APP</span><input type="checkbox" id="set-beside"></label>
-          <p class="body muted-text">Songs you add stay in this browser and play shuffled on the night drive (M next song, N on or off). Spotify's rules don't allow its music inside games, so to drive to a Spotify playlist, play it in the Spotify app and tick PLAY BESIDE ANOTHER APP: the game then plays no music and keeps the engine quieter.</p>
+          <p class="body muted-text">Songs you add stay in this browser and play shuffled on the night drive (M next song, N on or off). Spotify's rules don't allow its music inside games, so to drive to a Spotify playlist, play it in the Spotify app and tick PLAY BESIDE ANOTHER APP: the game then plays no music and keeps the engine quieter. A live station plays instead of your songs; MUSIC VOLUME sets both. Live radio streams independent artists from Audius, whose terms allow music in games, and credits each song on screen.</p>
         </div>
       </section>
     </div>
