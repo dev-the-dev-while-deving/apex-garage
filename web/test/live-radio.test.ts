@@ -48,3 +48,13 @@ test('bad answers give no songs, missing artist falls back to the handle', () =>
 test('songs fade in', () => {
   assert.ok(FADE_IN >= 1);
 });
+
+import { upcoming } from '../src/player.ts';
+
+test('up next wraps round the play order and never repeats the song playing', () => {
+  assert.deepEqual(upcoming(2, 5, 8), [3, 4, 0, 1]);
+  assert.deepEqual(upcoming(0, 10, 3), [1, 2, 3]);
+  assert.deepEqual(upcoming(-1, 3, 8), [0, 1, 2]);
+  assert.deepEqual(upcoming(0, 1, 8), []);
+  assert.deepEqual(upcoming(0, 0, 8), []);
+});
