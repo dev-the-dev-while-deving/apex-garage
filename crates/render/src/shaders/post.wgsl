@@ -44,11 +44,15 @@ fn clamp_px(c: vec2i) -> vec2i {
 }
 
 // Linear view-space depth in metres, rebuilt from the 16 bits split across the two targets.
+fn depth_from_alpha(hi_a: f32, lo_a: f32) -> f32 {
+    let hi = round(hi_a * 255.0);
+    let lo = round(lo_a * 255.0);
+    return (hi * 256.0 + lo) / 65535.0 * p.outline.z;
+}
+
 fn depth_at(c: vec2i) -> f32 {
     let q = clamp_px(c);
-    let hi = round(textureLoad(color_tex, q, 0).a * 255.0);
-    let lo = round(textureLoad(gbuf_tex, q, 0).a * 255.0);
-    return (hi * 256.0 + lo) / 65535.0 * p.outline.z;
+    return depth_from_alpha(textureLoad(color_tex, q, 0).a, textureLoad(gbuf_tex, q, 0).a);
 }
 
 fn normal_at(c: vec2i) -> vec3f {
@@ -313,19 +317,40 @@ fn wet_streak(uv: vec2f) -> vec3f {
     return sum * 0.4;
 }
 
+// Check whether pixel `q` (in bounds) ends the flat road: non-horizontal surface or sky.
+// Loads `gbuf_tex` once and checks the normal before loading `color_tex` so vertical geometry
+// and cleared sky pixels (whose gbuf clears to 0, decoding to raw.z = -1) exit early.
+fn is_mirror_hit(q: vec2i, far_thresh: f32) -> bool {
+    let gbuf = textureLoad(gbuf_tex, q, 0);
+    let raw = gbuf.rgb * 2.0 - 1.0;
+    if (raw.z < 0.6 * max(length(raw), 1e-4)) {
+        return true;
+    }
+    return depth_from_alpha(textureLoad(color_tex, q, 0).a, gbuf.a) >= far_thresh;
+}
+
 // Wet tarmac as a mirror: march up the screen to where the road ends behind this pixel (the foot of a wall, a
 // car or the horizon) and take the colour as far above that foot as this pixel is below it, which is where a
 // flat mirror would show it. Rain ripples the reflection sideways. Returns the colour and how much to show it.
 fn wet_mirror(pc: vec2i, d: f32) -> vec4f {
-    let far = p.outline.z;
+    let far_thresh = p.outline.z * 0.999;
     var foot = 0;
-    for (var s = 1; s <= 40; s++) {
+    for (var s = 2; s <= 40; s += 2) {
         let q = pc - vec2i(0, s);
         if (q.y < 0) {
+            let prev = pc - vec2i(0, s - 1);
+            if (prev.y >= 0 && is_mirror_hit(prev, far_thresh)) {
+                foot = s - 1;
+            }
             break;
         }
-        if (normal_at(q).z < 0.6 || depth_at(q) >= far * 0.999) {
-            foot = s;
+        if (is_mirror_hit(q, far_thresh)) {
+            let prev = pc - vec2i(0, s - 1);
+            if (prev.y >= 0 && is_mirror_hit(prev, far_thresh)) {
+                foot = s - 1;
+            } else {
+                foot = s;
+            }
             break;
         }
     }
@@ -335,8 +360,9 @@ fn wet_mirror(pc: vec2i, d: f32) -> vec4f {
     let rain = p.bloom_info.z;
     let wobble = sin(f32(pc.y) * 1.7 + p.camera_pos.w * 9.0) + 0.5 * sin(f32(pc.y) * 3.1 - p.camera_pos.w * 13.0);
     let src = clamp_px(vec2i(pc.x + i32(round(wobble * (0.6 + 1.6 * rain))), pc.y - 2 * foot));
-    var col = textureLoad(color_tex, src, 0).rgb;
-    if (depth_at(src) >= far * 0.999) {
+    let src_col = textureLoad(color_tex, src, 0);
+    var col = src_col.rgb;
+    if (depth_from_alpha(src_col.a, textureLoad(gbuf_tex, src, 0).a) >= far_thresh) {
         col = sky(vec2f(src) + 0.5);
     }
     // Strongest just below the foot, fading with the distance down from it and close to the camera.
@@ -446,19 +472,22 @@ fn flare(frag: vec2f) -> vec3f {
 fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let pc = vec2i(frag.xy);
     let far = p.outline.z;
-    let dc_raw = depth_at(pc);
-    var c = textureLoad(color_tex, pc, 0).rgb;
+    let center_col = textureLoad(color_tex, pc, 0);
+    let center_gbuf = textureLoad(gbuf_tex, pc, 0);
+    let dc_raw = depth_from_alpha(center_col.a, center_gbuf.a);
+    var c = center_col.rgb;
     let is_sky = dc_raw >= far * 0.999;
     if (is_sky) {
         c = sky(frag.xy);
     }
+    let nc_raw = center_gbuf.rgb * 2.0 - 1.0;
+    let nc = nc_raw / max(length(nc_raw), 1e-4);
 
     // Outlines: silhouettes from view-space inverse-depth kinks (mathematically flat on grazing
     // asphalt) and distance-attenuated normal creases, tinted toward deep cool-indigo ink.
     let thickness = i32(p.outline.x);
     if (thickness > 0 && !is_sky) {
         let dc = max(dc_raw, 1e-4);
-        let nc = normal_at(pc);
         let ic = 1.0 / dc;
         let crease_fade = 1.0 - smoothstep(22.0, 90.0, dc);
         var edge = 0.0;
@@ -492,13 +521,15 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     c = clamp(c + bloom * p.bloom_info.x, vec3f(0.0), vec3f(1.0));
 
     // Night look: wet streaks under the lights and light trails at speed, added like the bloom.
-    if (p.night.x > 0.0 && !is_sky && normal_at(pc).z > 0.8) {
+    if (p.night.x > 0.0 && !is_sky && nc.z > 0.8) {
         let wet = p.bloom_info.y;
-        if (wet > 0.0) {
-            let m = wet_mirror(pc, dc_raw);
+        if (wet > 0.0 && dc_raw > 2.0) {
             // Only grey surfaces (tarmac, paving) mirror; grass and sand keep their colour.
             let grey = 1.0 - clamp((max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) * 8.0, 0.0, 1.0);
-            c = mix(c, max(c, m.rgb * 0.9), min(m.a * wet * p.night.x * 0.85, 0.75) * grey);
+            if (grey > 0.001) {
+                let m = wet_mirror(pc, dc_raw);
+                c = mix(c, max(c, m.rgb * 0.9), min(m.a * wet * p.night.x * 0.85, 0.75) * grey);
+            }
         }
         c = clamp(c + wet_streak(uv) * p.night.x, vec3f(0.0), vec3f(1.0));
     }
