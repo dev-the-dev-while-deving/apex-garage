@@ -1028,7 +1028,8 @@ impl EndlessScene {
             let (s0, s1) = (pts[0].s, pts[pts.len() - 1].s);
             let tunnels = crate::tunnel::tunnels(&self.road, s0 - 200.0, s1 + 200.0);
             let (surface, mut mesh) = road_mesh(&pts);
-            let road = (!surface.vertices.is_empty()).then(|| self.upload(renderer, device, &surface));
+            let road =
+                (!surface.vertices.is_empty()).then(|| self.upload(renderer, device, &surface));
             let mut glow = MeshData::default();
             let mut lamps = Vec::new();
             roadside(&self.road, &pts, &tunnels, &mut mesh);
@@ -1096,7 +1097,8 @@ impl EndlessScene {
                 p.z -= 0.03;
             }
             let (surface, mut mesh) = road_mesh(&pts);
-            let road = (!surface.vertices.is_empty()).then(|| self.upload(renderer, device, &surface));
+            let road =
+                (!surface.vertices.is_empty()).then(|| self.upload(renderer, device, &surface));
             roadside(&self.road, &pts, &[], &mut mesh);
             let id_mesh = self.upload(renderer, device, &mesh);
             self.spur_chunks.insert(
