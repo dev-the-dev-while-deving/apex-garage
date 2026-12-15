@@ -1072,7 +1072,8 @@ function updateWonders(s: Float32Array) {
     box.hidden = true;
     return;
   }
-  box.hidden = !near;
+  // Not while the first drives' controls guide is up: on a phone on its side the two land on top of each other.
+  box.hidden = !near || guideRun !== null;
   if (near) txt('hud-wonder', hint(near.d, arrowTo(mapHeading, near.w.x - x, near.w.y - y)));
 }
 
