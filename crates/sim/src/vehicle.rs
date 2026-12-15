@@ -584,6 +584,12 @@ impl Vehicle {
                 let target =
                     eng.idle_rpm + throttle * (eng.peak_torque_rpm() - eng.idle_rpm).max(0.0);
                 let in_rpm = omega_to_rpm(omega_in.abs());
+                if pt.clutch_locked && in_rpm < eng.idle_rpm - 250.0 {
+                    // The gearbox side has been dragged below idle (the wheels stopped dead, say against a wall):
+                    // open up, as an automated manual's anti-stall does, so the engine keeps running.
+                    pt.clutch_locked = false;
+                    pt.auto_clutch = 0.0;
+                }
                 if pt.shifting() {
                     // Clutch held open while the gear changes.
                     pt.auto_clutch = 0.0;
