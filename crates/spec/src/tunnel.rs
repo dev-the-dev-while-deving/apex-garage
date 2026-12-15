@@ -38,6 +38,8 @@ fn chance(b: Biome) -> f32 {
         Biome::City => 0.5,
         Biome::Forest => 0.5,
         Biome::Meadow | Biome::Desert => 0.0,
+        Biome::Volcanic | Biome::Tundra => 0.4,
+        Biome::Dunes | Biome::SaltFlat => 0.0,
     }
 }
 

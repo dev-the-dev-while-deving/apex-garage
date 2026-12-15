@@ -111,6 +111,14 @@ pub fn biome_grade(biome: usize) -> Grade {
         6 => ([0.0, 0.03, 0.045], [1.1, 0.98, 0.88]),
         // Night city: violet shadows, neon-warm highlights.
         7 => ([0.02, 0.0, 0.05], [1.06, 0.97, 1.06]),
+        // Sand sea: warm amber.
+        8 => ([0.04, 0.025, 0.0], [1.07, 1.0, 0.88]),
+        // Salt flats: clean, cold white.
+        9 => ([0.01, 0.015, 0.03], [1.0, 1.01, 1.04]),
+        // Lava fields: crushed blacks, red highlights.
+        10 => ([0.0, 0.0, 0.01], [1.1, 0.95, 0.88]),
+        // Tundra: icy blue.
+        11 => ([0.0, 0.02, 0.05], [0.95, 1.0, 1.08]),
         _ => ([0.0; 3], [1.0; 3]),
     };
     Grade { lift, gain }

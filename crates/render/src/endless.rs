@@ -109,6 +109,42 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
             };
             shade(c, 0.94 + 0.06 * n)
         }
+        Biome::Dunes => {
+            let c = if stripe {
+                [0.93, 0.76, 0.50]
+            } else {
+                [0.86, 0.66, 0.40]
+            };
+            shade(c, 0.9 + 0.12 * n)
+        }
+        Biome::SaltFlat => {
+            // Cracked white salt crust in hexagon-ish plates.
+            let c = if n > 0.55 {
+                [0.70, 0.72, 0.76]
+            } else {
+                [0.95, 0.95, 0.97]
+            };
+            shade(c, 0.96 + 0.04 * n)
+        }
+        Biome::Volcanic => {
+            // Black basalt and rust-red cinder (the glowing lava flows are laid by the tile).
+            let c = if steep > 0.5 {
+                [0.10, 0.09, 0.09]
+            } else if n > 0.6 {
+                [0.22, 0.12, 0.10]
+            } else {
+                [0.16, 0.15, 0.15]
+            };
+            shade(c, 0.92 + 0.1 * n)
+        }
+        Biome::Tundra => {
+            let c = if steep > 0.35 || n > 0.75 {
+                [0.42, 0.44, 0.48]
+            } else {
+                [0.88, 0.91, 0.96]
+            };
+            shade(c, 0.95 + 0.06 * n)
+        }
         Biome::Canyon => {
             // Banded red rock on the walls, pale sand on the floor and the mesa tops.
             let c = if steep > 0.3 {
@@ -125,9 +161,48 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
     }
 }
 
+/// Tonight's look for a biome ([`Endless::variant`]): a colour multiplier on its land and plants. Variant 0
+/// is the classic look; 1 and 2 are, for example, autumn or heather meadows, red-rock or white gypsum desert.
+pub fn tint(b: Biome, v: u8) -> [f32; 3] {
+    match (b, v) {
+        (_, 0) | (Biome::City, _) => [1.0, 1.0, 1.0],
+        (Biome::Meadow, 1) => [1.75, 1.0, 0.55],
+        (Biome::Meadow, _) => [1.35, 0.72, 1.45],
+        (Biome::Forest, 1) => [2.4, 0.95, 0.5],
+        (Biome::Forest, _) => [1.5, 1.25, 1.1],
+        (Biome::Desert, 1) => [0.9, 0.62, 0.55],
+        (Biome::Desert, _) => [1.05, 1.2, 1.55],
+        (Biome::Alpine, 1) => [1.25, 1.22, 1.3],
+        (Biome::Alpine, _) => [1.55, 1.05, 0.6],
+        (Biome::Ghat, 1) => [1.9, 1.0, 0.75],
+        (Biome::Ghat, _) => [0.95, 1.15, 1.05],
+        (Biome::Pass, 1) => [1.3, 1.3, 1.4],
+        (Biome::Pass, _) => [0.75, 0.75, 0.85],
+        (Biome::Canyon, 1) => [0.8, 0.8, 1.25],
+        (Biome::Canyon, _) => [1.1, 1.2, 0.85],
+        (Biome::Dunes, 1) => [1.05, 1.3, 1.6],
+        (Biome::Dunes, _) => [0.32, 0.33, 0.4],
+        (Biome::SaltFlat, 1) => [1.0, 0.82, 0.86],
+        (Biome::SaltFlat, _) => [0.78, 0.86, 0.95],
+        (Biome::Volcanic, 1) => [2.0, 2.1, 2.2],
+        (Biome::Volcanic, _) => [1.6, 1.0, 0.8],
+        (Biome::Tundra, 1) => [0.6, 0.66, 0.5],
+        (Biome::Tundra, _) => [0.85, 0.95, 1.05],
+    }
+}
+
+/// Colour of glowing lava.
+const LAVA: [f32; 3] = [1.0, 0.36, 0.07];
+
 /// One land tile: the ground on a grid of `cell` metres, with skirts, and (when detailed enough) its trees.
 pub fn land_tile(e: &Endless, ix: i32, iy: i32, cell: f64) -> MeshData {
+    land_tile_parts(e, ix, iy, cell).0
+}
+
+/// A land tile's solid mesh and its glowing parts (lava flows in the lava fields), drawn unlit.
+pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, MeshData) {
     let mut m = MeshData::default();
+    let mut glow = MeshData::default();
     let n = (TILE / cell) as usize;
     let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
     // Keep the land under the road. A grid triangle that reaches over the asphalt has all its corners within
@@ -171,10 +246,33 @@ pub fn land_tile(e: &Endless, ix: i32, iy: i32, cell: f64) -> MeshData {
             let noise = apex_spec::endless::noise2(e.seed() ^ 0x5EED, cx / 11.0, cy / 11.0);
             let stripe = ((cx / 8.0).floor() as i64).rem_euclid(2) == 0;
             let mut col = [0.0f32; 3];
+            let mut lava = 0.0;
             for (b, w) in e.biomes(cx) {
                 let k = land_colour(b, zc, steep, noise, stripe);
+                let t = tint(b, e.variant(b));
                 for a in 0..3 {
-                    col[a] += k[a] * w as f32;
+                    col[a] += (k[a] * t[a]).min(1.0) * w as f32;
+                }
+                if b == Biome::Volcanic {
+                    lava += w;
+                }
+            }
+            // Lava flows: thin winding ribbons where a noise field crosses zero, kept off the road.
+            if lava > 0.6 && steep < 0.6 {
+                let f = apex_spec::endless::noise2(e.seed() ^ 0x1A7A, cx / 120.0, cy / 120.0)
+                    + 0.25 * apex_spec::endless::noise2(e.seed() ^ 0x1A7B, cx / 30.0, cy / 30.0);
+                let width = if e.variant(Biome::Volcanic) == 1 {
+                    0.04
+                } else {
+                    0.08
+                };
+                if f.abs() < width * (cell / 4.0).sqrt()
+                    && e.distance_to_road(cx, cy, EDGE + 5.0).is_none()
+                {
+                    let heat = (1.0 - f.abs() / width) as f32;
+                    let lift = Vec3::Z * 0.06;
+                    glow.quad(c.map(|v| v + lift), LAVA.map(|v| v * (0.55 + 0.6 * heat)));
+                    col = [0.05, 0.03, 0.03];
                 }
             }
             m.quad(c, col);
@@ -196,7 +294,7 @@ pub fn land_tile(e: &Endless, ix: i32, iy: i32, cell: f64) -> MeshData {
     if cell <= 8.0 {
         trees(e, ix, iy, &mut m, &mut scratch);
     }
-    m
+    (m, glow)
 }
 
 /// Trees (rocks in the desert) for a tile, baked into its mesh. Placed from the seed, clear of the road.
@@ -222,10 +320,16 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData, scratch: &mut RoadQuer
         Biome::Pass => 6,
         Biome::Canyon => 4,
         Biome::City => 0,
+        Biome::Dunes => 2,
+        Biome::SaltFlat => 0,
+        Biome::Volcanic => 10,
+        Biome::Tundra => 7,
     };
     let cone = MeshData::cone(6);
     let cube = MeshData::unit_box();
+    let tn = tint(biome, e.variant(biome));
     let put = |m: &mut MeshData, mesh: &MeshData, t: Mat4, col: [f32; 3]| {
+        let col = [0, 1, 2].map(|a| (col[a] * tn[a]).min(1.0));
         let start = m.vertices.len();
         m.append(mesh, t);
         for v in &mut m.vertices[start..] {
@@ -286,6 +390,44 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData, scratch: &mut RoadQuer
                     _ => [0.66, 0.38, 0.24],
                 };
                 put(m, &cube, t, col);
+            }
+            Biome::Volcanic | Biome::Dunes => {
+                // Basalt spires (and the odd dark rock in the sand).
+                let s = 1.2 + r1 * 3.5;
+                let tall = if biome == Biome::Volcanic {
+                    2.6 + r2 * 3.0
+                } else {
+                    0.7
+                };
+                let t = Mat4::from_scale_rotation_translation(
+                    Vec3::new(s, s * 0.8, s * tall),
+                    Quat::from_rotation_z(r2 * 3.0),
+                    p + Vec3::Z * s * tall * 0.35,
+                );
+                put(
+                    m,
+                    &cube,
+                    t,
+                    if biome == Biome::Volcanic {
+                        [0.09, 0.08, 0.08]
+                    } else {
+                        [0.45, 0.30, 0.2]
+                    },
+                );
+            }
+            Biome::Tundra => {
+                // Stunted dark spruce, frosted.
+                let height = 3.0 + r1 * 4.0;
+                put(
+                    m,
+                    &cone,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(height * 0.4, height * 0.4, height),
+                        Quat::IDENTITY,
+                        p,
+                    ),
+                    [0.12, 0.2, 0.18].map(|c| c * (0.8 + r2 * 0.4)),
+                );
             }
             Biome::Alpine if h > 40.0 => {}
             _ => {
@@ -521,6 +663,7 @@ pub use apex_spec::city::chunk_points;
 
 struct Tile {
     mesh: MeshId,
+    glow: Option<MeshId>,
     cell: f64,
 }
 
@@ -655,6 +798,7 @@ impl EndlessScene {
         for k in gone {
             if let Some(t) = self.tiles.remove(&k) {
                 self.free.push(t.mesh);
+                self.free.extend(t.glow);
             }
         }
         let mut want: Vec<(f64, i32, i32, f64)> = Vec::new();
@@ -674,15 +818,24 @@ impl EndlessScene {
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
         let waiting = want.len().saturating_sub(budget);
         for &(_, ix, iy, cell) in want.iter().take(budget) {
-            let mesh = land_tile(&self.road, ix, iy, cell);
+            let (mesh, glow) = land_tile_parts(&self.road, ix, iy, cell);
             let id = match self.tiles.remove(&(ix, iy)) {
                 Some(old) => {
+                    self.free.extend(old.glow);
                     renderer.replace_mesh(device, old.mesh, &mesh);
                     old.mesh
                 }
                 None => self.upload(renderer, device, &mesh),
             };
-            self.tiles.insert((ix, iy), Tile { mesh: id, cell });
+            let glow = (!glow.vertices.is_empty()).then(|| self.upload(renderer, device, &glow));
+            self.tiles.insert(
+                (ix, iy),
+                Tile {
+                    mesh: id,
+                    glow,
+                    cell,
+                },
+            );
         }
         waiting
     }
@@ -695,6 +848,17 @@ impl EndlessScene {
             color: [1.0; 4],
         };
         out.extend(self.tiles.values().map(|t| item(t.mesh)));
+        // Lava glows whatever the hour: unlit, at full strength.
+        out.extend(
+            self.tiles
+                .values()
+                .filter_map(|t| t.glow)
+                .map(|g| DrawItem {
+                    mesh: g,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, 0.0],
+                }),
+        );
         for c in self.chunks.values() {
             out.push(item(c.mesh));
             if let Some(g) = c.glow {
@@ -750,6 +914,10 @@ pub fn biome_range(b: Biome) -> [f32; 4] {
         Biome::Canyon => [0.12, 0.0, 1.0, 0.25],
         // Dark hills behind the towers.
         Biome::City => [0.05, 0.2, 0.0, 0.5],
+        Biome::Dunes => [0.04, 0.0, 0.3, 0.2],
+        Biome::SaltFlat => [0.1, 0.7, 0.0, 0.8],
+        Biome::Volcanic => [0.22, 0.0, 0.0, 1.0],
+        Biome::Tundra => [0.12, 1.0, 0.3, 0.4],
     }
 }
 
