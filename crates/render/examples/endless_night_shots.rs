@@ -175,6 +175,30 @@ fn main() {
             }
         }
     }
+    // `roads` as the fifth argument: the middle of the first stretch of each kind of road.
+    if args.get(4).map(String::as_str) == Some("roads") {
+        use apex_spec::RoadKind;
+        spots.clear();
+        world.road.ensure(80_000.0);
+        for (name, want) in [
+            ("highway", RoadKind::Highway),
+            ("lane", RoadKind::Lane),
+            ("gravel", RoadKind::Gravel),
+            ("cobbles", RoadKind::Cobbles),
+        ] {
+            let at = (0..39_000).map(|i| i as f64 * 2.0).find(|&s| {
+                (0..6).all(|k| {
+                    world
+                        .road
+                        .at(s + k as f64 * 20.0)
+                        .is_some_and(|p| p.kind == want)
+                })
+            });
+            if let Some(s) = at {
+                spots.push((name, s + 60.0));
+            }
+        }
+    }
     // `water` as the fifth argument: the first bridges over rivers and a lakeside.
     if args.get(4).map(String::as_str) == Some("water") {
         spots.clear();

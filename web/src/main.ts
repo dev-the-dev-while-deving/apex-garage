@@ -748,6 +748,7 @@ function startEndless() {
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
   endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
+  roadKind = -1;
   // A shared world is driven once; NEW ROAD after it rolls a fresh one.
   sharedWorld = null;
   runClockFrom = fromTitle && state ? state[S.simTime] : 0;
@@ -914,6 +915,20 @@ function updateEndlessHud(s: Float32Array) {
   updateJourney(s);
   updateForks(s);
   updateWonders(s);
+  updateRoadKind(s);
+}
+
+/// The kind of road under the car (RoadKind index), so a change of surface is announced.
+let roadKind = -1;
+const ROAD_KIND_HINT = ['', 'OPEN ROAD', 'NO LINES', 'LESS GRIP', 'BUMPY · LESS GRIP'];
+function updateRoadKind(s: Float32Array) {
+  if (!game) return;
+  const k = game.endless_road_kind(s[S.road]);
+  if (k < 0 || k === roadKind) return;
+  const first = roadKind < 0;
+  roadKind = k;
+  if (first || k === 0) return;
+  flash(`${Game.road_kind_name(k).toUpperCase()} · ${ROAD_KIND_HINT[k] ?? ''}`, 2500);
 }
 
 // ---------- Forks and the night map (forks.ts) ----------
