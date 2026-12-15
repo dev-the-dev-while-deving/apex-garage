@@ -11,18 +11,27 @@ export interface Level {
   /// on any screen and with any look (a fixed line count did nothing on most screens, where the look's pixel is
   /// already coarser, and AUTO then gave up thinking lowering didn't help).
   step: number;
-  /// Highest particle level allowed: 0 off, 1 low, 2 high.
+  /// Highest particle level allowed: 0 off, 1 low, 2 high. Screen-space tracing follows it.
   effects: number;
+  /// Draw the shadow map.
+  shadows: boolean;
 }
 
+// The picture is the game, so every cheaper effect goes before the pixels grow: first particles and half the
+// tracing, then all tracing, then shadows, and only last one size coarser (never more: coarser pixels are what
+// made the world look blocky).
 export const LEVELS: readonly Level[] = [
-  { step: 0, effects: 2 },
-  { step: 0, effects: 1 },
-  { step: 1, effects: 1 },
-  { step: 2, effects: 0 },
-  { step: 3, effects: 0 },
+  { step: 0, effects: 2, shadows: true },
+  { step: 0, effects: 1, shadows: true },
+  { step: 0, effects: 0, shadows: true },
+  { step: 0, effects: 0, shadows: false },
+  { step: 1, effects: 0, shadows: false },
 ];
-export const LOW_LEVEL = 2;
+export const LOW_LEVEL = 3;
+
+export function shadowsAt(level: number): boolean {
+  return LEVELS[level]?.shadows ?? true;
+}
 
 /// How many pixel sizes coarser than the look the world is drawn at a level.
 export function pixelStep(level: number): number {
@@ -101,9 +110,9 @@ export class Governor {
         // Raising was too much: back down, and stay.
         this.level++;
         this.frozen = true;
-      } else if (this.level > 0 && LEVELS[this.level].step > LEVELS[this.level - 1].step && this.fpsAt[this.level - 1] !== undefined && fps < this.fpsAt[this.level - 1] * MUST_HELP) {
-        // (Only a step that drew fewer pixels is judged: dropping particles alone often buys little, and the
-        // next step down, a coarser picture, may still be what the device needs.)
+      } else if (this.level > 1 && this.fpsAt[this.level - 1] !== undefined && fps < this.fpsAt[this.level - 1] * MUST_HELP) {
+        // (The first step, fewer particles, isn't judged: it often buys little, and the next steps, no tracing
+        // or no shadows, may still be what the device needs.)
         // The last step down bought nothing: the limit is elsewhere. Keep the best-looking level that is about as
         // fast as the fastest seen, and stop.
         const best = Math.max(...this.fpsAt.filter((f) => f !== undefined));
