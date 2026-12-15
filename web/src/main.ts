@@ -20,7 +20,8 @@ import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './l
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
 import { MusicPanel, type PlayerView } from './player.ts';
-import { worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { dailySeed, worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { drawRunCard } from './run-card.ts';
 import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
@@ -759,6 +760,9 @@ function startEndless() {
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
   endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
+  dailyRun = endlessSeed === dailySeed(new Date());
+  nightNear = 0;
+  nightBestStreak = 0;
   roadKind = -1;
   // A shared world is driven once; NEW ROAD after it rolls a fresh one.
   sharedWorld = null;
@@ -858,6 +862,14 @@ function leaveEndless() {
   applyConditions();
 }
 
+/// Tonight's near misses and best streak, for the run card.
+let nightNear = 0;
+let nightBestStreak = 0;
+/// The last dawn card's distance and average speed, for the run card.
+let dawnNumbers = { km: 0, kmh: 0 };
+/// Whether tonight is the day's shared road (TONIGHT'S ROAD on the title screen).
+let dailyRun = false;
+
 /// When the flow call-out should fade, ms (performance.now).
 let flowCallUntil = 0;
 
@@ -866,6 +878,8 @@ function updateFlowHud() {
   const g = game;
   if (!g) return;
   const f = parseFlow(g.flow_state());
+  nightNear += f.events.filter((e) => e.kind === 'near').length;
+  nightBestStreak = Math.max(nightBestStreak, f.best);
   const el = $('hud-flow');
   el.hidden = false;
   const pct = Math.round(f.level * 100);
@@ -1487,6 +1501,7 @@ function showDawn(s: Float32Array) {
   const last = readMemory(loadObject<object>('apex.dawn.last', {}));
   const card = dawnCard(booksFromState(s, S.books), s[S.fuel], journey.driven / 60, nightsDone, last);
   saveValue('apex.dawn.last', card.memory);
+  dawnNumbers = { km: card.km, kmh: card.kmh };
   txt('dawn-night', `NIGHT ${card.night} · ${clockText(journey.hour)}`);
   txt('dawn-km', `${card.km.toFixed(1)} KM`);
   txt('dawn-kmh', `${Math.round(card.kmh)} KM/H`);
@@ -1522,7 +1537,7 @@ function showDawn(s: Float32Array) {
   txt('dawn-fact', card.lesson.fact);
   txt('dawn-change', card.lesson.change);
   txt('dawn-measure', card.lesson.measure);
-  txt('dawn-world', card.lesson.world);
+  txt('dawn-lesson-world', card.lesson.world);
   txt('dawn-engine', card.engine);
   txt('dawn-energy', card.fuel);
   const measures = nightMeter.measures();
@@ -2194,6 +2209,7 @@ for (const b of all('[data-action]')) {
       case 'quit': quit(); break;
       case 'photo': enterPhoto(); break;
       case 'copy-world': copyWorld(b); break;
+      case 'run-card': shareRunCard(b); break;
       case 'next-night': saveValue('apex.setup.change', ''); startEndless(); break;
       case 'garage': openGarage(); break;
       case 'keep-driving': keepDriving(); break;
@@ -2201,8 +2217,56 @@ for (const b of all('[data-action]')) {
   });
 }
 $('drive').onclick = () => startEndless();
+// The day's shared road: the same world for everyone today, built fresh rather than the one behind the menu.
+$('daily').onclick = () => {
+  sharedWorld = dailySeed(new Date());
+  titleRoad = null;
+  startEndless();
+};
+$('daily-hint').textContent = `ONE WORLD FOR EVERYONE TODAY · ${worldCode(dailySeed(new Date()))}`;
 
 /// Copy a link to this world, so a friend can drive the same land and roads.
+/// The run card (run-card.ts): tonight summed up in one picture, shared where the browser can, else saved.
+function shareRunCard(button: HTMLElement) {
+  if (endlessSeed === null) return;
+  const seed = endlessSeed;
+  const map = document.createElement('canvas');
+  map.width = 560;
+  map.height = 300;
+  drawMap(map);
+  const canvas = drawRunCard({
+    night: nightsDone,
+    km: dawnNumbers.km,
+    kmh: dawnNumbers.kmh,
+    nearMisses: nightNear,
+    bestStreak: nightBestStreak,
+    regions: endlessTrail.map((b) => Game.biome_name(b).toUpperCase()),
+    moments: [...new Set(tonightMoments)].map((k) => MOMENT_NAMES[k]),
+    code: worldCode(seed),
+    link: worldLink(location.origin, location.pathname, seed),
+    date: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase(),
+    daily: dailyRun,
+  }, map);
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const file = new File([blob], `night-run-${worldCode(seed)}.png`, { type: 'image/png' });
+    const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+    if (nav.canShare?.({ files: [file] })) {
+      void navigator.share({ files: [file], title: 'Night Run' }).catch(() => {});
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    const was = button.textContent;
+    button.textContent = 'CARD SAVED';
+    window.setTimeout(() => (button.textContent = was), 1600);
+  }, 'image/png');
+}
+
 function copyWorld(button: HTMLElement) {
   if (endlessSeed === null) return;
   const link = worldLink(location.origin, location.pathname, endlessSeed);
