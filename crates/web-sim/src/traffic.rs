@@ -251,7 +251,7 @@ impl Traffic {
             .retain(|c| c.s > player_s - BEHIND && c.s < player_s + AHEAD + 100.0);
         let biome = road
             .at(player_s)
-            .map_or(Biome::Meadow, |p| road.biome(p.pos[0]));
+            .map_or(Biome::Meadow, |p| road.biome(p.pos[0], p.pos[1]));
         if !self.filled {
             self.filled = true;
             for i in 0..self.wanted(biome) {
