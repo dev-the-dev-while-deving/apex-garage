@@ -537,12 +537,21 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         let paint_fres = pow(1.0 - ndv, 3.2);
         let refl_amt = mix(0.05, 0.42, paint_fres) * upward;
         let horizon_glint = exp(-abs(refl.z - 0.05) * 14.0) * (0.20 + 0.45 * paint_fres) * upward;
-        let rim_strength = pow(1.0 - ndv, 3.2) * smoothstep(-0.1, 0.65, n.z + 0.35);
-        let rim_col = select(mix(g.fog.rgb, g.sun_color.rgb, 0.55), vec3f(0.50, 0.80, 1.0), showroom);
+        // At night the fog and sun are near black, so the paint would read as a dark lump: a cool moonlit rim
+        // and a soft fill from above keep the car's colour and shape readable.
+        let night = select(g.extra.y, 0.0, showroom);
+        let rim_strength = pow(1.0 - ndv, 3.2) * smoothstep(-0.1, 0.65, n.z + 0.35) * (1.0 + 1.6 * night);
+        let rim_col = select(
+            mix(mix(g.fog.rgb, g.sun_color.rgb, 0.55), vec3f(0.40, 0.50, 0.78), night),
+            vec3f(0.50, 0.80, 1.0),
+            showroom,
+        );
+        let moon_fill = base_color * vec3f(0.16, 0.18, 0.26) * night * (0.4 + 0.6 * upward);
         c = mix(c, env_refl, refl_amt)
             + env_refl * horizon_glint * 0.42
             + key_col * spec * 0.78
-            + rim_col * rim_strength * 0.26;
+            + rim_col * rim_strength * 0.26
+            + moon_fill;
     } else if (mat_kind == 4u) {
         // Car trim, dark smoked glass & chrome: sleek tinted sky reflection with crisp specular
         // glint while keeping smoked side windows dark rather than clipping to solid white.
