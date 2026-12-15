@@ -306,18 +306,26 @@ impl Ground for EndlessGround {
             let d = (x - p.pos[0]) * left[0] + (y - p.pos[1]) * left[1];
             let tunnel_hit = apex_spec::tunnel::wall_depth(d);
             let check_lots = d.abs() > apex_spec::endless::ROAD_WIDTH / 2.0 + apex_spec::city::PAVE;
-            if tunnel_hit.is_none() && !check_lots {
-                return;
-            }
-            let cache =
-                cache.get_or_insert_with(|| self.walls.lock().unwrap_or_else(|p| p.into_inner()));
             let mut best: Option<(f64, [f64; 2])> = None;
             if let Some((depth, side)) = tunnel_hit {
+                let cache = cache
+                    .get_or_insert_with(|| self.walls.lock().unwrap_or_else(|p| p.into_inner()));
                 if apex_spec::tunnel::inside(cache.tunnels(&e, s), s, 0.0) {
                     best = Some((depth, [-left[0] * side, -left[1] * side]));
                 }
             }
+            // A bridge's parapets (drawn at EDGE + 0.3, 0.35 m thick), so the car cannot drive off into the river.
+            let inner = apex_spec::endless::EDGE + 0.15;
+            if d.abs() > inner && d.abs() < inner + 2.0 && z < p.z + 1.5 && e.bridge(&p) {
+                let depth = d.abs() - inner;
+                let side = d.signum();
+                if best.is_none_or(|(b, _)| depth > b) {
+                    best = Some((depth, [-left[0] * side, -left[1] * side]));
+                }
+            }
             if check_lots {
+                let cache = cache
+                    .get_or_insert_with(|| self.walls.lock().unwrap_or_else(|p| p.into_inner()));
                 let k = (s / apex_spec::endless::STEP) as u64 / apex_spec::city::CHUNK as u64;
                 for kk in k.saturating_sub(1)..=k + 1 {
                     for l in cache.lots(&e, kk) {
