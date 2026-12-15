@@ -268,6 +268,81 @@ pub struct RoadPoint {
     pub hairpin: bool,
 }
 
+/// A hidden wonder of the world, one to find in most regions: off the road, seen from afar by its beacon, found by
+/// driving near it. What it is follows the land it stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wonder {
+    StoneCircle,
+    GiantTree,
+    Meteorite,
+    IceFall,
+    Waterfall,
+    Monastery,
+    Arch,
+    BuriedShip,
+    Mirror,
+    LavaFountain,
+    WhaleBones,
+}
+
+impl Wonder {
+    pub const ALL: [Wonder; 11] = [
+        Wonder::StoneCircle,
+        Wonder::GiantTree,
+        Wonder::Meteorite,
+        Wonder::IceFall,
+        Wonder::Waterfall,
+        Wonder::Monastery,
+        Wonder::Arch,
+        Wonder::BuriedShip,
+        Wonder::Mirror,
+        Wonder::LavaFountain,
+        Wonder::WhaleBones,
+    ];
+
+    /// The wonder of a kind of land (none in cities).
+    pub fn of(b: Biome) -> Option<Wonder> {
+        Some(match b {
+            Biome::Meadow => Wonder::StoneCircle,
+            Biome::Forest => Wonder::GiantTree,
+            Biome::Desert => Wonder::Meteorite,
+            Biome::Alpine => Wonder::IceFall,
+            Biome::Ghat => Wonder::Waterfall,
+            Biome::Pass => Wonder::Monastery,
+            Biome::Canyon => Wonder::Arch,
+            Biome::Dunes => Wonder::BuriedShip,
+            Biome::SaltFlat => Wonder::Mirror,
+            Biome::Volcanic => Wonder::LavaFountain,
+            Biome::Tundra => Wonder::WhaleBones,
+            Biome::City => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Wonder::StoneCircle => "Stone circle",
+            Wonder::GiantTree => "The old giant",
+            Wonder::Meteorite => "Meteorite crater",
+            Wonder::IceFall => "Frozen waterfall",
+            Wonder::Waterfall => "Monsoon falls",
+            Wonder::Monastery => "Cliff monastery",
+            Wonder::Arch => "Stone arch",
+            Wonder::BuriedShip => "Ship in the sand",
+            Wonder::Mirror => "The mirror",
+            Wonder::LavaFountain => "Lava fountain",
+            Wonder::WhaleBones => "Whale bones",
+        }
+    }
+}
+
+/// One wonder placed in the world: its region (its id), where it stands and what it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Discovery {
+    pub region: (i64, i64),
+    pub pos: [f64; 2],
+    pub wonder: Wonder,
+}
+
 /// Something along the road worth knowing about ahead of time (for cameras, the HUD, goals).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
@@ -438,6 +513,9 @@ struct Near {
 
 /// The region kinds near a point: distance to the nearest site of each, the kind and that site.
 type Kinds = [(f64, Biome, (i64, i64)); 12];
+
+/// The 25 region sites around one grid point (seed, grid point, then each site and its land), kept per thread.
+type SiteCache = (u64, i64, i64, [([f64; 2], Biome); 25]);
 
 /// One generated road: its samples and the bounding boxes used to find it.
 #[derive(Clone, Debug, Default)]
@@ -1570,13 +1648,30 @@ impl Endless {
     /// move at most 0.3 of the grid from their places).
     fn kinds_near(&self, x: f64, y: f64) -> (Kinds, usize) {
         let (ci, cj) = ((x / REGION).round() as i64, (y / REGION).round() as i64);
+        // The 25 sites around a grid point are the same for every point near it: look them up once (per thread,
+        // so the copies of the world in the page and the physics never share it).
+        thread_local! {
+            static SITES: std::cell::Cell<SiteCache> =
+                const { std::cell::Cell::new((0, i64::MIN, 0, [([0.0; 2], Biome::Meadow); 25])) };
+        }
+        let mut sites = SITES.with(|c| c.get());
+        if (sites.0, sites.1, sites.2) != (self.seed, ci, cj) {
+            let mut k = 0;
+            for i in ci - 2..=ci + 2 {
+                for j in cj - 2..=cj + 2 {
+                    sites.3[k] = (self.site(i, j), self.region_biome(i, j));
+                    k += 1;
+                }
+            }
+            sites = (self.seed, ci, cj, sites.3);
+            SITES.with(|c| c.set(sites));
+        }
         let mut out = [(f64::MAX, Biome::Meadow, (0i64, 0i64)); 12];
         let mut n = 0;
         for i in ci - 2..=ci + 2 {
             for j in cj - 2..=cj + 2 {
-                let p = self.site(i, j);
+                let (p, b) = sites.3[((i - ci + 2) * 5 + (j - cj + 2)) as usize];
                 let d = (p[0] - x).hypot(p[1] - y);
-                let b = self.region_biome(i, j);
                 match out[..n].iter().position(|k| k.1 == b) {
                     Some(m) => {
                         if d < out[m].0 {
@@ -1599,41 +1694,63 @@ impl Endless {
         self.kinds_near(x, y).0[0].2
     }
 
+    /// The wonder of region `(i, j)`, if it has one: about two regions in three do (not cities, not the start).
+    /// It stands 150-550 m from the region's heart, where the land is its own kind.
+    pub fn discovery(&self, i: i64, j: i64) -> Option<Discovery> {
+        if (i, j) == (0, 0) {
+            return None;
+        }
+        let h = hash(self.seed ^ 0xD15C, i, j);
+        if (h >> 8) % 100 >= 68 {
+            return None;
+        }
+        let c = self.site(i, j);
+        let a = ((h >> 24) % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
+        let r = 150.0 + ((h >> 40) % 400) as f64;
+        let pos = [c[0] + a.cos() * r, c[1] + a.sin() * r];
+        let wonder = Wonder::of(self.biome(pos[0], pos[1]))?;
+        (self.region_at(pos[0], pos[1]) == (i, j)).then_some(Discovery {
+            region: (i, j),
+            pos,
+            wonder,
+        })
+    }
+
+    /// The wonders within `r` m of `(x, y)`, nearest first.
+    pub fn discoveries_near(&self, x: f64, y: f64, r: f64) -> Vec<Discovery> {
+        let n = (r / REGION).ceil() as i64 + 1;
+        let (ci, cj) = ((x / REGION).round() as i64, (y / REGION).round() as i64);
+        let mut out: Vec<(f64, Discovery)> = Vec::new();
+        for i in ci - n..=ci + n {
+            for j in cj - n..=cj + n {
+                if let Some(d) = self.discovery(i, j) {
+                    let dist = (d.pos[0] - x).hypot(d.pos[1] - y);
+                    if dist <= r {
+                        out.push((dist, d));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.into_iter().map(|d| d.1).collect()
+    }
+
     /// How far `(x, y)` is inside its kind of land: half the gap between the distances to the nearest site of
     /// its own kind and of any other, m (about the distance to the border).
     fn inside(&self, x: f64, y: f64) -> f64 {
         let (k, n) = self.kinds_near(x, y);
-        if n < 2 {
-            return f64::MAX;
-        }
-        0.5 * (k[1].0 - k[0].0)
+        inside_of(&k, n)
     }
 
     /// The ridge a lifted region rises into: 0 at its border, 1 well inside, smooth throughout.
     fn ridge(&self, x: f64, y: f64) -> f64 {
-        let t = (self.inside(x, y) / RIDGE_IN).clamp(0.0, 1.0);
-        (std::f64::consts::FRAC_PI_2 * t).sin().powi(2)
+        ridge_of(self.inside(x, y))
     }
 
     /// Allocation-free biome lookup: returns up to 12 `(Biome, weight)` entries and the active count.
     fn biomes_inline(&self, x: f64, y: f64) -> ([(Biome, f64); 12], usize) {
         let (k, n) = self.kinds_near(x, y);
-        let d0 = k[0].0;
-        let mut out = [(Biome::Meadow, 0.0); 12];
-        let mut m = 0;
-        let mut total = 0.0;
-        for c in &k[..n] {
-            let w = smooth(1.0 - (c.0 - d0) / REGION_BLEND);
-            if w > 0.0 {
-                out[m] = (c.1, w);
-                m += 1;
-                total += w;
-            }
-        }
-        for c in &mut out[..m] {
-            c.1 /= total;
-        }
-        (out, m)
+        weights_of(&k, n)
     }
 
     /// Which biomes are at `(x, y)`, with weights that sum to 1: one well inside a region, more near borders,
@@ -1643,6 +1760,46 @@ impl Endless {
         bs[..n].to_vec()
     }
 
+    /// [`Endless::biomes_inline`] and the ridge at a point, from one search of the sites around it.
+    fn spot(&self, x: f64, y: f64) -> ([(Biome, f64); 12], usize, f64) {
+        let (k, n) = self.kinds_near(x, y);
+        let (bs, m) = weights_of(&k, n);
+        (bs, m, ridge_of(inside_of(&k, n)))
+    }
+}
+
+fn inside_of(k: &Kinds, n: usize) -> f64 {
+    if n < 2 {
+        return f64::MAX;
+    }
+    0.5 * (k[1].0 - k[0].0)
+}
+
+fn ridge_of(inside: f64) -> f64 {
+    let t = (inside / RIDGE_IN).clamp(0.0, 1.0);
+    (std::f64::consts::FRAC_PI_2 * t).sin().powi(2)
+}
+
+fn weights_of(k: &Kinds, n: usize) -> ([(Biome, f64); 12], usize) {
+    let d0 = k[0].0;
+    let mut out = [(Biome::Meadow, 0.0); 12];
+    let mut m = 0;
+    let mut total = 0.0;
+    for c in &k[..n] {
+        let w = smooth(1.0 - (c.0 - d0) / REGION_BLEND);
+        if w > 0.0 {
+            out[m] = (c.1, w);
+            m += 1;
+            total += w;
+        }
+    }
+    for c in &mut out[..m] {
+        c.1 /= total;
+    }
+    (out, m)
+}
+
+impl Endless {
     /// The main biome at `(x, y)`.
     pub fn biome(&self, x: f64, y: f64) -> Biome {
         let (bs, n) = self.biomes_inline(x, y);
@@ -1655,30 +1812,29 @@ impl Endless {
 
     /// The height the road heads for at `(x, y)`: the land's broad shape, flattened where it is mountainous.
     fn road_target(&self, x: f64, y: f64) -> f64 {
-        let (bs, n) = self.biomes_inline(x, y);
+        let (bs, n, ridge) = self.spot(x, y);
         let follow: f64 = bs[..n].iter().map(|(b, w)| self.shape(*b).follow * w).sum();
-        self.with_hills(x, y, follow * self.broad(x, y))
+        self.with_hills(x, y, follow * self.broad_at(x, y, &bs[..n], ridge))
     }
 
     /// The land's broad shape at `(x, y)`, m.
-    fn broad(&self, x: f64, y: f64) -> f64 {
-        let (bs, n) = self.biomes_inline(x, y);
-        bs[..n]
+    fn broad_at(&self, x: f64, y: f64, biomes: &[(Biome, f64)], ridge: f64) -> f64 {
+        biomes
             .iter()
             .map(|&(b, w)| {
                 let sh = self.shape(b);
                 let sd = self.seed ^ (b as u64 * 0x1000);
                 let n = noise2(sd, x / sh.wave, y / sh.wave)
                     + 0.5 * noise2(sd ^ 1, x / (sh.wave * 0.5), y / (sh.wave * 0.5));
-                w * (sh.amp * n / 1.5 + self.ridge(x, y) * sh.lift)
+                w * (sh.amp * n / 1.5 + ridge * sh.lift)
             })
             .sum()
     }
 
     /// The land's own height at `(x, y)`, before the road shapes it, m.
     pub fn land(&self, x: f64, y: f64) -> f64 {
-        let (bs, n) = self.biomes_inline(x, y);
-        bs[..n]
+        let (biomes, n, ridge) = self.spot(x, y);
+        biomes[..n]
             .iter()
             .map(|&(b, w)| {
                 let sh = self.shape(b);
@@ -1688,7 +1844,7 @@ impl Endless {
                     * (noise2(sd, x / wave, y / wave)
                         + 0.5 * noise2(sd ^ 1, x / (wave * 0.5), y / (wave * 0.5)))
                     / 1.5
-                    + self.ridge(x, y) * sh.lift;
+                    + ridge * sh.lift;
                 let d = sh.detail;
                 h += match b {
                     // Dunes: sharp-crested ripples.
@@ -1717,15 +1873,15 @@ impl Endless {
                 w * h
             })
             .sum::<f64>()
-            + self.hill_lift(x, y)
+            + self.hill_lift(x, y, &biomes[..n], ridge)
     }
 
     /// How much the hillsides of flights of hairpins raise (or lower) the land at `(x, y)`, keeping its detail.
-    fn hill_lift(&self, x: f64, y: f64) -> f64 {
+    fn hill_lift(&self, x: f64, y: f64, biomes: &[(Biome, f64)], ridge: f64) -> f64 {
         if self.hills.iter().all(|h| h.at(x, y).0 == 0.0) {
             return 0.0;
         }
-        let broad = self.broad(x, y);
+        let broad = self.broad_at(x, y, biomes, ridge);
         self.with_hills(x, y, broad) - broad
     }
 
@@ -2190,6 +2346,22 @@ mod tests {
             } else {
                 a
             }
+        }
+    }
+
+    #[test]
+    fn most_regions_hide_a_wonder_that_suits_its_land() {
+        let e = Endless::new(5);
+        let near = e.discoveries_near(0.0, 0.0, 12_000.0);
+        assert!(near.len() > 20, "only {} wonders", near.len());
+        assert!(near
+            .windows(2)
+            .all(|w| w[0].pos[0].hypot(w[0].pos[1]) <= w[1].pos[0].hypot(w[1].pos[1])));
+        let kinds: std::collections::HashSet<_> = near.iter().map(|d| d.wonder as u8).collect();
+        assert!(kinds.len() >= 8, "{kinds:?}");
+        for d in &near {
+            assert_eq!(Wonder::of(e.biome(d.pos[0], d.pos[1])), Some(d.wonder));
+            assert_eq!(e.discovery(d.region.0, d.region.1), Some(*d));
         }
     }
 

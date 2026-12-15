@@ -677,6 +677,8 @@ pub struct EndlessScene {
     chunks: HashMap<u64, Chunk>,
     /// Chunks of the branch roads at junctions, by junction and chunk number.
     spur_chunks: HashMap<(i64, u64), Chunk>,
+    /// The wonders in view, by region: solid and glowing meshes.
+    wonders: HashMap<(i64, i64), (MeshId, Option<MeshId>)>,
     /// The road's [`Endless::version`] the chunks were built for, and the junction then waiting.
     version: u64,
     pending: Option<apex_spec::endless::Junction>,
@@ -694,6 +696,7 @@ impl EndlessScene {
             tiles: HashMap::new(),
             chunks: HashMap::new(),
             spur_chunks: HashMap::new(),
+            wonders: HashMap::new(),
             version: 0,
             pending: None,
             free: Vec::new(),
@@ -725,6 +728,19 @@ impl EndlessScene {
         device: &wgpu::Device,
         car: Vec3,
         budget: usize,
+    ) -> usize {
+        self.update_within(renderer, device, car, budget, &mut || true)
+    }
+
+    /// Like [`EndlessScene::update`], but stops building land tiles (after the first) once `more` says the
+    /// frame's time is spent.
+    pub fn update_within(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        car: Vec3,
+        budget: usize,
+        more: &mut dyn FnMut() -> bool,
     ) -> usize {
         let (cx, cy) = (car.x as f64, car.y as f64);
         if let Some(s) = self.road.locate_near(cx, cy, 300.0, self.s) {
@@ -884,6 +900,39 @@ impl EndlessScene {
             );
         }
 
+        // The wonders in view (never one on a road), with their beacons.
+        let near: Vec<_> = self
+            .road
+            .discoveries_near(cx, cy, VIEW + 150.0)
+            .into_iter()
+            .filter(|d| {
+                self.road
+                    .distance_to_road(d.pos[0], d.pos[1], 45.0)
+                    .is_none()
+            })
+            .collect();
+        let gone: Vec<(i64, i64)> = self
+            .wonders
+            .keys()
+            .copied()
+            .filter(|r| !near.iter().any(|d| d.region == *r))
+            .collect();
+        for r in gone {
+            if let Some((m, g)) = self.wonders.remove(&r) {
+                self.free.push(m);
+                self.free.extend(g);
+            }
+        }
+        for d in near {
+            if self.wonders.contains_key(&d.region) {
+                continue;
+            }
+            let (lit, glow) = crate::wonders::wonder(&self.road, &d);
+            let m = self.upload(renderer, device, &lit);
+            let g = (!glow.vertices.is_empty()).then(|| self.upload(renderer, device, &glow));
+            self.wonders.insert(d.region, (m, g));
+        }
+
         // Land tiles within view, at the detail their distance calls for.
         let r = (VIEW / TILE).ceil() as i32 + 1;
         let (tx, ty) = ((cx / TILE).floor() as i32, (cy / TILE).floor() as i32);
@@ -916,8 +965,12 @@ impl EndlessScene {
             }
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let waiting = want.len().saturating_sub(budget);
+        let mut built = 0;
         for &(_, ix, iy, cell) in want.iter().take(budget) {
+            if built > 0 && !more() {
+                break;
+            }
+            built += 1;
             let (mesh, glow) = land_tile_parts(&self.road, ix, iy, cell);
             let id = match self.tiles.remove(&(ix, iy)) {
                 Some(old) => {
@@ -937,7 +990,7 @@ impl EndlessScene {
                 },
             );
         }
-        waiting
+        want.len() - built
     }
 
     /// Draw items for the land and road.
@@ -960,6 +1013,16 @@ impl EndlessScene {
                 }),
         );
         out.extend(self.spur_chunks.values().map(|c| item(c.mesh)));
+        for (m, g) in self.wonders.values() {
+            out.push(item(*m));
+            if let Some(g) = g {
+                out.push(DrawItem {
+                    mesh: *g,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, 0.0],
+                });
+            }
+        }
         for c in self.chunks.values() {
             out.push(item(c.mesh));
             if let Some(g) = c.glow {
