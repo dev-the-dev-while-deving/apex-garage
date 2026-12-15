@@ -122,6 +122,16 @@ impl Surface {
         grip: 0.95,
         rolling: 1.5,
     };
+    /// A packed gravel road. Estimated: between loose gravel traps and asphalt, as rally stages on hard gravel.
+    pub const GRAVEL_ROAD: Surface = Surface {
+        grip: 0.75,
+        rolling: 2.5,
+    };
+    /// Stone setts. Estimated: a little less grip and a little more drag than asphalt.
+    pub const COBBLES: Surface = Surface {
+        grip: 0.88,
+        rolling: 1.6,
+    };
 }
 
 /// Ground laid out from a track file: asphalt on the track, kerbs on the outside of corners, grass elsewhere,
@@ -254,9 +264,13 @@ impl EndlessGround {
 impl Ground for EndlessGround {
     fn sample(&self, x: f64, y: f64) -> GroundHit {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());
-        let (height, n, patch) = e.sample(x, y);
+        let (height, n, patch, kind) = e.sample(x, y);
         let surface = match patch {
-            apex_spec::Patch::Asphalt => Surface::ASPHALT,
+            apex_spec::Patch::Asphalt => match kind {
+                apex_spec::RoadKind::Gravel => Surface::GRAVEL_ROAD,
+                apex_spec::RoadKind::Cobbles => Surface::COBBLES,
+                _ => Surface::ASPHALT,
+            },
             apex_spec::Patch::Kerb => Surface::KERB,
             apex_spec::Patch::Grass => match e.biome(x, y) {
                 apex_spec::Biome::Desert | apex_spec::Biome::Canyon | apex_spec::Biome::Dunes => {

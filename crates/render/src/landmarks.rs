@@ -38,6 +38,24 @@ impl Kit<'_> {
         }
     }
 
+    /// A box scaled by `scale`, centred at `at` and turned by `rot` (in the landmark's frame).
+    pub fn piece(&mut self, scale: Vec3, at: Vec3, rot: Quat, col: [f32; 3]) {
+        let t = Mat4::from_scale_rotation_translation(
+            scale,
+            self.yaw * rot,
+            self.origin + self.yaw * at,
+        );
+        let start = self.m.vertices.len();
+        self.m.append(&self.cube, t);
+        for v in &mut self.m.vertices[start..] {
+            v.color = [
+                v.color[0] * col[0],
+                v.color[1] * col[1],
+                v.color[2] * col[2],
+            ];
+        }
+    }
+
     /// A box of `size` whose base centre is at `at`.
     pub fn block(&mut self, size: [f32; 3], at: [f32; 3], col: [f32; 3]) {
         let cube = std::mem::take(&mut self.cube);
@@ -72,7 +90,7 @@ pub(crate) const DARK: [f32; 3] = [0.22, 0.20, 0.20];
 pub(crate) const STONE: [f32; 3] = [0.55, 0.53, 0.50];
 
 /// Landmarks for road chunk `k` (its samples `pts`), baked into `m`.
-pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
+pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData, glow: &mut MeshData) {
     if pts.len() < 3 || k == 0 {
         return;
     }
@@ -84,13 +102,22 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
     if biome == Biome::City {
         return;
     }
-    // About one chunk in three has a landmark; the passes' flags a little more often.
-    let chance = if biome == Biome::Pass { 0.45 } else { 0.33 };
-    if unit(h, 0) > chance {
+    // About half the chunks have something: a hamlet, the land's own landmark, a wind farm or a mast, or (on
+    // the passes) prayer flags.
+    if unit(h, 0) > 0.5 {
         return;
     }
-    if biome == Biome::Pass && unit(h, 1) < 0.6 {
+    if biome == Biome::Pass && unit(h, 1) < 0.4 {
         prayer_flags(e, &mid, m);
+        return;
+    }
+    let roll = unit(h, 4);
+    if roll < 0.45 {
+        crate::kit::hamlet(e, &mid, h, m, glow);
+        return;
+    }
+    if roll < 0.62 {
+        crate::kit::tall_things(e, &mid, h, m, glow);
         return;
     }
     let side = if h & 1 == 0 { 1.0 } else { -1.0 };
@@ -135,6 +162,8 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
         Biome::SaltFlat => timing_hut(&mut kit),
         Biome::Volcanic => observatory(&mut kit),
         Biome::Tundra => research_station(&mut kit),
+        Biome::Marsh => cabin(&mut kit),
+        Biome::Vineyard => chalet(&mut kit),
         Biome::City => {}
     }
 }
@@ -381,31 +410,36 @@ mod tests {
 
     #[test]
     fn landmarks_turn_up_in_every_biome_and_stay_off_the_road() {
-        // Seed 2024 passes all twelve biomes in its first 140 km.
-        let mut e = Endless::new(2024);
-        e.ensure(140_000.0);
+        // A few worlds between them pass every kind of land.
         let mut seen = std::collections::HashSet::new();
-        for k in 1..(138_000.0 / (STEP * 64.0)) as u64 {
-            let Some(pts) = chunk_points(&e, k) else {
-                continue;
-            };
-            let mut m = MeshData::default();
-            landmarks(&e, k, &pts, &mut m);
-            if m.vertices.is_empty() {
-                continue;
+        for seed in [2024u64, 7, 11, 31] {
+            if seen.len() == Biome::ALL.len() - 1 {
+                break;
             }
-            seen.insert(e.biome(pts[32].pos[0], pts[32].pos[1]) as u8);
-            // Nothing low over the asphalt: any vertex above the road surface must be high (flags) or off it.
-            for v in &m.vertices {
-                let [x, y, z] = v.pos;
-                if let Some((_, road)) =
-                    e.road_near(x as f64, y as f64, apex_spec::endless::ROAD_WIDTH / 2.0)
-                {
-                    assert!(
-                        (z as f64) < road + 0.05 || (z as f64) > road + 4.5,
-                        "landmark at {:.2} m over the road in chunk {k}",
-                        z as f64 - road
-                    );
+            let mut e = Endless::new(seed);
+            e.ensure(100_000.0);
+            for k in 1..(98_000.0 / (STEP * 64.0)) as u64 {
+                let Some(pts) = chunk_points(&e, k) else {
+                    continue;
+                };
+                let mut m = MeshData::default();
+                landmarks(&e, k, &pts, &mut m, &mut MeshData::default());
+                if m.vertices.is_empty() {
+                    continue;
+                }
+                seen.insert(e.biome(pts[32].pos[0], pts[32].pos[1]) as u8);
+                // Nothing low over the asphalt: any vertex above the road surface must be high (flags) or off it.
+                for v in &m.vertices {
+                    let [x, y, z] = v.pos;
+                    if let Some((_, road)) =
+                        e.road_near(x as f64, y as f64, apex_spec::endless::ROAD_WIDTH / 2.0)
+                    {
+                        assert!(
+                            (z as f64) < road + 0.05 || (z as f64) > road + 4.5,
+                            "landmark at {:.2} m over the road in chunk {k}",
+                            z as f64 - road
+                        );
+                    }
                 }
             }
         }

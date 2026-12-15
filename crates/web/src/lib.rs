@@ -2140,6 +2140,23 @@ impl Game {
             .collect()
     }
 
+    /// Endless mode: the kind of road at distance `s` (an index into `apex_spec::RoadKind::ALL`), -1 off it.
+    pub fn endless_road_kind(&self, s: f32) -> i32 {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.at(s as f64))
+            .map_or(-1, |p| p.kind as i32)
+    }
+
+    /// The name of road kind `k` (an index into `apex_spec::RoadKind::ALL`).
+    pub fn road_kind_name(k: u32) -> String {
+        apex_spec::RoadKind::ALL
+            .get(k as usize)
+            .map_or("Road", |r| r.name())
+            .to_string()
+    }
+
     /// The name of wonder `k` (an index into `apex_spec::endless::Wonder::ALL`).
     pub fn wonder_name(k: u32) -> String {
         apex_spec::endless::Wonder::ALL
