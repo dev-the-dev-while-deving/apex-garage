@@ -27,7 +27,7 @@ import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, wea
 import { SpeedLines } from './speed-fx.ts';
 import { Moments, momentAt, STRETCH_M, MOMENT_NAMES, type MomentKind } from './moments.ts';
 import { treeLayout } from './tree.ts';
-import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
+import { tyreVoice, roadVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
@@ -459,11 +459,16 @@ async function loadCar() {
 
 // ---------- Worker messages ----------
 
+/// Endless mode's traffic as last sent by the physics worker, to hear it go by (audio.ts's PassBys).
+let lastTraffic: Float32Array = new Float32Array(0);
+/// When the sound of the space round the car (tunnel, city) was last looked up, ms.
+let spaceAt = 0;
+
 function onWorker(e: MessageEvent) {
   const m = e.data;
   if (m.type === 'state') {
     state = m.state as Float32Array;
-    if (m.traffic) game?.set_traffic(m.traffic as Float32Array);
+    if (m.traffic) { lastTraffic = m.traffic as Float32Array; game?.set_traffic(lastTraffic); }
   } else if (m.type === 'garage') {
     const w = carWaiting.get(m.id);
     carWaiting.delete(m.id);
@@ -679,6 +684,8 @@ let endlessBest = loadNumber('apex.endless.best', 0);
 let endlessRecordShown = false;
 /// The biome the car was last in (index into the generator's biome list), to announce a new one.
 let endlessBiome = 0;
+/// `Biome::City`'s index in `Biome::ALL`, where the street echoes.
+const CITY_BIOME = 7;
 /// Biomes crossed this run, in order, and the next distance milestone to announce, m.
 let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
@@ -2284,10 +2291,16 @@ function loop(now: number) {
     const wantAudio = live && settings.sound;
     if (wantAudio) {
       audioOn = true;
-      audio.update(state[S.rpm], state[S.throttle], true, mps, feel ? tyreVoice(grip, slide, surf, mps) : undefined);
+      audio.update(state[S.rpm], state[S.throttle], true, mps, feel ? roadVoice(tyreVoice(grip, slide, surf, mps), roadKind, mps) : undefined);
+      audio.traffic(lastTraffic, state[0], state[1], carHeading(state));
+      if (now - spaceAt > 150) {
+        spaceAt = now;
+        audio.setSpace(game.endless_tunnel(state[S.road]), endlessBiome === CITY_BIOME ? 1 : 0);
+      }
     } else if (audioOn) {
       audioOn = false;
       audio.update(0, 0, false);
+      audio.traffic([], 0, 0, 0);
     }
     const gear = state[S.gear];
     if (wantAudio) audio.shift(shiftOf(lastGear, gear));
