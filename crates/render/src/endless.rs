@@ -234,51 +234,90 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
     // EDGE + 1.5 cells of the centreline, so those corners are held at or below the road's height, a little
     // lower on coarse grids. Otherwise a coarse triangle from a bank could cover the road.
     let reach = EDGE + 1.5 * cell;
-    let z: Vec<f64> = (0..=n)
-        .flat_map(|j| (0..=n).map(move |i| (i, j)))
+    // Heights on the grid with a ring of one extra cell all round, so normals at the tile's edge match its
+    // neighbour's and the land shades smoothly across tiles.
+    let w = n + 3;
+    let (z, raw): (Vec<f64>, Vec<f64>) = (0..w)
+        .flat_map(|j| (0..w).map(move |i| (i, j)))
         .map(|(i, j)| {
-            let (x, y) = (x0 + i as f64 * cell, y0 + j as f64 * cell);
+            let (x, y) = (x0 + (i as f64 - 1.0) * cell, y0 + (j as f64 - 1.0) * cell);
             let h = e.height(x, y);
             match e.road_near_low(x, y, reach) {
                 Some((d, road)) => {
                     let sink = (0.15 + 0.1 * (cell - 4.0))
                         * (1.0 - ((d - EDGE) / (1.5 * cell)).clamp(0.0, 1.0));
-                    h.min(road) - sink.max(0.05)
+                    (h.min(road) - sink.max(0.05), h)
                 }
-                None => h,
+                None => (h, h),
             }
         })
-        .collect();
+        .unzip();
+    let zg = |i: usize, j: usize| z[(j + 1) * w + i + 1];
     let at = |i: usize, j: usize| {
         Vec3::new(
             (x0 + i as f64 * cell) as f32,
             (y0 + j as f64 * cell) as f32,
-            z[j * (n + 1) + i] as f32,
+            zg(i, j) as f32,
         )
     };
+    // Per grid point: the smooth normal (from the slope across its neighbours) and the land's colour there, so
+    // the ground is shaded and coloured smoothly instead of in flat cells.
+    let mut normal = Vec::with_capacity((n + 1) * (n + 1));
+    let mut colour = Vec::with_capacity((n + 1) * (n + 1));
+    for j in 0..=n {
+        for i in 0..=n {
+            let (zi, zj) = (z[(j + 1) * w + i + 1], i + 1);
+            let slope = |g: &[f64]| {
+                (
+                    (g[(j + 1) * w + zj + 1] - g[(j + 1) * w + zj - 1]) / (2.0 * cell),
+                    (g[(j + 2) * w + zj] - g[j * w + zj]) / (2.0 * cell),
+                )
+            };
+            let (dx, dy) = slope(&z);
+            normal.push(
+                Vec3::new(-dx as f32, -dy as f32, 1.0)
+                    .normalize()
+                    .to_array(),
+            );
+            // How steep the land itself is (not the cut the road sinks into it), for rock or grass.
+            let (rx, ry) = slope(&raw);
+            let steep = rx.hypot(ry) * 0.9;
+            let (px, py) = (x0 + i as f64 * cell, y0 + j as f64 * cell);
+            let noise = apex_spec::endless::noise2(e.seed() ^ 0x5EED, px / 11.0, py / 11.0);
+            let stripe = ((px / 8.0 + 0.5).floor() as i64).rem_euclid(2) == 0;
+            let mut col = [0.0f32; 3];
+            for (b, wgt) in e.biomes(px, py) {
+                let k = land_colour(b, zi, steep, noise, stripe);
+                let t = tint(b, e.variant(b));
+                for a in 0..3 {
+                    col[a] += (k[a] * t[a]).min(1.0) * wgt as f32;
+                }
+            }
+            colour.push(col);
+        }
+    }
+    let grid = |i: usize, j: usize| j * (n + 1) + i;
     for j in 0..n {
         for i in 0..n {
             let c = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
             let (cx, cy) = (x0 + (i as f64 + 0.5) * cell, y0 + (j as f64 + 0.5) * cell);
-            let zc = c.iter().map(|v| v.z as f64).sum::<f64>() / 4.0;
             let (lo, hi) = c.iter().fold((f64::MAX, f64::MIN), |(a, b), v| {
                 (a.min(v.z as f64), b.max(v.z as f64))
             });
             let steep = (hi - lo) / cell;
-            let noise = apex_spec::endless::noise2(e.seed() ^ 0x5EED, cx / 11.0, cy / 11.0);
-            let stripe = ((cx / 8.0).floor() as i64).rem_euclid(2) == 0;
-            let mut col = [0.0f32; 3];
-            let mut lava = 0.0;
-            for (b, w) in e.biomes(cx, cy) {
-                let k = land_colour(b, zc, steep, noise, stripe);
-                let t = tint(b, e.variant(b));
-                for a in 0..3 {
-                    col[a] += (k[a] * t[a]).min(1.0) * w as f32;
-                }
-                if b == Biome::Volcanic {
-                    lava += w;
-                }
-            }
+            let ids = [
+                grid(i, j),
+                grid(i + 1, j),
+                grid(i + 1, j + 1),
+                grid(i, j + 1),
+            ];
+            let mut cols = ids.map(|g| colour[g]);
+            let lava: f64 = e
+                .biomes(cx, cy)
+                .into_iter()
+                .filter(|(b, _)| *b == Biome::Volcanic)
+                .map(|(_, w)| w)
+                .sum();
             // Lava flows: thin winding ribbons where a noise field crosses zero, kept off the road.
             if lava > 0.6 && steep < 0.6 {
                 let f = apex_spec::endless::noise2(e.seed() ^ 0x1A7A, cx / 120.0, cy / 120.0)
@@ -294,10 +333,10 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                     let heat = (1.0 - f.abs() / width) as f32;
                     let lift = Vec3::Z * 0.06;
                     glow.quad(c.map(|v| v + lift), LAVA.map(|v| v * (0.55 + 0.6 * heat)));
-                    col = [0.05, 0.03, 0.03];
+                    cols = [[0.05, 0.03, 0.03]; 4];
                 }
             }
-            m.quad(c, col);
+            m.quad_smooth(c, ids.map(|g| normal[g]), cols);
             // Rivers and lakes: a flat sheet at the water's surface over every cell that dips below it, unlit so
             // it holds the sky's glow at night, with a ripple of moonlight.
             if let Some((level, _)) = e.water_raw(cx, cy) {
