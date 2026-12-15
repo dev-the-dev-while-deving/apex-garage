@@ -21,6 +21,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; height: 100dvh; background: var(--bg); color: var(--text); font-family: var(--pixel); overflow: hidden; }
 canvas#view { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; touch-action: none; }
+canvas#sky-fx { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; pointer-events: none; }
 canvas#speed-fx { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; pointer-events: none; }
 [hidden] { display: none !important; }
 button { font: inherit; color: inherit; }
