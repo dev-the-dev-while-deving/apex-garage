@@ -72,6 +72,8 @@ h1, h2, p { margin: 0; }
 /* Controls */
 .btn { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; padding: 0 18px; background: transparent; color: var(--text); border: 3px solid var(--text); font-size: 17px; cursor: pointer; text-align: left; }
 a.btn { text-decoration: none; }
+/* Text links (Settings > Sound) in the accent colour: the browser's default blue was near-invisible on the dark panels. */
+a:not(.btn) { color: var(--accent); }
 .btn:hover:not(:disabled), .btn:focus-visible { background: rgba(232, 234, 240, 0.1); outline: none; }
 .btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 700; justify-content: center; }
@@ -94,6 +96,9 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .pad { padding: 28px; }
 .alt { background: var(--card); border-left: 4px solid var(--line); }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(760px, 100%); }
+/* The pause menu scrolls inside itself on short screens (a phone on its side): centred and taller than the screen,
+   its top (RESUME, PHOTO MODE) was cut off out of reach. */
+#pause .panel { max-height: 100%; overflow-y: auto; }
 .card { background: var(--card); border: 3px solid var(--line); padding: 18px; }
 .card.row { gap: 16px; align-items: flex-start; }
 .kv { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; font-size: 15px; }
