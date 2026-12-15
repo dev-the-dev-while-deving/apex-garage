@@ -145,6 +145,28 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
             };
             shade(c, 0.95 + 0.06 * n)
         }
+        Biome::Marsh => {
+            // Olive reed beds and dark peat.
+            let c = if n > 0.6 {
+                [0.20, 0.24, 0.14]
+            } else if stripe {
+                [0.42, 0.46, 0.22]
+            } else {
+                [0.36, 0.42, 0.20]
+            };
+            shade(c, 0.93 + 0.1 * n)
+        }
+        Biome::Vineyard => {
+            // Vine rows (dark leaves on pale earth) on the slopes, grass on the steep banks.
+            let c = if steep > 0.45 {
+                [0.34, 0.50, 0.24]
+            } else if stripe {
+                [0.24, 0.36, 0.17]
+            } else {
+                [0.38, 0.34, 0.23]
+            };
+            shade(c, 0.95 + 0.06 * n)
+        }
         Biome::Canyon => {
             // Banded red rock on the walls, pale sand on the floor and the mesa tops.
             let c = if steep > 0.3 {
@@ -188,6 +210,10 @@ pub fn tint(b: Biome, v: u8) -> [f32; 3] {
         (Biome::Volcanic, _) => [1.6, 1.0, 0.8],
         (Biome::Tundra, 1) => [0.6, 0.66, 0.5],
         (Biome::Tundra, _) => [0.85, 0.95, 1.05],
+        (Biome::Marsh, 1) => [1.5, 1.1, 0.7],
+        (Biome::Marsh, _) => [0.8, 1.1, 1.0],
+        (Biome::Vineyard, 1) => [1.8, 1.0, 0.55],
+        (Biome::Vineyard, _) => [1.05, 0.95, 0.85],
     }
 }
 
@@ -336,6 +362,8 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         Biome::SaltFlat => 0,
         Biome::Volcanic => 10,
         Biome::Tundra => 7,
+        Biome::Marsh => 14,
+        Biome::Vineyard => 4,
     };
     let cone = MeshData::cone(6);
     let cube = MeshData::unit_box();
@@ -439,6 +467,41 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
                         p,
                     ),
                     [0.12, 0.2, 0.18].map(|c| c * (0.8 + r2 * 0.4)),
+                );
+            }
+            Biome::Marsh => {
+                // A clump of reeds, the odd one tall with a dark seed head; never standing in open water.
+                if e.water(x, y).is_some() {
+                    continue;
+                }
+                for i in 0..5 {
+                    let a = (r1 * 6.0 + i as f32 * 1.3).sin();
+                    let b = (r2 * 6.0 + i as f32 * 2.1).cos();
+                    let tall = 1.4 + (i as f32 * 0.37 + r1).fract() * 1.6;
+                    put(
+                        m,
+                        &cube,
+                        Mat4::from_scale_rotation_translation(
+                            Vec3::new(0.12, 0.12, tall),
+                            Quat::IDENTITY,
+                            p + Vec3::new(a * 1.2, b * 1.2, tall * 0.5),
+                        ),
+                        [0.48, 0.46, 0.22],
+                    );
+                }
+            }
+            Biome::Vineyard => {
+                // A tall, slim cypress.
+                let height = 7.0 + r1 * 6.0;
+                put(
+                    m,
+                    &cone,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(height * 0.16, height * 0.16, height),
+                        Quat::IDENTITY,
+                        p,
+                    ),
+                    [0.08, 0.22, 0.12].map(|c| c * (0.8 + r2 * 0.4)),
                 );
             }
             Biome::Alpine if h > 40.0 => {}
@@ -896,7 +959,7 @@ impl EndlessScene {
             let mut glow = MeshData::default();
             let mut lamps = Vec::new();
             roadside(&self.road, &pts, &tunnels, &mut mesh);
-            crate::landmarks::landmarks(&self.road, k, &pts, &mut mesh);
+            crate::landmarks::landmarks(&self.road, k, &pts, &mut mesh, &mut glow);
             crate::places::places(&self.road, &pts, &tunnels, &mut mesh);
             crate::city::endless(
                 &self.road, k, &pts, &tunnels, &mut mesh, &mut glow, &mut lamps,
@@ -1152,6 +1215,8 @@ pub fn biome_range(b: Biome) -> [f32; 4] {
         Biome::SaltFlat => [0.1, 0.7, 0.0, 0.8],
         Biome::Volcanic => [0.22, 0.0, 0.0, 1.0],
         Biome::Tundra => [0.12, 1.0, 0.3, 0.4],
+        Biome::Marsh => [0.05, 0.3, 0.0, 0.3],
+        Biome::Vineyard => [0.1, 0.4, 0.0, 0.7],
     }
 }
 
