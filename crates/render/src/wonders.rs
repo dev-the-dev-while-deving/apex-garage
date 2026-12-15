@@ -198,6 +198,53 @@ fn build(w: Wonder, k: &mut Kit, g: &mut Kit) {
                 );
             }
         }
+        Wonder::SunkenChurch => {
+            // A stone church drowned to its windows: nave and tower standing out of a pool, a lamp still lit.
+            k.block([30.0, 30.0, 0.4], [0.0, 0.0, -0.6], [0.05, 0.08, 0.12]);
+            k.block([10.0, 22.0, 9.0], [0.0, 0.0, SINK], STONE);
+            k.spire(4, [6.0, 12.0], 6.0, [0.0, 0.0, 6.0], DARK);
+            k.block([6.0, 6.0, 24.0], [0.0, -14.0, SINK], STONE);
+            k.spire(4, [6.0, 6.0], 12.0, [0.0, -14.0, 21.0], DARK);
+            g.block([1.2, 6.2, 2.0], [0.0, -14.0, 15.0], [1.0, 0.8, 0.45]);
+            for y in [-5.0f32, 0.0, 5.0] {
+                g.block([10.2, 1.0, 1.6], [0.0, y, 2.0], [0.9, 0.7, 0.4]);
+            }
+        }
+        Wonder::CastleRuin => {
+            // A broken curtain wall on a crest, four towers of uneven height, the keep's windows lit.
+            for (i, (x, y)) in [
+                (-18.0f32, -18.0f32),
+                (18.0, -18.0),
+                (18.0, 18.0),
+                (-18.0, 18.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let tall = [22.0, 14.0, 18.0, 9.0][i];
+                k.block([7.0, 7.0, tall], [x, y, SINK], STONE);
+                for c in [-2.5f32, 0.0, 2.5] {
+                    k.block([1.4, 7.0, 1.6], [x + c, y, SINK + tall], STONE);
+                }
+            }
+            for (a, b, len, along_x) in [
+                (0.0f32, -18.0f32, 30.0f32, true),
+                (18.0, 0.0, 30.0, false),
+                (0.0, 18.0, 18.0, true),
+                (-18.0, 0.0, 30.0, false),
+            ] {
+                let size = if along_x {
+                    [len, 2.4, 9.0]
+                } else {
+                    [2.4, len, 9.0]
+                };
+                k.block(size, [a, b, SINK], [0.5, 0.48, 0.45]);
+            }
+            k.block([12.0, 12.0, 26.0], [0.0, 0.0, SINK], [0.52, 0.5, 0.47]);
+            for z in [8.0f32, 14.0] {
+                g.block([1.0, 12.2, 1.4], [0.0, 0.0, z], [1.0, 0.75, 0.4]);
+            }
+        }
         Wonder::WhaleBones => {
             for i in 0..9 {
                 let x = -20.0 + i as f32 * 5.0;

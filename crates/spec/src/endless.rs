@@ -62,10 +62,14 @@ pub enum Biome {
     SaltFlat = 9,
     Volcanic = 10,
     Tundra = 11,
+    /// Wetlands: flat reed beds threaded with channels and pools, the road on low causeways and bridges.
+    Marsh = 12,
+    /// Wine country: rolling hills striped with vine rows, farm hamlets and castles on the crests.
+    Vineyard = 13,
 }
 
 impl Biome {
-    pub const ALL: [Biome; 12] = [
+    pub const ALL: [Biome; 14] = [
         Biome::Meadow,
         Biome::Forest,
         Biome::Desert,
@@ -78,6 +82,8 @@ impl Biome {
         Biome::SaltFlat,
         Biome::Volcanic,
         Biome::Tundra,
+        Biome::Marsh,
+        Biome::Vineyard,
     ];
     /// The open-country biomes, picked between the cities.
     const COUNTRY: [Biome; 11] = [
@@ -93,6 +99,9 @@ impl Biome {
         Biome::Volcanic,
         Biome::Tundra,
     ];
+    /// Lands added later, dealt into some regions on their own roll so the worlds that came before keep their
+    /// other regions.
+    const LATER: [Biome; 2] = [Biome::Marsh, Biome::Vineyard];
 
     /// Name shown when the road enters the biome.
     pub fn name(self) -> &'static str {
@@ -109,10 +118,11 @@ impl Biome {
             Biome::SaltFlat => "Salt flats",
             Biome::Volcanic => "Lava fields",
             Biome::Tundra => "Frozen tundra",
+            Biome::Marsh => "Wetlands",
+            Biome::Vineyard => "Wine hills",
         }
     }
 
-    /// Tightest corner the road takes here, m of radius.
     /// Whether rivers and lakes run through this kind of land.
     pub fn has_water(self) -> bool {
         matches!(
@@ -123,9 +133,12 @@ impl Biome {
                 | Biome::Ghat
                 | Biome::Tundra
                 | Biome::Canyon
+                | Biome::Marsh
+                | Biome::Vineyard
         )
     }
 
+    /// Tightest corner the road takes here, m of radius.
     pub fn min_radius(self) -> f64 {
         match self {
             Biome::Ghat => 28.0,
@@ -236,6 +249,24 @@ impl Biome {
                 lift: 0.0,
                 bends: 0.0,
             },
+            Biome::Marsh => Shape {
+                amp: 1.2,
+                wave: 650.0,
+                detail: 0.25,
+                twist: 0.55,
+                follow: 1.0,
+                lift: 0.0,
+                bends: 0.0,
+            },
+            Biome::Vineyard => Shape {
+                amp: 20.0,
+                wave: 340.0,
+                detail: 0.8,
+                twist: 0.85,
+                follow: 0.95,
+                lift: 0.0,
+                bends: 0.0,
+            },
             // Flat downtown: long straights and wide sweepers between the blocks.
             Biome::City => Shape {
                 amp: 2.0,
@@ -298,10 +329,12 @@ pub enum Wonder {
     Mirror,
     LavaFountain,
     WhaleBones,
+    SunkenChurch,
+    CastleRuin,
 }
 
 impl Wonder {
-    pub const ALL: [Wonder; 11] = [
+    pub const ALL: [Wonder; 13] = [
         Wonder::StoneCircle,
         Wonder::GiantTree,
         Wonder::Meteorite,
@@ -313,6 +346,8 @@ impl Wonder {
         Wonder::Mirror,
         Wonder::LavaFountain,
         Wonder::WhaleBones,
+        Wonder::SunkenChurch,
+        Wonder::CastleRuin,
     ];
 
     /// The wonder of a kind of land (none in cities).
@@ -329,6 +364,8 @@ impl Wonder {
             Biome::SaltFlat => Wonder::Mirror,
             Biome::Volcanic => Wonder::LavaFountain,
             Biome::Tundra => Wonder::WhaleBones,
+            Biome::Marsh => Wonder::SunkenChurch,
+            Biome::Vineyard => Wonder::CastleRuin,
             Biome::City => return None,
         })
     }
@@ -346,6 +383,8 @@ impl Wonder {
             Wonder::Mirror => "The mirror",
             Wonder::LavaFountain => "Lava fountain",
             Wonder::WhaleBones => "Whale bones",
+            Wonder::SunkenChurch => "Drowned church",
+            Wonder::CastleRuin => "Castle ruin",
         }
     }
 }
@@ -529,7 +568,7 @@ struct Near {
 }
 
 /// The region kinds near a point: distance to the nearest site of each, the kind and that site.
-type Kinds = [(f64, Biome, (i64, i64)); 12];
+type Kinds = [(f64, Biome, (i64, i64)); 14];
 
 /// The 25 region sites around one grid point (seed, grid point, then each site and its land), kept per thread.
 type SiteCache = (u64, i64, i64, [([f64; 2], Biome); 25]);
@@ -1648,6 +1687,10 @@ impl Endless {
         if !near_start && (h >> 20) % 100 < 22 {
             return Biome::City;
         }
+        let later = hash(self.seed ^ 0xB4, i, j);
+        if !near_start && (later >> 20) % 100 < 14 {
+            return Biome::LATER[(later >> 8) as usize % Biome::LATER.len()];
+        }
         const N: u64 = Biome::COUNTRY.len() as u64;
         let raw = |i: i64, j: i64| (hash(self.seed ^ 0xB1, i, j) >> 20) % N;
         let mut b = raw(i, j);
@@ -1679,7 +1722,7 @@ impl Endless {
             sites = (self.seed, ci, cj, sites.3);
             SITES.with(|c| c.set(sites));
         }
-        let mut out = [(f64::MAX, Biome::Meadow, (0i64, 0i64)); 12];
+        let mut out = [(f64::MAX, Biome::Meadow, (0i64, 0i64)); 14];
         let mut n = 0;
         for i in ci - 2..=ci + 2 {
             for j in cj - 2..=cj + 2 {
@@ -1916,6 +1959,26 @@ impl Endless {
             if k > 0.05 {
                 level = Some(land - 1.5);
                 wet = smooth((t - 0.25) * 2.0) * wet_land;
+            }
+        }
+        // Wetlands: a second, finer web of shallow channels and pools through the reed beds.
+        let marsh: f64 = biomes
+            .iter()
+            .filter(|b| b.0 == Biome::Marsh)
+            .map(|b| b.1)
+            .sum();
+        if marsh > 0.0 {
+            let n = noise2(self.seed ^ 0x3A55, x / 380.0, y / 380.0)
+                + 0.4 * noise2(self.seed ^ 0x3A56, x / 120.0, y / 120.0);
+            let t = 1.0 - n.abs() / 0.09;
+            if t > 0.0 {
+                let k = smooth(t * 1.4) * marsh;
+                h -= 2.2 * k;
+                if k > 0.05 {
+                    let l = land - 0.7;
+                    level = Some(level.map_or(l, |v: f64| v.max(l)));
+                    wet = wet.max(smooth((t - 0.2) * 2.0) * marsh);
+                }
             }
         }
         // Lakes: a bowl round the lake's middle, its water level a metre under the lowest of its shore.

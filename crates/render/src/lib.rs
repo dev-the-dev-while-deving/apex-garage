@@ -11,6 +11,7 @@ pub mod city;
 pub mod endless;
 pub mod engines;
 pub mod film;
+pub mod kit;
 pub mod kit_list;
 pub mod landmarks;
 pub mod livery;

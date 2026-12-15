@@ -119,6 +119,10 @@ pub fn biome_grade(biome: usize) -> Grade {
         10 => ([0.0, 0.0, 0.01], [1.1, 0.95, 0.88]),
         // Tundra: icy blue.
         11 => ([0.0, 0.02, 0.05], [0.95, 1.0, 1.08]),
+        // Wetlands: green-grey mist.
+        12 => ([0.0, 0.03, 0.025], [0.97, 1.02, 0.98]),
+        // Wine hills: warm terracotta.
+        13 => ([0.04, 0.015, 0.02], [1.07, 0.98, 0.92]),
         _ => ([0.0; 3], [1.0; 3]),
     };
     Grade { lift, gain }
