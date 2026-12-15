@@ -461,7 +461,8 @@ pub fn endless(
     glow: &mut MeshData,
     lamps: &mut Vec<StreetLamp>,
 ) {
-    if pts.len() < 3 || e.biome(pts[pts.len() / 2].pos[0]) != Biome::City {
+    if pts.len() < 3 || e.biome(pts[pts.len() / 2].pos[0], pts[pts.len() / 2].pos[1]) != Biome::City
+    {
         return;
     }
     let points: Vec<[f64; 5]> = pts

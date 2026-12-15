@@ -53,7 +53,8 @@ fn main() {
         .map(|i| i as f64 * 2.0)
         .find(|&s| {
             road.at(s).is_some_and(|p| {
-                road.biomes(p.pos[0]).len() == 1 && road.biome(p.pos[0]) == apex_spec::Biome::City
+                road.biomes(p.pos[0], p.pos[1]).len() == 1
+                    && road.biome(p.pos[0], p.pos[1]) == apex_spec::Biome::City
             })
         })
         .map(|s| s + 500.0);
@@ -94,7 +95,8 @@ fn main() {
         for (name, want) in list {
             let at = (0..70_000).map(|i| i as f64 * 2.0).find(|&s| {
                 road.at(s).is_some_and(|p| {
-                    road.biomes(p.pos[0]).len() == 1 && road.biome(p.pos[0]) == want
+                    road.biomes(p.pos[0], p.pos[1]).len() == 1
+                        && road.biome(p.pos[0], p.pos[1]) == want
                 })
             });
             if let Some(s) = at {
@@ -110,7 +112,8 @@ fn main() {
         spots.clear();
         let city_at = |s: f64| {
             road.at(s).is_some_and(|p| {
-                road.biomes(p.pos[0]).len() == 1 && road.biome(p.pos[0]) == apex_spec::Biome::City
+                road.biomes(p.pos[0], p.pos[1]).len() == 1
+                    && road.biome(p.pos[0], p.pos[1]) == apex_spec::Biome::City
             })
         };
         let find = |want: District| {
@@ -130,18 +133,15 @@ fn main() {
             spots.push(("knot", m.s - 60.0));
         }
     }
-    // `fork` as the fifth argument: the first fork's sign gantry, from 60 m and 25 m before it.
+    // `fork` as the fifth argument: the first junction, from before its sign gantry, under it and past the split.
     if args.get(4).map(String::as_str) == Some("fork") {
-        let road = &world.road;
+        world.road.set_auto(false);
+        world.road.ensure(40_000.0);
         spots.clear();
-        if let Some(f) = road.fork_after(0.0) {
-            if let Some(s) = (0..20_000)
-                .map(|i| i as f64 * 1.0)
-                .find(|&s| road.at(s).is_some_and(|p| p.pos[0] >= f.x))
-            {
-                spots.push(("fork-far", s - 70.0));
-                spots.push(("fork", s - 28.0));
-            }
+        if let Some(j) = world.road.junction() {
+            spots.push(("fork-far", j.s - 230.0));
+            spots.push(("fork", j.s - 165.0));
+            spots.push(("fork-split", j.s + 20.0));
         }
     }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));

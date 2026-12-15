@@ -20,7 +20,7 @@ import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
 import { MusicPanel, type PlayerView } from './player.ts';
 import { worldCode, worldFromUrl, worldLink } from './world-code.ts';
-import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
+import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
@@ -911,7 +911,7 @@ function updateEndlessHud(s: Float32Array) {
 
 // ---------- Forks and the night map (forks.ts) ----------
 
-/// Tonight's route, the forks taken, the next fork ahead and the last region cell decided.
+/// Tonight's route, the junctions taken, the junction ahead and the last one decided.
 let route: MapPoint[] = [];
 let taken: Taken[] = [];
 let nextFork: Fork | null = null;
@@ -929,48 +929,47 @@ function updateForks(s: Float32Array) {
   if (!game) return;
   const car: [number, number] = [s[0], s[1]];
   record(route, { x: car[0], y: car[1], biome: Math.max(0, endlessBiome) });
-  if (!nextFork || nextFork.cell <= forkDecided) nextFork = readFork(game.endless_fork(car[0] - 1));
+  nextFork = readFork(game.endless_fork());
   const f = nextFork;
   const box = $('hud-fork');
-  if (!f || f.cell <= forkDecided) {
+  if (!f || f.id === forkDecided) {
     box.hidden = true;
     return;
   }
-  const ahead = f.x - car[0];
-  const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
+  // Once the car is clearly on one leg, that leg is the road on.
+  const on = readPicked(game.endless_picked(car[0], car[1]));
+  if (on && on.id === f.id) {
+    takeFork(f, on.right, car);
+    return;
+  }
+  const ahead = f.s - s[S.road];
   if (ahead > ANNOUNCE_M) {
     box.hidden = true;
     return;
   }
-  const [ln, rn] = [Game.biome_name(f.left), Game.biome_name(f.right)];
-  if (ahead > 0) {
-    box.hidden = false;
-    const left = $('fork-left');
-    const right = $('fork-right');
-    left.textContent = `◀ ${ln.toUpperCase()}`;
-    right.textContent = `${rn.toUpperCase()} ▶`;
-    left.style.color = REGION_COLOURS[f.left] ?? '';
-    right.style.color = REGION_COLOURS[f.right] ?? '';
-    const right_ = takesRight(offset);
-    left.classList.toggle('on', !right_);
-    right.classList.toggle('on', right_);
-    txt('fork-dist', ahead > 100 ? `FORK ${Math.round(ahead / 100) * 100} M` : 'FORK');
-    return;
-  }
-  // Under the gantry: the side of the road decides.
-  takeFork(f, takesRight(offset), car);
+  box.hidden = false;
+  const left = $('fork-left');
+  const right = $('fork-right');
+  left.textContent = `◀ ${Game.biome_name(f.left).toUpperCase()}`;
+  right.textContent = `${Game.biome_name(f.right).toUpperCase()} ▶`;
+  left.style.color = REGION_COLOURS[f.left] ?? '';
+  right.style.color = REGION_COLOURS[f.right] ?? '';
+  const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
+  const right_ = takesRight(offset);
+  left.classList.toggle('on', !right_);
+  right.classList.toggle('on', right_);
+  txt('fork-dist', forkSign(Math.max(0, ahead)));
 }
 
-/// Take fork `f`, for the physics and the drawing alike.
+/// Take junction `f` by leg (`right` for the right-hand one), for the physics and the drawing alike.
 function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
-  forkDecided = f.cell;
+  forkDecided = f.id;
   $('hud-fork').hidden = true;
-  const ok = game?.choose_fork(f.cell, right) ?? false;
-  worker?.postMessage({ type: 'fork', cell: f.cell, right });
+  const ok = game?.choose_fork(f.id, right) ?? false;
+  worker?.postMessage({ type: 'fork', cell: f.id, right });
   const biome = right ? f.right : f.left;
   taken.push({ x: car[0], y: car[1], biome, right });
-  flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR CHOICE`, 3000);
-  nextFork = null;
+  flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR ROAD`, 3000);
   return ok;
 }
 
