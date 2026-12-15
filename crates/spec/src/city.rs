@@ -38,7 +38,7 @@ pub const DISTRICT: f64 = 768.0;
 pub fn district(e: &Endless, s: f64) -> District {
     let c = (s / DISTRICT).floor() as u64;
     let prev = e.at((c as f64 - 0.5) * DISTRICT);
-    let city_before = prev.is_some_and(|p| e.biome(p.pos[0]) == Biome::City);
+    let city_before = prev.is_some_and(|p| e.biome(p.pos[0], p.pos[1]) == Biome::City);
     if city_before && crate::tunnel::unit(hash(e.seed() ^ 0x4A2B, c), 0) < 0.45 {
         District::Harbour
     } else {
@@ -275,7 +275,8 @@ pub fn chunk_points(road: &Endless, k: u64) -> Option<Vec<RoadPoint>> {
 /// The buildings of endless road chunk `k` (its samples `pts`): none unless the chunk is in a city, and none by
 /// villages, stalls and the like, in tunnels, or where they would stand on another stretch of road.
 pub fn endless_lots(e: &Endless, k: u64, pts: &[RoadPoint]) -> Vec<Lot> {
-    if pts.len() < 3 || e.biome(pts[pts.len() / 2].pos[0]) != Biome::City {
+    if pts.len() < 3 || e.biome(pts[pts.len() / 2].pos[0], pts[pts.len() / 2].pos[1]) != Biome::City
+    {
         return Vec::new();
     }
     let points: Vec<[f64; 5]> = pts
@@ -341,7 +342,7 @@ pub fn knot_site(e: &Endless, k: u64, pts: &[RoadPoint]) -> Option<RoadPoint> {
         return None;
     }
     let mid = pts[pts.len() / 2];
-    (e.biome(mid.pos[0]) == Biome::City
+    (e.biome(mid.pos[0], mid.pos[1]) == Biome::City
         && mid.curvature.abs() < 1.0 / 300.0
         && !inside(&busy(e, pts), mid.s, KNOT_CLEAR))
     .then_some(mid)
@@ -396,6 +397,15 @@ pub fn wall(
     let mut best: Option<(f64, [f64; 2])> = None;
     if inside(&tunnels_near(s), s, 0.0) {
         if let Some((depth, side)) = crate::tunnel::wall_depth(d) {
+            best = Some((depth, [-left[0] * side, -left[1] * side]));
+        }
+    }
+    // A bridge's parapets (drawn at EDGE + 0.3, 0.35 m thick), so the car cannot drive off into the river.
+    let inner = crate::endless::EDGE + 0.15;
+    if d.abs() > inner && d.abs() < inner + 2.0 && z < p.z + 1.5 && e.bridge(&p) {
+        let depth = d.abs() - inner;
+        let side = d.signum();
+        if best.is_none_or(|(b, _)| depth > b) {
             best = Some((depth, [-left[0] * side, -left[1] * side]));
         }
     }
@@ -462,7 +472,8 @@ mod tests {
         let mut s = 2400.0;
         while s < 4800.0 {
             let p = e.at(s).unwrap();
-            if e.biomes(p.pos[0]).len() == 1 && e.biome(p.pos[0]) == Biome::City {
+            if e.biomes(p.pos[0], p.pos[1]).len() == 1 && e.biome(p.pos[0], p.pos[1]) == Biome::City
+            {
                 city += 1;
                 let left = [-p.dir[1], p.dir[0]];
                 let q = [p.pos[0] + left[0] * 13.0, p.pos[1] + left[1] * 13.0];
@@ -484,7 +495,7 @@ mod tests {
         );
         // The first few kilometres of meadow have none.
         let p = e.at(800.0).unwrap();
-        if e.biome(p.pos[0]) != Biome::City {
+        if e.biome(p.pos[0], p.pos[1]) != Biome::City {
             let left = [-p.dir[1], p.dir[0]];
             let q = [p.pos[0] + left[0] * 12.0, p.pos[1] + left[1] * 12.0];
             assert!(wall(&e, q[0], q[1], p.z, &none, &mut lots).is_none());
@@ -492,10 +503,31 @@ mod tests {
     }
 
     #[test]
+    fn bridge_parapets_keep_the_car_out_of_the_river() {
+        let mut e = Endless::new(7);
+        e.ensure(40_000.0);
+        let p = *e
+            .road()
+            .iter()
+            .find(|p| p.bridge > 0.5)
+            .expect("a bridge in 40 km");
+        let none = |_: f64| Vec::new();
+        let mut lots = |_: u64| Vec::new();
+        let left = [-p.dir[1], p.dir[0]];
+        for side in [-1.0, 1.0] {
+            let o = (crate::endless::EDGE + 0.6) * side;
+            let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
+            let (depth, n) = wall(&e, x, y, p.z + 0.4, &none, &mut lots).expect("parapet");
+            assert!(depth > 0.3 && (n[0] * left[0] + n[1] * left[1]) * side < -0.99);
+        }
+        assert!(wall(&e, p.pos[0], p.pos[1], p.z + 0.4, &none, &mut lots).is_none());
+    }
+
+    #[test]
     fn tunnel_walkways_are_walls() {
         let mut e = Endless::new(2024);
-        e.ensure(12_000.0);
-        let t = tunnels(&e, 0.0, 11_000.0);
+        e.ensure(40_000.0);
+        let t = tunnels(&e, 0.0, 39_000.0);
         let (a, b) = t[0];
         let near = |s: f64| tunnels(&e, s - 10.0, s + 10.0);
         let mut no_lots = |_: u64| Vec::new();

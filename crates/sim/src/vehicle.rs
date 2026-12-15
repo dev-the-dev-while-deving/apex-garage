@@ -315,12 +315,12 @@ impl Vehicle {
         let vel_before = self.body.vel;
         let ang_vel_before = self.body.ang_vel;
 
-        // --- Steering, with optional grip-aware lock and Ackermann geometry.
-        let mut target = c.steer * p.max_steer;
-        if s.speed_sensitive_steering && vx > STEER_ASSIST_FROM {
-            target = grip_limited_steer(target, self.front_kinematic_angle(vx), p);
+        // --- Steering, with optional speed sensitivity and Ackermann geometry.
+        let mut steer_cmd = c.steer;
+        if s.speed_sensitive_steering {
+            steer_cmd /= 1.0 + (vx.abs() / 25.0).powi(2);
         }
-        let target = target + self.condition.steer_offset();
+        let target = steer_cmd * p.max_steer + self.condition.steer_offset();
         self.steer_angle += (target - self.steer_angle).clamp(-STEER_RATE * dt, STEER_RATE * dt);
         let delta = self.steer_angle;
         for (i, cp) in p.corners.iter().enumerate() {
@@ -344,17 +344,36 @@ impl Vehicle {
                 .request_shift(to, tr.top_gear(), tr.shift_time);
             self.pending_shift = 0;
         }
-        if s.auto_shift
-            && !self.powertrain.shifting()
-            && self.powertrain.gear >= 1
-            && self.powertrain.clutch_locked
-        {
-            let rpm = self.powertrain.rpm();
+        if s.auto_shift && !self.powertrain.shifting() && self.powertrain.gear >= 1 {
             let g = self.powertrain.gear;
-            if rpm > p.engine.redline_rpm - 150.0 && g < tr.top_gear() {
+            // The revs the road speed asks for in this gear. Off the road the driven wheels leave the ground over
+            // bumps and spin up to the limiter with the car going no faster: an upshift on the engine's revs then
+            // only takes drive away, gear after gear. So shift up only when the road speed is near the limit too,
+            // and shift down by the road speed when the clutch is slipping (the car stopped dead in a high gear,
+            // say against a tree, would otherwise stay in that gear for good, stuck at full revs).
+            let driven_r = p
+                .corners
+                .iter()
+                .find(|c| c.driven)
+                .map_or(0.3, |c| c.tyre.radius);
+            let road_rpm = crate::powertrain::omega_to_rpm(
+                tr.ratio(g) * self.forward_speed().max(0.0) / driven_r,
+            );
+            let rpm = if self.powertrain.clutch_locked {
+                self.powertrain.rpm()
+            } else {
+                road_rpm
+            };
+            let limit = p.engine.redline_rpm - 150.0;
+            if self.powertrain.clutch_locked
+                && rpm > limit
+                && road_rpm > 0.8 * limit
+                && g < tr.top_gear()
+            {
                 self.powertrain
                     .request_shift(g + 1, tr.top_gear(), tr.shift_time);
             } else if g > 1 {
+                let rpm = rpm.min(road_rpm);
                 let lower_rpm = rpm * tr.ratio(g - 1) / tr.ratio(g);
                 if rpm < p.engine.idle_rpm + 1500.0 && lower_rpm < p.engine.redline_rpm - 800.0 {
                     self.powertrain
@@ -565,6 +584,12 @@ impl Vehicle {
                 let target =
                     eng.idle_rpm + throttle * (eng.peak_torque_rpm() - eng.idle_rpm).max(0.0);
                 let in_rpm = omega_to_rpm(omega_in.abs());
+                if pt.clutch_locked && in_rpm < eng.idle_rpm - 250.0 {
+                    // The gearbox side has been dragged below idle (the wheels stopped dead, say against a wall):
+                    // open up, as an automated manual's anti-stall does, so the engine keeps running.
+                    pt.clutch_locked = false;
+                    pt.auto_clutch = 0.0;
+                }
                 if pt.shifting() {
                     // Clutch held open while the gear changes.
                     pt.auto_clutch = 0.0;
@@ -909,17 +934,6 @@ impl Vehicle {
         self.time += dt;
     }
 
-    /// The steer angle at which the front tyres would run at zero slip angle right now, rad: where the front
-    /// axle is actually heading relative to the car, from its sideways speed and yaw rate.
-    fn front_kinematic_angle(&self, vx: f64) -> f64 {
-        let up = self.up();
-        let left = up.cross(self.forward());
-        let vy = self.body.vel.dot(left);
-        let yaw = self.body.ang_vel.dot(up);
-        let a = self.params.corners[0].mount.x;
-        ((vy + a * yaw) / vx.max(1.0)).atan()
-    }
-
     pub fn telemetry(&self) -> Telemetry {
         let fwd = self.forward();
         let up = self.up();
@@ -961,32 +975,9 @@ impl Vehicle {
     }
 }
 
-/// Speed above which the grip-aware steering acts, m/s: below it the full lock is always available.
-const STEER_ASSIST_FROM: f64 = 4.0;
-/// How far past the front tyres' peak slip angle the grip-aware steering lets the driver go (estimated: a little
-/// past the peak, so the limit can be felt and a slide caught, without scrubbing the front into understeer).
-const STEER_PAST_PEAK: f64 = 1.15;
 /// Most drag a slipstream can take away (estimated; wind-tunnel and road tests find up to about half for a car
 /// tucked close behind a lorry).
 pub const MAX_SLIPSTREAM: f64 = 0.6;
-
-/// Grip-aware steering (Fun mode): cap the road-wheel angle `target` so the front tyres never run far past their
-/// peak slip angle, given where the front axle is heading now (`kinematic`, from
-/// [`Vehicle::front_kinematic_angle`]). At low speed the cap is wider than the lock, so it changes nothing; at
-/// speed a full keyboard press asks for the most cornering the tyres can give, whatever the grip, downforce or
-/// weather, instead of a fixed share of the lock. The cap only ever reduces what the driver asked for, so the car
-/// never steers itself, and it is centred on the heading, so a counter-steer to catch a slide is still possible.
-fn grip_limited_steer(target: f64, kinematic: f64, p: &VehicleParams) -> f64 {
-    let limit = STEER_PAST_PEAK * p.corners[0].tyre.peak_tan_alpha.atan();
-    let (lo, hi) = (kinematic - limit, kinematic + limit);
-    if target > hi && target > 0.0 {
-        hi.max(0.0)
-    } else if target < lo && target < 0.0 {
-        lo.min(0.0)
-    } else {
-        target
-    }
-}
 
 /// Advance a spin speed by `change` (from the other torques) with a friction brake that can remove up to
 /// `brake` of spin speed. The brake opposes motion and can hold the wheel still, but never reverses it.
@@ -1176,67 +1167,5 @@ mod tests {
             fun_locked, 0,
             "ABS must prevent front wheel lockup while braking in reverse"
         );
-    }
-}
-
-#[cfg(test)]
-mod steer_tests {
-    use super::*;
-    use crate::ground::FlatGround;
-    use crate::world::World;
-
-    const F1: &str = include_str!("../../../vehicles/f1-2025.json");
-
-    /// The F1 in Fun mode at `speed` m/s, full left from straight for 3 s with the throttle holding speed:
-    /// the most lateral g over any 0.5 s and the worst rear slip angle, degrees.
-    fn full_lock(speed: f64) -> (f64, f64) {
-        let spec = apex_spec::parse_vehicle(F1).unwrap();
-        let mut world = World::new(Box::new(FlatGround::default()), Environment::default());
-        let id = world.add_spec(&spec, Mode::Fun, 0.0, 0.0, 0.0).unwrap();
-        world.vehicle_mut(id).body.vel = DVec3::new(speed, 0.0, 0.0);
-        for _ in 0..60 {
-            world.step(1.0 / 60.0);
-        }
-        let (mut best, mut worst_rear) = (0.0f64, 0.0f64);
-        let mut window = std::collections::VecDeque::new();
-        for _ in 0..180 {
-            let v = world.vehicle(id);
-            let throttle = ((speed - v.forward_speed()) * 0.5).clamp(0.0, 1.0);
-            world.set_controls(
-                id,
-                Controls {
-                    steer: 1.0,
-                    throttle,
-                    ..Default::default()
-                },
-            );
-            world.step(1.0 / 60.0);
-            let t = world.vehicle(id).telemetry();
-            window.push_back(t.lat_accel_g.abs());
-            if window.len() > 30 {
-                window.pop_front();
-            }
-            best = best.max(window.iter().sum::<f64>() / window.len() as f64);
-            worst_rear = worst_rear.max(
-                t.wheels[2]
-                    .slip_angle_deg
-                    .abs()
-                    .max(t.wheels[3].slip_angle_deg.abs()),
-            );
-        }
-        (best, worst_rear)
-    }
-
-    #[test]
-    fn full_lock_at_speed_corners_hard_without_spinning() {
-        // A held keyboard press at 72, 144 and 216 km/h: the car pulls hard (more as downforce builds) and the
-        // rear never steps out far, where the old fixed share of the lock let the fronts scrub at low speed.
-        let mut last = 0.0;
-        for speed in [20.0, 40.0, 60.0] {
-            let (g, rear) = full_lock(speed);
-            assert!(g > 1.4 && g > last, "{speed} m/s: {g:.2} g");
-            assert!(rear < 9.0, "{speed} m/s: rear slip {rear:.1} deg");
-            last = g;
-        }
     }
 }

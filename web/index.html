@@ -15,7 +15,9 @@
 </head>
 <body>
 <canvas id="view" aria-label="The road"></canvas>
+<canvas id="sky-fx" aria-hidden="true"></canvas>
 <canvas id="speed-fx" aria-hidden="true"></canvas>
+<div id="curtain" class="curtain" aria-hidden="true" hidden></div>
 
 <!-- Loading and errors -->
 <section id="loading" class="screen center">
@@ -37,12 +39,13 @@
     </div>
     <nav class="menu" aria-label="Main menu">
       <button class="btn primary big" id="drive"><span>DRIVE</span><span class="hint">AN ENDLESS ROAD THROUGH THE NIGHT</span></button>
+      <button class="btn" id="daily"><span>TONIGHT'S ROAD</span><span class="hint" id="daily-hint">ONE WORLD FOR EVERYONE TODAY</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS · DISPLAY · SOUND</span></button>
     </nav>
     <div class="car-card">
       <span class="label bar"><span>YOUR CAR</span></span>
       <span class="strong" id="car-name">F1 CAR</span>
-      <span class="body" id="car-line">Soon: a car you engineer yourself.</span>
+      <span class="body" id="car-line">Tune it at sunrise in the dawn garage.</span>
     </div>
   </div>
   <p class="tag" id="backend-tag">V1.0</p>
@@ -82,6 +85,7 @@
         </div>
       </div>
     </div>
+    <div id="hud-player" hidden></div>
     <button class="box film-btn" id="film-btn" title="Cinematic camera (F)" aria-pressed="false">FILM</button>
     <button class="box icon-btn" id="pause-btn" aria-label="Pause"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="5" height="16" fill="currentColor"/><rect x="12" y="2" width="5" height="16" fill="currentColor"/></svg></button>
   </div>
@@ -118,11 +122,18 @@
   <div class="hud-fork box" id="hud-fork" role="status" hidden>
     <span class="fork-side" id="fork-left"></span><span class="fork-mid" id="fork-dist"></span><span class="fork-side" id="fork-right"></span>
   </div>
+  <div class="hud-wonder box" id="hud-wonder" role="status" hidden></div>
+  <div class="explorer box" id="explorer" hidden aria-label="Explorer map">
+    <span class="h2">MAP <span class="small" id="map-count"></span></span>
+    <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The lands around you, your route and the wonders"></canvas>
+    <span class="small">? marks a wonder not yet found: follow its beacon and pick the road that leads there.</span>
+    <button class="btn" id="explorer-close">CLOSE</button>
+  </div>
   <div class="album box" id="album" hidden aria-label="Postcard album">
     <span class="h2">POSTCARDS <span class="small" id="album-count"></span></span>
     <span class="small">Stop at chai stalls, dhabas, viewpoints and villages, and reach every region. Stamps stay in this browser.</span>
     <div class="album-grid" id="album-grid"></div>
-    <button class="btn" id="album-close">CLOSE (B)</button>
+    <button class="btn" id="album-close">CLOSE</button>
   </div>
   <p class="fps" id="fps" hidden></p>
   <div class="touch" id="touch" hidden>
@@ -148,6 +159,9 @@
       <h1 class="h1" id="pause-title">PAUSED</h1>
       <button class="btn primary" data-action="resume">RESUME</button>
       <button class="btn" data-action="photo">PHOTO MODE</button>
+      <button class="btn" data-action="map">MAP</button>
+      <button class="btn" data-action="album">POSTCARDS</button>
+      <button class="btn" data-action="unstick">BACK ON THE ROAD</button>
       <button class="btn" data-action="restart">NEW ROAD</button>
       <button class="btn" data-go="controls">CONTROLS</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
@@ -159,7 +173,9 @@
       <div class="kv line"><span>TOP SPEED</span><span class="strong" id="p-top">-</span></div>
       <div class="kv line"><span>FUEL USED</span><span class="strong" id="p-fuel">-</span></div>
       <div class="kv line"><span>TERRAINS</span><span class="strong" id="p-biomes">-</span></div>
+      <div class="kv line"><span>WORLD</span><span class="strong" id="p-world">-</span></div>
       <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>
+      <button class="btn" data-action="copy-world">SHARE THIS WORLD</button>
       <span class="label">TONIGHT'S ROUTE</span>
       <canvas class="night-map" id="p-map" width="300" height="140" aria-label="Map of tonight's route"></canvas>
       <p class="body muted-text push">Esc or Start resumes. The physics stops while paused.</p>
@@ -186,7 +202,13 @@
     </div>
     <div class="stack-8">
       <span class="label" id="dawn-route">THE ROUTE</span>
+      <span class="label muted-text" id="dawn-world"></span>
       <canvas class="night-map" id="dawn-map" width="560" height="150" aria-label="Map of the night's route"></canvas>
+    </div>
+    <div class="stack-8">
+      <span class="label">TONIGHT'S CHOICES</span>
+      <canvas class="night-map" id="dawn-tree" width="560" height="220" aria-label="Tonight's forks as a tree: the roads taken in colour, the roads not taken greyed"></canvas>
+      <span class="label muted-text" id="dawn-moments"></span>
     </div>
     <p class="body dawn-judge" id="dawn-judge" hidden></p>
     <div class="card-inner stack-8 dawn-lesson">
@@ -196,7 +218,7 @@
       <p class="body"><span class="label accent">CHANGE ONE THING</span><br><span id="dawn-change"></span></p>
       <p class="body muted-text" id="dawn-measure"></p>
     </div>
-    <p class="body" id="dawn-world"></p>
+    <p class="body" id="dawn-lesson-world"></p>
     <div class="card-inner stack-8 dawn-phys">
       <span class="label accent">TONIGHT'S PHYSICS</span>
       <h2 class="strong" id="dawn-phys-title">-</h2>
@@ -210,6 +232,7 @@
     <div class="dawn-actions">
       <button class="btn primary" data-action="garage">TO THE GARAGE</button>
       <button class="btn" data-action="next-night">NEXT NIGHT</button>
+      <button class="btn" data-action="run-card">SHARE RUN CARD</button>
       <button class="btn" data-action="keep-driving">KEEP DRIVING</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
     </div>
@@ -317,7 +340,7 @@
         </div>
         <div class="row gap-12"><span class="label w160">QUALITY</span>
           <div class="row gap-6" role="radiogroup" aria-label="Picture quality">
-            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Draws coarser when the frame rate drops, finer when there is room">AUTO</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Drops effects, then shadows, when the frame rate drops; keeps the pixels sharp">AUTO</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-quality="high">HIGH</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-quality="low">LOW</button>
           </div>
@@ -328,6 +351,13 @@
             <button class="chip-btn" role="radio" aria-checked="false" data-effects="1">LOW</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-effects="2">HIGH</button>
           </div>
+        </div>
+        <div class="row gap-12"><span class="label w160">HDR SCREEN</span>
+          <div class="row gap-6" role="radiogroup" aria-label="HDR screen">
+            <button class="chip-btn" role="radio" aria-checked="false" data-hdr="1" title="Lights shine past paper white on an HDR display (Chrome with WebGPU)">ON</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-hdr="0">OFF</button>
+          </div>
+          <span class="label" id="hdr-note"></span>
         </div>
         <div class="row gap-12"><span class="label w160">TRAFFIC</span>
           <div class="row gap-6" role="radiogroup" aria-label="Traffic on the endless road">
@@ -347,6 +377,18 @@
         <div class="row gap-12 dial"><label for="set-volume" class="w160">ENGINE VOLUME</label><input id="set-volume" type="range" min="0" max="1.5" step="0.05"></div>
         <div class="row gap-12 dial"><label for="set-music" class="w160">MENU MUSIC</label><input id="set-music" type="range" min="0" max="1" step="0.05"></div>
         <div class="stack-8">
+          <div class="bar"><span class="label">LIVE RADIO</span><span class="label">FROM AUDIUS</span></div>
+          <div class="row gap-6 wrap" role="radiogroup" aria-label="Live radio station" id="radio-stations"></div>
+          <div class="bar"><span class="label">YOUR AUDIUS PLAYLISTS</span><span class="label" id="audius-status">NOT CONNECTED</span></div>
+          <div class="row gap-8 wrap">
+            <input type="text" id="audius-name" class="text-input" placeholder="@your-audius-name" maxlength="64" autocomplete="off" spellcheck="false" aria-label="Your Audius name">
+            <button class="btn small" id="audius-load">LOAD MY PLAYLISTS</button>
+            <button class="btn small" id="audius-forget">FORGET</button>
+          </div>
+          <p class="body muted-text">Make playlists for free at <a href="https://audius.co" target="_blank" rel="noopener">audius.co</a> (browser or phone app), put them in the order you like, then type your Audius name here. Each public playlist becomes a ★ station that plays in your order, and the player's list lets you jump to any song in it. Edit a playlist on Audius and press LOAD again to pick up the changes.</p>
+          <a class="body muted-text" id="radio-now" target="_blank" rel="noopener">PICK A STATION TO STREAM THIS WEEK'S TRENDING TRACKS WHILE YOU DRIVE</a>
+        </div>
+        <div class="stack-8">
           <div class="bar"><span class="label">YOUR MUSIC</span><span class="label" id="own-count">NO SONGS</span></div>
           <div class="row gap-8 wrap">
             <label class="btn small" for="own-files">ADD MUSIC FILES</label>
@@ -355,7 +397,7 @@
           </div>
           <div class="row gap-12 dial"><label for="set-own-volume" class="w160">MUSIC VOLUME</label><input id="set-own-volume" type="range" min="0" max="1" step="0.05"></div>
           <label class="kv check"><span>PLAY BESIDE ANOTHER APP</span><input type="checkbox" id="set-beside"></label>
-          <p class="body muted-text">Songs you add stay in this browser and play shuffled on the night drive (M next song, N on or off). Spotify's rules don't allow its music inside games, so to drive to a Spotify playlist, play it in the Spotify app and tick PLAY BESIDE ANOTHER APP: the game then plays no music and keeps the engine quieter.</p>
+          <p class="body muted-text">Songs you add stay in this browser and play shuffled on the night drive. The player at the top right of the drive shows what's playing and switches between your songs and the live stations; its list button (or L) shows the songs coming up, and clicking one plays it (M next song, N on or off). Spotify's rules don't allow its music inside games, so to drive to a Spotify playlist, play it in the Spotify app and tick PLAY BESIDE ANOTHER APP: the game then plays no music and keeps the engine quieter. A live station plays instead of your songs; MUSIC VOLUME sets both. Live radio streams independent artists from Audius, whose terms allow music in games, and credits each song on screen.</p>
         </div>
       </section>
     </div>

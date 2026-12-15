@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tyreVoice, limitCue, shiftOf, squealOf } from '../src/drive-feel.ts';
+import { tyreVoice, roadVoice, limitCue, shiftOf, squealOf } from '../src/drive-feel.ts';
 
 const road = [0, 0, 0, 0];
 
@@ -69,4 +69,14 @@ test('gear changes: up, down, and not neutral, reverse or a restart', () => {
   assert.equal(shiftOf(0, 1), 0);
   assert.equal(shiftOf(1, -1), 0);
   assert.equal(shiftOf(5, 1), 0);
+});
+
+test('cobbles drum and gravel crunches, asphalt adds nothing', () => {
+  const calm = tyreVoice([1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0], 20);
+  assert.deepEqual(roadVoice(calm, 0, 20), calm);
+  const cob = roadVoice(calm, 4, 20);
+  assert.ok(cob.kerb > 0.4 && cob.kerbHz > 30);
+  assert.ok(roadVoice(calm, 3, 20).dirt > 0.5);
+  // Parked, the surface is silent.
+  assert.equal(roadVoice(tyreVoice([1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0], 0), 4, 0).kerb, 0);
 });

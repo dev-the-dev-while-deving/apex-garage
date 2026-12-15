@@ -1,5 +1,6 @@
 // The page: screens, input, the HUD, and the frame loop. The physics runs in sim-worker.ts; the renderer is
 // the apex-web wasm module. Everything here is plain DOM, so menus cost nothing while driving.
+import { photoGestures } from './photo.ts';
 import { inject } from '@vercel/analytics';
 import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
@@ -8,7 +9,7 @@ import {
   looksLikeWheel, rumble, playRumble, wheelForce, hidAvailable,
 } from './input';
 import { CinemaUi, titleFor } from './cinema.ts';
-import { Governor, pixelStep, effectsFor, type Quality } from './quality.ts';
+import { Governor, pixelStep, effectsFor, shadowsAt, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
@@ -17,17 +18,24 @@ import { dawnCard, booksFromState, readMemory } from './dawn.ts';
 import { chaseOrbit, glide, GLIDE_S, headingOf, titleOrbit, type Orbit } from './title.ts';
 import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
-import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
+import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
+import { MusicPanel, type PlayerView } from './player.ts';
+import { dailySeed, worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { drawRunCard } from './run-card.ts';
+import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { GaragePerfCache, isPerfCancelled } from './garage-perf.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
-import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
+import { Moments, momentAt, STRETCH_M, MOMENT_NAMES, type MomentKind } from './moments.ts';
+import { treeLayout } from './tree.ts';
+import { tyreVoice, roadVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
+import { readWonders, landAreas, nearestUnfound, markFound, parseFound, arrowTo, hint, wonderKey, FOUND_M, HINT_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
 // Initialize Vercel Web Analytics
@@ -99,8 +107,10 @@ interface Settings {
   ffbInvert: boolean;
   shake: number;
   fovKick: number;
-  /// Particles: 0 off, 1 low, 2 high.
+  /// Particles and screen-space tracing (reflections, occlusion, bounce light): 0 off, 1 low, 2 high.
   effects: number;
+  /// Use an HDR display's extra brightness when the browser offers it.
+  hdr: boolean;
   /// Frame-rate governor: AUTO adapts to the device, HIGH and LOW are fixed.
   quality: Quality;
   /// Menu music volume, 0 to 1 (menu sounds follow `sound`).
@@ -110,6 +120,11 @@ interface Settings {
   /// Your own music's volume, 0 to 1, and whether a music app plays beside the game instead.
   ownVolume: number;
   beside: boolean;
+  /// Live radio station (live-radio.ts), '' for none. When one is picked it plays instead of your own files.
+  radio: string;
+  /// Your Audius name, and the public playlists last loaded for it (each one a station).
+  audius: string;
+  lists: { id: string; name: string }[];
 }
 
 /// HUD text as last written, so a frame only touches the page where something changed: rewriting the same text
@@ -124,10 +139,16 @@ let rpmLit = -1;
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, hdr: true, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false, radio: '', audius: '', lists: [] });
 if (typeof settings.traffic !== 'number') settings.traffic = 1;
+if (typeof settings.hdr !== 'boolean') settings.hdr = true;
 if (typeof settings.ownVolume !== 'number') settings.ownVolume = 0.7;
 const ownMusic = new OwnMusic();
+const radio = new LiveRadio();
+if (typeof settings.audius !== 'string') settings.audius = '';
+if (!Array.isArray(settings.lists)) settings.lists = [];
+setPlaylists(settings.lists);
+if (typeof settings.radio !== 'string' || (settings.radio && !station(settings.radio))) settings.radio = '';
 if (typeof settings.beside !== 'boolean') settings.beside = false;
 if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
 if (!['slide', 'tilt', 'buttons'].includes(settings.touchSteer)) settings.touchSteer = 'slide';
@@ -208,6 +229,7 @@ function applyQuality(h: number) {
   floorFor = { level: governor.level, h };
   game.set_pixel_step(pixelStep(governor.level));
   game.set_effects(effectsFor(governor.level, settings.effects));
+  game.set_shadows(shadowsAt(governor.level));
   if (settings.quality === 'auto') saveValue('apex.qlevel', governor.level);
 }
 
@@ -231,17 +253,71 @@ let controlsReturn = 'title';
 /// Where Escape goes from each menu screen: one step back up the menu tree.
 const ESCAPE_TO: Record<string, string> = { controls: 'title' };
 
+/// Whether the player asked their system for less motion: transitions then cut (almost) straight away.
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+/// Screens that fade out rather than vanish (each fades in by itself, see style.css's screen-in), and how long, ms.
+const FADES_OUT = new Set(['loading', 'pause', 'controls', 'photo', 'dawn', 'garage']);
+const FADE_MS = 220;
+/// Hide a screen or panel, fading it out first where it has an exit (its `.out` class) and motion is wanted.
+function fadeHide(el: HTMLElement, fade = true) {
+  if (el.hidden || el.classList.contains('out')) return;
+  if (!fade || calm) { el.hidden = true; return; }
+  el.classList.add('out');
+  el.dataset.outAt = String(window.setTimeout(() => {
+    if (!el.classList.contains('out')) return;
+    el.classList.remove('out');
+    el.hidden = true;
+  }, FADE_MS));
+}
+/// Whether a panel is up (and not on its way out).
+const isOpen = (el: HTMLElement) => !el.hidden && !el.classList.contains('out');
+/// Show a screen or panel, cancelling a fade-out still running on it.
+function fadeShow(el: HTMLElement) {
+  clearTimeout(Number(el.dataset.outAt ?? 0));
+  el.classList.remove('out');
+  el.hidden = false;
+}
+
 function show(name: string) {
   const prev = screen;
   if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
   updateMenuAudio();
-  for (const id of screens) $(id).hidden = id !== name && !((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
+  for (const id of screens) {
+    const on = id === name || ((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
+    if (on) fadeShow($(id));
+    else fadeHide($(id), FADES_OUT.has(id));
+  }
   // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
   const first = $(name).querySelector<HTMLElement>('.primary:not([disabled]):not([hidden])') ?? $(name).querySelector<HTMLElement>('button:not([disabled])');
   if (name === 'pause') pushDialog($('pause'), first);
   else if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
 }
+
+/// The curtain: a fade to black and back over a change of world (a new road, the next night, back to the title),
+/// so the picture never jumps. `change` runs while the screen is black; the curtain lifts once the new world has
+/// had a few frames to draw.
+let curtainBusy = false;
+function curtain(change: () => void | Promise<void>) {
+  if (curtainBusy) return;
+  const c = $('curtain');
+  if (calm) { void change(); return; }
+  curtainBusy = true;
+  c.hidden = false;
+  requestAnimationFrame(() => c.classList.add('on'));
+  window.setTimeout(async () => {
+    try { await change(); } finally {
+      let frames = 0;
+      const lift = () => {
+        if (++frames < 4) { requestAnimationFrame(lift); return; }
+        c.classList.remove('on');
+        window.setTimeout(() => { if (!c.classList.contains('on')) c.hidden = true; curtainBusy = false; }, CURTAIN_MS);
+      };
+      requestAnimationFrame(lift);
+    }
+  }, CURTAIN_MS);
+}
+const CURTAIN_MS = 380;
 
 // ---------- Engine start-up ----------
 
@@ -295,6 +371,7 @@ function configureRenderer(g: Game) {
   g.set_view(settings.view);
   g.set_camera_fx(settings.shake, settings.fovKick);
   g.set_effects(settings.effects);
+  g.set_hdr_display(settings.hdr);
   applyConditions();
   // The game is always the Night Run look (Dev, 2026-12-07): no look or time-of-day choices.
   try { g.set_style(Game.preset('nightrun') ?? ''); } catch { /* keeps the built-in default, also Night Run */ }
@@ -341,7 +418,7 @@ async function boot() {
       throw new StartError('graphics', e);
     }
     configureRenderer(game);
-    $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
+    $('backend-tag').textContent = `V1.0 · ${game.backend()} · ${game.hdr()}`;
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
     worker.onerror = (e) => {
@@ -443,11 +520,16 @@ async function loadCar() {
 
 // ---------- Worker messages ----------
 
+/// Endless mode's traffic as last sent by the physics worker, to hear it go by (audio.ts's PassBys).
+let lastTraffic: Float32Array = new Float32Array(0);
+/// When the sound of the space round the car (tunnel, city) was last looked up, ms.
+let spaceAt = 0;
+
 function onWorker(e: MessageEvent) {
   const m = e.data;
   if (m.type === 'state') {
     state = m.state as Float32Array;
-    if (m.traffic) game?.set_traffic(m.traffic as Float32Array);
+    if (m.traffic) { lastTraffic = m.traffic as Float32Array; game?.set_traffic(lastTraffic); }
   } else if (m.type === 'garage') {
     const w = carWaiting.get(m.id);
     carWaiting.delete(m.id);
@@ -490,6 +572,10 @@ window.addEventListener('keydown', (e) => {
   const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
   if (e.target instanceof HTMLInputElement && e.target.type === 'range' && k !== 'Escape') return;
   if (inInput) return;
+  if (screen === 'pause' && (isOpen($('explorer')) || isOpen($('album')))) {
+    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB') { e.preventDefault(); closePausePanel(); }
+    return;
+  }
   if (screen === 'hud' || screen === 'pause') {
     if (k === 'Escape' || k === 'KeyP') { e.preventDefault(); togglePause(); return; }
   }
@@ -510,12 +596,11 @@ window.addEventListener('keydown', (e) => {
 
       if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
-      if (!MUSIC && endlessSeed !== null && k === 'KeyM' && ownMusic.playing) void ownMusic.next();
-      if (!MUSIC && endlessSeed !== null && k === 'KeyN') {
-        if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(endlessSeed);
-        else flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'ADD YOUR MUSIC IN SETTINGS > SOUND', 2500);
-      }
-      if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
+      if (!MUSIC && endlessSeed !== null && k === 'KeyM') musicNext();
+      if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
+      if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
+      if (endlessSeed !== null && k === 'KeyB') showAlbum(!isOpen($('album')));
+      if (endlessSeed !== null && k === 'Tab') { e.preventDefault(); showExplorer(!isOpen($('explorer'))); }
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
@@ -664,6 +749,8 @@ let endlessBest = loadNumber('apex.endless.best', 0);
 let endlessRecordShown = false;
 /// The biome the car was last in (index into the generator's biome list), to announce a new one.
 let endlessBiome = 0;
+/// `Biome::City`'s index in `Biome::ALL`, where the street echoes.
+const CITY_BIOME = 7;
 /// Biomes crossed this run, in order, and the next distance milestone to announce, m.
 let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
@@ -683,6 +770,8 @@ let wasPanning = false;
 /// The road the title screen shows, and the settings it was started with: DRIVE carries on from it unless they
 /// changed.
 let titleRoad: { seed: number; traffic: number; at: number } | null = null;
+/// A world asked for by a shared link (`?world=CODE`): the first road of the session is that world.
+let sharedWorld = worldFromUrl(location.search);
 /// The glide from the title orbit to the chase camera, while it runs.
 let gliding: { from: Orbit; at: number } | null = null;
 /// The sim's clock when this run began: a run carried on from the title screen started its clock there.
@@ -690,7 +779,7 @@ let runClockFrom = 0;
 
 function prepareTitle() {
   if (!worker) return;
-  const seed = (Math.random() * 0xffffffff) >>> 0;
+  const seed = sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
   titleRoad = { seed, traffic: settings.traffic, at: performance.now() };
   gliding = null;
   conditions.weather = 'clear';
@@ -734,7 +823,13 @@ function startEndless() {
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
-  endlessSeed = fromTitle && titleRoad ? titleRoad.seed : (Math.random() * 0xffffffff) >>> 0;
+  endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
+  dailyRun = endlessSeed === dailySeed(new Date());
+  nightNear = 0;
+  nightBestStreak = 0;
+  roadKind = -1;
+  // A shared world is driven once; NEW ROAD after it rolls a fresh one.
+  sharedWorld = null;
   runClockFrom = fromTitle && state ? state[S.simTime] : 0;
   if (fromTitle && titleRoad && state) {
     gliding = { from: titleOrbit(carHeading(state), (performance.now() - titleRoad.at) / 1000), at: performance.now() };
@@ -766,7 +861,10 @@ function startEndless() {
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
   if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
-  if (ownMusicOn()) ownMusic.start(endlessSeed);
+  if (radioOn()) { radio.attach(menuAudio.context); void radio.start(settings.radio); }
+  else if (ownMusicOn()) ownMusic.start(endlessSeed);
+  $('hud-player').hidden = MUSIC;
+  refreshPlayer();
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
@@ -817,6 +915,8 @@ function leaveEndless() {
   endlessSeed = null;
   showAlbum(false);
   tapeDeck.eject();
+  $('hud-player').hidden = true;
+  player.toggleList(false);
   clearTimeout(titleTimer);
   game?.set_cinematic(false, 0);
   cinema.reset();
@@ -826,6 +926,14 @@ function leaveEndless() {
   applyConditions();
 }
 
+/// Tonight's near misses and best streak, for the run card.
+let nightNear = 0;
+let nightBestStreak = 0;
+/// The last dawn card's distance and average speed, for the run card.
+let dawnNumbers = { km: 0, kmh: 0 };
+/// Whether tonight is the day's shared road (TONIGHT'S ROAD on the title screen).
+let dailyRun = false;
+
 /// When the flow call-out should fade, ms (performance.now).
 let flowCallUntil = 0;
 
@@ -834,6 +942,8 @@ function updateFlowHud() {
   const g = game;
   if (!g) return;
   const f = parseFlow(g.flow_state());
+  nightNear += f.events.filter((e) => e.kind === 'near').length;
+  nightBestStreak = Math.max(nightBestStreak, f.best);
   const el = $('hud-flow');
   el.hidden = false;
   const pct = Math.round(f.level * 100);
@@ -893,19 +1003,56 @@ function updateEndlessHud(s: Float32Array) {
   updateRoadside(s, flashed);
   updateJourney(s);
   updateForks(s);
+  updateWonders(s);
+  updateRoadKind(s);
+  updateMoments(s);
+}
+
+/// Tonight's rare moments (moments.ts), in the order they came, and the stretch of road last looked at.
+let tonightMoments: MomentKind[] = [];
+let momentStretch = -1;
+function updateMoments(s: Float32Array) {
+  if (endlessSeed === null) return;
+  const n = Math.floor(s[S.road] / STRETCH_M);
+  if (n === momentStretch) return;
+  momentStretch = n;
+  const kind = momentAt(endlessSeed, n, endlessBiome, journey.sky);
+  if (!kind || moments.playing) return;
+  moments.start(kind, (endlessSeed ^ n) >>> 0);
+  tonightMoments.push(kind);
+  flash(`RARE MOMENT · ${MOMENT_NAMES[kind]}`, 3500);
+}
+
+/// The kind of road under the car (RoadKind index), so a change of surface is announced.
+let roadKind = -1;
+const ROAD_KIND_HINT = ['', 'OPEN ROAD', 'NO LINES', 'LESS GRIP', 'BUMPY · LESS GRIP'];
+function updateRoadKind(s: Float32Array) {
+  if (!game) return;
+  const k = game.endless_road_kind(s[S.road]);
+  if (k < 0 || k === roadKind) return;
+  const first = roadKind < 0;
+  roadKind = k;
+  if (first || k === 0) return;
+  flash(`${Game.road_kind_name(k).toUpperCase()} · ${ROAD_KIND_HINT[k] ?? ''}`, 2500);
 }
 
 // ---------- Forks and the night map (forks.ts) ----------
 
-/// Tonight's route, the forks taken, the next fork ahead and the last region cell decided.
+/// Tonight's route, the junctions taken, the junction ahead and the last one decided.
 let route: MapPoint[] = [];
 let taken: Taken[] = [];
 let nextFork: Fork | null = null;
 let forkDecided = -1;
 
 function resetForks() {
+  showExplorer(false);
+  lastCar = null;
+  wondersNear = [];
+  $('hud-wonder').hidden = true;
   route = [];
   taken = [];
+  tonightMoments = [];
+  momentStretch = -1;
   nextFork = null;
   forkDecided = -1;
   $('hud-fork').hidden = true;
@@ -915,49 +1062,191 @@ function updateForks(s: Float32Array) {
   if (!game) return;
   const car: [number, number] = [s[0], s[1]];
   record(route, { x: car[0], y: car[1], biome: Math.max(0, endlessBiome) });
-  if (!nextFork || nextFork.cell <= forkDecided) nextFork = readFork(game.endless_fork(car[0] - 1));
+  nextFork = readFork(game.endless_fork());
   const f = nextFork;
   const box = $('hud-fork');
-  if (!f || f.cell <= forkDecided) {
+  if (!f || f.id === forkDecided) {
     box.hidden = true;
     return;
   }
-  const ahead = f.x - car[0];
-  const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
+  // Once the car is clearly on one leg, that leg is the road on.
+  const on = readPicked(game.endless_picked(car[0], car[1]));
+  if (on && on.id === f.id) {
+    takeFork(f, on.right, car);
+    return;
+  }
+  const ahead = f.s - s[S.road];
   if (ahead > ANNOUNCE_M) {
     box.hidden = true;
     return;
   }
-  const [ln, rn] = [Game.biome_name(f.left), Game.biome_name(f.right)];
-  if (ahead > 0) {
-    box.hidden = false;
-    const left = $('fork-left');
-    const right = $('fork-right');
-    left.textContent = `◀ ${ln.toUpperCase()}`;
-    right.textContent = `${rn.toUpperCase()} ▶`;
-    left.style.color = REGION_COLOURS[f.left] ?? '';
-    right.style.color = REGION_COLOURS[f.right] ?? '';
-    const right_ = takesRight(offset);
-    left.classList.toggle('on', !right_);
-    right.classList.toggle('on', right_);
-    txt('fork-dist', ahead > 100 ? `FORK ${Math.round(ahead / 100) * 100} M` : 'FORK');
-    return;
-  }
-  // Under the gantry: the side of the road decides.
-  takeFork(f, takesRight(offset), car);
+  box.hidden = false;
+  const left = $('fork-left');
+  const right = $('fork-right');
+  left.textContent = `◀ ${Game.biome_name(f.left).toUpperCase()}`;
+  right.textContent = `${Game.biome_name(f.right).toUpperCase()} ▶`;
+  left.style.color = REGION_COLOURS[f.left] ?? '';
+  right.style.color = REGION_COLOURS[f.right] ?? '';
+  const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
+  const right_ = takesRight(offset);
+  left.classList.toggle('on', !right_);
+  right.classList.toggle('on', right_);
+  txt('fork-dist', forkSign(Math.max(0, ahead)));
 }
 
-/// Take fork `f`, for the physics and the drawing alike.
+/// Take junction `f` by leg (`right` for the right-hand one), for the physics and the drawing alike.
 function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
-  forkDecided = f.cell;
+  forkDecided = f.id;
   $('hud-fork').hidden = true;
-  const ok = game?.choose_fork(f.cell, right) ?? false;
-  worker?.postMessage({ type: 'fork', cell: f.cell, right });
+  const ok = game?.choose_fork(f.id, right) ?? false;
+  worker?.postMessage({ type: 'fork', cell: f.id, right });
   const biome = right ? f.right : f.left;
-  taken.push({ x: car[0], y: car[1], biome, right });
-  flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR CHOICE`, 3000);
-  nextFork = null;
+  taken.push({ x: car[0], y: car[1], biome, other: right ? f.left : f.right, right });
+  flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR ROAD`, 3000);
   return ok;
+}
+
+// ---------- Hidden wonders and the explorer map (wonders.ts) ----------
+
+/// Wonders found in every world (this browser), the wonders near the car, and when they were last asked for.
+const found = parseFound(loadString('apex.wonders', ''));
+let wondersNear: WonderAt[] = [];
+let wondersAt = -1e9;
+let lastCar: [number, number] | null = null;
+let mapHeading = 0;
+
+function updateWonders(s: Float32Array) {
+  if (!game || endlessSeed === null) return;
+  const [x, y] = [s[0], s[1]];
+  lastCar = [x, y];
+  mapHeading = carHeading(s);
+  const now = performance.now();
+  if (now - wondersAt > 500) {
+    wondersAt = now;
+    wondersNear = readWonders(game.endless_wonders(x, y, HINT_M));
+  }
+  const world = worldCode(endlessSeed);
+  const box = $('hud-wonder');
+  const near = nearestUnfound(wondersNear, found, world, x, y);
+  if (near && near.d <= FOUND_M) {
+    const { newKind } = markFound(found, world, near.w);
+    saveValue('apex.wonders', found);
+    const name = Game.wonder_name(near.w.kind).toUpperCase();
+    flash(newKind ? `NEW WONDER · ${name} · ${found.kinds.length} OF ${KINDS}` : `FOUND · ${name}`, 4000);
+    box.hidden = true;
+    return;
+  }
+  // Not while the first drives' controls guide is up: on a phone on its side the two land on top of each other.
+  box.hidden = !near || guideRun !== null;
+  if (near) txt('hud-wonder', hint(near.d, arrowTo(mapHeading, near.w.x - x, near.w.y - y)));
+}
+
+/// The explorer map: the lands around the car, tonight's route and junctions, and the wonders (found ones by
+/// name, the rest as question marks).
+function drawExplorer(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || !game || !lastCar || endlessSeed === null) return;
+  const { width: w, height: h } = canvas;
+  const span = 9000;
+  const n = 90;
+  const [cx, cy] = lastCar;
+  const land = game.endless_land_map(cx, cy, span / n, n);
+  const px = w / n;
+  ctx.clearRect(0, 0, w, h);
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      ctx.fillStyle = REGION_COLOURS[land[j * n + i]] ?? '#333';
+      ctx.globalAlpha = 0.28;
+      // North (+y) is up.
+      ctx.fillRect(i * px, h - (j + 1) * px, px + 0.5, px + 0.5);
+    }
+  }
+  ctx.globalAlpha = 1;
+  // Name each area of land at its middle (big enough ones only).
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  for (const a of landAreas(land, n)) {
+    if (a.cells < 120) continue;
+    ctx.fillText(Game.biome_name(a.biome).toUpperCase(), (a.i + 0.5) * px, h - (a.j + 0.5) * px);
+  }
+  const at = (x: number, y: number): [number, number] => [w / 2 + ((x - cx) / span) * w, h / 2 - ((y - cy) / span) * h];
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  for (let i = 1; i < route.length; i++) {
+    const [ax, ay] = at(route[i - 1].x, route[i - 1].y);
+    const [bx, by] = at(route[i].x, route[i].y);
+    ctx.strokeStyle = REGION_COLOURS[route[i].biome] ?? '#ccc';
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  for (const t of taken) {
+    const [x, y] = at(t.x, t.y);
+    ctx.beginPath();
+    ctx.arc(x, y, 6, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const world = worldCode(endlessSeed);
+  ctx.font = 'bold 15px monospace';
+  for (const wd of readWonders(game.endless_wonders(cx, cy, span * 0.75))) {
+    const [x, y] = at(wd.x, wd.y);
+    if (x < 0 || y < 0 || x > w || y > h) continue;
+    const got = found.places.includes(wonderKey(world, wd));
+    ctx.fillStyle = got ? '#ffd27a' : '#ffffff';
+    ctx.fillText(got ? '◆' : '?', x, y + 5);
+    if (got) {
+      ctx.font = '10px monospace';
+      ctx.fillText(Game.wonder_name(wd.kind).toUpperCase(), x, y + 18);
+      ctx.font = 'bold 15px monospace';
+    }
+  }
+  // The car, pointing the way it is going.
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(-mapHeading);
+  ctx.fillStyle = '#ff8a4c';
+  ctx.beginPath();
+  ctx.moveTo(9, 0);
+  ctx.lineTo(-6, 5);
+  ctx.lineTo(-6, -5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  txt('map-count', `WONDERS ${found.kinds.length} OF ${KINDS} KINDS · ${found.places.filter((p) => p.startsWith(world + ':')).length} IN THIS WORLD`);
+}
+
+let explorerTimer = 0;
+function showExplorer(on: boolean) {
+  const el = $('explorer');
+  if (on) fadeShow(el); else fadeHide(el);
+  clearInterval(explorerTimer);
+  if (on) {
+    drawExplorer($('explorer-map') as HTMLCanvasElement);
+    explorerTimer = window.setInterval(() => drawExplorer($('explorer-map') as HTMLCanvasElement), 1000);
+  }
+}
+$('explorer-close').onclick = () => closePausePanel();
+
+/// From the pause menu: the map or the postcards over the paused road (the pause menu steps aside until they close),
+/// so touch and gamepad players reach them too.
+function pausePanel(which: 'explorer' | 'album') {
+  if (screen !== 'pause' || endlessSeed === null) return;
+  fadeHide($('pause'));
+  if (which === 'explorer') showExplorer(true); else showAlbum(true);
+  $(`${which}-close`).focus({ preventScroll: true });
+}
+/// Close the map or postcards; from the pause menu, the menu comes back.
+function closePausePanel() {
+  showExplorer(false);
+  showAlbum(false);
+  if (screen === 'pause') {
+    fadeShow($('pause'));
+    pushDialog($('pause'), $('pause').querySelector<HTMLElement>('.primary'));
+  }
 }
 
 /// Draw tonight's route on a canvas: the road coloured by region, a ring where each fork was taken.
@@ -995,6 +1284,39 @@ function drawRing(canvas: HTMLCanvasElement, m: NightMeasures) {
   ctx.font = '10px monospace';
   ctx.fillText(`${max} G`, cx + r - 28, cy - 4);
   ctx.fillText('BRAKE', cx + 4, cy + r - 2);
+}
+
+/// The dawn tree (tree.ts): tonight's forks from dusk at the bottom to dawn at the top, roads not taken greyed.
+function drawTree(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const { width: w, height: h } = canvas;
+  ctx.clearRect(0, 0, w, h);
+  const start = route.length ? route[0].biome : 0;
+  const { segments, labels } = treeLayout(start, taken, w, h);
+  ctx.lineCap = 'round';
+  for (const sg of segments) {
+    ctx.strokeStyle = REGION_COLOURS[sg.biome] ?? '#ccc';
+    ctx.globalAlpha = sg.taken ? 1 : 0.35;
+    ctx.lineWidth = sg.taken ? 4 : 2;
+    ctx.setLineDash(sg.taken ? [] : [4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(sg.x0, sg.y0);
+    ctx.lineTo(sg.x1, sg.y1);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 0.6;
+  ctx.font = '10px monospace';
+  ctx.fillStyle = '#ffffff';
+  for (const l of labels) {
+    ctx.textAlign = l.align;
+    ctx.fillText(Game.biome_name(l.biome).toUpperCase(), l.x, l.y + 3);
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'center';
+  ctx.fillText('DAWN', w / 2, 10);
+  ctx.fillText('DUSK', w / 2, h - 2);
 }
 
 function drawMap(canvas: HTMLCanvasElement) {
@@ -1060,8 +1382,8 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
 /// The postcard album (B on the endless road, and from the setup card).
 function showAlbum(on: boolean) {
   const el = $('album');
-  el.hidden = !on;
-  if (!on) return;
+  if (!on) { fadeHide(el); return; }
+  fadeShow(el);
   const keys = albumKeys();
   const extra = [...postcards].filter((k) => !keys.includes(k));
   $('album-count').textContent = `${keys.filter((k) => postcards.has(k)).length} OF ${keys.length}`;
@@ -1070,7 +1392,7 @@ function showAlbum(on: boolean) {
     return `<div class="postcard${got ? ' got' : ''}">${got ? '' : '? '}${stampLabel(k)}</div>`;
   }).join('');
 }
-$('album-close').onclick = () => showAlbum(false);
+$('album-close').onclick = () => closePausePanel();
 
 const SKY_NEWS: Record<Sky, string> = { clear: ' · SKIES CLEARING', cloudy: ' · CLOUD ROLLING IN', rain: ' · RAIN AHEAD', fog: ' · MIST AHEAD' };
 
@@ -1260,7 +1582,11 @@ async function driveFromGarage() {
   startEndless();
 }
 
-$('garage-drive').onclick = () => { void driveFromGarage(); };
+$('garage-drive').onclick = () => {
+  garageSeq += 1;
+  garagePerf.cancelPending();
+  curtain(driveFromGarage);
+};
 $('garage-back').onclick = () => {
   garageSeq += 1;
   garagePerf.cancelPending();
@@ -1274,6 +1600,7 @@ function showDawn(s: Float32Array) {
   const last = readMemory(loadObject<object>('apex.dawn.last', {}));
   const card = dawnCard(booksFromState(s, S.books), s[S.fuel], journey.driven / 60, nightsDone, last);
   saveValue('apex.dawn.last', card.memory);
+  dawnNumbers = { km: card.km, kmh: card.kmh };
   txt('dawn-night', `NIGHT ${card.night} · ${clockText(journey.hour)}`);
   txt('dawn-km', `${card.km.toFixed(1)} KM`);
   txt('dawn-kmh', `${Math.round(card.kmh)} KM/H`);
@@ -1301,11 +1628,15 @@ function showDawn(s: Float32Array) {
   txt('dawn-judge', judged);
   txt('dawn-route', taken.length ? `THE ROUTE · ${taken.length} FORK${taken.length > 1 ? 'S' : ''}, ${taken.map((t) => Game.biome_name(t.biome).toUpperCase()).join(', ')}` : 'THE ROUTE');
   drawMap($('dawn-map') as HTMLCanvasElement);
+  drawTree($('dawn-tree') as HTMLCanvasElement);
+  const seen = [...new Set(tonightMoments)].map((k) => MOMENT_NAMES[k]);
+  txt('dawn-moments', seen.length ? `RARE MOMENTS TONIGHT · ${seen.join(', ')}` : 'NO RARE MOMENTS TONIGHT · THEY COME ROUND ONE STRETCH IN TEN OR SO');
+  txt('dawn-world', endlessSeed === null ? '' : `WORLD ${worldCode(endlessSeed)}`);
   txt('dawn-lesson-title', card.lesson.title);
   txt('dawn-fact', card.lesson.fact);
   txt('dawn-change', card.lesson.change);
   txt('dawn-measure', card.lesson.measure);
-  txt('dawn-world', card.lesson.world);
+  txt('dawn-lesson-world', card.lesson.world);
   txt('dawn-engine', card.engine);
   txt('dawn-energy', card.fuel);
   const measures = nightMeter.measures();
@@ -1322,6 +1653,7 @@ function showDawn(s: Float32Array) {
   touch.release();
   worker?.postMessage({ type: 'pause', paused: true });
   ownMusic.setPaused(true);
+  radio.setPaused(true);
   show('dawn');
 }
 
@@ -1330,6 +1662,7 @@ function keepDriving() {
   paused = false;
   worker?.postMessage({ type: 'pause', paused: false });
   ownMusic.setPaused(false);
+  radio.setPaused(false);
   show('hud');
 }
 
@@ -1348,6 +1681,7 @@ function togglePause() {
   touch.release();
   worker?.postMessage({ type: 'pause', paused });
   ownMusic.setPaused(paused);
+  radio.setPaused(paused);
   if (paused) {
     fillPause();
     show('pause');
@@ -1364,6 +1698,7 @@ function quit() {
   leaveEndless();
   stopGuide();
   ownMusic.stop();
+  radio.stop();
   prepareTitle();
   show('title');
 }
@@ -1422,8 +1757,14 @@ function stopGuide() {
 
 function flash(text: string, ms: number) {
   const el = $('hud-message');
+  if (isOpen(el) && el.textContent !== text) {
+    // A new message over an old one: play its entrance again.
+    el.classList.remove('again');
+    void el.offsetWidth;
+    el.classList.add('again');
+  }
   el.textContent = text;
-  el.hidden = false;
+  fadeShow(el);
   messageUntil = performance.now() + ms;
 }
 
@@ -1495,7 +1836,7 @@ function updateHud(s: Float32Array, now: number) {
     $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;
     $('as-esc').className = 'chip on';
   }
-  if (now > messageUntil) $('hud-message').hidden = true;
+  if (now > messageUntil) fadeHide($('hud-message'));
 }
 
 function fillPause() {
@@ -1508,6 +1849,7 @@ function fillPause() {
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
   $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
+  $('p-world').textContent = endlessSeed === null ? '-' : worldCode(endlessSeed);
   drawMap($('p-map') as HTMLCanvasElement);
 }
 
@@ -1516,7 +1858,7 @@ function fillPause() {
 const KEYMAP: Record<string, [string, string][]> = {
   keyboard: [['THROTTLE', 'W / UP'], ['BRAKE', 'S / DOWN'], ['STEER', 'A D / LEFT RIGHT'], ['HANDBRAKE', 'SPACE'],
     ['SHIFT UP', 'E'], ['SHIFT DOWN', 'Q'], ['CLUTCH (HOLD)', 'C'], ['CAMERA', 'V'], ['BACK ON TRACK', 'R'],
-    ['NEXT SONG', 'M'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
+    ['NEXT SONG', 'M'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['MAP', 'TAB'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
   gamepad: [['THROTTLE', 'RIGHT TRIGGER'], ['BRAKE', 'LEFT TRIGGER'], ['STEER', 'LEFT STICK'], ['HANDBRAKE', 'A'],
     ['SHIFT UP', 'RIGHT BUMPER'], ['SHIFT DOWN', 'LEFT BUMPER'], ['CLUTCH (HOLD)', 'X'], ['CAMERA', 'Y'],
     ['PAUSE', 'START']],
@@ -1568,6 +1910,12 @@ function syncSettings() {
   game?.set_camera_fx(settings.shake, settings.fovKick);
   floorFor.level = -1;
   for (const b of all('[data-effects]')) b.setAttribute('aria-checked', String(Number(b.dataset.effects) === settings.effects));
+  for (const b of all('[data-hdr]')) b.setAttribute('aria-checked', String((b.dataset.hdr === '1') === settings.hdr));
+  if (game) {
+    game.set_hdr_display(settings.hdr);
+    $('hdr-note').textContent = game.hdr_display_available() ? '' : 'NOT AVAILABLE HERE';
+    $('backend-tag').textContent = `V1.0 · ${game.backend()} · ${game.hdr()}`;
+  }
   for (const b of all('[data-quality]')) b.setAttribute('aria-checked', String(b.dataset.quality === settings.quality));
   for (const b of all('[data-traffic]')) b.setAttribute('aria-checked', String(Number(b.dataset.traffic) === settings.traffic));
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
@@ -1577,7 +1925,10 @@ function syncSettings() {
   $<HTMLInputElement>('set-own-volume').value = String(settings.ownVolume);
   $<HTMLInputElement>('set-beside').checked = settings.beside;
   ownMusic.setVolume(settings.ownVolume);
+  radio.setVolume(settings.ownVolume);
   if (settings.beside || !settings.sound) ownMusic.stop();
+  if (settings.beside || !settings.sound || !settings.radio) radio.stop();
+  for (const b of all('[data-radio]')) b.setAttribute('aria-checked', String(b.dataset.radio === settings.radio));
   showOwnCount();
   updateMenuAudio();
 }
@@ -1592,6 +1943,11 @@ for (const b of all('[data-quality]')) b.onclick = () => {
 for (const b of all('[data-traffic]')) b.onclick = () => {
   settings.traffic = Number(b.dataset.traffic);
   worker?.postMessage({ type: 'traffic', density: settings.traffic });
+  saveSettings();
+  syncSettings();
+};
+for (const b of all('[data-hdr]')) b.onclick = () => {
+  settings.hdr = b.dataset.hdr === '1';
   saveSettings();
   syncSettings();
 };
@@ -1652,13 +2008,199 @@ $<HTMLInputElement>('set-own-volume').oninput = (e) => {
   settings.ownVolume = Number((e.target as HTMLInputElement).value);
   saveSettings();
   ownMusic.setVolume(settings.ownVolume);
+  radio.setVolume(settings.ownVolume);
 };
 $<HTMLInputElement>('set-beside').onchange = (e) => {
   settings.beside = (e.target as HTMLInputElement).checked;
   saveSettings();
   syncSettings();
 };
-ownMusic.onSong = (name) => { if (racing) flash(`♪ ${name.toUpperCase()}`, 3000); };
+ownMusic.onSong = () => refreshPlayer();
+
+// ---------- Live radio (live-radio.ts) ----------
+
+/// Whether a live station should play on this drive.
+function radioOn(): boolean {
+  return settings.sound && !settings.beside && !!settings.radio;
+}
+function buildStationChips() {
+  const row = $('radio-stations');
+  row.innerHTML = '';
+  for (const s of [{ id: '', name: 'OFF' }, ...playlists().map((p) => ({ id: p.id, name: `★ ${p.name.toUpperCase()}` })), ...STATIONS]) {
+    const b = document.createElement('button');
+    b.className = 'chip-btn';
+    b.setAttribute('role', 'radio');
+    b.dataset.radio = s.id;
+    b.textContent = s.name;
+    b.onclick = () => {
+      settings.radio = s.id;
+      saveSettings();
+      syncSettings();
+      // Changing station on a drive tunes straight in.
+      if (racing && endlessSeed !== null && radioOn()) tuneIn(s.id);
+      refreshPlayer();
+    };
+    row.appendChild(b);
+  }
+  for (const b of all('[data-radio]')) b.setAttribute('aria-checked', String(b.dataset.radio === settings.radio));
+}
+buildStationChips();
+showAudiusLists();
+
+/// Load the public playlists of the Audius name typed in Settings > Sound.
+async function connectAudius() {
+  const input = $<HTMLInputElement>('audius-name');
+  const handle = handleFrom(input.value);
+  const status = $('audius-status');
+  if (!handle) {
+    status.textContent = 'TYPE YOUR AUDIUS NAME, E.G. @NIGHTDRIVER';
+    return;
+  }
+  status.textContent = 'LOADING YOUR PLAYLISTS…';
+  try {
+    const lists = await loadPlaylists(handle);
+    settings.audius = handle;
+    settings.lists = lists.slice(0, 50);
+    setPlaylists(settings.lists);
+    if (settings.radio.startsWith('pl:') && !station(settings.radio)) settings.radio = '';
+    saveSettings();
+    buildStationChips();
+    showAudiusLists();
+    refreshPlayer();
+  } catch (e) {
+    console.warn('could not load Audius playlists:', e);
+    status.textContent = String(e).includes('no such') ? `NO AUDIUS ACCOUNT CALLED @${handle.toUpperCase()}` : 'COULD NOT REACH AUDIUS, TRY AGAIN';
+  }
+}
+function showAudiusLists() {
+  $<HTMLInputElement>('audius-name').value = settings.audius ? `@${settings.audius}` : '';
+  const n = playlists().length;
+  $('audius-status').textContent = !settings.audius ? 'NOT CONNECTED'
+    : n ? `@${settings.audius.toUpperCase()} · ${n} PLAYLIST${n > 1 ? 'S' : ''} (★ BELOW AND IN THE PLAYER)`
+    : `@${settings.audius.toUpperCase()} HAS NO PUBLIC PLAYLISTS YET`;
+}
+$('audius-load').onclick = () => void connectAudius();
+$<HTMLInputElement>('audius-name').onkeydown = (e) => { if (e.key === 'Enter') void connectAudius(); e.stopPropagation(); };
+$('audius-forget').onclick = () => {
+  settings.audius = '';
+  settings.lists = [];
+  setPlaylists([]);
+  if (settings.radio.startsWith('pl:')) { settings.radio = ''; radio.stop(); }
+  saveSettings();
+  buildStationChips();
+  showAudiusLists();
+  refreshPlayer();
+};
+radio.onSong = (t) => {
+  const link = $<HTMLAnchorElement>('radio-now');
+  if (!t) {
+    link.textContent = 'COULD NOT REACH THE STATION';
+    link.removeAttribute('href');
+    if (racing) flash('LIVE RADIO COULD NOT CONNECT', 3000);
+    refreshPlayer();
+    return;
+  }
+  link.textContent = `NOW PLAYING: ${credit(t)} (OPEN ON AUDIUS)`;
+  link.href = t.link;
+  refreshPlayer();
+};
+
+// ---------- The music player on the drive screen (player.ts) ----------
+
+function tuneIn(id: string) {
+  ownMusic.stop();
+  radio.attach(menuAudio.context);
+  radio.stop();
+  void radio.start(id);
+}
+/// Next song on whatever is playing (M).
+function musicNext() {
+  if (settings.radio && radio.playing) void radio.next();
+  else if (!settings.radio && ownMusic.playing) void ownMusic.next();
+  refreshPlayer();
+}
+/// Music on or off (N).
+function musicToggle() {
+  if (radioOn() || radio.playing) { ownMusic.stop(); radio.attach(menuAudio.context); radio.toggle(settings.radio); }
+  else if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(endlessSeed ?? 1);
+  else {
+    flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A STATION IN THE PLAYER (TOP RIGHT)', 2500);
+    player.toggleList(false);
+  }
+  refreshPlayer();
+}
+/// The player's picker: a live station, 'own' for your own songs.
+function chooseMusic(id: string) {
+  if (!id) return;
+  settings.beside = false;
+  if (id === 'own') {
+    settings.radio = '';
+    radio.stop();
+    if (ownMusic.tracks.length && settings.sound && !ownMusic.playing) ownMusic.start(endlessSeed ?? 1);
+  } else if (station(id)) {
+    settings.radio = id;
+    if (settings.sound) tuneIn(id);
+  }
+  saveSettings();
+  syncSettings();
+  refreshPlayer();
+}
+const player = new MusicPanel($('hud-player'), {
+  toggle: musicToggle,
+  next: musicNext,
+  prev: () => {
+    if (settings.radio) radio.prev();
+    else ownMusic.prev(endlessSeed ?? 1);
+    refreshPlayer();
+  },
+  pick: (at) => {
+    if (settings.radio) { ownMusic.stop(); radio.attach(menuAudio.context); radio.pick(at); }
+    else ownMusic.pick(at, endlessSeed ?? 1);
+    refreshPlayer();
+  },
+  choose: chooseMusic,
+});
+/// What the player shows now.
+function playerView(): PlayerView {
+  const own = ownMusic.tracks.length > 0;
+  const choice = settings.radio || (own && !settings.beside ? 'own' : '');
+  const choices = [
+    ...(choice ? [] : [{ id: '', name: 'PICK MUSIC…' }]),
+    ...(own ? [{ id: 'own', name: 'YOUR SONGS' }] : []),
+    ...playlists().map((p) => ({ id: p.id, name: `★ ${p.name}` })),
+    ...STATIONS.map((s) => ({ id: s.id, name: `LIVE · ${s.name}` })),
+  ];
+  if (settings.radio) {
+    const t = radio.now;
+    const st = station(settings.radio)!;
+    return {
+      choice, choices,
+      title: t && radio.stationId === st.id ? t.title : radio.playing ? 'TUNING IN…' : st.name,
+      sub: t && radio.stationId === st.id ? `${t.artist} · AUDIUS` : st.playlist ? 'YOUR PLAYLIST ON AUDIUS' : 'TRENDING THIS WEEK ON AUDIUS',
+      link: t && radio.stationId === st.id ? t.link : '',
+      playing: radio.playing,
+      queue: radio.queue(8).map((q) => ({ at: q.at, title: q.track.title, sub: q.track.artist })),
+    };
+  }
+  if (choice === 'own') {
+    const t = ownMusic.now;
+    return {
+      choice, choices,
+      title: t ? t.name : 'YOUR SONGS',
+      sub: `${ownMusic.tracks.length} SONG${ownMusic.tracks.length > 1 ? 'S' : ''} IN THIS BROWSER`,
+      link: '',
+      playing: ownMusic.playing,
+      queue: ownMusic.queue(8).map((q) => ({ at: q.at, title: q.track.name, sub: 'YOUR SONG' })),
+    };
+  }
+  return { choice, choices, title: 'NO MUSIC', sub: settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A LIVE STATION ABOVE', link: '', playing: false, queue: [] };
+}
+function refreshPlayer() {
+  if (endlessSeed === null || MUSIC) return;
+  player.render(playerView());
+}
+// The play state can change on its own (a song ends, a station fails), so check once a second.
+window.setInterval(refreshPlayer, 1000);
 void ownMusic.load().then(showOwnCount);
 
 // Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
@@ -1768,16 +2310,81 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': startEndless(); break;
-      case 'quit': quit(); break;
+      case 'restart': curtain(() => startEndless()); break;
+      case 'quit': curtain(() => quit()); break;
       case 'photo': enterPhoto(); break;
-      case 'next-night': saveValue('apex.setup.change', ''); startEndless(); break;
+      case 'map': pausePanel('explorer'); break;
+      case 'album': pausePanel('album'); break;
+      case 'unstick': resetCar(); togglePause(); break;
+      case 'copy-world': copyWorld(b); break;
+      case 'run-card': shareRunCard(b); break;
+      case 'next-night': saveValue('apex.setup.change', ''); curtain(() => startEndless()); break;
       case 'garage': openGarage(); break;
       case 'keep-driving': keepDriving(); break;
     }
   });
 }
 $('drive').onclick = () => startEndless();
+// The day's shared road: the same world for everyone today, built fresh rather than the one behind the menu.
+$('daily').onclick = () => curtain(() => {
+  sharedWorld = dailySeed(new Date());
+  titleRoad = null;
+  startEndless();
+});
+$('daily-hint').textContent = `ONE WORLD FOR EVERYONE TODAY · ${worldCode(dailySeed(new Date()))}`;
+
+/// Copy a link to this world, so a friend can drive the same land and roads.
+/// The run card (run-card.ts): tonight summed up in one picture, shared where the browser can, else saved.
+function shareRunCard(button: HTMLElement) {
+  if (endlessSeed === null) return;
+  const seed = endlessSeed;
+  const map = document.createElement('canvas');
+  map.width = 560;
+  map.height = 300;
+  drawMap(map);
+  const canvas = drawRunCard({
+    night: nightsDone,
+    km: dawnNumbers.km,
+    kmh: dawnNumbers.kmh,
+    nearMisses: nightNear,
+    bestStreak: nightBestStreak,
+    regions: endlessTrail.map((b) => Game.biome_name(b).toUpperCase()),
+    moments: [...new Set(tonightMoments)].map((k) => MOMENT_NAMES[k]),
+    code: worldCode(seed),
+    link: worldLink(location.origin, location.pathname, seed),
+    date: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase(),
+    daily: dailyRun,
+  }, map);
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const file = new File([blob], `night-run-${worldCode(seed)}.png`, { type: 'image/png' });
+    const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+    if (nav.canShare?.({ files: [file] })) {
+      void navigator.share({ files: [file], title: 'Night Run' }).catch(() => {});
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    const was = button.textContent;
+    button.textContent = 'CARD SAVED';
+    window.setTimeout(() => (button.textContent = was), 1600);
+  }, 'image/png');
+}
+
+function copyWorld(button: HTMLElement) {
+  if (endlessSeed === null) return;
+  const link = worldLink(location.origin, location.pathname, endlessSeed);
+  const done = (ok: boolean) => {
+    const was = button.textContent;
+    button.textContent = ok ? 'LINK COPIED' : worldCode(endlessSeed ?? 0);
+    window.setTimeout(() => (button.textContent = was), 1600);
+  };
+  navigator.clipboard?.writeText(link).then(() => done(true), () => done(false)) ?? done(false);
+}
 
 function wireTablist(root: Element | null, onPick: (tab: HTMLElement) => void) {
   if (!root) return;
@@ -1856,16 +2463,23 @@ function loop(now: number) {
     const wantAudio = live && settings.sound;
     if (wantAudio) {
       audioOn = true;
-      audio.update(state[S.rpm], state[S.throttle], true, mps, feel ? tyreVoice(grip, slide, surf, mps) : undefined);
+      audio.update(state[S.rpm], state[S.throttle], true, mps, feel ? roadVoice(tyreVoice(grip, slide, surf, mps), roadKind, mps) : undefined);
+      audio.traffic(lastTraffic, state[0], state[1], carHeading(state));
+      if (now - spaceAt > 150) {
+        spaceAt = now;
+        audio.setSpace(game.endless_tunnel(state[S.road]), endlessBiome === CITY_BIOME ? 1 : 0);
+      }
     } else if (audioOn) {
       audioOn = false;
       audio.update(0, 0, false);
+      audio.traffic([], 0, 0, 0);
     }
     const gear = state[S.gear];
     if (wantAudio) audio.shift(shiftOf(lastGear, gear));
     lastGear = gear;
     const showFx = live && screen === 'hud' && settings.effects >= 1;
     speedLines.update(mps, Math.min(dt, 0.1), showFx, showFx && feel ? limitCue(grip, slide, surf, mps) : 0);
+    moments.update(Math.min(dt, 0.1), live && screen === 'hud');
   }
   const [w, h] = sizeCanvas();
   const frozen = paused;
@@ -1884,7 +2498,8 @@ function loop(now: number) {
   }
 
   // A photo is read back in the same task the frame was drawn in (WebGPU and WebGL clear the picture after it).
-  if (photoShot) {
+  // Only a frame that really drew (res[0] > 0) holds a picture; otherwise try again on the next one.
+  if (photoShot && res[0] > 0) {
     photoShot = false;
     showCard(($('view') as HTMLCanvasElement).toDataURL('image/png'));
   }
@@ -1898,6 +2513,7 @@ function loop(now: number) {
 }
 
 const speedLines = new SpeedLines($('speed-fx') as HTMLCanvasElement);
+const moments = new Moments($('sky-fx') as HTMLCanvasElement);
 
 // ---------- Photo mode ----------
 
@@ -1905,6 +2521,8 @@ const speedLines = new SpeedLines($('speed-fx') as HTMLCanvasElement);
 const photoCam = { yaw: 0, pitch: 0.25, dist: 9 };
 /// Take a photo on the next frame drawn.
 let photoShot = false;
+/// The last share card's blob link (freed when the next photo replaces it).
+let photoUrl = '';
 
 function photoTurn(dyaw: number, dpitch: number, zoom: number) {
   photoCam.yaw += dyaw;
@@ -1963,18 +2581,20 @@ function showCard(shot: string) {
     g.fillText(new Date().toLocaleDateString(), c.width - pad, img.height + band * 0.38);
     g.fillStyle = '#ff4d6d';
     g.fillText('APEX GARAGE', c.width - pad, img.height + band * 0.72);
-    const url = c.toDataURL('image/png');
-    ($('photo-img') as HTMLImageElement).src = url;
-    ($('photo-save') as HTMLAnchorElement).href = url;
     const share = $('photo-share');
     c.toBlob((blob) => {
       if (!blob) return;
+      // A blob link, not a data: URL: browsers refuse to download long data: URLs (big screens make big PNGs).
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoUrl = URL.createObjectURL(blob);
+      ($('photo-img') as HTMLImageElement).src = photoUrl;
+      ($('photo-save') as HTMLAnchorElement).href = photoUrl;
       const file = new File([blob], 'night-run.png', { type: 'image/png' });
       const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
       share.hidden = !(nav.canShare && nav.canShare({ files: [file] }));
       share.onclick = () => void navigator.share({ files: [file], title: 'Night Run' }).catch(() => {});
-    });
-    $('photo-card').hidden = false;
+      $('photo-card').hidden = false;
+    }, 'image/png');
   };
   img.src = shot;
 }
@@ -1982,38 +2602,8 @@ function showCard(shot: string) {
 $('photo-take').onclick = () => { photoShot = true; };
 $('photo-back').onclick = () => leavePhoto();
 $('photo-close').onclick = () => { $('photo-card').hidden = true; };
-{
-  // Drag to turn round the car, wheel or pinch to zoom.
-  const view = $('view');
-  const pts = new Map<number, { x: number; y: number }>();
-  let pinch = 0;
-  view.addEventListener('pointerdown', (e) => {
-    if (screen !== 'photo') return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    view.setPointerCapture(e.pointerId);
-  });
-  view.addEventListener('pointermove', (e) => {
-    const was = pts.get(e.pointerId);
-    if (screen !== 'photo' || !was) return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 2) {
-      const [a, b] = [...pts.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (pinch > 0) photoTurn(0, 0, pinch / d);
-      pinch = d;
-      return;
-    }
-    photoTurn(-(e.clientX - was.x) * 0.006, (e.clientY - was.y) * 0.005, 1);
-  });
-  const up = (e: PointerEvent) => { pts.delete(e.pointerId); pinch = 0; };
-  view.addEventListener('pointerup', up);
-  view.addEventListener('pointercancel', up);
-  view.addEventListener('wheel', (e) => {
-    if (screen !== 'photo') return;
-    e.preventDefault();
-    photoTurn(0, 0, Math.exp(e.deltaY * 0.001));
-  }, { passive: false });
-}
+// Drag to turn round the car, wheel or pinch to zoom (photo.ts).
+photoGestures($('photo'), () => screen === 'photo' && $('photo-card').hidden, photoTurn);
 
 /// The camera back on the car (after the roadside stops swing it round).
 function aimRig() {
@@ -2038,8 +2628,12 @@ if (new URLSearchParams(location.search).has('test')) {
     hour: (h: number) => { journey.hour = h; },
     fork: () => ({ next: nextFork, taken, decided: forkDecided, points: route.length }),
     music: () => ownMusic.status(),
+    radio: () => radio.status(),
+    player: () => playerView(),
     takeFork: (right: boolean) => (nextFork && state ? takeFork(nextFork, right, [state[0], state[1]]) : null),
     style: (json: string) => game?.set_style(json),
+    wonders: () => ({ near: wondersNear, found }),
+    map: (on: boolean) => showExplorer(on),
   };
 }
 

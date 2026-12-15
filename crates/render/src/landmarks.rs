@@ -38,6 +38,24 @@ impl Kit<'_> {
         }
     }
 
+    /// A box scaled by `scale`, centred at `at` and turned by `rot` (in the landmark's frame).
+    pub fn piece(&mut self, scale: Vec3, at: Vec3, rot: Quat, col: [f32; 3]) {
+        let t = Mat4::from_scale_rotation_translation(
+            scale,
+            self.yaw * rot,
+            self.origin + self.yaw * at,
+        );
+        let start = self.m.vertices.len();
+        self.m.append(&self.cube, t);
+        for v in &mut self.m.vertices[start..] {
+            v.color = [
+                v.color[0] * col[0],
+                v.color[1] * col[1],
+                v.color[2] * col[2],
+            ];
+        }
+    }
+
     /// A box of `size` whose base centre is at `at`.
     pub fn block(&mut self, size: [f32; 3], at: [f32; 3], col: [f32; 3]) {
         let cube = std::mem::take(&mut self.cube);
@@ -72,25 +90,34 @@ pub(crate) const DARK: [f32; 3] = [0.22, 0.20, 0.20];
 pub(crate) const STONE: [f32; 3] = [0.55, 0.53, 0.50];
 
 /// Landmarks for road chunk `k` (its samples `pts`), baked into `m`.
-pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
+pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData, glow: &mut MeshData) {
     if pts.len() < 3 || k == 0 {
         return;
     }
     milestones(e, pts, m);
     let h = hash(e.seed() ^ 0x1A4D, k);
     let mid = pts[pts.len() / 2];
-    let biome = e.biome(mid.pos[0]);
+    let biome = e.biome(mid.pos[0], mid.pos[1]);
     // The city builds its own streets.
     if biome == Biome::City {
         return;
     }
-    // About one chunk in three has a landmark; the passes' flags a little more often.
-    let chance = if biome == Biome::Pass { 0.45 } else { 0.33 };
-    if unit(h, 0) > chance {
+    // About half the chunks have something: a hamlet, the land's own landmark, a wind farm or a mast, or (on
+    // the passes) prayer flags.
+    if unit(h, 0) > 0.5 {
         return;
     }
-    if biome == Biome::Pass && unit(h, 1) < 0.6 {
+    if biome == Biome::Pass && unit(h, 1) < 0.4 {
         prayer_flags(e, &mid, m);
+        return;
+    }
+    let roll = unit(h, 4);
+    if roll < 0.45 {
+        crate::kit::hamlet(e, &mid, h, m, glow);
+        return;
+    }
+    if roll < 0.62 {
+        crate::kit::tall_things(e, &mid, h, m, glow);
         return;
     }
     let side = if h & 1 == 0 { 1.0 } else { -1.0 };
@@ -131,6 +158,12 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
         Biome::Ghat => chai_stall(&mut kit),
         Biome::Pass => stone_hut(&mut kit),
         Biome::Canyon => filling_station(&mut kit),
+        Biome::Dunes => wrecked_bus(&mut kit, pick),
+        Biome::SaltFlat => timing_hut(&mut kit),
+        Biome::Volcanic => observatory(&mut kit),
+        Biome::Tundra => research_station(&mut kit),
+        Biome::Marsh => cabin(&mut kit),
+        Biome::Vineyard => chalet(&mut kit),
         Biome::City => {}
     }
 }
@@ -139,7 +172,7 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
 fn milestones(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
     for p in &pts[..pts.len() - 1] {
         let at_km = (p.s / 1000.0).fract() * 1000.0 < STEP * 0.5;
-        if !at_km || p.s < 1.0 || e.biome(p.pos[0]) != Biome::Ghat {
+        if !at_km || p.s < 1.0 || e.biome(p.pos[0], p.pos[1]) != Biome::Ghat {
             continue;
         }
         let left = [-p.dir[1], p.dir[0]];
@@ -194,6 +227,57 @@ fn water_tower(k: &mut Kit) {
     k.block([4.6, 4.6, 3.6], [0.0, 0.0, 9.0], [0.62, 0.46, 0.30]);
     k.spire(8, [4.8, 4.8], 1.4, [0.0, 0.0, 12.6], [0.50, 0.38, 0.26]);
     k.block([5.0, 4.0, 2.6], [-6.0, -1.0, 0.0], [0.80, 0.66, 0.48]);
+}
+
+/// A bus abandoned in the sand, half buried and tilted, its paint sun-bleached.
+fn wrecked_bus(k: &mut Kit, pick: f32) {
+    let paint = if pick < 0.5 {
+        [0.62, 0.66, 0.58]
+    } else {
+        [0.78, 0.55, 0.30]
+    };
+    k.block([11.0, 2.6, 2.2], [0.0, 0.0, -0.4], paint);
+    k.block([11.2, 2.7, 0.25], [0.0, 0.0, 1.8], [0.55, 0.45, 0.35]);
+    for x in [-4.0, -2.0, 0.0, 2.0, 4.0] {
+        k.block([1.4, 2.8, 0.7], [x, 0.0, 0.8], DARK);
+    }
+    k.block([3.0, 2.2, 1.0], [7.5, 1.0, 0.0], [0.86, 0.70, 0.46]);
+}
+
+/// A speed-record timing hut on the salt: a white cabin, a tall flag mast and a row of distance boards.
+fn timing_hut(k: &mut Kit) {
+    k.block([5.0, 3.6, 2.6], [0.0, 0.0, 0.0], WHITE);
+    k.block([5.6, 4.2, 0.3], [0.0, 0.0, 2.6], [0.75, 0.15, 0.12]);
+    k.block([2.2, 0.15, 0.9], [0.0, -1.85, 1.2], DARK);
+    k.block([0.18, 0.18, 9.0], [3.6, 0.0, 0.0], [0.7, 0.7, 0.72]);
+    k.block([1.8, 0.05, 1.1], [4.5, 0.0, 7.8], [0.95, 0.8, 0.1]);
+    for i in 0..4 {
+        k.block([0.2, 0.2, 1.6], [-6.0 - i as f32 * 4.0, -1.0, 0.0], DARK);
+        k.block([1.6, 0.12, 0.9], [-6.0 - i as f32 * 4.0, -1.0, 1.6], WHITE);
+    }
+}
+
+/// A volcano observatory: a squat concrete block under a silver dome, a seismograph mast beside it.
+fn observatory(k: &mut Kit) {
+    k.block([6.0, 6.0, 3.0], [0.0, 0.0, 0.0], [0.55, 0.55, 0.56]);
+    k.spire(10, [5.4, 5.4], 2.6, [0.0, 0.0, 3.0], [0.78, 0.80, 0.84]);
+    k.block([0.8, 0.2, 1.6], [0.0, -3.05, 0.0], DARK);
+    k.block([0.25, 0.25, 11.0], [4.5, 1.5, 0.0], [0.6, 0.6, 0.62]);
+    k.block([0.6, 0.6, 0.4], [4.5, 1.5, 11.0], [0.9, 0.2, 0.1]);
+}
+
+/// A polar research station: a red box on stilts, a radio mast, a fuel tank.
+fn research_station(k: &mut Kit) {
+    for (x, y) in [(-3.0, -1.8), (3.0, -1.8), (-3.0, 1.8), (3.0, 1.8)] {
+        k.block([0.3, 0.3, 1.6], [x, y, 0.0], DARK);
+    }
+    k.block([8.0, 4.4, 2.8], [0.0, 0.0, 1.6], [0.78, 0.16, 0.12]);
+    k.block([8.2, 4.6, 0.25], [0.0, 0.0, 4.4], WHITE);
+    for x in [-2.4, 0.0, 2.4] {
+        k.block([1.0, 0.15, 0.8], [x, -2.25, 2.6], [0.85, 0.8, 0.5]);
+    }
+    k.block([0.2, 0.2, 13.0], [-6.0, 2.0, 0.0], [0.7, 0.7, 0.7]);
+    k.block([3.0, 2.0, 2.0], [7.0, 2.5, 0.0], [0.82, 0.82, 0.78]);
 }
 
 pub(crate) fn chalet(k: &mut Kit) {
@@ -326,30 +410,36 @@ mod tests {
 
     #[test]
     fn landmarks_turn_up_in_every_biome_and_stay_off_the_road() {
-        let mut e = Endless::new(2024);
-        e.ensure(80_000.0);
+        // A few worlds between them pass every kind of land.
         let mut seen = std::collections::HashSet::new();
-        for k in 1..(78_000.0 / (STEP * 64.0)) as u64 {
-            let Some(pts) = chunk_points(&e, k) else {
-                continue;
-            };
-            let mut m = MeshData::default();
-            landmarks(&e, k, &pts, &mut m);
-            if m.vertices.is_empty() {
-                continue;
+        for seed in [2024u64, 7, 11, 31] {
+            if seen.len() == Biome::ALL.len() - 1 {
+                break;
             }
-            seen.insert(e.biome(pts[32].pos[0]) as u8);
-            // Nothing low over the asphalt: any vertex above the road surface must be high (flags) or off it.
-            for v in &m.vertices {
-                let [x, y, z] = v.pos;
-                if let Some((_, road)) =
-                    e.road_near(x as f64, y as f64, apex_spec::endless::ROAD_WIDTH / 2.0)
-                {
-                    assert!(
-                        (z as f64) < road + 0.05 || (z as f64) > road + 4.5,
-                        "landmark at {:.2} m over the road in chunk {k}",
-                        z as f64 - road
-                    );
+            let mut e = Endless::new(seed);
+            e.ensure(100_000.0);
+            for k in 1..(98_000.0 / (STEP * 64.0)) as u64 {
+                let Some(pts) = chunk_points(&e, k) else {
+                    continue;
+                };
+                let mut m = MeshData::default();
+                landmarks(&e, k, &pts, &mut m, &mut MeshData::default());
+                if m.vertices.is_empty() {
+                    continue;
+                }
+                seen.insert(e.biome(pts[32].pos[0], pts[32].pos[1]) as u8);
+                // Nothing low over the asphalt: any vertex above the road surface must be high (flags) or off it.
+                for v in &m.vertices {
+                    let [x, y, z] = v.pos;
+                    if let Some((_, road)) =
+                        e.road_near(x as f64, y as f64, apex_spec::endless::ROAD_WIDTH / 2.0)
+                    {
+                        assert!(
+                            (z as f64) < road + 0.05 || (z as f64) > road + 4.5,
+                            "landmark at {:.2} m over the road in chunk {k}",
+                            z as f64 - road
+                        );
+                    }
                 }
             }
         }

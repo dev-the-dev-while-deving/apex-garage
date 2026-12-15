@@ -11,7 +11,7 @@ type In =
   | { type: 'pause'; paused: boolean }
   | { type: 'wetness'; value: number }
   | { type: 'reset' }
-  | { type: 'fork'; cell: number; right: boolean }
+  | { type: 'fork'; cell: number; right: boolean } // cell: the junction's id; right: its right-hand leg
   | { type: 'stop' }
   | { type: 'garage'; id: number; op: 'cars' | 'upgrades' | 'build' | 'perf'; a?: string; b?: string };
 

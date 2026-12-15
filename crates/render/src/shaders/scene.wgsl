@@ -26,6 +26,7 @@ struct Globals {
     street_pos: array<vec4f, 64>, // streetlights: xyz, w = strength (0 = off)
     street_col: array<vec4f, 64>, // rgb, w = reach, m
     liveries: array<Livery, 16>,
+    hdr: vec4f,                  // x = emissive gain (1 without HDR)
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -162,6 +163,82 @@ fn vnoise2(p: vec2f) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// The road's running surface, painted per pixel at true size (see `road_mesh` in endless.rs). `code` is the
+// vertex colour: road direction in red/green, kind and position across the road in blue.
+fn road_surface(code: vec3f, w: vec3f, view_z: f32) -> vec3f {
+    let d = normalize(code.xy * 2.0 - 1.0 + vec2f(1e-5, 0.0));
+    let kb = code.z * 6.0;
+    let kind = clamp(floor(kb + 0.005), 0.0, 5.0);
+    let across = clamp((kb - kind) / 0.98, 0.0, 1.0);
+    let c = (across - 0.5) * 9.0;
+    let a = dot(w.xy, d);
+    let near = 1.0 - smoothstep(20.0, 80.0, view_z);
+    let mid = 1.0 - smoothstep(60.0, 240.0, view_z);
+    // Wheel tracks of two lanes, worn darker and smoother.
+    var wear = 0.0;
+    for (var t = 0; t < 4; t++) {
+        let x = array<f32, 4>(-3.1, -1.4, 1.4, 3.1)[t];
+        wear += exp(-pow((c - x) / 0.42, 2.0));
+    }
+    wear = min(wear, 1.0);
+    let stain = vnoise2(w.xy * 0.07) * 0.6 + vnoise2(w.xy * 0.23 + vec2f(3.1, 7.7)) * 0.4;
+    let speck = hash2(vec2i(floor(w.xy * 26.0)));
+    let grain = (hash2(vec2i(floor(w.xy * 13.0 + vec2f(91.0, 17.0)))) - 0.5);
+    var col: vec3f;
+    if (kind > 3.5 && kind < 4.5) {
+        // Setts, 18 x 12 cm, laid in rows across the road with every other row shifted half a stone.
+        let row = floor(a / 0.12);
+        let cx = c + select(0.0, 0.09, fract(row * 0.5) > 0.25);
+        let cell = vec2f(cx / 0.18, a / 0.12);
+        let f = fract(cell);
+        let edge = min(min(f.x, 1.0 - f.x) * 1.5, min(f.y, 1.0 - f.y));
+        let tone = 0.88 + 0.22 * hash2(vec2i(floor(cell)));
+        let base = vec3f(0.44, 0.42, 0.40);
+        let stones = base * tone * mix(0.55, 1.0, smoothstep(0.05, 0.14, edge)) * (1.0 + 0.08 * (f.y - 0.5));
+        let show = 1.0 - smoothstep(10.0, 35.0, view_z);
+        col = mix(base * 0.9, stones, show) * (1.0 - 0.1 * wear);
+        col *= 1.0 + (stain - 0.5) * 0.25 * mid;
+    } else if (kind > 2.5 && kind < 3.5) {
+        // Gravel: loose stones, packed darker in the wheel tracks, a loose ridge between them.
+        let base = vec3f(0.60, 0.52, 0.40);
+        let stones = 0.82 + 0.34 * speck;
+        col = base * mix(1.0, stones, near * (1.0 - 0.6 * wear)) * (1.0 - 0.2 * wear);
+        col *= 1.0 + (stain - 0.5) * 0.35 * mid + grain * 0.1 * near;
+    } else {
+        var base = vec3f(0.30, 0.31, 0.34);
+        var crack_amt = 1.0;
+        if (kind > 0.5 && kind < 1.5) {
+            base = vec3f(0.20, 0.21, 0.23);
+            crack_amt = 0.3;
+        } else if (kind > 1.5 && kind < 2.5) {
+            base = vec3f(0.34, 0.35, 0.34);
+            crack_amt = 1.4;
+        } else if (kind > 4.5) {
+            base = vec3f(0.30, 0.31, 0.34) * 0.74;
+            crack_amt = 0.0;
+        }
+        col = base * (1.0 - 0.17 * wear);
+        // Light aggregate stones and fine grain, both fading out where a pixel covers more than they show.
+        let stone = step(0.9, speck) * (1.0 - 0.7 * wear);
+        col *= 1.0 + stone * 0.22 * near + grain * 0.06 * near * (1.0 - 0.5 * wear);
+        col *= 1.0 + (stain - 0.5) * 0.28 * mid;
+        // Tar-sealed cracks: thin dark lines along one noise contour, only where a second noise allows.
+        // Warped, and cut into short runs by a second noise, so they wander and break instead of closing in rings.
+        let warp = vec2f(vnoise2(w.xy * 0.9), vnoise2(w.xy * 0.9 + vec2f(5.2, 1.3))) - 0.5;
+        let cp = vec2f(a, c) * vec2f(0.7, 1.1) + warp * 0.8;
+        let crack = 1.0 - smoothstep(0.008, 0.02, abs(vnoise2(cp + vec2f(17.0, 4.0)) - 0.5));
+        let runs = 1.0 - smoothstep(0.08, 0.16, abs(vnoise2(cp * 0.6 + vec2f(3.0, 21.0)) - 0.5));
+        let mask = runs * smoothstep(0.5, 0.65, vnoise2(w.xy * 0.05 + vec2f(40.0, 9.0)));
+        col *= 1.0 - crack * mask * crack_amt * 0.45 * near;
+        // Lanes crumble at the edges into the verge.
+        if (kind > 1.5 && kind < 2.5) {
+            let crumble = smoothstep(3.7, 4.5, abs(c) + (vnoise2(vec2f(a * 0.9, c)) - 0.5) * 1.2);
+            col = mix(col, vec3f(0.42, 0.38, 0.30) * (0.85 + 0.3 * speck), crumble);
+        }
+    }
+    return col;
+}
+
 // Multiplier for a matte surface's colour: stains, grain, blocks and grime, fading out with distance
 // (where a low-resolution pixel covers more than the pattern it would show).
 fn surface_texture(w: vec3f, n: vec3f, view_z: f32) -> f32 {
@@ -170,8 +247,9 @@ fn surface_texture(w: vec3f, n: vec3f, view_z: f32) -> f32 {
     if (abs(n.z) > 0.7) {
         // Ground, roofs, pavements: broad stains, then grain at three scales.
         let stain = vnoise2(w.xy * 0.11) * 0.6 + vnoise2(w.xy * 0.37 + vec2f(5.3, 1.7)) * 0.4;
-        let fine = hash2(vec2i(floor(w.xy * 2.8))) - 0.5;
-        let med = hash2(vec2i(floor(w.xy * 0.65))) - 0.5;
+        // Smooth noise, not square cells: square cells read as blocks from a distance.
+        let fine = vnoise2(w.xy * 2.8) - 0.5;
+        let med = vnoise2(w.xy * 0.65) - 0.5;
         let micro = hash2(vec2i(floor(w.xy * 6.5))) - 0.5;
         let grain = fine * 0.55 + med * 0.15 + micro * 0.3;
         return 1.0 + (stain - 0.5) * 0.30 * far + grain * 0.20 * near;
@@ -236,8 +314,14 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     var lit_amount = i.lit;
     var base_color = i.color;
     var mat_kind = 1u;
+    var road = false;
 
-    if (lit_amount > 9.5) {
+    if (lit_amount > 6.5 && lit_amount < 7.5) {
+        // The road's running surface: asphalt, setts or gravel painted per pixel.
+        base_color = road_surface(i.vcol, i.world, i.view_z);
+        lit_amount = 1.0;
+        road = true;
+    } else if (lit_amount > 9.5) {
         // Liveried glossy car body: paint panels (near-white vertex colour) take the livery and
         // glossy car paint shading; darker trim/glass panels get high-gloss trim shading.
         let l = g.liveries[min(u32(lit_amount - 10.0 + 0.5), 15u)];
@@ -302,7 +386,7 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
 
     // Surface texture on every matte world surface (procedural, in world space so it never swims):
     // ground gets stains and grain, walls get courses of blocks and panels with streaks of grime.
-    if (mat_kind == 1u && !showroom) {
+    if (mat_kind == 1u && !showroom && !road) {
         base_color *= surface_texture(i.world, n, i.view_z);
     }
 
@@ -453,12 +537,21 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         let paint_fres = pow(1.0 - ndv, 3.2);
         let refl_amt = mix(0.05, 0.42, paint_fres) * upward;
         let horizon_glint = exp(-abs(refl.z - 0.05) * 14.0) * (0.20 + 0.45 * paint_fres) * upward;
-        let rim_strength = pow(1.0 - ndv, 3.2) * smoothstep(-0.1, 0.65, n.z + 0.35);
-        let rim_col = select(mix(g.fog.rgb, g.sun_color.rgb, 0.55), vec3f(0.50, 0.80, 1.0), showroom);
+        // At night the fog and sun are near black, so the paint would read as a dark lump: a cool moonlit rim
+        // and a soft fill from above keep the car's colour and shape readable.
+        let night = select(g.extra.y, 0.0, showroom);
+        let rim_strength = pow(1.0 - ndv, 3.2) * smoothstep(-0.1, 0.65, n.z + 0.35) * (1.0 + 1.6 * night);
+        let rim_col = select(
+            mix(mix(g.fog.rgb, g.sun_color.rgb, 0.55), vec3f(0.40, 0.50, 0.78), night),
+            vec3f(0.50, 0.80, 1.0),
+            showroom,
+        );
+        let moon_fill = base_color * vec3f(0.16, 0.18, 0.26) * night * (0.4 + 0.6 * upward);
         c = mix(c, env_refl, refl_amt)
             + env_refl * horizon_glint * 0.42
             + key_col * spec * 0.78
-            + rim_col * rim_strength * 0.26;
+            + rim_col * rim_strength * 0.26
+            + moon_fill;
     } else if (mat_kind == 4u) {
         // Car trim, dark smoked glass & chrome: sleek tinted sky reflection with crisp specular
         // glint while keeping smoked side windows dark rather than clipping to solid white.
@@ -533,10 +626,19 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     // so bloom.wgsl can cleanly isolate them without affecting unit-normal decoding in post.wgsl.
     let max_c = max(c.r, max(c.g, c.b));
     let is_emissive = (mat_kind == 0u) && (max_c > 0.42);
-    let n_scale = select(0.5, 0.22, is_emissive);
+    // Matte flat ground (road, paving, land; not the car) is flagged with a shorter normal too, so the traced
+    // reflections in post.wgsl only mirror on the ground.
+    let is_ground = mat_kind == 1u && n.z > 0.75 && !showroom;
+    let n_scale = select(select(0.5, 0.42, is_ground), 0.22, is_emissive);
+    // HDR: lamps, neon and brake lights shine brighter than white; the tone map rolls them off later, with
+    // their colour, so a neon tube reads as a hot core in a coloured glow instead of a flat white bar.
+    if (is_emissive) {
+        c *= g.hdr.x;
+    }
 
     var o: FOut;
-    o.color = vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), f32(d16 >> 8u) / 255.0);
+    // Clamped to what a half float holds (an 8-bit target clips at 1 by itself).
+    o.color = vec4f(clamp(c, vec3f(0.0), vec3f(64.0)), f32(d16 >> 8u) / 255.0);
     o.gbuf = vec4f(n * n_scale + 0.5, f32(d16 & 255u) / 255.0);
     return o;
 }

@@ -25,11 +25,17 @@ fn main() {
             continue;
         };
         let mut m = mesh::MeshData::default();
-        apex_render::landmarks::landmarks(&world.road, k, &pts, &mut m);
+        apex_render::landmarks::landmarks(
+            &world.road,
+            k,
+            &pts,
+            &mut m,
+            &mut mesh::MeshData::default(),
+        );
         if m.vertices.len() < 40 {
             continue;
         }
-        let biome = world.road.biome(pts[32].pos[0]);
+        let biome = world.road.biome(pts[32].pos[0], pts[32].pos[1]);
         let n = seen.iter().filter(|b| **b == biome).count();
         if n >= 2 {
             continue;

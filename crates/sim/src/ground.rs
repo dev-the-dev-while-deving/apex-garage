@@ -109,6 +109,16 @@ impl Surface {
         grip: 0.95,
         rolling: 1.5,
     };
+    /// A packed gravel road. Estimated: between loose gravel traps and asphalt, as rally stages on hard gravel.
+    pub const GRAVEL_ROAD: Surface = Surface {
+        grip: 0.75,
+        rolling: 2.5,
+    };
+    /// Stone setts. Estimated: a little less grip and a little more drag than asphalt.
+    pub const COBBLES: Surface = Surface {
+        grip: 0.88,
+        rolling: 1.6,
+    };
 }
 
 /// Ground laid out from a track file: asphalt on the track, kerbs on the outside of corners, grass elsewhere,
@@ -208,19 +218,29 @@ impl EndlessGround {
 impl Ground for EndlessGround {
     fn sample(&self, x: f64, y: f64) -> GroundHit {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());
-        let surface = match e.patch(x, y) {
-            apex_spec::Patch::Asphalt => Surface::ASPHALT,
+        let (patch, kind) = e.surface(x, y);
+        let surface = match patch {
+            apex_spec::Patch::Asphalt => match kind {
+                apex_spec::RoadKind::Gravel => Surface::GRAVEL_ROAD,
+                apex_spec::RoadKind::Cobbles => Surface::COBBLES,
+                _ => Surface::ASPHALT,
+            },
             apex_spec::Patch::Kerb => Surface::KERB,
             apex_spec::Patch::Grass
                 if matches!(
-                    e.biome(x),
-                    apex_spec::Biome::Desert | apex_spec::Biome::Canyon
+                    e.biome(x, y),
+                    apex_spec::Biome::Desert | apex_spec::Biome::Canyon | apex_spec::Biome::Dunes
                 ) =>
             {
                 Surface::SAND
             }
+            // Hard salt crust grips like a kerb; lava fields are loose cinder.
+            apex_spec::Patch::Grass if e.biome(x, y) == apex_spec::Biome::SaltFlat => Surface::KERB,
+            apex_spec::Patch::Grass if e.biome(x, y) == apex_spec::Biome::Volcanic => {
+                Surface::GRAVEL
+            }
             // The city's verges are paved.
-            apex_spec::Patch::Grass if e.biome(x) == apex_spec::Biome::City => Surface::KERB,
+            apex_spec::Patch::Grass if e.biome(x, y) == apex_spec::Biome::City => Surface::KERB,
             apex_spec::Patch::Grass | apex_spec::Patch::Gravel => Surface::GRASS,
         };
         let (height, n) = e.height_normal(x, y);
@@ -288,7 +308,7 @@ mod tests {
         while s < 4800.0 {
             let p = e.at(s).unwrap();
             let left = [-p.dir[1], p.dir[0]];
-            if e.biome(p.pos[0]) == apex_spec::Biome::City {
+            if e.biome(p.pos[0], p.pos[1]) == apex_spec::Biome::City {
                 let (x, y) = (p.pos[0] + left[0] * 13.0, p.pos[1] + left[1] * 13.0);
                 if let Some((depth, n)) = g.wall(x, y, p.z + 0.5) {
                     assert!(depth > 0.0 && n.z == 0.0);

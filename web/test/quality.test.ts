@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Governor, pixelStep, effectsFor, LEVELS, LOW_LEVEL } from '../src/quality.ts';
+import { Governor, pixelStep, effectsFor, shadowsAt, LEVELS, LOW_LEVEL } from '../src/quality.ts';
 
 /// Feed `seconds` of frames at `fps` and answer the level afterwards.
 function run(g: Governor, fps: number, seconds: number): number {
@@ -8,13 +8,16 @@ function run(g: Governor, fps: number, seconds: number): number {
   return g.level;
 }
 
-test('each level down draws no more pixels than the one above, and the bottom is coarser than the top', () => {
+test('each level down costs less, and pixels grow by at most one size, only at the bottom', () => {
   assert.equal(pixelStep(0), 0);
   for (let l = 1; l < LEVELS.length; l++) {
     assert.ok(pixelStep(l) >= pixelStep(l - 1));
-    assert.ok(pixelStep(l) > pixelStep(l - 1) || LEVELS[l].effects < LEVELS[l - 1].effects, `level ${l} changes nothing`);
+    const cheaper = pixelStep(l) > pixelStep(l - 1) || LEVELS[l].effects < LEVELS[l - 1].effects || (shadowsAt(l - 1) && !shadowsAt(l));
+    assert.ok(cheaper, `level ${l} changes nothing`);
   }
-  assert.ok(pixelStep(LEVELS.length - 1) >= 2);
+  assert.equal(pixelStep(LEVELS.length - 1), 1);
+  for (let l = 0; l < LEVELS.length - 1; l++) assert.equal(pixelStep(l), 0, `level ${l} keeps the look's pixels`);
+  assert.equal(pixelStep(LOW_LEVEL), 0, 'LOW keeps the look\'s pixels');
   assert.equal(effectsFor(0, 2), 2);
   assert.equal(effectsFor(1, 2), 1);
   assert.equal(effectsFor(3, 2), 0);
@@ -39,7 +42,7 @@ test('when lowering buys nothing it goes back to full quality and stops', () => 
   const g = new Governor('auto');
   run(g, 30, 2.1);
   assert.equal(g.level, 1);
-  // Fewer particles alone isn't judged: it goes on to a coarser picture before deciding.
+  // Fewer particles alone isn't judged: it goes on to dropping the tracing before deciding.
   run(g, 30, 2.1);
   assert.equal(g.level, 2);
   assert.ok(!g.frozen);
