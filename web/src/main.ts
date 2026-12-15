@@ -30,6 +30,7 @@ import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
+import { readWonders, landAreas, nearestUnfound, markFound, parseFound, arrowTo, hint, wonderKey, FOUND_M, HINT_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
 // Initialize Vercel Web Analytics
@@ -521,6 +522,7 @@ window.addEventListener('keydown', (e) => {
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
       if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
       if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
+      if (endlessSeed !== null && k === 'Tab') { e.preventDefault(); showExplorer($('explorer').hidden); }
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
@@ -907,6 +909,7 @@ function updateEndlessHud(s: Float32Array) {
   updateRoadside(s, flashed);
   updateJourney(s);
   updateForks(s);
+  updateWonders(s);
 }
 
 // ---------- Forks and the night map (forks.ts) ----------
@@ -918,6 +921,10 @@ let nextFork: Fork | null = null;
 let forkDecided = -1;
 
 function resetForks() {
+  showExplorer(false);
+  lastCar = null;
+  wondersNear = [];
+  $('hud-wonder').hidden = true;
   route = [];
   taken = [];
   nextFork = null;
@@ -972,6 +979,130 @@ function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
   flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR ROAD`, 3000);
   return ok;
 }
+
+// ---------- Hidden wonders and the explorer map (wonders.ts) ----------
+
+/// Wonders found in every world (this browser), the wonders near the car, and when they were last asked for.
+const found = parseFound(loadString('apex.wonders', ''));
+let wondersNear: WonderAt[] = [];
+let wondersAt = -1e9;
+let lastCar: [number, number] | null = null;
+let mapHeading = 0;
+
+function updateWonders(s: Float32Array) {
+  if (!game || endlessSeed === null) return;
+  const [x, y] = [s[0], s[1]];
+  lastCar = [x, y];
+  mapHeading = carHeading(s);
+  const now = performance.now();
+  if (now - wondersAt > 500) {
+    wondersAt = now;
+    wondersNear = readWonders(game.endless_wonders(x, y, HINT_M));
+  }
+  const world = worldCode(endlessSeed);
+  const box = $('hud-wonder');
+  const near = nearestUnfound(wondersNear, found, world, x, y);
+  if (near && near.d <= FOUND_M) {
+    const { newKind } = markFound(found, world, near.w);
+    saveValue('apex.wonders', found);
+    const name = Game.wonder_name(near.w.kind).toUpperCase();
+    flash(newKind ? `NEW WONDER · ${name} · ${found.kinds.length} OF ${KINDS}` : `FOUND · ${name}`, 4000);
+    box.hidden = true;
+    return;
+  }
+  box.hidden = !near;
+  if (near) txt('hud-wonder', hint(near.d, arrowTo(mapHeading, near.w.x - x, near.w.y - y)));
+}
+
+/// The explorer map: the lands around the car, tonight's route and junctions, and the wonders (found ones by
+/// name, the rest as question marks).
+function drawExplorer(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || !game || !lastCar || endlessSeed === null) return;
+  const { width: w, height: h } = canvas;
+  const span = 9000;
+  const n = 90;
+  const [cx, cy] = lastCar;
+  const land = game.endless_land_map(cx, cy, span / n, n);
+  const px = w / n;
+  ctx.clearRect(0, 0, w, h);
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      ctx.fillStyle = REGION_COLOURS[land[j * n + i]] ?? '#333';
+      ctx.globalAlpha = 0.28;
+      // North (+y) is up.
+      ctx.fillRect(i * px, h - (j + 1) * px, px + 0.5, px + 0.5);
+    }
+  }
+  ctx.globalAlpha = 1;
+  // Name each area of land at its middle (big enough ones only).
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  for (const a of landAreas(land, n)) {
+    if (a.cells < 120) continue;
+    ctx.fillText(Game.biome_name(a.biome).toUpperCase(), (a.i + 0.5) * px, h - (a.j + 0.5) * px);
+  }
+  const at = (x: number, y: number): [number, number] => [w / 2 + ((x - cx) / span) * w, h / 2 - ((y - cy) / span) * h];
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  for (let i = 1; i < route.length; i++) {
+    const [ax, ay] = at(route[i - 1].x, route[i - 1].y);
+    const [bx, by] = at(route[i].x, route[i].y);
+    ctx.strokeStyle = REGION_COLOURS[route[i].biome] ?? '#ccc';
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  for (const t of taken) {
+    const [x, y] = at(t.x, t.y);
+    ctx.beginPath();
+    ctx.arc(x, y, 6, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const world = worldCode(endlessSeed);
+  ctx.font = 'bold 15px monospace';
+  for (const wd of readWonders(game.endless_wonders(cx, cy, span * 0.75))) {
+    const [x, y] = at(wd.x, wd.y);
+    if (x < 0 || y < 0 || x > w || y > h) continue;
+    const got = found.places.includes(wonderKey(world, wd));
+    ctx.fillStyle = got ? '#ffd27a' : '#ffffff';
+    ctx.fillText(got ? '◆' : '?', x, y + 5);
+    if (got) {
+      ctx.font = '10px monospace';
+      ctx.fillText(Game.wonder_name(wd.kind).toUpperCase(), x, y + 18);
+      ctx.font = 'bold 15px monospace';
+    }
+  }
+  // The car, pointing the way it is going.
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(-mapHeading);
+  ctx.fillStyle = '#ff8a4c';
+  ctx.beginPath();
+  ctx.moveTo(9, 0);
+  ctx.lineTo(-6, 5);
+  ctx.lineTo(-6, -5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  txt('map-count', `WONDERS ${found.kinds.length} OF ${KINDS} KINDS · ${found.places.filter((p) => p.startsWith(world + ':')).length} IN THIS WORLD`);
+}
+
+let explorerTimer = 0;
+function showExplorer(on: boolean) {
+  const el = $('explorer');
+  el.hidden = !on;
+  clearInterval(explorerTimer);
+  if (on) {
+    drawExplorer($('explorer-map') as HTMLCanvasElement);
+    explorerTimer = window.setInterval(() => drawExplorer($('explorer-map') as HTMLCanvasElement), 1000);
+  }
+}
+$('explorer-close').onclick = () => showExplorer(false);
 
 /// Draw tonight's route on a canvas: the road coloured by region, a ring where each fork was taken.
 /// Tonight's physics measurements (lessons.ts).
@@ -1523,7 +1654,7 @@ function fillPause() {
 const KEYMAP: Record<string, [string, string][]> = {
   keyboard: [['THROTTLE', 'W / UP'], ['BRAKE', 'S / DOWN'], ['STEER', 'A D / LEFT RIGHT'], ['HANDBRAKE', 'SPACE'],
     ['SHIFT UP', 'E'], ['SHIFT DOWN', 'Q'], ['CLUTCH (HOLD)', 'C'], ['CAMERA', 'V'], ['BACK ON TRACK', 'R'],
-    ['NEXT SONG', 'M'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
+    ['NEXT SONG', 'M'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['MAP', 'TAB'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
   gamepad: [['THROTTLE', 'RIGHT TRIGGER'], ['BRAKE', 'LEFT TRIGGER'], ['STEER', 'LEFT STICK'], ['HANDBRAKE', 'A'],
     ['SHIFT UP', 'RIGHT BUMPER'], ['SHIFT DOWN', 'LEFT BUMPER'], ['CLUTCH (HOLD)', 'X'], ['CAMERA', 'Y'],
     ['PAUSE', 'START']],
@@ -2251,6 +2382,8 @@ if (new URLSearchParams(location.search).has('test')) {
     player: () => playerView(),
     takeFork: (right: boolean) => (nextFork && state ? takeFork(nextFork, right, [state[0], state[1]]) : null),
     style: (json: string) => game?.set_style(json),
+    wonders: () => ({ near: wondersNear, found }),
+    map: (on: boolean) => showExplorer(on),
   };
 }
 

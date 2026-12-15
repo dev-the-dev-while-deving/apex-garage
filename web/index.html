@@ -119,6 +119,13 @@
   <div class="hud-fork box" id="hud-fork" role="status" hidden>
     <span class="fork-side" id="fork-left"></span><span class="fork-mid" id="fork-dist"></span><span class="fork-side" id="fork-right"></span>
   </div>
+  <div class="hud-wonder box" id="hud-wonder" role="status" hidden></div>
+  <div class="explorer box" id="explorer" hidden aria-label="Explorer map">
+    <span class="h2">MAP <span class="small" id="map-count"></span></span>
+    <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The lands around you, your route and the wonders"></canvas>
+    <span class="small">? marks a wonder not yet found: follow its beacon and pick the road that leads there. Tab closes.</span>
+    <button class="btn" id="explorer-close">CLOSE</button>
+  </div>
   <div class="album box" id="album" hidden aria-label="Postcard album">
     <span class="h2">POSTCARDS <span class="small" id="album-count"></span></span>
     <span class="small">Stop at chai stalls, dhabas, viewpoints and villages, and reach every region. Stamps stay in this browser.</span>
