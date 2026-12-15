@@ -26,7 +26,6 @@ const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
 const CHUNK: usize = apex_spec::city::CHUNK;
 
-const ASPHALT: [f32; 3] = [0.30, 0.31, 0.34];
 /// The night sky held in still water.
 const WATER: [f32; 3] = [0.045, 0.075, 0.13];
 const LINE: [f32; 3] = [0.92, 0.92, 0.9];
@@ -237,14 +236,18 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
     // EDGE + 1.5 cells of the centreline, so those corners are held at or below the road's height, a little
     // lower on coarse grids. Otherwise a coarse triangle from a bank could cover the road.
     let reach = EDGE + 1.5 * cell;
+    // Heights on the grid with a ring of one extra cell all round, so normals at the tile's edge match its
+    // neighbour's and the land shades smoothly across tiles.
     let mut scratch = RoadQueryScratch::default();
-    let mut z = Vec::with_capacity((n + 1) * (n + 1));
-    for j in 0..=n {
-        let y = y0 + j as f64 * cell;
-        for i in 0..=n {
-            let x = x0 + i as f64 * cell;
+    let w = n + 3;
+    let mut z = Vec::with_capacity(w * w);
+    let mut raw = Vec::with_capacity(w * w);
+    for j in 0..w {
+        let y = y0 + (j as f64 - 1.0) * cell;
+        for i in 0..w {
+            let x = x0 + (i as f64 - 1.0) * cell;
             let (h, road_near) = e.height_and_road_near_low(x, y, reach, &mut scratch);
-            let h = match road_near {
+            let sunk = match road_near {
                 Some((d, road)) => {
                     let sink = (0.15 + 0.1 * (cell - 4.0))
                         * (1.0 - ((d - EDGE) / (1.5 * cell)).clamp(0.0, 1.0));
@@ -252,39 +255,76 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                 }
                 None => h,
             };
-            z.push(h);
+            z.push(sunk);
+            raw.push(h);
         }
     }
+    let zg = |i: usize, j: usize| z[(j + 1) * w + i + 1];
     let at = |i: usize, j: usize| {
         Vec3::new(
             (x0 + i as f64 * cell) as f32,
             (y0 + j as f64 * cell) as f32,
-            z[j * (n + 1) + i] as f32,
+            zg(i, j) as f32,
         )
     };
+    // Per grid point: the smooth normal (from the slope across its neighbours) and the land's colour there, so
+    // the ground is shaded and coloured smoothly instead of in flat cells.
+    let mut normal = Vec::with_capacity((n + 1) * (n + 1));
+    let mut colour = Vec::with_capacity((n + 1) * (n + 1));
+    for j in 0..=n {
+        for i in 0..=n {
+            let (zi, zj) = (z[(j + 1) * w + i + 1], i + 1);
+            let slope = |g: &[f64]| {
+                (
+                    (g[(j + 1) * w + zj + 1] - g[(j + 1) * w + zj - 1]) / (2.0 * cell),
+                    (g[(j + 2) * w + zj] - g[j * w + zj]) / (2.0 * cell),
+                )
+            };
+            let (dx, dy) = slope(&z);
+            normal.push(
+                Vec3::new(-dx as f32, -dy as f32, 1.0)
+                    .normalize()
+                    .to_array(),
+            );
+            // How steep the land itself is (not the cut the road sinks into it), for rock or grass.
+            let (rx, ry) = slope(&raw);
+            let steep = rx.hypot(ry) * 0.9;
+            let (px, py) = (x0 + i as f64 * cell, y0 + j as f64 * cell);
+            let noise = apex_spec::endless::noise2(e.seed() ^ 0x5EED, px / 11.0, py / 11.0);
+            let stripe = ((px / 8.0 + 0.5).floor() as i64).rem_euclid(2) == 0;
+            let mut col = [0.0f32; 3];
+            for (b, wgt) in e.biomes(px, py) {
+                let k = land_colour(b, zi, steep, noise, stripe);
+                let t = tint(b, e.variant(b));
+                for a in 0..3 {
+                    col[a] += (k[a] * t[a]).min(1.0) * wgt as f32;
+                }
+            }
+            colour.push(col);
+        }
+    }
+    let grid = |i: usize, j: usize| j * (n + 1) + i;
     for j in 0..n {
         for i in 0..n {
             let c = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
             let (cx, cy) = (x0 + (i as f64 + 0.5) * cell, y0 + (j as f64 + 0.5) * cell);
-            let zc = c.iter().map(|v| v.z as f64).sum::<f64>() / 4.0;
             let (lo, hi) = c.iter().fold((f64::MAX, f64::MIN), |(a, b), v| {
                 (a.min(v.z as f64), b.max(v.z as f64))
             });
             let steep = (hi - lo) / cell;
-            let noise = apex_spec::endless::noise2(e.seed() ^ 0x5EED, cx / 11.0, cy / 11.0);
-            let stripe = ((cx / 8.0).floor() as i64).rem_euclid(2) == 0;
-            let mut col = [0.0f32; 3];
-            let mut lava = 0.0;
-            for (b, w) in e.biomes(cx, cy) {
-                let k = land_colour(b, zc, steep, noise, stripe);
-                let t = tint(b, e.variant(b));
-                for a in 0..3 {
-                    col[a] += (k[a] * t[a]).min(1.0) * w as f32;
-                }
-                if b == Biome::Volcanic {
-                    lava += w;
-                }
-            }
+            let ids = [
+                grid(i, j),
+                grid(i + 1, j),
+                grid(i + 1, j + 1),
+                grid(i, j + 1),
+            ];
+            let mut cols = ids.map(|g| colour[g]);
+            let lava: f64 = e
+                .biomes(cx, cy)
+                .into_iter()
+                .filter(|(b, _)| *b == Biome::Volcanic)
+                .map(|(_, w)| w)
+                .sum();
             // Lava flows: thin winding ribbons where a noise field crosses zero, kept off the road.
             if lava > 0.6 && steep < 0.6 {
                 let f = apex_spec::endless::noise2(e.seed() ^ 0x1A7A, cx / 120.0, cy / 120.0)
@@ -300,10 +340,10 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                     let heat = (1.0 - f.abs() / width) as f32;
                     let lift = Vec3::Z * 0.06;
                     glow.quad(c.map(|v| v + lift), LAVA.map(|v| v * (0.55 + 0.6 * heat)));
-                    col = [0.05, 0.03, 0.03];
+                    cols = [[0.05, 0.03, 0.03]; 4];
                 }
             }
-            m.quad(c, col);
+            m.quad_smooth(c, ids.map(|g| normal[g]), cols);
             // Rivers and lakes: a flat sheet at the water's surface over every cell that dips below it, unlit so
             // it holds the sky's glow at night, with a ripple of moonlight.
             if let Some((level, _)) = e.water_raw(cx, cy) {
@@ -340,6 +380,127 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
     (m, glow)
 }
 
+/// Ground cover along a road chunk: tufts of grass (dry, lush, frosted or reeds by land), the odd flower, and
+/// rows of vines in the wine hills. Only near the road, where it is seen up close; the far land stays plain.
+/// Tufts are small closed spikes, so they light the same from every side. The land is looked up at a few
+/// distances out once every 8 m and shared by everything between, since each lookup searches the road.
+fn cover(e: &Endless, k: u64, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut MeshData) {
+    let mut rng = crate::landmarks::hash(e.seed() ^ 0x6A55, k) | 1;
+    let mut next = || {
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        (rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f32 / (1u64 << 53) as f32
+    };
+    const GROUP: usize = 4;
+    for group in pts.chunks(GROUP) {
+        let p = &group[group.len() / 2];
+        if p.bridge > 0.01
+            || tunnels
+                .iter()
+                .any(|&(a, b)| p.s > a - 15.0 && p.s < b + 15.0)
+        {
+            continue;
+        }
+        let biome = e.biome(p.pos[0], p.pos[1]);
+        // Tufts per side per 2 m, how tall, and the colours at the root and the tip.
+        let (count, tall, root, tip): (f32, f32, [f32; 3], [f32; 3]) = match biome {
+            Biome::Meadow => (5.0, 0.6, [0.10, 0.20, 0.06], [0.42, 0.56, 0.20]),
+            Biome::Forest => (3.5, 0.5, [0.06, 0.14, 0.06], [0.22, 0.40, 0.16]),
+            Biome::Ghat => (5.0, 0.7, [0.06, 0.18, 0.06], [0.26, 0.52, 0.18]),
+            Biome::Alpine => (3.5, 0.4, [0.08, 0.16, 0.10], [0.30, 0.46, 0.26]),
+            Biome::Pass => (2.0, 0.4, [0.16, 0.14, 0.08], [0.46, 0.42, 0.24]),
+            Biome::Marsh => (5.0, 1.3, [0.14, 0.16, 0.06], [0.52, 0.50, 0.24]),
+            Biome::Vineyard => (2.5, 0.5, [0.14, 0.16, 0.06], [0.48, 0.48, 0.22]),
+            Biome::Tundra => (2.0, 0.35, [0.18, 0.20, 0.18], [0.62, 0.64, 0.58]),
+            Biome::Desert | Biome::Canyon => (1.2, 0.5, [0.30, 0.22, 0.12], [0.70, 0.58, 0.34]),
+            Biome::Dunes | Biome::Volcanic => (0.5, 0.4, [0.20, 0.16, 0.10], [0.52, 0.44, 0.28]),
+            Biome::City | Biome::SaltFlat => continue,
+        };
+        let dir = Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0);
+        let left = Vec3::new(-dir.y, dir.x, 0.0);
+        let base = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0);
+        let span = group.len() as f32 * STEP as f32;
+        for side in [-1.0f32, 1.0] {
+            let ground = OUT.map(|o| {
+                let at = base + left * side * (EDGE as f32 + o);
+                let (x, y) = (at.x as f64, at.y as f64);
+                let clear =
+                    e.water(x, y).is_none() && e.distance_to_road(x, y, EDGE + 0.8).is_none();
+                (e.height(x, y) as f32, clear)
+            });
+            // Height and clearance `off` metres beyond the edge, between the samples.
+            let land = |off: f32| -> Option<f32> {
+                let seg = OUT.iter().rposition(|&o| o <= off).unwrap_or(0).min(2);
+                let f = ((off - OUT[seg]) / (OUT[seg + 1] - OUT[seg])).clamp(0.0, 1.0);
+                let (g0, g1) = (ground[seg], ground[seg + 1]);
+                (if f < 0.5 { g0.1 } else { g1.1 }).then_some(g0.0 + (g1.0 - g0.0) * f)
+            };
+            // Vine rows: a leafy hedge on posts, parallel to the road, every 2.5 m.
+            if biome == Biome::Vineyard {
+                for row in 0..8 {
+                    let off = 7.0 + row as f32 * 2.5;
+                    let Some(z) = land(off) else { continue };
+                    let at = base + left * side * (EDGE as f32 + off);
+                    let shade = 0.8 + next() * 0.4;
+                    m.push_box(
+                        Vec3::new(span - 0.6, 0.7, 1.1),
+                        Quat::from_rotation_z(dir.y.atan2(dir.x)),
+                        Vec3::new(at.x, at.y, z + 0.85),
+                        [0.10 * shade, 0.24 * shade, 0.09 * shade],
+                    );
+                    let post = at - dir * (span * 0.5 - 0.3);
+                    m.push_box(
+                        Vec3::new(0.12, 0.12, 1.5),
+                        Quat::IDENTITY,
+                        Vec3::new(post.x, post.y, z + 0.7),
+                        [0.30, 0.24, 0.18],
+                    );
+                }
+            }
+            let n = (count * group.len() as f32 + next()) as i32;
+            for _ in 0..n {
+                let off = OUT[0] + next().powi(2) * (OUT[3] - OUT[0]);
+                let Some(z) = land(off) else { continue };
+                let at = base + left * side * (EDGE as f32 + off) + dir * ((next() - 0.5) * span);
+                let h = tall * (0.6 + next() * 0.8);
+                let flower = biome == Biome::Meadow && next() < 0.06;
+                let tip = if flower {
+                    [[0.95, 0.92, 0.80], [0.95, 0.80, 0.25], [0.70, 0.50, 0.85]]
+                        [(next() * 3.0) as usize % 3]
+                } else {
+                    tip.map(|c| c * (0.8 + next() * 0.4))
+                };
+                // Two or three blades leaning out from one root.
+                for b in 0..(2 + (next() * 2.0) as i32) {
+                    let a = next() * std::f32::consts::TAU + b as f32;
+                    let lean = Vec3::new(a.cos(), a.sin(), 0.0) * h * 0.35;
+                    spike(
+                        m,
+                        Vec3::new(at.x, at.y, z - 0.08),
+                        lean + Vec3::Z * h,
+                        0.05 + h * 0.05,
+                        root,
+                        tip,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Distances beyond the road's edge, m, where ground cover samples the land.
+const OUT: [f32; 4] = [1.2, 5.0, 11.0, 23.0];
+
+/// A thin three-sided spike from `root` to `root + up`, its base `r` across: one grass blade or reed.
+fn spike(m: &mut MeshData, root: Vec3, up: Vec3, r: f32, c0: [f32; 3], c1: [f32; 3]) {
+    let tip = root + up;
+    let b = [0.0f32, 2.094, 4.189].map(|a| root + Vec3::new(a.cos() * r, a.sin() * r, 0.0));
+    for j in 0..3 {
+        m.tri_colored([b[j], b[(j + 1) % 3], tip], [c0, c0, c1]);
+    }
+}
+
 /// Trees (rocks in the desert) for a tile, baked into its mesh. Placed from the seed, clear of the road.
 fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData, scratch: &mut RoadQueryScratch) {
     let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
@@ -355,11 +516,11 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData, scratch: &mut RoadQuer
     };
     let biome = e.biome(x0 + TILE / 2.0, y0 + TILE / 2.0);
     let count = match biome {
-        Biome::Meadow => 5,
-        Biome::Forest => 26,
+        Biome::Meadow => 12,
+        Biome::Forest => 36,
         Biome::Desert => 5,
         Biome::Alpine => 12,
-        Biome::Ghat => 30,
+        Biome::Ghat => 36,
         Biome::Pass => 6,
         Biome::Canyon => 4,
         Biome::City => 0,
@@ -534,23 +695,58 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData, scratch: &mut RoadQuer
                     ),
                     [0.4, 0.28, 0.18],
                 );
-                put(
-                    m,
-                    &cone,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(radius * 2.0, radius * 2.0, height * 0.85),
-                        Quat::IDENTITY,
-                        p + Vec3::Z * height * 0.2,
-                    ),
-                    green.map(|c| c * shade),
-                );
+                if tall > 1.0 || biome == Biome::Forest && r1 < 0.5 {
+                    // A conifer in three tiers, each a little turned, so the outline is ragged, not a cone.
+                    for t in 0..3 {
+                        let f = t as f32 / 3.0;
+                        put(
+                            m,
+                            &cone,
+                            Mat4::from_scale_rotation_translation(
+                                Vec3::new(radius * 2.0, radius * 2.0, height * 0.5)
+                                    * (1.0 - f * 0.3),
+                                Quat::from_rotation_z(r2 * 7.0 + t as f32),
+                                p + Vec3::Z * height * (0.18 + f * 0.3),
+                            ),
+                            green.map(|c| c * shade * (0.9 + f * 0.2)),
+                        );
+                    }
+                } else {
+                    // A broadleaf: a cluster of leafy masses round the top of the trunk.
+                    for t in 0..4 {
+                        let a = r1 * 9.0 + t as f32 * 1.7;
+                        let off = Vec3::new(a.cos(), a.sin(), 0.0) * radius * 0.45;
+                        let s = radius * (0.95 - t as f32 * 0.12);
+                        put(
+                            m,
+                            &cube,
+                            Mat4::from_scale_rotation_translation(
+                                Vec3::new(s * 1.3, s * 1.2, s * 0.9),
+                                Quat::from_rotation_z(a)
+                                    * Quat::from_rotation_x(0.3 * (t as f32 - 1.5)),
+                                p + off * (t.min(3) as f32 / 3.0)
+                                    + Vec3::Z * height * (0.55 + 0.12 * t as f32),
+                            ),
+                            green.map(|c| c * shade * (0.85 + 0.1 * t as f32)),
+                        );
+                    }
+                }
             }
         }
     }
 }
 
 /// The road between samples `pts[0]` and `pts[last]`: asphalt, edge lines, a dashed centre line, kerbs.
-pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
+/// The road as two meshes: the running surface, drawn with the road material ([`ROAD_MATERIAL`]) so the
+/// shader paints asphalt, setts or gravel per pixel at their true size, and the marks on it (lines, studs,
+/// kerbs) as ordinary matte surfaces.
+///
+/// The surface's vertex colours are not colours: red and green carry the road's direction (as `0.5 + 0.5 *
+/// dir`), and blue carries the road kind and the position across the road, as `(kind + 0.98 * across) / 6`
+/// with `across` from 0 (left edge) to 1 (right edge) and kind 0 asphalt, 1 highway, 2 lane, 3 gravel, 4 cobbles,
+/// 5 a patch of newer asphalt.
+pub fn road_mesh(pts: &[RoadPoint]) -> (MeshData, MeshData) {
+    let mut surf = MeshData::default();
     let mut m = MeshData::default();
     let hw = (ROAD_WIDTH / 2.0) as f32;
     let kw = KERB_WIDTH as f32;
@@ -563,38 +759,32 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
     for w in pts.windows(2) {
         let ((p, l), (q, lq)) = (at(&w[0]), at(&w[1]));
         let up = Vec3::Z * 0.02;
-        // The asphalt in strips across: the wheel tracks of each lane worn darker and smoother.
-        const ACROSS: [f32; 10] = [
-            -1.0, -0.744, -0.611, -0.389, -0.256, 0.256, 0.389, 0.611, 0.744, 1.0,
-        ];
         let kind = w[0].kind;
         let k = (w[0].s / STEP).round() as i64;
-        let base = match kind {
-            RoadKind::Highway => [0.20, 0.21, 0.23],
-            RoadKind::Lane => [0.34, 0.35, 0.34],
-            RoadKind::Gravel => [0.60, 0.52, 0.40],
-            RoadKind::Cobbles => [0.44, 0.42, 0.40],
-            RoadKind::Asphalt => ASPHALT,
+        let code = |kind: f32, across: f32, d: [f64; 2]| {
+            [
+                0.5 + 0.5 * d[0] as f32,
+                0.5 + 0.5 * d[1] as f32,
+                (kind + 0.98 * across.clamp(0.0, 1.0)) / 6.0,
+            ]
         };
-        for (j, x) in ACROSS.windows(2).enumerate() {
-            let col = match kind {
-                // Setts in a checker of slightly different stones.
-                RoadKind::Cobbles if (j as i64 + k) % 2 == 0 => base.map(|c| c * 0.72),
-                RoadKind::Cobbles => base,
-                // Gravel: the wheel tracks packed darker, loose stone between them.
-                RoadKind::Gravel if j % 2 == 1 => base.map(|c| c * 0.78),
-                _ if j % 2 == 1 => base.map(|c| c * 0.8),
-                _ => base,
-            };
-            let (x0, x1) = (x[0] * hw, x[1] * hw);
-            m.quad(
+        let kn = road_kind_code(kind);
+        // Two strips across, so `across` interpolates exactly between the edges.
+        for (x0, x1) in [(-1.0f32, 0.0f32), (0.0, 1.0)] {
+            let (a0, a1) = (x0 * 0.5 + 0.5, x1 * 0.5 + 0.5);
+            surf.quad_colored(
                 [
-                    p + l * x0 + up,
-                    q + lq * x0 + up,
-                    q + lq * x1 + up,
-                    p + l * x1 + up,
+                    p + l * x0 * hw + up,
+                    q + lq * x0 * hw + up,
+                    q + lq * x1 * hw + up,
+                    p + l * x1 * hw + up,
                 ],
-                col,
+                [
+                    code(kn, a0, w[0].dir),
+                    code(kn, a0, w[1].dir),
+                    code(kn, a1, w[1].dir),
+                    code(kn, a1, w[0].dir),
+                ],
             );
         }
         // Now and then a patch of newer, darker asphalt over one lane.
@@ -613,14 +803,20 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
             let (x0, x1) = (side * 0.4, side * (hw - 0.6));
             let (x0, x1) = if side > 0.0 { (x0, x1) } else { (x1, x0) };
             let e = Vec3::Z * 0.022;
-            m.quad(
+            let (u0, u1) = (x0 / (2.0 * hw) + 0.5, x1 / (2.0 * hw) + 0.5);
+            surf.quad_colored(
                 [
                     p + l * x0 + e,
                     q + lq * x0 + e,
                     q + lq * x1 + e,
                     p + l * x1 + e,
                 ],
-                ASPHALT.map(|c| c * 0.74),
+                [
+                    code(5.0, u0, w[0].dir),
+                    code(5.0, u0, w[1].dir),
+                    code(5.0, u1, w[1].dir),
+                    code(5.0, u1, w[0].dir),
+                ],
             );
         }
         let e = Vec3::Z * 0.025;
@@ -684,7 +880,20 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
             }
         }
     }
-    m
+    (surf, m)
+}
+
+/// Draw-item alpha that selects the road material in the scene shader (see [`road_mesh`]).
+pub const ROAD_MATERIAL: f32 = 7.0;
+
+fn road_kind_code(kind: RoadKind) -> f32 {
+    match kind {
+        RoadKind::Asphalt => 0.0,
+        RoadKind::Highway => 1.0,
+        RoadKind::Lane => 2.0,
+        RoadKind::Gravel => 3.0,
+        RoadKind::Cobbles => 4.0,
+    }
 }
 
 /// Parapet blocks on the drop-off side of mountain roads (ghats and passes), painted in alternating yellow and
@@ -850,6 +1059,8 @@ struct Tile {
 /// A built road chunk: its solid mesh, the glowing parts (city lights, tunnel strips) and its lights.
 struct Chunk {
     mesh: MeshId,
+    /// The running surface, drawn with the road material.
+    road: Option<MeshId>,
     glow: Option<MeshId>,
     lamps: Vec<StreetLamp>,
 }
@@ -951,6 +1162,7 @@ impl EndlessScene {
                 for k in redo {
                     if let Some(c) = self.chunks.remove(&k) {
                         self.free.push(c.mesh);
+                        self.free.extend(c.road);
                         self.free.extend(c.glow);
                     }
                 }
@@ -963,6 +1175,7 @@ impl EndlessScene {
                 for k in legs {
                     if let Some(c) = self.spur_chunks.remove(&k) {
                         self.free.push(c.mesh);
+                        self.free.extend(c.road);
                         self.free.extend(c.glow);
                     }
                 }
@@ -989,6 +1202,7 @@ impl EndlessScene {
         for k in stale {
             if let Some(c) = self.chunks.remove(&k) {
                 self.free.push(c.mesh);
+                self.free.extend(c.road);
                 self.free.extend(c.glow);
             }
         }
@@ -1006,12 +1220,15 @@ impl EndlessScene {
             };
             let (s0, s1) = (pts[0].s, pts[pts.len() - 1].s);
             let tunnels = crate::tunnel::tunnels(&self.road, s0 - 200.0, s1 + 200.0);
-            let mut mesh = road_mesh(&pts);
+            let (surface, mut mesh) = road_mesh(&pts);
+            let road =
+                (!surface.vertices.is_empty()).then(|| self.upload(renderer, device, &surface));
             let mut glow = MeshData::default();
             let mut lamps = Vec::new();
             roadside(&self.road, &pts, &tunnels, &mut mesh);
             crate::landmarks::landmarks(&self.road, k, &pts, &mut mesh, &mut glow);
             crate::places::places(&self.road, &pts, &tunnels, &mut mesh);
+            cover(&self.road, k, &pts, &tunnels, &mut mesh);
             crate::city::endless(
                 &self.road, k, &pts, &tunnels, &mut mesh, &mut glow, &mut lamps,
             );
@@ -1023,6 +1240,7 @@ impl EndlessScene {
                 k,
                 Chunk {
                     mesh: id,
+                    road,
                     glow,
                     lamps,
                 },
@@ -1051,6 +1269,7 @@ impl EndlessScene {
         for k in stale {
             if let Some(c) = self.spur_chunks.remove(&k) {
                 self.free.push(c.mesh);
+                self.free.extend(c.road);
                 self.free.extend(c.glow);
             }
         }
@@ -1071,13 +1290,16 @@ impl EndlessScene {
             for p in &mut pts {
                 p.z -= 0.03;
             }
-            let mut mesh = road_mesh(&pts);
+            let (surface, mut mesh) = road_mesh(&pts);
+            let road =
+                (!surface.vertices.is_empty()).then(|| self.upload(renderer, device, &surface));
             roadside(&self.road, &pts, &[], &mut mesh);
             let id_mesh = self.upload(renderer, device, &mesh);
             self.spur_chunks.insert(
                 (id, k),
                 Chunk {
                     mesh: id_mesh,
+                    road,
                     glow: None,
                     lamps: Vec::new(),
                 },
@@ -1197,6 +1419,18 @@ impl EndlessScene {
                 }),
         );
         out.extend(self.spur_chunks.values().map(|c| item(c.mesh)));
+        // The road surfaces, in the road material.
+        out.extend(
+            self.chunks
+                .values()
+                .chain(self.spur_chunks.values())
+                .filter_map(|c| c.road)
+                .map(|mesh| DrawItem {
+                    mesh,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, ROAD_MATERIAL],
+                }),
+        );
         for (m, g) in self.wonders.values() {
             out.push(item(*m));
             if let Some(g) = g {

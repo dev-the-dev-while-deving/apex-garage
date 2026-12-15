@@ -44,7 +44,7 @@ export function forkSign(metres: number): string {
 export interface MapPoint { readonly x: number; readonly y: number; readonly biome: number }
 
 /// A fork taken, for the map: where, and the region chosen.
-export interface Taken { readonly x: number; readonly y: number; readonly biome: number; readonly right: boolean }
+export interface Taken { readonly x: number; readonly y: number; readonly biome: number; readonly right: boolean; /** The land of the road not taken. */ readonly other: number }
 
 /// Add a point to the route if the car has moved `every` m since the last one.
 export function record(route: MapPoint[], p: MapPoint, every = 80): boolean {

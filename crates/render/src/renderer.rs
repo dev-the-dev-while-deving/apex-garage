@@ -1579,7 +1579,7 @@ impl Renderer {
 
         let bloom_strength = if scene.showroom { 0.45 } else { 0.68 }
             // HDR lights are several times brighter: the glow takes them at the same overall strength.
-            * if self.hdr_scene() { 0.42 } else { 1.0 };
+            * if self.hdr_scene() { 0.36 } else { 0.9 };
         let post = PostUniform {
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             camera_pos: [cam.eye.x, cam.eye.y, cam.eye.z, scene.time_s],

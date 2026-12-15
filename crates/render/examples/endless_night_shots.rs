@@ -374,8 +374,10 @@ fn main() {
             }
         };
         // A frame from 1.6 m back first, so the still has the move of a car at speed.
-        gpu.render(1280, 720, &shot(1.6), &style);
-        let (px, _) = gpu.render(1280, 720, &shot(0.0), &style);
+        // Full HD, so a game pixel is the size the game draws it on a 1080p screen.
+        let (ww, hh) = (1920u32, 1080u32);
+        gpu.render(ww, hh, &shot(1.6), &style);
+        let (px, _) = gpu.render(ww, hh, &shot(0.0), &style);
         let file = format!(
             "{name}-{cam}{}.png",
             if weather == Weather::Rain {
@@ -387,8 +389,8 @@ fn main() {
         image::save_buffer(
             out.join(&file),
             &px,
-            1280,
-            720,
+            ww,
+            hh,
             image::ExtendedColorType::Rgba8,
         )
         .unwrap();

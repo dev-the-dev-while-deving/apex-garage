@@ -62,6 +62,20 @@ impl MeshData {
             .extend([0, 1, 2, 0, 2, 3].iter().map(|i| base + i));
     }
 
+    /// Add a smooth-shaded quad: its own normal and colour at each corner (counter-clockwise from the front).
+    pub fn quad_smooth(&mut self, c: [Vec3; 4], normals: [[f32; 3]; 4], colors: [[f32; 3]; 4]) {
+        let base = self.vertices.len() as u32;
+        for k in 0..4 {
+            self.vertices.push(Vertex {
+                pos: c[k].to_array(),
+                normal: normals[k],
+                color: colors[k],
+            });
+        }
+        self.indices
+            .extend([0, 1, 2, 0, 2, 3].iter().map(|i| base + i));
+    }
+
     /// Add a flat-shaded triangle (counter-clockwise from the front).
     pub fn tri(&mut self, c: [Vec3; 3], color: [f32; 3]) {
         let n = (c[1] - c[0]).cross(c[2] - c[0]).normalize_or_zero();

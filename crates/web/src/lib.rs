@@ -172,6 +172,9 @@ impl EndlessWarmup {
 
 /// The renderer plus what it draws, independent of the browser so it can be tested natively.
 pub struct World {
+    /// Draw the sun/moon shadow map (the frame-rate governor turns it off on slow devices before it coarsens
+    /// the pixels).
+    pub shadows: bool,
     pub track: MeshId,
     /// The track's ground heights, for laying the racing line and the cars' shadows on hills.
     pub terrain: apex_spec::Terrain,
@@ -588,6 +591,7 @@ impl World {
             particles: Particles::default(),
             skids: SkidMarks::default(),
             time_s: 0.0,
+            shadows: true,
             traffic: None,
             slide: [0.0; 4],
             surface: [0; 4],
@@ -1473,7 +1477,7 @@ impl World {
             brake_glows: self.brake_glows(),
             liveries: self.liveries(),
             time_s: self.time_s,
-            shadows: true,
+            shadows: self.shadows,
             showroom: false,
             // Far mountain ranges on the endless road's horizon (none on circuits).
             range: self.endless.as_ref().map_or([0.0; 4], |e| e.range()),
@@ -1926,6 +1930,11 @@ impl Game {
     /// costs fewer pixels, whatever the look and the screen size, which a fixed floor did not.
     pub fn set_pixel_step(&mut self, step: u32) {
         self.pixel_step = step.min(6);
+    }
+
+    /// The shadow map on or off (the frame-rate governor's lighter levels turn it off).
+    pub fn set_shadows(&mut self, on: bool) {
+        self.world.shadows = on;
     }
 
     /// Particle effects: 0 off, 1 low, 2 high.

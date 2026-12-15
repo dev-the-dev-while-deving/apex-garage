@@ -15,6 +15,7 @@
 </head>
 <body>
 <canvas id="view" aria-label="The road"></canvas>
+<canvas id="sky-fx" aria-hidden="true"></canvas>
 <canvas id="speed-fx" aria-hidden="true"></canvas>
 
 <!-- Loading and errors -->
@@ -199,6 +200,11 @@
       <span class="label muted-text" id="dawn-world"></span>
       <canvas class="night-map" id="dawn-map" width="560" height="150" aria-label="Map of the night's route"></canvas>
     </div>
+    <div class="stack-8">
+      <span class="label">TONIGHT'S CHOICES</span>
+      <canvas class="night-map" id="dawn-tree" width="560" height="220" aria-label="Tonight's forks as a tree: the roads taken in colour, the roads not taken greyed"></canvas>
+      <span class="label muted-text" id="dawn-moments"></span>
+    </div>
     <p class="body dawn-judge" id="dawn-judge" hidden></p>
     <div class="card-inner stack-8 dawn-lesson">
       <span class="label accent">THINK LIKE AN ENGINEER</span>
@@ -328,7 +334,7 @@
         </div>
         <div class="row gap-12"><span class="label w160">QUALITY</span>
           <div class="row gap-6" role="radiogroup" aria-label="Picture quality">
-            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Draws coarser when the frame rate drops, finer when there is room">AUTO</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Drops effects, then shadows, when the frame rate drops; keeps the pixels sharp">AUTO</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-quality="high">HIGH</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-quality="low">LOW</button>
           </div>
