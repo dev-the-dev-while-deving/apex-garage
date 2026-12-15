@@ -40,7 +40,7 @@ let t = world.vehicle(car).telemetry();    // speed, rpm, gear, g-forces, per-wh
 
 ## The model, each substep
 
-1. **Steering.** The road-wheel angle follows the input at up to 3 rad/s. Ackermann geometry steers the inside wheel more. Fun mode's grip-aware steering caps the lock at speed so the front tyres run at most 1.15 times their peak slip angle (below).
+1. **Steering.** The road-wheel angle follows the input at up to 3 rad/s. Ackermann geometry steers the inside wheel more. Fun mode reduces lock at speed (divides it by `1 + (speed / 25 m/s)^2`).
 2. **Suspension.** Each corner is ray-cast down to the ground. The spring, separate bump and rebound damping, the anti-roll bar (on the left/right compression difference) and a bump stop at full travel give the strut force. The suspension geometry adds the share of the tyre forces the links carry straight into the body (below). The ground pushes back along its normal, which is what a massless wheel on a linkage passes to the body.
 3. **Assists.** ABS, traction control and stability control (Fun mode) adjust brake and throttle.
 4. **Powertrain.** Engine torque comes from the full-throttle curve and an engine-braking friction model. The clutch is either locked, where the engine's inertia joins the driven wheels, or slipping, where it transmits up to its capacity with the torque following the slip direction. The gearbox and final drive apply their efficiency. The differential is open, limited-slip or locked.
@@ -120,17 +120,6 @@ Fuel use comes from an indicated efficiency chosen so that brake efficiency at f
 the engine's `peak_efficiency`. Part throttle loses some efficiency to pumping, and fuel is cut on a closed
 throttle above idle.
 
-## Grip-aware steering (Fun mode)
-
-A keyboard or a touch screen can only ask for full lock or none, and full lock at speed scrubs the front tyres
-far past their grip. Fun mode used to divide the lock by `1 + (speed / 25 m/s)^2` and add 15% grip to make up
-for it. It now works out where the front axle is heading, `atan((v_lat + a x yaw rate) / v_long)` with `a` the
-distance from the centre of gravity to the front axle, and caps the road-wheel angle within 1.15 times the
-front tyres' peak slip angle of that heading. A full press then asks for the most cornering the tyres can give
-at any speed, downforce or wetness. The cap only ever reduces what the driver asked for, so the car never steers
-itself, and because it is centred on the heading, a counter-steer to catch a slide still works. Grip is as
-specified in every mode.
-
 ## Brakes: temperature
 
 Each brake disc carries a temperature. Its brake work heats it (all of it, as booked in the energy ledger), and
@@ -191,7 +180,7 @@ height in `contact_j`. Offline there is only the ghost, which never collides.
 | Mode | Grip | Assists |
 |---|---|---|
 | Realistic | As specified | None. Automatic clutch only if the driver doesn't use the clutch pedal. |
-| Fun | As specified | ABS, traction control, stability control, automatic gears, grip-aware steering. |
+| Fun | +15% | ABS, traction control, stability control, automatic gears, speed-sensitive steering. |
 | Sandbox | As specified | Starts like Realistic. Any parameter (`Vehicle::params`) or assist (`Vehicle::settings`) can be changed live. |
 
 The automatic clutch works like an automated manual. It holds the engine near peak-torque rpm while pulling

@@ -23,6 +23,7 @@ pub mod style;
 pub mod track;
 pub mod traffic;
 pub mod tunnel;
+pub mod wonders;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod headless;
