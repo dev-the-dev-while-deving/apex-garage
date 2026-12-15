@@ -35,7 +35,8 @@ fn main() {
         let p = world.road.at(s).unwrap();
         let biome = world.road.biome(p.pos[0]);
         // A shot in the middle of each new biome, where lifted biomes are at their highest.
-        let mid = (p.pos[0] / apex_spec::endless::BIOME_LENGTH).fract();
+        let (_, c0, cl) = world.road.cell_at(p.pos[0]);
+        let mid = (p.pos[0] - c0) / cl;
         if seen.last() != Some(&biome)
             && (0.42..0.58).contains(&mid)
             && world.road.biomes(p.pos[0]).len() == 1

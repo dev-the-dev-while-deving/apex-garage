@@ -3,9 +3,12 @@
 //! Everything is a pure function of the seed, so the physics (in its worker) and the renderer (on the page) each
 //! build their own copy and get exactly the same ground without sending any geometry between them.
 //!
-//! - **The land** is fractal noise whose character changes every couple of kilometres between seven biomes
-//!   (meadow, forest hills, desert, alpine, ghat, mountain pass, canyon), blending over a few hundred metres.
-//!   Ghats and passes lift the whole biome into a ridge the road has to climb and come down again.
+//! - **The land** is fractal noise whose character changes every 1.5 to 3.4 km (the seed sets each region's
+//!   length) between eleven country biomes (meadow, forest hills, desert, alpine, ghat, mountain pass, canyon,
+//!   sand sea, salt flats, lava fields, tundra) and the night city, blending over a few hundred metres. Each
+//!   world also gives every biome its own shape (taller or gentler hills, more or less winding road) and one of
+//!   three looks ([`Endless::variant`]), so no two worlds feel alike. Ghats, passes and lava fields lift the
+//!   whole region into a ridge the road has to climb and come down again.
 //! - **The road** is laid one 2 m step at a time. Its heading wanders with smooth noise but never turns more than
 //!   about 63° off the +x axis, so it keeps moving on in `x`. Its height follows the land's broad shape with a
 //!   limited grade and gentle crests, so it cuts through hills and rides embankments over dips.
@@ -55,10 +58,14 @@ pub enum Biome {
     Canyon = 6,
     /// A night city: flat, wide-open downtown streets lined with towers, neon and streetlights.
     City = 7,
+    Dunes = 8,
+    SaltFlat = 9,
+    Volcanic = 10,
+    Tundra = 11,
 }
 
 impl Biome {
-    pub const ALL: [Biome; 8] = [
+    pub const ALL: [Biome; 12] = [
         Biome::Meadow,
         Biome::Forest,
         Biome::Desert,
@@ -67,9 +74,13 @@ impl Biome {
         Biome::Pass,
         Biome::Canyon,
         Biome::City,
+        Biome::Dunes,
+        Biome::SaltFlat,
+        Biome::Volcanic,
+        Biome::Tundra,
     ];
     /// The open-country biomes, picked between the cities.
-    const COUNTRY: [Biome; 7] = [
+    const COUNTRY: [Biome; 11] = [
         Biome::Meadow,
         Biome::Forest,
         Biome::Desert,
@@ -77,6 +88,10 @@ impl Biome {
         Biome::Ghat,
         Biome::Pass,
         Biome::Canyon,
+        Biome::Dunes,
+        Biome::SaltFlat,
+        Biome::Volcanic,
+        Biome::Tundra,
     ];
 
     /// Name shown when the road enters the biome.
@@ -90,6 +105,10 @@ impl Biome {
             Biome::Pass => "Mountain pass",
             Biome::Canyon => "Canyon",
             Biome::City => "Night city",
+            Biome::Dunes => "Sand sea",
+            Biome::SaltFlat => "Salt flats",
+            Biome::Volcanic => "Lava fields",
+            Biome::Tundra => "Frozen tundra",
         }
     }
 
@@ -165,6 +184,42 @@ impl Biome {
                 detail: 1.5,
                 twist: 0.7,
                 follow: 0.3,
+                lift: 0.0,
+                bends: 0.0,
+            },
+            Biome::Dunes => Shape {
+                amp: 26.0,
+                wave: 260.0,
+                detail: 6.0,
+                twist: 0.6,
+                follow: 0.95,
+                lift: 0.0,
+                bends: 0.0,
+            },
+            Biome::SaltFlat => Shape {
+                amp: 0.6,
+                wave: 900.0,
+                detail: 0.15,
+                twist: 0.12,
+                follow: 1.0,
+                lift: 0.0,
+                bends: 0.0,
+            },
+            Biome::Volcanic => Shape {
+                amp: 34.0,
+                wave: 360.0,
+                detail: 6.0,
+                twist: 0.9,
+                follow: 0.7,
+                lift: 40.0,
+                bends: 0.3,
+            },
+            Biome::Tundra => Shape {
+                amp: 12.0,
+                wave: 480.0,
+                detail: 2.0,
+                twist: 0.7,
+                follow: 0.9,
                 lift: 0.0,
                 bends: 0.0,
             },
@@ -425,11 +480,9 @@ const BENDS_WAVE: f64 = 70.0;
 /// Height of a canyon's mesas, m.
 const MESA: f64 = 42.0;
 
-/// The ridge a lifted biome rises into: 0 at the ends of its cell, 1 in the middle, smooth throughout.
-fn ridge(x: f64) -> f64 {
-    let f = (x / BIOME_LENGTH).rem_euclid(1.0);
-    (std::f64::consts::PI * f).sin().powi(2)
-}
+/// Regions come in blocks of this many cells, each block [`BIOME_LENGTH`] long per cell on average, split
+/// unevenly so every world has its own rhythm of short and long regions.
+const BLOCK: i64 = 8;
 
 /// Background weight: how firmly the land keeps its own shape away from the road (as on circuits).
 const W_GROUND: f64 = 1.0 / 900.0;
@@ -697,16 +750,17 @@ impl Endless {
 
     /// The first place after `x` where a flight of hairpins may start.
     fn site_after(&self, x: f64) -> f64 {
-        let cell = (x / BIOME_LENGTH).floor();
-        for c in [cell, cell + 1.0] {
+        let (cell, _, _) = self.cell_at(x);
+        for c in [cell, cell + 1] {
+            let (start, len) = self.cell_span(c);
             for f in FL_SITES {
-                let at = (c + f) * BIOME_LENGTH;
+                let at = start + f * len;
                 if at > x {
                     return at;
                 }
             }
         }
-        (cell + 2.0) * BIOME_LENGTH
+        self.cell_span(cell + 2).0
     }
 
     /// Start a flight of hairpins here, if the land is a pure ghat or pass.
@@ -716,12 +770,8 @@ impl Endless {
         if b.len() != 1 || !matches!(b[0].0, Biome::Ghat | Biome::Pass) {
             return None;
         }
-        let cell = (x / BIOME_LENGTH).floor() as i64;
-        let site = if (x / BIOME_LENGTH).rem_euclid(1.0) < 0.5 {
-            0
-        } else {
-            1
-        };
+        let (cell, start, len) = self.cell_at(x);
+        let site = if (x - start) / len < 0.5 { 0 } else { 1 };
         let h = hash(self.seed ^ 0xF1, cell, site);
         let unit = |n: u32| ((h >> (n * 8)) & 0xFF) as f64 / 255.0;
         let s0 = self.head.k as f64 * STEP;
@@ -965,12 +1015,12 @@ impl Endless {
         let twist: f64 = self
             .biomes(x)
             .iter()
-            .map(|(b, w)| b.shape().twist * w)
+            .map(|(b, w)| self.shape(*b).twist * w)
             .sum();
         let bends: f64 = self
             .biomes(x)
             .iter()
-            .map(|(b, w)| b.shape().bends * w)
+            .map(|(b, w)| self.shape(*b).bends * w)
             .sum();
         let n = 0.6 * noise1(self.seed ^ 0xA1, s / 900.0)
             + twist
@@ -981,16 +1031,92 @@ impl Endless {
         MAX_HEADING * (n * 1.15 / MAX_HEADING).tanh()
     }
 
+    /// Tonight's take on a biome: one of three looks (the renderer's palette, e.g. red-rock, gypsum or golden
+    /// desert), fixed for the whole world so a region looks the same each time it comes round.
+    pub fn variant(&self, b: Biome) -> u8 {
+        if b == Biome::City {
+            return 0;
+        }
+        (hash(self.seed ^ 0x7A17, b as i64, 0) >> 20).rem_euclid(3) as u8
+    }
+
+    /// A biome's shape in this world: its hills taller or gentler, broader or tighter, its road more or less
+    /// winding, chosen by the seed (the city and the start stay as they are).
+    fn shape(&self, b: Biome) -> Shape {
+        let mut sh = b.shape();
+        if b == Biome::City {
+            return sh;
+        }
+        let h = hash(self.seed ^ 0x5A9E, b as i64, 0);
+        let u = |n: u32| ((h >> (n * 10)) & 0x3FF) as f64 / 1023.0;
+        sh.amp *= 0.75 + 0.45 * u(0);
+        sh.wave *= 0.8 + 0.45 * u(1);
+        sh.detail *= 0.75 + 0.4 * u(2);
+        sh.twist *= 0.75 + 0.5 * u(3);
+        sh.lift *= 0.8 + 0.35 * u(4);
+        sh
+    }
+
+    /// Start (m along x) of every cell of block `b`, and the block's end: cells are 1.5 to 3.4 km long, chosen
+    /// by the seed, so no two worlds share a rhythm. The first two regions (meadow, first city) keep 2.4 km.
+    fn block(&self, b: i64) -> [f64; BLOCK as usize + 1] {
+        let h = hash(self.seed ^ 0x1E7A, b, 0);
+        let mut w = [0.0; BLOCK as usize];
+        for (i, v) in w.iter_mut().enumerate() {
+            *v = 0.85 + 1.15 * ((h >> (i * 8)) & 0xFF) as f64 / 255.0;
+        }
+        let start = b as f64 * BLOCK as f64 * BIOME_LENGTH;
+        let fixed = if b == 0 { 2 } else { 0 };
+        let total: f64 = w[fixed..].iter().sum();
+        let free = (BLOCK - fixed as i64) as f64 * BIOME_LENGTH;
+        let mut out = [start; BLOCK as usize + 1];
+        for i in 0..BLOCK as usize {
+            let len = if i < fixed {
+                BIOME_LENGTH
+            } else {
+                free * w[i] / total
+            };
+            out[i + 1] = out[i] + len;
+        }
+        out
+    }
+
+    /// Start and length of region cell `c`, m along x.
+    pub fn cell_span(&self, c: i64) -> (f64, f64) {
+        let b = c.div_euclid(BLOCK);
+        let k = self.block(b);
+        let i = c.rem_euclid(BLOCK) as usize;
+        (k[i], k[i + 1] - k[i])
+    }
+
+    /// The region cell `x` is in, with that cell's start and length.
+    pub fn cell_at(&self, x: f64) -> (i64, f64, f64) {
+        let b = (x / (BLOCK as f64 * BIOME_LENGTH)).floor() as i64;
+        let k = self.block(b);
+        let i = (0..BLOCK as usize).rfind(|&i| x >= k[i]).unwrap_or(0);
+        (b * BLOCK + i as i64, k[i], k[i + 1] - k[i])
+    }
+
+    /// The ridge a lifted biome rises into: 0 at the ends of its cell, 1 in the middle, smooth throughout.
+    fn ridge(&self, x: f64) -> f64 {
+        let (_, start, len) = self.cell_at(x);
+        // A short region gets a lower ridge, so its slopes are no steeper than a standard one's.
+        (len / BIOME_LENGTH).min(1.0)
+            * (std::f64::consts::PI * ((x - start) / len).clamp(0.0, 1.0))
+                .sin()
+                .powi(2)
+    }
+
     /// Which biomes are at `x`, with weights that sum to 1 (one biome, or two while blending).
     pub fn biomes(&self, x: f64) -> Vec<(Biome, f64)> {
-        let cell = (x / BIOME_LENGTH).floor();
-        let f = x - cell * BIOME_LENGTH;
-        let here = self.biome_of(cell as i64);
-        if f < BIOME_LENGTH - BIOME_BLEND {
+        let (cell, start, len) = self.cell_at(x);
+        let f = x - start;
+        let here = self.biome_of(cell);
+        if f < len - BIOME_BLEND {
             return vec![(here, 1.0)];
         }
-        let next = self.biome_of(cell as i64 + 1);
-        let t = smooth((f - (BIOME_LENGTH - BIOME_BLEND)) / BIOME_BLEND);
+        let next = self.biome_of(cell + 1);
+        let t = smooth((f - (len - BIOME_BLEND)) / BIOME_BLEND);
         if next == here {
             vec![(here, 1.0)]
         } else {
@@ -1020,7 +1146,7 @@ impl Endless {
             .collect();
         let right = options[(hash(self.seed ^ 0xF0, cell, 0) >> 20) as usize % options.len()];
         Some(Fork {
-            x: (cell - 2) as f64 * BIOME_LENGTH + FORK_INTO,
+            x: self.cell_span(cell - 2).0 + FORK_INTO,
             cell,
             left,
             right,
@@ -1029,7 +1155,7 @@ impl Endless {
 
     /// The next fork whose gantry stands after `x`.
     pub fn fork_after(&self, x: f64) -> Option<Fork> {
-        let first = ((x - FORK_INTO) / BIOME_LENGTH).floor() as i64 + 2;
+        let first = self.cell_at(x - FORK_INTO).0 + 2;
         (first.max(FORK_FIRST)..first.max(FORK_FIRST) + 3)
             .filter_map(|c| self.fork_for(c))
             .find(|f| f.x > x)
@@ -1041,7 +1167,7 @@ impl Endless {
         let Some(f) = self.fork_for(cell) else {
             return false;
         };
-        if self.head.x > cell as f64 * BIOME_LENGTH - BIOME_BLEND - 50.0 {
+        if self.head.x > self.cell_span(cell).0 - BIOME_BLEND - 50.0 {
             return false;
         }
         self.choices
@@ -1097,7 +1223,7 @@ impl Endless {
         let follow: f64 = self
             .biomes(x)
             .iter()
-            .map(|(b, w)| b.shape().follow * w)
+            .map(|(b, w)| self.shape(*b).follow * w)
             .sum();
         self.with_hills(x, y, follow * self.broad(x, y))
     }
@@ -1107,11 +1233,11 @@ impl Endless {
         self.biomes(x)
             .iter()
             .map(|&(b, w)| {
-                let sh = b.shape();
+                let sh = self.shape(b);
                 let sd = self.seed ^ (b as u64 * 0x1000);
                 let n = noise2(sd, x / sh.wave, y / sh.wave)
                     + 0.5 * noise2(sd ^ 1, x / (sh.wave * 0.5), y / (sh.wave * 0.5));
-                w * (sh.amp * n / 1.5 + ridge(x) * sh.lift)
+                w * (sh.amp * n / 1.5 + self.ridge(x) * sh.lift)
             })
             .sum()
     }
@@ -1121,23 +1247,28 @@ impl Endless {
         self.biomes(x)
             .iter()
             .map(|&(b, w)| {
-                let sh = b.shape();
+                let sh = self.shape(b);
                 let sd = self.seed ^ (b as u64 * 0x1000);
                 let wave = sh.wave;
                 let mut h = sh.amp
                     * (noise2(sd, x / wave, y / wave)
                         + 0.5 * noise2(sd ^ 1, x / (wave * 0.5), y / (wave * 0.5)))
                     / 1.5
-                    + ridge(x) * sh.lift;
+                    + self.ridge(x) * sh.lift;
                 let d = sh.detail;
                 h += match b {
                     // Dunes: sharp-crested ripples.
                     Biome::Desert => d * (1.0 - noise2(sd ^ 2, x / 70.0, y / 45.0).abs() * 2.0),
                     // Mesas: flat tops with steep (but drivable-looking) walls, rising from the canyon floor.
                     Biome::Canyon => {
-                        let m = noise2(sd ^ 2, x / 170.0, y / 170.0)
+                        let m = noise2(sd ^ 2, x / 190.0, y / 190.0)
                             + 0.3 * noise2(sd ^ 3, x / 60.0, y / 60.0);
                         MESA * smooth((m + 0.2) / 0.85) + d * noise2(sd ^ 4, x / 30.0, y / 30.0)
+                    }
+                    Biome::Dunes => d * (1.0 - noise2(sd ^ 2, x / 80.0, y / 50.0).abs() * 2.0),
+                    Biome::Volcanic => {
+                        d * (noise2(sd ^ 2, x / 40.0, y / 40.0).abs() * 1.6
+                            + 0.6 * noise2(sd ^ 3, x / 14.0, y / 14.0))
                     }
                     // Craggy peaks.
                     Biome::Alpine | Biome::Pass => {
@@ -1457,7 +1588,7 @@ mod tests {
         e.ensure(f.x);
         drawing.ensure(s);
         assert!(e.choose(3, true) && drawing.choose(3, true));
-        assert_eq!(e.biome(3.0 * BIOME_LENGTH + 1200.0), f.right);
+        assert_eq!(e.biome(e.cell_span(3).0 + 1000.0), f.right);
         e.ensure(s + 4000.0);
         drawing.ensure(s + 4000.0);
         let (a, b) = (e.at(s + 3000.0).unwrap(), drawing.at(s + 3000.0).unwrap());
@@ -1467,8 +1598,8 @@ mod tests {
         let next = e.fork_after(f.x).unwrap();
         assert_eq!(next.cell, 5);
         assert_ne!(
-            e.biome(4.0 * BIOME_LENGTH + 1200.0),
-            e.biome(3.0 * BIOME_LENGTH + 1200.0)
+            e.biome(e.cell_span(4).0 + 1000.0),
+            e.biome(e.cell_span(3).0 + 1000.0)
         );
     }
 
@@ -1748,6 +1879,11 @@ mod biome_tests {
                         let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
                         let h = e.height(x, y);
                         let b = e.biome(x) as usize;
+                        // The terraces of hairpin flights are their own, tested where they are built.
+                        if e.hills.iter().any(|hl| hl.at(x, y).0 > 0.0) {
+                            last = h;
+                            continue;
+                        }
                         worst[b] = worst[b].max((h - last).abs() / 0.5);
                         last = h;
                     }

@@ -131,6 +131,10 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
         Biome::Ghat => chai_stall(&mut kit),
         Biome::Pass => stone_hut(&mut kit),
         Biome::Canyon => filling_station(&mut kit),
+        Biome::Dunes => wrecked_bus(&mut kit, pick),
+        Biome::SaltFlat => timing_hut(&mut kit),
+        Biome::Volcanic => observatory(&mut kit),
+        Biome::Tundra => research_station(&mut kit),
         Biome::City => {}
     }
 }
@@ -194,6 +198,57 @@ fn water_tower(k: &mut Kit) {
     k.block([4.6, 4.6, 3.6], [0.0, 0.0, 9.0], [0.62, 0.46, 0.30]);
     k.spire(8, [4.8, 4.8], 1.4, [0.0, 0.0, 12.6], [0.50, 0.38, 0.26]);
     k.block([5.0, 4.0, 2.6], [-6.0, -1.0, 0.0], [0.80, 0.66, 0.48]);
+}
+
+/// A bus abandoned in the sand, half buried and tilted, its paint sun-bleached.
+fn wrecked_bus(k: &mut Kit, pick: f32) {
+    let paint = if pick < 0.5 {
+        [0.62, 0.66, 0.58]
+    } else {
+        [0.78, 0.55, 0.30]
+    };
+    k.block([11.0, 2.6, 2.2], [0.0, 0.0, -0.4], paint);
+    k.block([11.2, 2.7, 0.25], [0.0, 0.0, 1.8], [0.55, 0.45, 0.35]);
+    for x in [-4.0, -2.0, 0.0, 2.0, 4.0] {
+        k.block([1.4, 2.8, 0.7], [x, 0.0, 0.8], DARK);
+    }
+    k.block([3.0, 2.2, 1.0], [7.5, 1.0, 0.0], [0.86, 0.70, 0.46]);
+}
+
+/// A speed-record timing hut on the salt: a white cabin, a tall flag mast and a row of distance boards.
+fn timing_hut(k: &mut Kit) {
+    k.block([5.0, 3.6, 2.6], [0.0, 0.0, 0.0], WHITE);
+    k.block([5.6, 4.2, 0.3], [0.0, 0.0, 2.6], [0.75, 0.15, 0.12]);
+    k.block([2.2, 0.15, 0.9], [0.0, -1.85, 1.2], DARK);
+    k.block([0.18, 0.18, 9.0], [3.6, 0.0, 0.0], [0.7, 0.7, 0.72]);
+    k.block([1.8, 0.05, 1.1], [4.5, 0.0, 7.8], [0.95, 0.8, 0.1]);
+    for i in 0..4 {
+        k.block([0.2, 0.2, 1.6], [-6.0 - i as f32 * 4.0, -1.0, 0.0], DARK);
+        k.block([1.6, 0.12, 0.9], [-6.0 - i as f32 * 4.0, -1.0, 1.6], WHITE);
+    }
+}
+
+/// A volcano observatory: a squat concrete block under a silver dome, a seismograph mast beside it.
+fn observatory(k: &mut Kit) {
+    k.block([6.0, 6.0, 3.0], [0.0, 0.0, 0.0], [0.55, 0.55, 0.56]);
+    k.spire(10, [5.4, 5.4], 2.6, [0.0, 0.0, 3.0], [0.78, 0.80, 0.84]);
+    k.block([0.8, 0.2, 1.6], [0.0, -3.05, 0.0], DARK);
+    k.block([0.25, 0.25, 11.0], [4.5, 1.5, 0.0], [0.6, 0.6, 0.62]);
+    k.block([0.6, 0.6, 0.4], [4.5, 1.5, 11.0], [0.9, 0.2, 0.1]);
+}
+
+/// A polar research station: a red box on stilts, a radio mast, a fuel tank.
+fn research_station(k: &mut Kit) {
+    for (x, y) in [(-3.0, -1.8), (3.0, -1.8), (-3.0, 1.8), (3.0, 1.8)] {
+        k.block([0.3, 0.3, 1.6], [x, y, 0.0], DARK);
+    }
+    k.block([8.0, 4.4, 2.8], [0.0, 0.0, 1.6], [0.78, 0.16, 0.12]);
+    k.block([8.2, 4.6, 0.25], [0.0, 0.0, 4.4], WHITE);
+    for x in [-2.4, 0.0, 2.4] {
+        k.block([1.0, 0.15, 0.8], [x, -2.25, 2.6], [0.85, 0.8, 0.5]);
+    }
+    k.block([0.2, 0.2, 13.0], [-6.0, 2.0, 0.0], [0.7, 0.7, 0.7]);
+    k.block([3.0, 2.0, 2.0], [7.0, 2.5, 0.0], [0.82, 0.82, 0.78]);
 }
 
 pub(crate) fn chalet(k: &mut Kit) {
@@ -326,10 +381,11 @@ mod tests {
 
     #[test]
     fn landmarks_turn_up_in_every_biome_and_stay_off_the_road() {
+        // Seed 2024 passes all twelve biomes in its first 140 km.
         let mut e = Endless::new(2024);
-        e.ensure(80_000.0);
+        e.ensure(140_000.0);
         let mut seen = std::collections::HashSet::new();
-        for k in 1..(78_000.0 / (STEP * 64.0)) as u64 {
+        for k in 1..(138_000.0 / (STEP * 64.0)) as u64 {
             let Some(pts) = chunk_points(&e, k) else {
                 continue;
             };

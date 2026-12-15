@@ -160,7 +160,9 @@
       <div class="kv line"><span>TOP SPEED</span><span class="strong" id="p-top">-</span></div>
       <div class="kv line"><span>FUEL USED</span><span class="strong" id="p-fuel">-</span></div>
       <div class="kv line"><span>TERRAINS</span><span class="strong" id="p-biomes">-</span></div>
+      <div class="kv line"><span>WORLD</span><span class="strong" id="p-world">-</span></div>
       <div class="kv"><span>MODE</span><span class="badge" id="p-mode">FUN</span></div>
+      <button class="btn" data-action="copy-world">SHARE THIS WORLD</button>
       <span class="label">TONIGHT'S ROUTE</span>
       <canvas class="night-map" id="p-map" width="300" height="140" aria-label="Map of tonight's route"></canvas>
       <p class="body muted-text push">Esc or Start resumes. The physics stops while paused.</p>
@@ -187,6 +189,7 @@
     </div>
     <div class="stack-8">
       <span class="label" id="dawn-route">THE ROUTE</span>
+      <span class="label muted-text" id="dawn-world"></span>
       <canvas class="night-map" id="dawn-map" width="560" height="150" aria-label="Map of the night's route"></canvas>
     </div>
     <p class="body dawn-judge" id="dawn-judge" hidden></p>
