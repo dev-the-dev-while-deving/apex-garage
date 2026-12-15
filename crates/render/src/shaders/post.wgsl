@@ -1,4 +1,7 @@
-// Pass 3: the pixel finishing pass at low resolution.
+// Pass 4: the pixel finishing pass at low resolution.
+// Screen-space tracing: rays marched through the depth buffer for reflections in the road (wet or dry), ambient
+// occlusion in corners and under the car, and colour bounced off neon and lamps onto what is near them.
+// HDR: the scene arrives brighter than white where lights are; exposure and a tone map bring it into range here.
 // Stylized sky dome with drifting chunky clouds, solar halo & moon (or studio showroom backdrop),
 // clean view-space depth/normal dark-indigo ink outlines, additive emissive bloom, colour grade,
 // and 32^3 perceptual OKLab palette LUT with ordered Bayer dithering.
@@ -24,6 +27,14 @@ struct Post {
     night: vec4f,
     // Far mountain ranges: x = height, y = snow, z = flat tops, w = sharp ridges (all 0 = none).
     range: vec4f,
+    view_proj: mat4x4f,
+    // Screen-space tracing: x = reflection steps (0 = off), y = occlusion taps (0 = off), z = bounce light,
+    // w = reflections on dry ground.
+    trace: vec4f,
+    // Auto exposure: x = key, y = adaptation (0 = fixed exposure 1), z = lowest, w = highest exposure.
+    exposure: vec4f,
+    // x = 1 with an HDR scene (tone map on), y = tone-map knee.
+    hdr: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> p: Post;
@@ -32,6 +43,7 @@ struct Post {
 @group(0) @binding(3) var bloom_tex: texture_2d<f32>;
 @group(0) @binding(4) var bloom_smp: sampler;
 @group(0) @binding(5) var lut_tex: texture_2d<f32>;
+@group(0) @binding(6) var exposure_tex: texture_2d<f32>;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -188,9 +200,26 @@ fn sky(frag: vec2f) -> vec3f {
         return studio * (1.0 - 0.30 * smoothstep(0.45, 1.15, radial));
     }
 
+    return sky_dir(ray_dir(frag));
+}
+
+// The direction from the camera through low-res position `frag`.
+fn ray_dir(frag: vec2f) -> vec3f {
     let ndc = vec2f(frag.x / p.info.y * 2.0 - 1.0, 1.0 - frag.y / p.info.z * 2.0);
     let w = p.inv_view_proj * vec4f(ndc, 1.0, 1.0);
-    let dir = normalize(w.xyz / w.w - p.camera_pos.xyz);
+    return normalize(w.xyz / w.w - p.camera_pos.xyz);
+}
+
+// The world point `d` m in front of the camera (view-space depth) along the ray through `frag`.
+fn world_at(frag: vec2f, d: f32) -> vec3f {
+    let dir = ray_dir(frag);
+    let mid = p.inv_view_proj * vec4f(0.0, 0.0, 1.0, 1.0);
+    let ahead = normalize(mid.xyz / mid.w - p.camera_pos.xyz);
+    return p.camera_pos.xyz + dir * (d / max(dot(dir, ahead), 0.05));
+}
+
+// The sky (outdoors) seen in direction `dir`: also what a reflection that leaves the screen upwards shows.
+fn sky_dir(dir: vec3f) -> vec3f {
     let elev = max(dir.z, 0.0);
     let night = p.sky_horizon.w;
 
@@ -370,6 +399,144 @@ fn wet_mirror(pc: vec2i, d: f32) -> vec4f {
     return vec4f(col, fade);
 }
 
+// Screen-space ray tracing: march the reflected ray through the world in growing steps, projecting each step
+// onto the screen and testing it against the depth buffer; when it passes just behind a surface, step back and
+// forth (binary search) to the crossing and take that pixel's colour. A ray that leaves the screen upwards sees
+// the sky in its direction. Returns the colour and how much to trust it (0 = nothing found). `reach`: how far
+// (m) a reflection stays sharp enough to show; rough dry tarmac only mirrors what is close and bright.
+fn traced_reflection(frag: vec2f, d: f32, n: vec3f, wobble: f32, reach: f32) -> vec4f {
+    let far = p.outline.z;
+    let size = vec2f(p.info.y, p.info.z);
+    let v = ray_dir(frag);
+    let origin = world_at(frag, d) + n * 0.04;
+    let r = reflect(v, n);
+    let steps = i32(p.trace.x);
+    // Steps grow so the march reaches ~180 m whatever the step count.
+    let grow = exp(log(450.0) / max(p.trace.x, 1.0));
+    var t = 0.4;
+    var last = 0.0;
+    for (var i = 0; i < steps; i++) {
+        let clip = p.view_proj * vec4f(origin + r * t, 1.0);
+        if (clip.w <= 0.05) {
+            break;
+        }
+        let px = vec2f((clip.x / clip.w * 0.5 + 0.5) * size.x, (0.5 - clip.y / clip.w * 0.5) * size.y);
+        if (any(px < vec2f(0.0)) || any(px >= size)) {
+            break;
+        }
+        let sd = depth_at(vec2i(px));
+        if (sd < far * 0.999 && clip.w > sd + 0.03) {
+            // Behind something. Thin enough to be its surface (not a ray passing far behind a pole)?
+            if (clip.w - sd > max(0.8, t * 0.35)) {
+                last = t;
+                t *= grow;
+                continue;
+            }
+            var lo = last;
+            var hi = t;
+            var hit = px;
+            for (var b = 0; b < 4; b++) {
+                let mid = (lo + hi) * 0.5;
+                let mc = p.view_proj * vec4f(origin + r * mid, 1.0);
+                let mp = vec2f((mc.x / mc.w * 0.5 + 0.5) * size.x, (0.5 - mc.y / mc.w * 0.5) * size.y);
+                if (mc.w > depth_at(vec2i(clamp(mp, vec2f(0.0), size - 1.0))) + 0.03) {
+                    hi = mid;
+                    hit = mp;
+                } else {
+                    lo = mid;
+                }
+            }
+            let q = clamp_px(vec2i(round(hit + vec2f(wobble, 0.0))));
+            // Fade out towards the screen's edges, where the ray would soon have left it anyway.
+            let uv = hit / size;
+            let edge = smoothstep(0.0, 0.08, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) + 0.02);
+            return vec4f(textureLoad(color_tex, q, 0).rgb, edge * exp(-hi / reach));
+        }
+        last = t;
+        t *= grow;
+    }
+    if (r.z > -0.02) {
+        return vec4f(sky_dir(r), 0.85 * exp(-t / reach));
+    }
+    return vec4f(0.0);
+}
+
+// Is pixel `q` an unlit emissive (lamp, neon, brake light)? The scene marks them with a half-length normal.
+fn emissive_at(q: vec2i) -> bool {
+    let raw = textureLoad(gbuf_tex, clamp_px(q), 0).rgb * 2.0 - 1.0;
+    return length(raw) < 0.72;
+}
+
+// Is pixel `q` matte ground (road, paving, land), which may mirror? The scene marks it with a 0.84-long normal.
+fn ground_at(q: vec2i) -> bool {
+    let raw = textureLoad(gbuf_tex, clamp_px(q), 0).rgb * 2.0 - 1.0;
+    let l = length(raw);
+    return l > 0.72 && l < 0.92;
+}
+
+// Screen-space ambient occlusion and bounce light. Occlusion: taps in a disc about 1 m across round this
+// point; each one that stands above this surface (along its normal) shades it, like light blocked in a corner.
+// Bounce: wider taps (about 4 m) that land on a lamp or a neon sign throw its colour onto this surface.
+// Returns the bounced light (rgb) and the occlusion (a, 0 = open .. 1 = buried).
+fn occlusion(pc: vec2i, frag: vec2f, d: f32, n: vec3f) -> vec4f {
+    let far = p.outline.z;
+    let origin = world_at(frag, d);
+    let taps = i32(p.trace.y);
+    // Roughly how many low-res pixels a metre spans at this depth.
+    let px_per_m = p.info.z * 0.9 / max(d, 0.5);
+    let r_ao = clamp(1.0 * px_per_m, 1.5, 18.0);
+    // A fixed rotation per pixel (from a 4x4 pattern) so neighbouring pixels sample different directions.
+    let spin = bayer(pc, 4.0) * 6.2832;
+    var ao = 0.0;
+    for (var k = 0; k < taps; k++) {
+        let f = (f32(k) + 0.5) / f32(taps);
+        let a = f32(k) * 2.39996 + spin;
+        let q = pc + vec2i(round(vec2f(cos(a), sin(a)) * r_ao * sqrt(f)));
+        let sd = depth_at(q);
+        if (sd >= far * 0.999) {
+            continue;
+        }
+        let w = world_at(vec2f(clamp_px(q)) + 0.5, sd) - origin;
+        let dist = max(length(w), 1e-3);
+        ao += max(dot(n, w / dist) - 0.15, 0.0) * (1.0 - smoothstep(0.6, 1.6, dist));
+    }
+    ao = clamp(ao / max(f32(taps), 1.0) * 1.8, 0.0, 1.0);
+
+    var bounce = vec3f(0.0);
+    if (p.trace.z > 0.0) {
+        let r_gi = clamp(4.0 * px_per_m, 3.0, 48.0);
+        for (var k = 0; k < 8; k++) {
+            let f = (f32(k) + 0.5) / 8.0;
+            let a = f32(k) * 2.39996 + spin + 1.3;
+            let q = clamp_px(pc + vec2i(round(vec2f(cos(a), sin(a)) * r_gi * sqrt(f))));
+            if (!emissive_at(q)) {
+                continue;
+            }
+            let sd = depth_at(q);
+            let w = world_at(vec2f(q) + 0.5, sd) - origin;
+            let dist = max(length(w), 0.3);
+            let facing = max(dot(n, w / dist), 0.0);
+            bounce += textureLoad(color_tex, q, 0).rgb * facing / (1.0 + dist * dist * 0.35);
+        }
+        bounce = bounce / 8.0;
+    }
+    return vec4f(bounce, ao);
+}
+
+// HDR tone map: colours below the knee pass unchanged (the look stays as authored); above it, brightness rolls
+// off smoothly towards white instead of clipping, keeping each light's hue, and the very brightest cores
+// bleach a little towards white, the way a camera sees a lamp.
+fn tone_map(c: vec3f) -> vec3f {
+    let knee = p.hdr.y;
+    let m = max(c.r, max(c.g, c.b));
+    if (m <= knee) {
+        return c;
+    }
+    let mapped = knee + (1.0 - knee) * (1.0 - exp(-(m - knee) / (1.0 - knee)));
+    let hue = c * (mapped / m);
+    return mix(hue, vec3f(mapped), clamp((m - 1.0) * 0.08, 0.0, 0.45));
+}
+
 // Light trails: lights smear back along the way the camera has moved them across the screen.
 fn light_trail(frag: vec2f, d: f32, uv: vec2f) -> vec3f {
     var v = screen_motion(frag, min(d, 25.0)) * 1.6;
@@ -483,6 +650,13 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let nc_raw = center_gbuf.rgb * 2.0 - 1.0;
     let nc = nc_raw / max(length(nc_raw), 1e-4);
 
+    // Traced ambient occlusion and bounce light (lamps and neon colouring what stands near them).
+    if (p.trace.y > 0.0 && !is_sky && !emissive_at(pc) && dc_raw < 160.0) {
+        let o = occlusion(pc, frag.xy, dc_raw, normal_at(pc));
+        let near = 1.0 - smoothstep(90.0, 160.0, dc_raw);
+        c = c * (1.0 - 0.45 * o.a * near) + o.rgb * 0.9 * near;
+    }
+
     // Outlines: silhouettes from view-space inverse-depth kinks (mathematically flat on grazing
     // asphalt) and distance-attenuated normal creases, tinted toward deep cool-indigo ink.
     let thickness = i32(p.outline.x);
@@ -518,12 +692,35 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     // blended before colour grade and palette quantization.
     let uv = frag.xy / vec2f(p.info.y, p.info.z);
     let bloom = textureSample(bloom_tex, bloom_smp, uv).rgb;
-    c = clamp(c + bloom * p.bloom_info.x, vec3f(0.0), vec3f(1.0));
+    c = max(c + bloom * p.bloom_info.x, vec3f(0.0));
+
+    // Traced reflections in the ground: a mirror when wet, a faint sheen of the brightest lights when dry.
+    let ground = !is_sky && ground_at(pc);
+    if (p.trace.x > 0.0 && ground) {
+        let n = normal_at(pc);
+        let wet = p.bloom_info.y;
+        let rain = p.bloom_info.z;
+        let wobble = (sin(f32(pc.y) * 1.7 + p.camera_pos.w * 9.0) + 0.5 * sin(f32(pc.y) * 3.1 - p.camera_pos.w * 13.0))
+            * (0.3 + 0.8 * rain) * wet;
+        let hit = traced_reflection(frag.xy, dc_raw, n, wobble, mix(12.0, 400.0, wet));
+        if (hit.a > 0.0) {
+            let ndv = max(dot(-ray_dir(frag.xy), n), 0.0);
+            let fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+            // Only grey surfaces (tarmac, paving) mirror; grass and sand keep their colour.
+            let grey = 1.0 - clamp((max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) * 8.0, 0.0, 1.0);
+            let shine = hit.a * grey * mix(p.trace.w * fres, min(fres * 1.2 + 0.08, 0.7), wet);
+            // Dry: only what is brighter than the ground shows (a sheen). Wet: the water film mirrors while the
+            // tarmac under it still shows its own light (headlight and lamp pools), dimmed.
+            let dry = c + max(hit.rgb - max(c, vec3f(0.6)), vec3f(0.0)) * shine;
+            let wet_c = c * (1.0 - 0.5 * shine) + hit.rgb * shine;
+            c = mix(dry, wet_c, wet);
+        }
+    }
 
     // Night look: wet streaks under the lights and light trails at speed, added like the bloom.
     if (p.night.x > 0.0 && !is_sky && nc.z > 0.8) {
         let wet = p.bloom_info.y;
-        if (wet > 0.0 && dc_raw > 2.0) {
+        if (wet > 0.0 && p.trace.x <= 0.0 && dc_raw > 2.0) {
             // Only grey surfaces (tarmac, paving) mirror; grass and sand keep their colour.
             let grey = 1.0 - clamp((max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) * 8.0, 0.0, 1.0);
             if (grey > 0.001) {
@@ -531,10 +728,10 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                 c = mix(c, max(c, m.rgb * 0.9), min(m.a * wet * p.night.x * 0.85, 0.75) * grey);
             }
         }
-        c = clamp(c + wet_streak(uv) * p.night.x, vec3f(0.0), vec3f(1.0));
+        c = max(c + wet_streak(uv) * p.night.x, vec3f(0.0));
     }
     if (p.night.y > 0.0) {
-        c = clamp(c + light_trail(frag.xy, select(dc_raw, 60.0, is_sky), uv) * p.night.y, vec3f(0.0), vec3f(1.0));
+        c = max(c + light_trail(frag.xy, select(dc_raw, 60.0, is_sky), uv) * p.night.y, vec3f(0.0));
     }
 
     // Film look: blur, flare and grade before the palette, so they snap to its colours like everything else.
@@ -547,6 +744,18 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     if (p.film.x > 0.0) {
         c += flare(frag.xy);
     }
+
+    // Exposure: the eye adapts part of the way towards what it meters (dark country roads open up a little,
+    // a bright tunnel or city closes down), within limits so the night stays night.
+    let metered = exp2(textureLoad(exposure_tex, vec2i(0, 0), 0).r * 16.0 - 12.0);
+    let exposure = clamp(pow(p.exposure.x / max(metered, 1e-4), p.exposure.y), p.exposure.z, p.exposure.w);
+    c *= exposure;
+    // How far past white this pixel is: an HDR display shows that much brighter (see upscale.wgsl).
+    let over = clamp((max(c.r, max(c.g, c.b)) - 1.0) / 3.0, 0.0, 1.0);
+    if (p.hdr.x > 0.0) {
+        c = tone_map(c);
+    }
+    c = clamp(c, vec3f(0.0), vec3f(1.0));
     c = p.lift.rgb + c * (p.gain.rgb - p.lift.rgb);
 
     // Colour grade.
@@ -575,5 +784,5 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         let bi = i32(round(q.b * 31.0));
         c = textureLoad(lut_tex, vec2i(bi * 32 + ri, gi), 0).rgb;
     }
-    return vec4f(c, 1.0);
+    return vec4f(c, over);
 }

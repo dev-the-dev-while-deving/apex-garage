@@ -26,6 +26,7 @@ struct Globals {
     street_pos: array<vec4f, 64>, // streetlights: xyz, w = strength (0 = off)
     street_col: array<vec4f, 64>, // rgb, w = reach, m
     liveries: array<Livery, 16>,
+    hdr: vec4f,                  // x = emissive gain (1 without HDR)
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -543,10 +544,19 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     // so bloom.wgsl can cleanly isolate them without affecting unit-normal decoding in post.wgsl.
     let max_c = max(c.r, max(c.g, c.b));
     let is_emissive = (mat_kind == 0u) && (max_c > 0.42);
-    let n_scale = select(0.5, 0.22, is_emissive);
+    // Matte flat ground (road, paving, land; not the car) is flagged with a shorter normal too, so the traced
+    // reflections in post.wgsl only mirror on the ground.
+    let is_ground = mat_kind == 1u && n.z > 0.75 && !showroom;
+    let n_scale = select(select(0.5, 0.42, is_ground), 0.22, is_emissive);
+    // HDR: lamps, neon and brake lights shine brighter than white; the tone map rolls them off later, with
+    // their colour, so a neon tube reads as a hot core in a coloured glow instead of a flat white bar.
+    if (is_emissive) {
+        c *= g.hdr.x;
+    }
 
     var o: FOut;
-    o.color = vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), f32(d16 >> 8u) / 255.0);
+    // Clamped to what a half float holds (an 8-bit target clips at 1 by itself).
+    o.color = vec4f(clamp(c, vec3f(0.0), vec3f(64.0)), f32(d16 >> 8u) / 255.0);
     o.gbuf = vec4f(n * n_scale + 0.5, f32(d16 & 255u) / 255.0);
     return o;
 }

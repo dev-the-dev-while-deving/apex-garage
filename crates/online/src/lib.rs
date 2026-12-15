@@ -477,6 +477,23 @@ pub fn hub_check(payload: &str) -> String {
     }
 }
 
+/// Rebuild a vehicle from a structured build (`{car, build, parts}`):
+/// `{ok: true, car, vehicle, pi, class, parts, custom}` or `{ok: false, error}`.
+/// See [`hub::rebuild_vehicle`].
+#[wasm_bindgen]
+pub fn rebuild_vehicle(payload: &str) -> String {
+    let out = serde_json::from_str(payload)
+        .map_err(|e| format!("not JSON: {e}"))
+        .and_then(|v| hub::rebuild_vehicle(&v));
+    match out {
+        Ok(mut v) => {
+            v["ok"] = true.into();
+            v.to_string()
+        }
+        Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+    }
+}
+
 /// The class of a vehicle file: `{pi, class, lap_s}`, or an error.
 #[wasm_bindgen]
 pub fn vehicle_class(vehicle: &str) -> Result<String, JsError> {

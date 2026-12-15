@@ -3,6 +3,8 @@
 // them), or stays out of the way of a music app playing beside it ("play beside another app": no game music and a
 // quieter engine). The playlist logic is pure, so the tests can check it without audio.
 
+import { upcoming } from './player.ts';
+
 export interface Track { readonly id: number; readonly name: string }
 
 /// A song's name for the screen, from its file name: no extension, separators as spaces, at most 48 characters.
@@ -159,10 +161,40 @@ export class OwnMusic {
     }
   }
 
-  /// Music on or off.
+  /// Music on or off. Off keeps the place, so on again carries on with the same song.
   toggle(seed: number) {
     if (this.playing) this.stop();
-    else this.start(seed);
+    else if (this.audio?.src && this.order.length === this.tracks.length && this.at >= 0) {
+      this.playing = true;
+      this.apply();
+      void this.audio.play().catch(() => {});
+    } else this.start(seed);
+  }
+
+  /// The song playing now, if any.
+  get now(): Track | null {
+    return this.at >= 0 && this.order.length === this.tracks.length ? this.tracks[this.order[this.at]] ?? null : null;
+  }
+
+  /// The songs coming up after this one, with their place in the play order for `pick`.
+  queue(n: number): { at: number; track: Track }[] {
+    if (this.order.length !== this.tracks.length) return [];
+    return upcoming(this.at, this.order.length, n).map((i) => ({ at: i, track: this.tracks[this.order[i]] }));
+  }
+
+  /// Play the song at place `i` in the play order now.
+  pick(i: number, seed: number) {
+    if (!this.tracks.length) return;
+    if (this.order.length !== this.tracks.length) this.order = shuffled(this.tracks.length, seed);
+    const n = this.order.length;
+    this.at = (((i - 1) % n) + n) % n;
+    this.playing = true;
+    void this.next();
+  }
+
+  /// Back to the song before this one.
+  prev(seed: number) {
+    this.pick(this.at - 1, seed);
   }
 
   /// For tests: is a song playing, and how loud.

@@ -1164,7 +1164,12 @@ impl World {
                 }
             }
         }
-        self.endless = seed.map(EndlessScene::new);
+        self.endless = seed.map(|seed| {
+            let mut scene = EndlessScene::new(seed);
+            // Junctions wait for the driver: the page calls `choose_fork` once the car is on a leg.
+            scene.road.set_auto(false);
+            scene
+        });
         self.flow.reset();
         self.flow_events.clear();
         self.cinema = None;
@@ -1173,12 +1178,18 @@ impl World {
         self.camera_ready = false;
     }
 
-    /// Build the endless world around the car: everything in view the first time, then two tiles a frame.
+    /// Build the endless world around the car: everything in view the first time, then as many land tiles as fit
+    /// in a few milliseconds of the frame (at least one, at most a dozen).
     pub fn update_endless(&mut self, renderer: &mut Renderer, device: &wgpu::Device) {
         let car = self.pose.position;
         if let Some(e) = &mut self.endless {
-            let budget = if self.endless_fresh { 1000 } else { 2 };
-            e.update(renderer, device, car, budget);
+            let (budget, ms) = if self.endless_fresh {
+                (1000, f64::MAX)
+            } else {
+                (12, TILE_MS)
+            };
+            let start = now_ms();
+            e.update_within(renderer, device, car, budget, &mut || now_ms() - start < ms);
             self.endless_fresh = false;
         }
     }
@@ -1669,7 +1680,13 @@ pub struct Game {
     pixel_floor: u32,
     /// How many steps coarser than the look's own pixel the world is drawn (the frame-rate governor's lever).
     pixel_step: u32,
+    /// The canvas's plain (SDR) format, and the HDR one where the browser and display offer extended range.
+    sdr_format: wgpu::TextureFormat,
+    hdr_display_ok: bool,
 }
+
+/// How far past paper white the brightest lights go on an HDR display.
+const HDR_HEADROOM: f32 = 1.6;
 
 #[wasm_bindgen]
 impl Game {
@@ -1722,6 +1739,23 @@ impl Game {
             .first()
             .copied()
             .ok_or_else(|| JsError::new("canvas surface has no supported alpha modes"))?;
+        // HDR: the scene in half floats where the device can draw into them (WebGPU always can; most WebGL2
+        // devices too), and the canvas in extended range where the browser offers it (Chrome's WebGPU on an HDR
+        // display), so the brightest lights go past paper white.
+        let scene_format = if Renderer::hdr_supported(&adapter) {
+            apex_render::renderer::HDR_FORMAT
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        let hdr_display_ok = caps.format_capabilities.iter().any(|f| {
+            f.format == wgpu::TextureFormat::Rgba16Float
+                && f.color_spaces
+                    .contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB)
+        }) && surface
+            .display_hdr_info(&adapter)
+            .coarse
+            .and_then(|c| c.high_dynamic_range)
+            == Some(true);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1734,7 +1768,7 @@ impl Game {
             view_formats: vec![],
         };
         surface.configure(&device, &config);
-        let mut renderer = Renderer::new(&device, format);
+        let mut renderer = Renderer::with_scene_format(&device, format, scene_format);
         let world = World::new(&mut renderer, &device).map_err(|e| JsError::new(&e))?;
         Ok(Game {
             surface,
@@ -1747,7 +1781,49 @@ impl Game {
             backend,
             pixel_floor: 1,
             pixel_step: 0,
+            sdr_format: format,
+            hdr_display_ok,
         })
+    }
+
+    /// "HDR display" (scene and screen in HDR), "HDR" (scene in HDR, shown on an SDR screen) or "SDR".
+    pub fn hdr(&self) -> String {
+        match (
+            self.renderer.hdr_scene(),
+            self.config.format == wgpu::TextureFormat::Rgba16Float,
+        ) {
+            (true, true) => "HDR display",
+            (true, false) => "HDR",
+            _ => "SDR",
+        }
+        .to_string()
+    }
+
+    /// Whether this browser and display can show HDR (extended-range canvas on an HDR screen).
+    pub fn hdr_display_available(&self) -> bool {
+        self.hdr_display_ok && self.renderer.hdr_scene()
+    }
+
+    /// Use the HDR display's extra range (when available) or keep to SDR.
+    pub fn set_hdr_display(&mut self, on: bool) {
+        let on = on && self.hdr_display_available();
+        let (format, space) = if on {
+            (
+                wgpu::TextureFormat::Rgba16Float,
+                wgpu::SurfaceColorSpace::ExtendedSrgb,
+            )
+        } else {
+            (self.sdr_format, wgpu::SurfaceColorSpace::Auto)
+        };
+        if self.config.format == format {
+            return;
+        }
+        self.config.format = format;
+        self.config.color_space = space;
+        self.surface.configure(&self.device, &self.config);
+        self.renderer.set_output_format(&self.device, format);
+        self.renderer
+            .set_hdr_display(if on { HDR_HEADROOM } else { 0.0 });
     }
 
     /// "WebGPU" or "WebGL2".
@@ -1817,6 +1893,9 @@ impl Game {
     /// Particle effects: 0 off, 1 low, 2 high.
     pub fn set_effects(&mut self, level: u32) {
         let fx = Effects::from_index(level);
+        // Screen-space tracing (reflections, occlusion, bounce light) follows the same level, so the frame-rate
+        // governor sheds it along with the particles.
+        self.renderer.set_trace_level(level.min(2));
         self.world.particles.effects = fx;
         self.world.skids.set_effects(fx);
         if fx == Effects::Off {
@@ -2012,30 +2091,89 @@ impl Game {
         self.world.endless.as_ref().map_or(-1, |e| e.biome() as i32)
     }
 
-    /// Endless mode: the next fork whose gantry stands after `x`, as `[gantry x, region cell, left biome, right
-    /// biome]` (biome indices into `apex_spec::Biome::ALL`). Empty off Endless mode.
-    pub fn endless_fork(&self, x: f32) -> Vec<f32> {
+    /// Endless mode: the junction ahead still waiting for a choice, as `[split s, id, left biome, right biome,
+    /// gantry s]` (distances along the road, m; biome indices into `apex_spec::Biome::ALL`). Empty with none.
+    pub fn endless_fork(&self) -> Vec<f32> {
         self.world
             .endless
             .as_ref()
-            .and_then(|e| e.road.fork_after(x as f64))
-            .map_or(Vec::new(), |f| {
+            .and_then(|e| e.road.junction())
+            .map_or(Vec::new(), |j| {
                 vec![
-                    f.x as f32,
-                    f.cell as f32,
-                    f.left as i32 as f32,
-                    f.right as i32 as f32,
+                    j.s as f32,
+                    j.id as f32,
+                    j.left as i32 as f32,
+                    j.right as i32 as f32,
+                    (j.s - 140.0) as f32,
                 ]
             })
     }
 
-    /// Endless mode: take the fork that decides region `cell` (the right-hand region if `right`). False when it
-    /// is too late (the land there is drawn already) or off Endless mode.
-    pub fn choose_fork(&mut self, cell: i32, right: bool) -> bool {
+    /// Endless mode: which leg of the junction ahead a car at `(x, y)` is on, once it is far enough past the
+    /// split to tell, as `[id, 1 for the right-hand branch or 0]`. Empty before then.
+    pub fn endless_picked(&self, x: f32, y: f32) -> Vec<f32> {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.picked(x as f64, y as f64))
+            .map_or(Vec::new(), |(id, b)| vec![id as f32, b as u8 as f32])
+    }
+
+    /// Endless mode: the hidden wonders within `r` m of `(x, y)`, nearest first, as `[region i, region j, x, y,
+    /// wonder]` five numbers each (wonder an index into `apex_spec::endless::Wonder::ALL`). Empty off Endless mode.
+    pub fn endless_wonders(&self, x: f32, y: f32, r: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        e.road
+            .discoveries_near(x as f64, y as f64, r as f64)
+            .iter()
+            .flat_map(|d| {
+                [
+                    d.region.0 as f32,
+                    d.region.1 as f32,
+                    d.pos[0] as f32,
+                    d.pos[1] as f32,
+                    d.wonder as u8 as f32,
+                ]
+            })
+            .collect()
+    }
+
+    /// The name of wonder `k` (an index into `apex_spec::endless::Wonder::ALL`).
+    pub fn wonder_name(k: u32) -> String {
+        apex_spec::endless::Wonder::ALL
+            .get(k as usize)
+            .map_or("Something", |w| w.name())
+            .to_string()
+    }
+
+    /// Endless mode: the kind of land on a `n` by `n` grid of `cell` m squares centred on `(x, y)`, row by row
+    /// from the south-west (biome indices into `apex_spec::Biome::ALL`), for the explorer map.
+    pub fn endless_land_map(&self, x: f32, y: f32, cell: f32, n: u32) -> Vec<u8> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        let n = n.min(160);
+        let half = n as f64 * cell as f64 / 2.0;
+        let mut out = Vec::with_capacity((n * n) as usize);
+        for j in 0..n {
+            for i in 0..n {
+                let px = x as f64 - half + (i as f64 + 0.5) * cell as f64;
+                let py = y as f64 - half + (j as f64 + 0.5) * cell as f64;
+                out.push(e.road.biome(px, py) as u8);
+            }
+        }
+        out
+    }
+
+    /// Endless mode: decide junction `id`, taking its right-hand branch if `right`. False when that junction is
+    /// not the one waiting, or off Endless mode.
+    pub fn choose_fork(&mut self, id: i32, right: bool) -> bool {
         self.world
             .endless
             .as_mut()
-            .is_some_and(|e| e.road.choose(cell as i64, right))
+            .is_some_and(|e| e.road.take(id as i64, right))
     }
 
     /// Endless mode: the road point `ahead` metres on from the one nearest `(x, y)`, as `[x, y]` (empty off the
@@ -2061,7 +2199,7 @@ impl Game {
         r.places(s_from as f64, s_to as f64)
             .into_iter()
             .flat_map(|p| {
-                let biome = r.at(p.s).map_or(0, |q| r.biome(q.pos[0]) as u8);
+                let biome = r.at(p.s).map_or(0, |q| r.biome(q.pos[0], q.pos[1]) as u8);
                 [
                     p.s as f32,
                     p.kind as u8 as f32,
@@ -2183,6 +2321,8 @@ impl Game {
         }
         let step = dt.clamp(0.0, 0.1);
         self.world.time_s += step;
+        // The eye adapts over real time (a dt of 0 would snap the exposure every frame).
+        self.renderer.set_frame_dt(step.max(1e-3));
         self.world.aspect = width as f32 / height as f32;
         self.world.fov_deg = self.style.fov_deg;
         self.world.update_showroom(step);
@@ -2264,6 +2404,26 @@ impl Game {
         self.queue.present(texture);
         vec![info.low_res.0, info.low_res.1]
     }
+}
+
+/// How much of a frame the endless world's land may take to build, ms.
+const TILE_MS: f64 = 3.0;
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    /// The page's (or worker's) clock, ms.
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn now_ms() -> f64;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> f64 {
+    use std::time::Instant;
+    thread_local! {
+        static START: Instant = Instant::now();
+    }
+    START.with(|s| s.elapsed().as_secs_f64() * 1000.0)
 }
 
 #[cfg(test)]

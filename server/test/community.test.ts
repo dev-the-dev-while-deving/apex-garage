@@ -50,6 +50,52 @@ test('limiter sweep preserves long-window keys when triggered by short-window ca
   assert.equal(l.hit('hub:1.2.3.4', 1, dayMs, dayMs), true);
 });
 
+test('limiter enforces hard capacity cap under distinct 24-hour keys', () => {
+  const maxEntries = 10_000;
+  const l = new Limiter(maxEntries, 60_000);
+  const dayMs = 86_400_000;
+  for (let i = 0; i < 15_000; i++) {
+    assert.equal(l.hit(`dl:${i}`, 1, dayMs, i), true);
+    assert.ok(l.size <= maxEntries);
+  }
+  assert.equal(l.size, maxEntries);
+});
+
+test('limiter throttles full-map sweeps to at most once per sweep interval', () => {
+  const l = new Limiter(100, 60_000);
+  let sweeps = 0;
+  const origSweep = (l as unknown as { sweep: (now: number) => void }).sweep;
+  (l as unknown as { sweep: (now: number) => void }).sweep = function (now: number) {
+    sweeps++;
+    return origSweep.call(this, now);
+  };
+  const dayMs = 86_400_000;
+  // Fill to capacity at t = 0, then insert 200 more keys within the 60s sweep interval.
+  for (let i = 0; i < 300; i++) {
+    assert.equal(l.hit(`k:${i}`, 1, dayMs, i * 100), true);
+    assert.ok(l.size <= 100);
+  }
+  // Only the first overflow triggers a full sweep; subsequent insertions within 60s evict in O(1).
+  assert.equal(sweeps, 1);
+
+  // Advancing past sweepIntervalMs allows another sweep to reclaim expired entries.
+  const l2 = new Limiter(10, 60_000);
+  let sweeps2 = 0;
+  const origSweep2 = (l2 as unknown as { sweep: (now: number) => void }).sweep;
+  (l2 as unknown as { sweep: (now: number) => void }).sweep = function (now: number) {
+    sweeps2++;
+    return origSweep2.call(this, now);
+  };
+  for (let i = 0; i < 10; i++) assert.equal(l2.hit(`s:${i}`, 1, 1000, 0), true);
+  // Overflow at t = 0 triggers sweep #1.
+  assert.equal(l2.hit('s:10', 1, 1000, 0), true);
+  assert.equal(sweeps2, 1);
+  // At t = 60_000, all prior 1s entries are expired and sweep #2 reclaims them.
+  assert.equal(l2.hit('s:11', 1, 1000, 60_000), true);
+  assert.equal(sweeps2, 2);
+  assert.equal(l2.size, 1);
+});
+
 test('escapeLike escapes SQLite LIKE wildcards and backslashes', () => {
   assert.equal(escapeLike('MX5_100%\\GT'), 'MX5\\_100\\%\\\\GT');
   assert.equal(escapeLike('PLAIN'), 'PLAIN');
