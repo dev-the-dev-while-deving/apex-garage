@@ -2158,6 +2158,20 @@ impl Game {
             .map_or(-1, |p| p.kind as i32)
     }
 
+    /// Endless mode: how deep into a tunnel distance `s` along the road is, 0 out in the open rising to 1 about
+    /// 20 m in, starting 10 m before the mouth, so the sound of the space can close in as the car enters.
+    pub fn endless_tunnel(&self, s: f32) -> f32 {
+        let Some(e) = self.world.endless.as_ref() else {
+            return 0.0;
+        };
+        let s = s as f64;
+        apex_render::tunnel::tunnels(&e.road, s - 30.0, s + 30.0)
+            .iter()
+            .map(|&(a, b)| ((s - a).min(b - s) + 10.0) / 30.0)
+            .fold(0.0f64, f64::max)
+            .clamp(0.0, 1.0) as f32
+    }
+
     /// The name of road kind `k` (an index into `apex_spec::RoadKind::ALL`).
     pub fn road_kind_name(k: u32) -> String {
         apex_spec::RoadKind::ALL
