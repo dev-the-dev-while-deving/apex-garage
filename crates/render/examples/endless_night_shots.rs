@@ -60,6 +60,8 @@ fn main() {
         .map(|s| s + 500.0);
     let tunnel = tunnel::tunnels(road, 300.0, 28_000.0).first().copied();
     let mut spots = Vec::new();
+    // Shots aimed at something off the road (a wonder) rather than down it.
+    let mut looks: Vec<(&'static str, Vec3)> = Vec::new();
     spots.extend(city.map(|s| ("city", s)));
     if let Some((a, b)) = tunnel {
         spots.push(("tunnel-mouth", a - 45.0));
@@ -144,6 +146,37 @@ fn main() {
             spots.push(("fork-split", j.s + 20.0));
         }
     }
+    // `wonder` as the fifth argument: the first few wonders the road passes near.
+    if args.get(4).map(String::as_str) == Some("wonder") {
+        spots.clear();
+        world.road.ensure(60_000.0);
+        let mut seen: Vec<apex_spec::endless::Wonder> = Vec::new();
+        let mut s = 500.0;
+        while s < 58_000.0 && seen.len() < 6 {
+            let p = world.road.at(s).unwrap();
+            if let Some(d) = world
+                .road
+                .discoveries_near(p.pos[0], p.pos[1], 260.0)
+                .first()
+            {
+                if !seen.contains(&d.wonder)
+                    && world
+                        .road
+                        .distance_to_road(d.pos[0], d.pos[1], 45.0)
+                        .is_none()
+                {
+                    seen.push(d.wonder);
+                    let name: &'static str =
+                        Box::leak(format!("wonder-{}", seen.len()).into_boxed_str());
+                    eprintln!("{name}: {} at {s}", d.wonder.name());
+                    spots.push((name, s - 120.0));
+                    let gz = world.road.height(d.pos[0], d.pos[1]) as f32;
+                    looks.push((name, Vec3::new(d.pos[0] as f32, d.pos[1] as f32, gz + 18.0)));
+                }
+            }
+            s += 20.0;
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 
@@ -203,7 +236,17 @@ fn main() {
         };
         let shot = |back: f32| {
             let at = pos - fwd * back;
+            let look = looks.iter().find(|l| l.0 == name).map(|l| l.1);
             let camera = match cam.as_str() {
+                _ if look.is_some() => {
+                    let t = look.unwrap();
+                    let to = (t - at).normalize();
+                    Camera {
+                        eye: at - to * 25.0 + Vec3::Z * 12.0,
+                        target: t,
+                        ..Camera::chase(at, fwd, 7.5, 2.4)
+                    }
+                }
                 "low" => Camera {
                     eye: at + fwd * 6.0 + left * 3.0 + Vec3::Z * 0.6,
                     target: at - fwd * 4.0 + Vec3::Z * 1.0,

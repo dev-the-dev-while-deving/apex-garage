@@ -2045,6 +2045,54 @@ impl Game {
             .map_or(Vec::new(), |(id, b)| vec![id as f32, b as u8 as f32])
     }
 
+    /// Endless mode: the hidden wonders within `r` m of `(x, y)`, nearest first, as `[region i, region j, x, y,
+    /// wonder]` five numbers each (wonder an index into `apex_spec::endless::Wonder::ALL`). Empty off Endless mode.
+    pub fn endless_wonders(&self, x: f32, y: f32, r: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        e.road
+            .discoveries_near(x as f64, y as f64, r as f64)
+            .iter()
+            .flat_map(|d| {
+                [
+                    d.region.0 as f32,
+                    d.region.1 as f32,
+                    d.pos[0] as f32,
+                    d.pos[1] as f32,
+                    d.wonder as u8 as f32,
+                ]
+            })
+            .collect()
+    }
+
+    /// The name of wonder `k` (an index into `apex_spec::endless::Wonder::ALL`).
+    pub fn wonder_name(k: u32) -> String {
+        apex_spec::endless::Wonder::ALL
+            .get(k as usize)
+            .map_or("Something", |w| w.name())
+            .to_string()
+    }
+
+    /// Endless mode: the kind of land on a `n` by `n` grid of `cell` m squares centred on `(x, y)`, row by row
+    /// from the south-west (biome indices into `apex_spec::Biome::ALL`), for the explorer map.
+    pub fn endless_land_map(&self, x: f32, y: f32, cell: f32, n: u32) -> Vec<u8> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        let n = n.min(160);
+        let half = n as f64 * cell as f64 / 2.0;
+        let mut out = Vec::with_capacity((n * n) as usize);
+        for j in 0..n {
+            for i in 0..n {
+                let px = x as f64 - half + (i as f64 + 0.5) * cell as f64;
+                let py = y as f64 - half + (j as f64 + 0.5) * cell as f64;
+                out.push(e.road.biome(px, py) as u8);
+            }
+        }
+        out
+    }
+
     /// Endless mode: decide junction `id`, taking its right-hand branch if `right`. False when that junction is
     /// not the one waiting, or off Endless mode.
     pub fn choose_fork(&mut self, id: i32, right: bool) -> bool {
