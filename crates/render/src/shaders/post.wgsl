@@ -636,6 +636,9 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         let ic = 1.0 / dc;
         let crease_fade = 1.0 - smoothstep(22.0, 90.0, dc);
         var edge = 0.0;
+        // Convex creases (a box's corner, a ledge's lip) get a light line instead of ink, as a pixel artist
+        // draws them: simple shapes read as made things, not blocks.
+        var rim = 0.0;
         for (var t = 1; t <= thickness; t++) {
             var offs = array<vec2i, 2>(vec2i(t, 0), vec2i(0, t));
             for (var k = 0; k < 2; k++) {
@@ -647,7 +650,12 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                     edge = 1.0;
                 }
                 if (t == 1 && crease_fade > 0.01 && dot(nc, normal_at(pc + o)) < 0.42 && abs(da - dc) < dc * 0.08) {
-                    edge = max(edge, 0.56 * crease_fade);
+                    // Nearer than the two neighbours' average (inverse depth above it): the edge bulges out.
+                    if (1.0 / da + 1.0 / db - 2.0 * ic < -0.004 * ic && !emissive_at(pc)) {
+                        rim = max(rim, crease_fade);
+                    } else {
+                        edge = max(edge, 0.56 * crease_fade);
+                    }
                 }
             }
         }
@@ -657,6 +665,10 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         let ink_tint = mix(vec3f(0.08, 0.11, 0.22), p.sky_top.rgb * 0.26, 0.40);
         let ink = min(c * 0.24, c * 0.15 + ink_tint * 0.34);
         c = mix(c, ink, edge * p.outline.y);
+        // The light line: brighter where the edge faces the sky (moonlight, streetlight from above).
+        let up = clamp(nc.z * 0.5 + 0.6, 0.3, 1.0);
+        let glint = c * 0.55 + vec3f(0.035, 0.04, 0.055) + p.sky_top.rgb * 0.06;
+        c += glint * rim * (1.0 - edge) * fog_fade * up * 0.8;
     }
 
     // Subtle additive emissive bloom (brake lights, headlights, sun disc & clearcoat glints),

@@ -223,9 +223,12 @@ fn road_surface(code: vec3f, w: vec3f, view_z: f32) -> vec3f {
         col *= 1.0 + stone * 0.22 * near + grain * 0.06 * near * (1.0 - 0.5 * wear);
         col *= 1.0 + (stain - 0.5) * 0.28 * mid;
         // Tar-sealed cracks: thin dark lines along one noise contour, only where a second noise allows.
-        let cp = vec2f(a, c) * vec2f(0.32, 0.55);
-        let crack = 1.0 - smoothstep(0.006, 0.016, abs(vnoise2(cp + vec2f(17.0, 4.0)) - 0.5));
-        let mask = smoothstep(0.55, 0.7, vnoise2(w.xy * 0.05 + vec2f(40.0, 9.0)));
+        // Warped, and cut into short runs by a second noise, so they wander and break instead of closing in rings.
+        let warp = vec2f(vnoise2(w.xy * 0.9), vnoise2(w.xy * 0.9 + vec2f(5.2, 1.3))) - 0.5;
+        let cp = vec2f(a, c) * vec2f(0.7, 1.1) + warp * 0.8;
+        let crack = 1.0 - smoothstep(0.008, 0.02, abs(vnoise2(cp + vec2f(17.0, 4.0)) - 0.5));
+        let runs = 1.0 - smoothstep(0.08, 0.16, abs(vnoise2(cp * 0.6 + vec2f(3.0, 21.0)) - 0.5));
+        let mask = runs * smoothstep(0.5, 0.65, vnoise2(w.xy * 0.05 + vec2f(40.0, 9.0)));
         col *= 1.0 - crack * mask * crack_amt * 0.45 * near;
         // Lanes crumble at the edges into the verge.
         if (kind > 1.5 && kind < 2.5) {
