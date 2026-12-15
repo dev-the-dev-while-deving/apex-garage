@@ -7,7 +7,7 @@
 export interface WonderAt { readonly i: number; readonly j: number; readonly x: number; readonly y: number; readonly kind: number }
 
 /// How many kinds of wonder there are (`Wonder::ALL`).
-export const KINDS = 11;
+export const KINDS = 13;
 /// How near a wonder the car must come to find it, m.
 export const FOUND_M = 350;
 /// How far away the HUD starts pointing at a wonder, m.

@@ -1718,7 +1718,13 @@ pub struct Game {
     pixel_floor: u32,
     /// How many steps coarser than the look's own pixel the world is drawn (the frame-rate governor's lever).
     pixel_step: u32,
+    /// The canvas's plain (SDR) format, and the HDR one where the browser and display offer extended range.
+    sdr_format: wgpu::TextureFormat,
+    hdr_display_ok: bool,
 }
+
+/// How far past paper white the brightest lights go on an HDR display.
+const HDR_HEADROOM: f32 = 1.6;
 
 #[wasm_bindgen]
 impl Game {
@@ -1771,6 +1777,23 @@ impl Game {
             .first()
             .copied()
             .ok_or_else(|| JsError::new("canvas surface has no supported alpha modes"))?;
+        // HDR: the scene in half floats where the device can draw into them (WebGPU always can; most WebGL2
+        // devices too), and the canvas in extended range where the browser offers it (Chrome's WebGPU on an HDR
+        // display), so the brightest lights go past paper white.
+        let scene_format = if Renderer::hdr_supported(&adapter) {
+            apex_render::renderer::HDR_FORMAT
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        let hdr_display_ok = caps.format_capabilities.iter().any(|f| {
+            f.format == wgpu::TextureFormat::Rgba16Float
+                && f.color_spaces
+                    .contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB)
+        }) && surface
+            .display_hdr_info(&adapter)
+            .coarse
+            .and_then(|c| c.high_dynamic_range)
+            == Some(true);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1783,7 +1806,7 @@ impl Game {
             view_formats: vec![],
         };
         surface.configure(&device, &config);
-        let mut renderer = Renderer::new(&device, format);
+        let mut renderer = Renderer::with_scene_format(&device, format, scene_format);
         let world = World::new(&mut renderer, &device).map_err(|e| JsError::new(&e))?;
         Ok(Game {
             surface,
@@ -1796,7 +1819,49 @@ impl Game {
             backend,
             pixel_floor: 1,
             pixel_step: 0,
+            sdr_format: format,
+            hdr_display_ok,
         })
+    }
+
+    /// "HDR display" (scene and screen in HDR), "HDR" (scene in HDR, shown on an SDR screen) or "SDR".
+    pub fn hdr(&self) -> String {
+        match (
+            self.renderer.hdr_scene(),
+            self.config.format == wgpu::TextureFormat::Rgba16Float,
+        ) {
+            (true, true) => "HDR display",
+            (true, false) => "HDR",
+            _ => "SDR",
+        }
+        .to_string()
+    }
+
+    /// Whether this browser and display can show HDR (extended-range canvas on an HDR screen).
+    pub fn hdr_display_available(&self) -> bool {
+        self.hdr_display_ok && self.renderer.hdr_scene()
+    }
+
+    /// Use the HDR display's extra range (when available) or keep to SDR.
+    pub fn set_hdr_display(&mut self, on: bool) {
+        let on = on && self.hdr_display_available();
+        let (format, space) = if on {
+            (
+                wgpu::TextureFormat::Rgba16Float,
+                wgpu::SurfaceColorSpace::ExtendedSrgb,
+            )
+        } else {
+            (self.sdr_format, wgpu::SurfaceColorSpace::Auto)
+        };
+        if self.config.format == format {
+            return;
+        }
+        self.config.format = format;
+        self.config.color_space = space;
+        self.surface.configure(&self.device, &self.config);
+        self.renderer.set_output_format(&self.device, format);
+        self.renderer
+            .set_hdr_display(if on { HDR_HEADROOM } else { 0.0 });
     }
 
     /// "WebGPU" or "WebGL2".
@@ -1866,6 +1931,9 @@ impl Game {
     /// Particle effects: 0 off, 1 low, 2 high.
     pub fn set_effects(&mut self, level: u32) {
         let fx = Effects::from_index(level);
+        // Screen-space tracing (reflections, occlusion, bounce light) follows the same level, so the frame-rate
+        // governor sheds it along with the particles.
+        self.renderer.set_trace_level(level.min(2));
         self.world.particles.effects = fx;
         self.world.skids.set_effects(fx);
         if fx == Effects::Off {
@@ -2110,6 +2178,23 @@ impl Game {
             .collect()
     }
 
+    /// Endless mode: the kind of road at distance `s` (an index into `apex_spec::RoadKind::ALL`), -1 off it.
+    pub fn endless_road_kind(&self, s: f32) -> i32 {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.at(s as f64))
+            .map_or(-1, |p| p.kind as i32)
+    }
+
+    /// The name of road kind `k` (an index into `apex_spec::RoadKind::ALL`).
+    pub fn road_kind_name(k: u32) -> String {
+        apex_spec::RoadKind::ALL
+            .get(k as usize)
+            .map_or("Road", |r| r.name())
+            .to_string()
+    }
+
     /// The name of wonder `k` (an index into `apex_spec::endless::Wonder::ALL`).
     pub fn wonder_name(k: u32) -> String {
         apex_spec::endless::Wonder::ALL
@@ -2291,6 +2376,8 @@ impl Game {
         }
         let step = dt.clamp(0.0, 0.1);
         self.world.time_s += step;
+        // The eye adapts over real time (a dt of 0 would snap the exposure every frame).
+        self.renderer.set_frame_dt(step.max(1e-3));
         self.world.aspect = width as f32 / height as f32;
         self.world.fov_deg = self.style.fov_deg;
         self.world.update_showroom(step);

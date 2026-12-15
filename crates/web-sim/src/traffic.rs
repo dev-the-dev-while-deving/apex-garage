@@ -197,6 +197,8 @@ impl Traffic {
             // Empty country: the odd lorry across the sand and salt, a few cars over the lava and the ice.
             Biome::Dunes | Biome::SaltFlat => 2.0,
             Biome::Volcanic | Biome::Tundra => 3.0,
+            Biome::Marsh => 4.0,
+            Biome::Vineyard => 6.0,
         };
         (n * self.density).round() as usize
     }

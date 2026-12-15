@@ -35,7 +35,24 @@ impl Headless {
                 })
                 .await
                 .ok()?;
-            let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+            // APEX_HDR=0 draws the scene 8-bit (as on a device without float targets); APEX_TRACE=0/1/2 sets the
+            // screen-space tracing quality (default full): for before/after stills.
+            let scene_format = if std::env::var("APEX_HDR").is_ok_and(|v| v == "0") {
+                wgpu::TextureFormat::Rgba8Unorm
+            } else {
+                crate::renderer::HDR_FORMAT
+            };
+            let mut renderer = Renderer::with_scene_format(
+                &device,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                scene_format,
+            );
+            if let Some(level) = std::env::var("APEX_TRACE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
+                renderer.set_trace_level(level);
+            }
             Some(Self {
                 device,
                 queue,

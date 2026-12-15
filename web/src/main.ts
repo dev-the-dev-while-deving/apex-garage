@@ -102,8 +102,10 @@ interface Settings {
   ffbInvert: boolean;
   shake: number;
   fovKick: number;
-  /// Particles: 0 off, 1 low, 2 high.
+  /// Particles and screen-space tracing (reflections, occlusion, bounce light): 0 off, 1 low, 2 high.
   effects: number;
+  /// Use an HDR display's extra brightness when the browser offers it.
+  hdr: boolean;
   /// Frame-rate governor: AUTO adapts to the device, HIGH and LOW are fixed.
   quality: Quality;
   /// Menu music volume, 0 to 1 (menu sounds follow `sound`).
@@ -132,8 +134,9 @@ let rpmLit = -1;
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false, radio: '', audius: '', lists: [] });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, hdr: true, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false, radio: '', audius: '', lists: [] });
 if (typeof settings.traffic !== 'number') settings.traffic = 1;
+if (typeof settings.hdr !== 'boolean') settings.hdr = true;
 if (typeof settings.ownVolume !== 'number') settings.ownVolume = 0.7;
 const ownMusic = new OwnMusic();
 const radio = new LiveRadio();
@@ -308,6 +311,7 @@ function configureRenderer(g: Game) {
   g.set_view(settings.view);
   g.set_camera_fx(settings.shake, settings.fovKick);
   g.set_effects(settings.effects);
+  g.set_hdr_display(settings.hdr);
   applyConditions();
   // The game is always the Night Run look (Dev, 2026-12-07): no look or time-of-day choices.
   try { g.set_style(Game.preset('nightrun') ?? ''); } catch { /* keeps the built-in default, also Night Run */ }
@@ -354,7 +358,7 @@ async function boot() {
       throw new StartError('graphics', e);
     }
     configureRenderer(game);
-    $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
+    $('backend-tag').textContent = `V1.0 · ${game.backend()} · ${game.hdr()}`;
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
     worker.onerror = (e) => {
@@ -744,6 +748,7 @@ function startEndless() {
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
   endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
+  roadKind = -1;
   // A shared world is driven once; NEW ROAD after it rolls a fresh one.
   sharedWorld = null;
   runClockFrom = fromTitle && state ? state[S.simTime] : 0;
@@ -910,6 +915,20 @@ function updateEndlessHud(s: Float32Array) {
   updateJourney(s);
   updateForks(s);
   updateWonders(s);
+  updateRoadKind(s);
+}
+
+/// The kind of road under the car (RoadKind index), so a change of surface is announced.
+let roadKind = -1;
+const ROAD_KIND_HINT = ['', 'OPEN ROAD', 'NO LINES', 'LESS GRIP', 'BUMPY · LESS GRIP'];
+function updateRoadKind(s: Float32Array) {
+  if (!game) return;
+  const k = game.endless_road_kind(s[S.road]);
+  if (k < 0 || k === roadKind) return;
+  const first = roadKind < 0;
+  roadKind = k;
+  if (first || k === 0) return;
+  flash(`${Game.road_kind_name(k).toUpperCase()} · ${ROAD_KIND_HINT[k] ?? ''}`, 2500);
 }
 
 // ---------- Forks and the night map (forks.ts) ----------
@@ -1706,6 +1725,12 @@ function syncSettings() {
   game?.set_camera_fx(settings.shake, settings.fovKick);
   floorFor.level = -1;
   for (const b of all('[data-effects]')) b.setAttribute('aria-checked', String(Number(b.dataset.effects) === settings.effects));
+  for (const b of all('[data-hdr]')) b.setAttribute('aria-checked', String((b.dataset.hdr === '1') === settings.hdr));
+  if (game) {
+    game.set_hdr_display(settings.hdr);
+    $('hdr-note').textContent = game.hdr_display_available() ? '' : 'NOT AVAILABLE HERE';
+    $('backend-tag').textContent = `V1.0 · ${game.backend()} · ${game.hdr()}`;
+  }
   for (const b of all('[data-quality]')) b.setAttribute('aria-checked', String(b.dataset.quality === settings.quality));
   for (const b of all('[data-traffic]')) b.setAttribute('aria-checked', String(Number(b.dataset.traffic) === settings.traffic));
   $<HTMLInputElement>('set-volume').value = String(settings.volume);
@@ -1733,6 +1758,11 @@ for (const b of all('[data-quality]')) b.onclick = () => {
 for (const b of all('[data-traffic]')) b.onclick = () => {
   settings.traffic = Number(b.dataset.traffic);
   worker?.postMessage({ type: 'traffic', density: settings.traffic });
+  saveSettings();
+  syncSettings();
+};
+for (const b of all('[data-hdr]')) b.onclick = () => {
+  settings.hdr = b.dataset.hdr === '1';
   saveSettings();
   syncSettings();
 };
