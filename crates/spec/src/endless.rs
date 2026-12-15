@@ -268,6 +268,81 @@ pub struct RoadPoint {
     pub hairpin: bool,
 }
 
+/// A hidden wonder of the world, one to find in most regions: off the road, seen from afar by its beacon, found by
+/// driving near it. What it is follows the land it stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wonder {
+    StoneCircle,
+    GiantTree,
+    Meteorite,
+    IceFall,
+    Waterfall,
+    Monastery,
+    Arch,
+    BuriedShip,
+    Mirror,
+    LavaFountain,
+    WhaleBones,
+}
+
+impl Wonder {
+    pub const ALL: [Wonder; 11] = [
+        Wonder::StoneCircle,
+        Wonder::GiantTree,
+        Wonder::Meteorite,
+        Wonder::IceFall,
+        Wonder::Waterfall,
+        Wonder::Monastery,
+        Wonder::Arch,
+        Wonder::BuriedShip,
+        Wonder::Mirror,
+        Wonder::LavaFountain,
+        Wonder::WhaleBones,
+    ];
+
+    /// The wonder of a kind of land (none in cities).
+    pub fn of(b: Biome) -> Option<Wonder> {
+        Some(match b {
+            Biome::Meadow => Wonder::StoneCircle,
+            Biome::Forest => Wonder::GiantTree,
+            Biome::Desert => Wonder::Meteorite,
+            Biome::Alpine => Wonder::IceFall,
+            Biome::Ghat => Wonder::Waterfall,
+            Biome::Pass => Wonder::Monastery,
+            Biome::Canyon => Wonder::Arch,
+            Biome::Dunes => Wonder::BuriedShip,
+            Biome::SaltFlat => Wonder::Mirror,
+            Biome::Volcanic => Wonder::LavaFountain,
+            Biome::Tundra => Wonder::WhaleBones,
+            Biome::City => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Wonder::StoneCircle => "Stone circle",
+            Wonder::GiantTree => "The old giant",
+            Wonder::Meteorite => "Meteorite crater",
+            Wonder::IceFall => "Frozen waterfall",
+            Wonder::Waterfall => "Monsoon falls",
+            Wonder::Monastery => "Cliff monastery",
+            Wonder::Arch => "Stone arch",
+            Wonder::BuriedShip => "Ship in the sand",
+            Wonder::Mirror => "The mirror",
+            Wonder::LavaFountain => "Lava fountain",
+            Wonder::WhaleBones => "Whale bones",
+        }
+    }
+}
+
+/// One wonder placed in the world: its region (its id), where it stands and what it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Discovery {
+    pub region: (i64, i64),
+    pub pos: [f64; 2],
+    pub wonder: Wonder,
+}
+
 /// Something along the road worth knowing about ahead of time (for cameras, the HUD, goals).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
@@ -1574,6 +1649,47 @@ impl Endless {
         self.kinds_near(x, y).0[0].2
     }
 
+    /// The wonder of region `(i, j)`, if it has one: about two regions in three do (not cities, not the start).
+    /// It stands 150-550 m from the region's heart, where the land is its own kind.
+    pub fn discovery(&self, i: i64, j: i64) -> Option<Discovery> {
+        if (i, j) == (0, 0) {
+            return None;
+        }
+        let h = hash(self.seed ^ 0xD15C, i, j);
+        if (h >> 8) % 100 >= 68 {
+            return None;
+        }
+        let c = self.site(i, j);
+        let a = ((h >> 24) % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
+        let r = 150.0 + ((h >> 40) % 400) as f64;
+        let pos = [c[0] + a.cos() * r, c[1] + a.sin() * r];
+        let wonder = Wonder::of(self.biome(pos[0], pos[1]))?;
+        (self.region_at(pos[0], pos[1]) == (i, j)).then_some(Discovery {
+            region: (i, j),
+            pos,
+            wonder,
+        })
+    }
+
+    /// The wonders within `r` m of `(x, y)`, nearest first.
+    pub fn discoveries_near(&self, x: f64, y: f64, r: f64) -> Vec<Discovery> {
+        let n = (r / REGION).ceil() as i64 + 1;
+        let (ci, cj) = ((x / REGION).round() as i64, (y / REGION).round() as i64);
+        let mut out: Vec<(f64, Discovery)> = Vec::new();
+        for i in ci - n..=ci + n {
+            for j in cj - n..=cj + n {
+                if let Some(d) = self.discovery(i, j) {
+                    let dist = (d.pos[0] - x).hypot(d.pos[1] - y);
+                    if dist <= r {
+                        out.push((dist, d));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.into_iter().map(|d| d.1).collect()
+    }
+
     /// How far `(x, y)` is inside its kind of land: half the gap between the distances to the nearest site of
     /// its own kind and of any other, m (about the distance to the border).
     fn inside(&self, x: f64, y: f64) -> f64 {
@@ -1964,6 +2080,22 @@ mod tests {
             } else {
                 a
             }
+        }
+    }
+
+    #[test]
+    fn most_regions_hide_a_wonder_that_suits_its_land() {
+        let e = Endless::new(5);
+        let near = e.discoveries_near(0.0, 0.0, 12_000.0);
+        assert!(near.len() > 20, "only {} wonders", near.len());
+        assert!(near
+            .windows(2)
+            .all(|w| w[0].pos[0].hypot(w[0].pos[1]) <= w[1].pos[0].hypot(w[1].pos[1])));
+        let kinds: std::collections::HashSet<_> = near.iter().map(|d| d.wonder as u8).collect();
+        assert!(kinds.len() >= 8, "{kinds:?}");
+        for d in &near {
+            assert_eq!(Wonder::of(e.biome(d.pos[0], d.pos[1])), Some(d.wonder));
+            assert_eq!(e.discovery(d.region.0, d.region.1), Some(*d));
         }
     }
 

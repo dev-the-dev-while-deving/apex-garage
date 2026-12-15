@@ -677,6 +677,8 @@ pub struct EndlessScene {
     chunks: HashMap<u64, Chunk>,
     /// Chunks of the branch roads at junctions, by junction and chunk number.
     spur_chunks: HashMap<(i64, u64), Chunk>,
+    /// The wonders in view, by region: solid and glowing meshes.
+    wonders: HashMap<(i64, i64), (MeshId, Option<MeshId>)>,
     /// The road's [`Endless::version`] the chunks were built for, and the junction then waiting.
     version: u64,
     pending: Option<apex_spec::endless::Junction>,
@@ -694,6 +696,7 @@ impl EndlessScene {
             tiles: HashMap::new(),
             chunks: HashMap::new(),
             spur_chunks: HashMap::new(),
+            wonders: HashMap::new(),
             version: 0,
             pending: None,
             free: Vec::new(),
@@ -884,6 +887,39 @@ impl EndlessScene {
             );
         }
 
+        // The wonders in view (never one on a road), with their beacons.
+        let near: Vec<_> = self
+            .road
+            .discoveries_near(cx, cy, VIEW + 150.0)
+            .into_iter()
+            .filter(|d| {
+                self.road
+                    .distance_to_road(d.pos[0], d.pos[1], 45.0)
+                    .is_none()
+            })
+            .collect();
+        let gone: Vec<(i64, i64)> = self
+            .wonders
+            .keys()
+            .copied()
+            .filter(|r| !near.iter().any(|d| d.region == *r))
+            .collect();
+        for r in gone {
+            if let Some((m, g)) = self.wonders.remove(&r) {
+                self.free.push(m);
+                self.free.extend(g);
+            }
+        }
+        for d in near {
+            if self.wonders.contains_key(&d.region) {
+                continue;
+            }
+            let (lit, glow) = crate::wonders::wonder(&self.road, &d);
+            let m = self.upload(renderer, device, &lit);
+            let g = (!glow.vertices.is_empty()).then(|| self.upload(renderer, device, &glow));
+            self.wonders.insert(d.region, (m, g));
+        }
+
         // Land tiles within view, at the detail their distance calls for.
         let r = (VIEW / TILE).ceil() as i32 + 1;
         let (tx, ty) = ((cx / TILE).floor() as i32, (cy / TILE).floor() as i32);
@@ -960,6 +996,16 @@ impl EndlessScene {
                 }),
         );
         out.extend(self.spur_chunks.values().map(|c| item(c.mesh)));
+        for (m, g) in self.wonders.values() {
+            out.push(item(*m));
+            if let Some(g) = g {
+                out.push(DrawItem {
+                    mesh: *g,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, 0.0],
+                });
+            }
+        }
         for c in self.chunks.values() {
             out.push(item(c.mesh));
             if let Some(g) = c.glow {
