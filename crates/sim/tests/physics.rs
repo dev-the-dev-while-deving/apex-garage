@@ -1023,3 +1023,66 @@ fn slicks_aquaplane_in_standing_water_and_treaded_tyres_hold_on_longer() {
         "a road tyre in town barely notices"
     );
 }
+
+#[test]
+fn the_automatic_gearbox_shifts_down_when_the_wheels_spin_on_the_spot() {
+    // Beached off the road (a grassy bank too steep to climb), the driven wheels spin at the limiter in a high
+    // gear while the car goes nowhere. The box shifted down only on low engine revs, which never came, so the car
+    // stayed stuck in that gear at full revs. It should drop to the low gears the road speed asks for.
+    let ground = HeightFnGround {
+        height: |x: f64, _y: f64| 0.3 * x,
+        surface: |_x: f64, _y: f64| Surface::GRASS,
+    };
+    let mut world = World::new(Box::new(ground), Environment::default());
+    let f1 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vehicles/f1-2025.json"
+    ))
+    .unwrap();
+    let id = world
+        .add_spec(
+            &apex_spec::parse_vehicle(&f1).unwrap(),
+            Mode::Fun,
+            0.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    for _ in 0..500 {
+        world.substep_once();
+    }
+    let env = world.env;
+    let v = world.vehicle_mut(id);
+    let top = v.params.transmission.top_gear();
+    v.set_rolling(&env, 0.0, top);
+    // Wheels spinning with the engine at the limiter, the clutch in.
+    let limit = apex_sim::powertrain::rpm_to_omega(v.params.engine.redline_rpm - 100.0);
+    let ratio = v.params.transmission.ratio(top);
+    for (w, c) in v.wheels.iter_mut().zip(&v.params.corners) {
+        if c.driven {
+            w.omega = limit / ratio;
+        }
+    }
+    v.powertrain.engine_omega = limit;
+    v.powertrain.clutch_locked = true;
+    let mut low = top;
+    for _ in 0..(3.0 / world.substep) as usize {
+        world.set_controls(
+            id,
+            Controls {
+                throttle: 1.0,
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+        low = low.min(world.vehicle(id).powertrain.gear);
+    }
+    let v = world.vehicle(id);
+    assert!(
+        low <= 2,
+        "stayed in gear {} (lowest {low}) at {:.0} rpm, {:.1} m/s",
+        v.powertrain.gear,
+        v.powertrain.rpm(),
+        v.forward_speed()
+    );
+}
