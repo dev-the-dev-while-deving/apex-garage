@@ -729,6 +729,19 @@ impl EndlessScene {
         car: Vec3,
         budget: usize,
     ) -> usize {
+        self.update_within(renderer, device, car, budget, &mut || true)
+    }
+
+    /// Like [`EndlessScene::update`], but stops building land tiles (after the first) once `more` says the
+    /// frame's time is spent.
+    pub fn update_within(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        car: Vec3,
+        budget: usize,
+        more: &mut dyn FnMut() -> bool,
+    ) -> usize {
         let (cx, cy) = (car.x as f64, car.y as f64);
         if let Some(s) = self.road.locate_near(cx, cy, 300.0, self.s) {
             self.s = s;
@@ -952,8 +965,12 @@ impl EndlessScene {
             }
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let waiting = want.len().saturating_sub(budget);
+        let mut built = 0;
         for &(_, ix, iy, cell) in want.iter().take(budget) {
+            if built > 0 && !more() {
+                break;
+            }
+            built += 1;
             let (mesh, glow) = land_tile_parts(&self.road, ix, iy, cell);
             let id = match self.tiles.remove(&(ix, iy)) {
                 Some(old) => {
@@ -973,7 +990,7 @@ impl EndlessScene {
                 },
             );
         }
-        waiting
+        want.len() - built
     }
 
     /// Draw items for the land and road.

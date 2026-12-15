@@ -1178,12 +1178,18 @@ impl World {
         self.camera_ready = false;
     }
 
-    /// Build the endless world around the car: everything in view the first time, then two tiles a frame.
+    /// Build the endless world around the car: everything in view the first time, then as many land tiles as fit
+    /// in a few milliseconds of the frame (at least one, at most a dozen).
     pub fn update_endless(&mut self, renderer: &mut Renderer, device: &wgpu::Device) {
         let car = self.pose.position;
         if let Some(e) = &mut self.endless {
-            let budget = if self.endless_fresh { 1000 } else { 2 };
-            e.update(renderer, device, car, budget);
+            let (budget, ms) = if self.endless_fresh {
+                (1000, f64::MAX)
+            } else {
+                (12, TILE_MS)
+            };
+            let start = now_ms();
+            e.update_within(renderer, device, car, budget, &mut || now_ms() - start < ms);
             self.endless_fresh = false;
         }
     }
@@ -2328,6 +2334,26 @@ impl Game {
         self.queue.present(texture);
         vec![info.low_res.0, info.low_res.1]
     }
+}
+
+/// How much of a frame the endless world's land may take to build, ms.
+const TILE_MS: f64 = 3.0;
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    /// The page's (or worker's) clock, ms.
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn now_ms() -> f64;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> f64 {
+    use std::time::Instant;
+    thread_local! {
+        static START: Instant = Instant::now();
+    }
+    START.with(|s| s.elapsed().as_secs_f64() * 1000.0)
 }
 
 #[cfg(test)]
