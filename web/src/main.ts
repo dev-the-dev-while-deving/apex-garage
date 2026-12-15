@@ -9,7 +9,7 @@ import {
   looksLikeWheel, rumble, playRumble, wheelForce, hidAvailable,
 } from './input';
 import { CinemaUi, titleFor } from './cinema.ts';
-import { Governor, pixelStep, effectsFor, type Quality } from './quality.ts';
+import { Governor, pixelStep, effectsFor, shadowsAt, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
@@ -227,6 +227,7 @@ function applyQuality(h: number) {
   floorFor = { level: governor.level, h };
   game.set_pixel_step(pixelStep(governor.level));
   game.set_effects(effectsFor(governor.level, settings.effects));
+  game.set_shadows(shadowsAt(governor.level));
   if (settings.quality === 'auto') saveValue('apex.qlevel', governor.level);
 }
 
