@@ -25,6 +25,8 @@ const PLACES_AHEAD: f64 = 1100.0;
 const CHUNK: usize = apex_spec::city::CHUNK;
 
 const ASPHALT: [f32; 3] = [0.30, 0.31, 0.34];
+/// The night sky held in still water.
+const WATER: [f32; 3] = [0.045, 0.075, 0.13];
 const LINE: [f32; 3] = [0.92, 0.92, 0.9];
 const KERB_RED: [f32; 3] = [0.82, 0.18, 0.15];
 
@@ -271,6 +273,21 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                 }
             }
             m.quad(c, col);
+            // Rivers and lakes: a flat sheet at the water's surface over every cell that dips below it, unlit so
+            // it holds the sky's glow at night, with a ripple of moonlight.
+            if let Some((level, _)) = e.water_raw(cx, cy) {
+                // Never over the road itself, which a bridge carries over (or, rarely, runs a little under) it.
+                if lo < level && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() {
+                    let z = level as f32;
+                    let flat = c.map(|v| Vec3::new(v.x, v.y, z));
+                    let r = apex_spec::endless::noise2(e.seed() ^ 0x3A7E, cx / 9.0, cy / 23.0);
+                    let shine = (0.5 + 0.5 * r).powi(3) as f32 * 0.10;
+                    glow.quad(
+                        flat,
+                        [WATER[0] + shine, WATER[1] + shine, WATER[2] + shine * 1.3],
+                    );
+                }
+            }
         }
     }
     // Skirts: hang each edge down a few metres, so a coarser neighbour never leaves a gap.
@@ -566,9 +583,14 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
         if crate::tunnel::inside(tunnels, p.s, 2.0) || e.biome(p.pos[0], p.pos[1]) == Biome::City {
             continue;
         }
+        let left = [-p.dir[1], p.dir[0]];
+        // Over a river or lake the road is a bridge: a girder down each side and a parapet on top.
+        if e.bridge(p) {
+            bridge_span(p, m);
+            continue;
+        }
         let mountain =
             matches!(e.biome(p.pos[0], p.pos[1]), Biome::Ghat | Biome::Pass) || p.hairpin;
-        let left = [-p.dir[1], p.dir[0]];
         for side in [-1.0, 1.0] {
             let at =
                 |o: f64| e.height(p.pos[0] + left[0] * o * side, p.pos[1] + left[1] * o * side);
@@ -604,6 +626,54 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
                     v.color[2] * col[2],
                 ];
             }
+        }
+    }
+}
+
+/// Two samples' worth of bridge at `p`: girders under the deck's edges and parapets along them.
+fn bridge_span(p: &RoadPoint, m: &mut MeshData) {
+    let cube = MeshData::unit_box();
+    let left = [-p.dir[1], p.dir[0]];
+    let yaw = Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32);
+    let len = (2.0 * STEP) as f32 + 0.1;
+    for side in [-1.0, 1.0] {
+        let o = (EDGE + 0.3) * side;
+        let at = Vec3::new(
+            (p.pos[0] + left[0] * o) as f32,
+            (p.pos[1] + left[1] * o) as f32,
+            p.z as f32,
+        );
+        for (size, dz, col) in [
+            ([len, 0.6, 1.6], -1.6, [0.35, 0.34, 0.33]),
+            ([len, 0.35, 0.9], 0.0, [0.62, 0.60, 0.56]),
+        ] {
+            let t = Mat4::from_scale_rotation_translation(
+                Vec3::from(size),
+                yaw,
+                at + Vec3::Z * (dz + size[2] * 0.5),
+            );
+            let start = m.vertices.len();
+            m.append(&cube, t);
+            for v in &mut m.vertices[start..] {
+                v.color = [
+                    v.color[0] * col[0],
+                    v.color[1] * col[1],
+                    v.color[2] * col[2],
+                ];
+            }
+        }
+    }
+    // A pier every 24 m, down into the water.
+    if ((p.s / STEP).round() as i64).rem_euclid((24.0 / STEP) as i64) < 2 {
+        let t = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.4, (2.0 * EDGE) as f32, 9.0),
+            yaw,
+            Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32 - 6.2),
+        );
+        let start = m.vertices.len();
+        m.append(&cube, t);
+        for v in &mut m.vertices[start..] {
+            v.color = [v.color[0] * 0.4, v.color[1] * 0.39, v.color[2] * 0.38];
         }
     }
 }
@@ -728,6 +798,19 @@ impl EndlessScene {
         device: &wgpu::Device,
         car: Vec3,
         budget: usize,
+    ) -> usize {
+        self.update_within(renderer, device, car, budget, &mut || true)
+    }
+
+    /// Like [`EndlessScene::update`], but stops building land tiles (after the first) once `more` says the
+    /// frame's time is spent.
+    pub fn update_within(
+        &mut self,
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        car: Vec3,
+        budget: usize,
+        more: &mut dyn FnMut() -> bool,
     ) -> usize {
         let (cx, cy) = (car.x as f64, car.y as f64);
         if let Some(s) = self.road.locate_near(cx, cy, 300.0, self.s) {
@@ -952,8 +1035,12 @@ impl EndlessScene {
             }
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let waiting = want.len().saturating_sub(budget);
+        let mut built = 0;
         for &(_, ix, iy, cell) in want.iter().take(budget) {
+            if built > 0 && !more() {
+                break;
+            }
+            built += 1;
             let (mesh, glow) = land_tile_parts(&self.road, ix, iy, cell);
             let id = match self.tiles.remove(&(ix, iy)) {
                 Some(old) => {
@@ -973,7 +1060,7 @@ impl EndlessScene {
                 },
             );
         }
-        waiting
+        want.len() - built
     }
 
     /// Draw items for the land and road.
