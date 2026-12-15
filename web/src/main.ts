@@ -1,5 +1,6 @@
 // The page: screens, input, the HUD, and the frame loop. The physics runs in sim-worker.ts; the renderer is
 // the apex-web wasm module. Everything here is plain DOM, so menus cost nothing while driving.
+import { photoGestures } from './photo.ts';
 import { inject } from '@vercel/analytics';
 import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
@@ -2311,7 +2312,8 @@ function loop(now: number) {
   }
 
   // A photo is read back in the same task the frame was drawn in (WebGPU and WebGL clear the picture after it).
-  if (photoShot) {
+  // Only a frame that really drew (res[0] > 0) holds a picture; otherwise try again on the next one.
+  if (photoShot && res[0] > 0) {
     photoShot = false;
     showCard(($('view') as HTMLCanvasElement).toDataURL('image/png'));
   }
@@ -2333,6 +2335,8 @@ const moments = new Moments($('sky-fx') as HTMLCanvasElement);
 const photoCam = { yaw: 0, pitch: 0.25, dist: 9 };
 /// Take a photo on the next frame drawn.
 let photoShot = false;
+/// The last share card's blob link (freed when the next photo replaces it).
+let photoUrl = '';
 
 function photoTurn(dyaw: number, dpitch: number, zoom: number) {
   photoCam.yaw += dyaw;
@@ -2391,18 +2395,20 @@ function showCard(shot: string) {
     g.fillText(new Date().toLocaleDateString(), c.width - pad, img.height + band * 0.38);
     g.fillStyle = '#ff4d6d';
     g.fillText('APEX GARAGE', c.width - pad, img.height + band * 0.72);
-    const url = c.toDataURL('image/png');
-    ($('photo-img') as HTMLImageElement).src = url;
-    ($('photo-save') as HTMLAnchorElement).href = url;
     const share = $('photo-share');
     c.toBlob((blob) => {
       if (!blob) return;
+      // A blob link, not a data: URL: browsers refuse to download long data: URLs (big screens make big PNGs).
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoUrl = URL.createObjectURL(blob);
+      ($('photo-img') as HTMLImageElement).src = photoUrl;
+      ($('photo-save') as HTMLAnchorElement).href = photoUrl;
       const file = new File([blob], 'night-run.png', { type: 'image/png' });
       const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
       share.hidden = !(nav.canShare && nav.canShare({ files: [file] }));
       share.onclick = () => void navigator.share({ files: [file], title: 'Night Run' }).catch(() => {});
-    });
-    $('photo-card').hidden = false;
+      $('photo-card').hidden = false;
+    }, 'image/png');
   };
   img.src = shot;
 }
@@ -2410,38 +2416,8 @@ function showCard(shot: string) {
 $('photo-take').onclick = () => { photoShot = true; };
 $('photo-back').onclick = () => leavePhoto();
 $('photo-close').onclick = () => { $('photo-card').hidden = true; };
-{
-  // Drag to turn round the car, wheel or pinch to zoom.
-  const view = $('view');
-  const pts = new Map<number, { x: number; y: number }>();
-  let pinch = 0;
-  view.addEventListener('pointerdown', (e) => {
-    if (screen !== 'photo') return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    view.setPointerCapture(e.pointerId);
-  });
-  view.addEventListener('pointermove', (e) => {
-    const was = pts.get(e.pointerId);
-    if (screen !== 'photo' || !was) return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 2) {
-      const [a, b] = [...pts.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (pinch > 0) photoTurn(0, 0, pinch / d);
-      pinch = d;
-      return;
-    }
-    photoTurn(-(e.clientX - was.x) * 0.006, (e.clientY - was.y) * 0.005, 1);
-  });
-  const up = (e: PointerEvent) => { pts.delete(e.pointerId); pinch = 0; };
-  view.addEventListener('pointerup', up);
-  view.addEventListener('pointercancel', up);
-  view.addEventListener('wheel', (e) => {
-    if (screen !== 'photo') return;
-    e.preventDefault();
-    photoTurn(0, 0, Math.exp(e.deltaY * 0.001));
-  }, { passive: false });
-}
+// Drag to turn round the car, wheel or pinch to zoom (photo.ts).
+photoGestures($('photo'), () => screen === 'photo' && $('photo-card').hidden, photoTurn);
 
 /// The camera back on the car (after the roadside stops swing it round).
 function aimRig() {
