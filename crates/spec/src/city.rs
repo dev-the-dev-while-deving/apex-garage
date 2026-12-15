@@ -38,7 +38,7 @@ pub const DISTRICT: f64 = 768.0;
 pub fn district(e: &Endless, s: f64) -> District {
     let c = (s / DISTRICT).floor() as u64;
     let prev = e.at((c as f64 - 0.5) * DISTRICT);
-    let city_before = prev.is_some_and(|p| e.biome(p.pos[0]) == Biome::City);
+    let city_before = prev.is_some_and(|p| e.biome(p.pos[0], p.pos[1]) == Biome::City);
     if city_before && crate::tunnel::unit(hash(e.seed() ^ 0x4A2B, c), 0) < 0.45 {
         District::Harbour
     } else {
@@ -275,7 +275,8 @@ pub fn chunk_points(road: &Endless, k: u64) -> Option<Vec<RoadPoint>> {
 /// The buildings of endless road chunk `k` (its samples `pts`): none unless the chunk is in a city, and none by
 /// villages, stalls and the like, in tunnels, or where they would stand on another stretch of road.
 pub fn endless_lots(e: &Endless, k: u64, pts: &[RoadPoint]) -> Vec<Lot> {
-    if pts.len() < 3 || e.biome(pts[pts.len() / 2].pos[0]) != Biome::City {
+    if pts.len() < 3 || e.biome(pts[pts.len() / 2].pos[0], pts[pts.len() / 2].pos[1]) != Biome::City
+    {
         return Vec::new();
     }
     let points: Vec<[f64; 5]> = pts
@@ -341,7 +342,7 @@ pub fn knot_site(e: &Endless, k: u64, pts: &[RoadPoint]) -> Option<RoadPoint> {
         return None;
     }
     let mid = pts[pts.len() / 2];
-    (e.biome(mid.pos[0]) == Biome::City
+    (e.biome(mid.pos[0], mid.pos[1]) == Biome::City
         && mid.curvature.abs() < 1.0 / 300.0
         && !inside(&busy(e, pts), mid.s, KNOT_CLEAR))
     .then_some(mid)
@@ -462,7 +463,8 @@ mod tests {
         let mut s = 2400.0;
         while s < 4800.0 {
             let p = e.at(s).unwrap();
-            if e.biomes(p.pos[0]).len() == 1 && e.biome(p.pos[0]) == Biome::City {
+            if e.biomes(p.pos[0], p.pos[1]).len() == 1 && e.biome(p.pos[0], p.pos[1]) == Biome::City
+            {
                 city += 1;
                 let left = [-p.dir[1], p.dir[0]];
                 let q = [p.pos[0] + left[0] * 13.0, p.pos[1] + left[1] * 13.0];
@@ -484,7 +486,7 @@ mod tests {
         );
         // The first few kilometres of meadow have none.
         let p = e.at(800.0).unwrap();
-        if e.biome(p.pos[0]) != Biome::City {
+        if e.biome(p.pos[0], p.pos[1]) != Biome::City {
             let left = [-p.dir[1], p.dir[0]];
             let q = [p.pos[0] + left[0] * 12.0, p.pos[1] + left[1] * 12.0];
             assert!(wall(&e, q[0], q[1], p.z, &none, &mut lots).is_none());
@@ -494,8 +496,8 @@ mod tests {
     #[test]
     fn tunnel_walkways_are_walls() {
         let mut e = Endless::new(2024);
-        e.ensure(12_000.0);
-        let t = tunnels(&e, 0.0, 11_000.0);
+        e.ensure(40_000.0);
+        let t = tunnels(&e, 0.0, 39_000.0);
         let (a, b) = t[0];
         let near = |s: f64| tunnels(&e, s - 10.0, s + 10.0);
         let mut no_lots = |_: u64| Vec::new();

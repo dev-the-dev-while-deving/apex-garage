@@ -1164,7 +1164,12 @@ impl World {
                 }
             }
         }
-        self.endless = seed.map(EndlessScene::new);
+        self.endless = seed.map(|seed| {
+            let mut scene = EndlessScene::new(seed);
+            // Junctions wait for the driver: the page calls `choose_fork` once the car is on a leg.
+            scene.road.set_auto(false);
+            scene
+        });
         self.flow.reset();
         self.flow_events.clear();
         self.cinema = None;
@@ -2012,30 +2017,41 @@ impl Game {
         self.world.endless.as_ref().map_or(-1, |e| e.biome() as i32)
     }
 
-    /// Endless mode: the next fork whose gantry stands after `x`, as `[gantry x, region cell, left biome, right
-    /// biome]` (biome indices into `apex_spec::Biome::ALL`). Empty off Endless mode.
-    pub fn endless_fork(&self, x: f32) -> Vec<f32> {
+    /// Endless mode: the junction ahead still waiting for a choice, as `[split s, id, left biome, right biome,
+    /// gantry s]` (distances along the road, m; biome indices into `apex_spec::Biome::ALL`). Empty with none.
+    pub fn endless_fork(&self) -> Vec<f32> {
         self.world
             .endless
             .as_ref()
-            .and_then(|e| e.road.fork_after(x as f64))
-            .map_or(Vec::new(), |f| {
+            .and_then(|e| e.road.junction())
+            .map_or(Vec::new(), |j| {
                 vec![
-                    f.x as f32,
-                    f.cell as f32,
-                    f.left as i32 as f32,
-                    f.right as i32 as f32,
+                    j.s as f32,
+                    j.id as f32,
+                    j.left as i32 as f32,
+                    j.right as i32 as f32,
+                    (j.s - 140.0) as f32,
                 ]
             })
     }
 
-    /// Endless mode: take the fork that decides region `cell` (the right-hand region if `right`). False when it
-    /// is too late (the land there is drawn already) or off Endless mode.
-    pub fn choose_fork(&mut self, cell: i32, right: bool) -> bool {
+    /// Endless mode: which leg of the junction ahead a car at `(x, y)` is on, once it is far enough past the
+    /// split to tell, as `[id, 1 for the right-hand branch or 0]`. Empty before then.
+    pub fn endless_picked(&self, x: f32, y: f32) -> Vec<f32> {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.picked(x as f64, y as f64))
+            .map_or(Vec::new(), |(id, b)| vec![id as f32, b as u8 as f32])
+    }
+
+    /// Endless mode: decide junction `id`, taking its right-hand branch if `right`. False when that junction is
+    /// not the one waiting, or off Endless mode.
+    pub fn choose_fork(&mut self, id: i32, right: bool) -> bool {
         self.world
             .endless
             .as_mut()
-            .is_some_and(|e| e.road.choose(cell as i64, right))
+            .is_some_and(|e| e.road.take(id as i64, right))
     }
 
     /// Endless mode: the road point `ahead` metres on from the one nearest `(x, y)`, as `[x, y]` (empty off the
@@ -2061,7 +2077,7 @@ impl Game {
         r.places(s_from as f64, s_to as f64)
             .into_iter()
             .flat_map(|p| {
-                let biome = r.at(p.s).map_or(0, |q| r.biome(q.pos[0]) as u8);
+                let biome = r.at(p.s).map_or(0, |q| r.biome(q.pos[0], q.pos[1]) as u8);
                 [
                     p.s as f32,
                     p.kind as u8 as f32,

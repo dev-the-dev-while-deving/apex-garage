@@ -16,6 +16,11 @@ const ODDS: readonly (readonly [number, number, number, number])[] = [
   [0.85, 0.15, 0, 0],
   // The city: often wet, for the reflections.
   [0.4, 0.2, 0.35, 0.05],
+  // Sand sea, salt flats: dry and clear. Lava fields: smoke and haze. Tundra: snow cloud and fog.
+  [0.85, 0.1, 0, 0.05],
+  [0.9, 0.1, 0, 0],
+  [0.4, 0.3, 0.05, 0.25],
+  [0.4, 0.35, 0.05, 0.2],
 ];
 const SKIES: readonly Sky[] = ['clear', 'cloudy', 'rain', 'fog'];
 

@@ -202,7 +202,7 @@ fn house(k: &mut Kit, biome: Biome, r: f32, r2: f32) {
 /// a well, a cow or two, and a gateway sign at each end.
 fn village(e: &Endless, p: &Place, s0: f64, s1: f64, h: u64, m: &mut MeshData) {
     let start = p.s - p.len / 2.0;
-    let biome = road_at(e, p.s).map_or(Biome::Meadow, |q| e.biome(q.pos[0]));
+    let biome = road_at(e, p.s).map_or(Biome::Meadow, |q| e.biome(q.pos[0], q.pos[1]));
     let mut i = 0u64;
     let mut s = start;
     while s <= start + p.len {
@@ -248,7 +248,7 @@ fn village(e: &Endless, p: &Place, s0: f64, s1: f64, h: u64, m: &mut MeshData) {
 /// A chai stall on ghats and passes, a dhaba (a long low roadside eatery with charpai cots out front) elsewhere,
 /// with a pull-in apron and a few people.
 fn stall(e: &Endless, p: &Place, h: u64, m: &mut MeshData) {
-    let biome = road_at(e, p.s).map_or(Biome::Meadow, |q| e.biome(q.pos[0]));
+    let biome = road_at(e, p.s).map_or(Biome::Meadow, |q| e.biome(q.pos[0], q.pos[1]));
     let Some(mut k) = beside(e, m, p.s, p.side, EDGE + 8.0, 6.0) else {
         return;
     };
@@ -410,26 +410,36 @@ pub fn region_colour(b: Biome) -> [f32; 3] {
         Biome::Ghat => [0.3, 1.0, 0.6],
         Biome::Pass => [0.92, 0.95, 1.0],
         Biome::Canyon => [1.0, 0.45, 0.25],
+        Biome::Dunes => [1.0, 0.7, 0.35],
+        Biome::SaltFlat => [0.9, 0.95, 1.0],
+        Biome::Volcanic => [1.0, 0.3, 0.1],
+        Biome::Tundra => [0.6, 0.85, 1.0],
         Biome::City => [1.0, 0.35, 0.9],
     }
 }
 
-/// A fork's sign gantry across the road: posts and a beam (lit mesh), and two glowing panels in the colours of the
+/// How far before a junction's split its sign gantry stands, m.
+const GANTRY_BEFORE: f64 = 140.0;
+
+/// A junction's sign gantry across the road: posts and a beam (lit mesh), and two glowing panels in the colours of the
 /// regions on offer, the left one over the left lane with an arrow up and left, the right one likewise (glow mesh).
 pub fn fork_gantry(e: &Endless, pts: &[RoadPoint], lit: &mut MeshData, glow: &mut MeshData) {
     let (Some(a), Some(b)) = (pts.first(), pts.last()) else {
         return;
     };
-    let Some(f) = e.fork_after(a.pos[0] - 1.0) else {
+    // The gantry stands a little before the split, so both lanes are still side by side under it.
+    let Some(f) = e
+        .spurs()
+        .map(|sp| sp.1)
+        .find(|j| j.s - GANTRY_BEFORE >= a.s && j.s - GANTRY_BEFORE <= b.s)
+    else {
         return;
     };
-    if f.x > b.pos[0] {
-        return;
-    }
-    let Some(q) = pts
-        .iter()
-        .min_by(|p, r| (p.pos[0] - f.x).abs().total_cmp(&(r.pos[0] - f.x).abs()))
-    else {
+    let Some(q) = pts.iter().min_by(|p, r| {
+        (p.s - (f.s - GANTRY_BEFORE))
+            .abs()
+            .total_cmp(&(r.s - (f.s - GANTRY_BEFORE)).abs())
+    }) else {
         return;
     };
     let origin = Vec3::new(q.pos[0] as f32, q.pos[1] as f32, q.z as f32);

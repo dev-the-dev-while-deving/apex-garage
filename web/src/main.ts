@@ -17,7 +17,10 @@ import { dawnCard, booksFromState, readMemory } from './dawn.ts';
 import { chaseOrbit, glide, GLIDE_S, headingOf, titleOrbit, type Orbit } from './title.ts';
 import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
-import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
+import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
+import { MusicPanel, type PlayerView } from './player.ts';
+import { worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
@@ -27,6 +30,7 @@ import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
+import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -108,6 +112,11 @@ interface Settings {
   /// Your own music's volume, 0 to 1, and whether a music app plays beside the game instead.
   ownVolume: number;
   beside: boolean;
+  /// Live radio station (live-radio.ts), '' for none. When one is picked it plays instead of your own files.
+  radio: string;
+  /// Your Audius name, and the public playlists last loaded for it (each one a station).
+  audius: string;
+  lists: { id: string; name: string }[];
 }
 
 /// HUD text, element lookup, hidden and class caches so a frame only touches the page where something changed:
@@ -161,10 +170,15 @@ const forkRightEl = $('fork-right');
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false, radio: '', audius: '', lists: [] });
 if (typeof settings.traffic !== 'number') settings.traffic = 1;
 if (typeof settings.ownVolume !== 'number') settings.ownVolume = 0.7;
 const ownMusic = new OwnMusic();
+const radio = new LiveRadio();
+if (typeof settings.audius !== 'string') settings.audius = '';
+if (!Array.isArray(settings.lists)) settings.lists = [];
+setPlaylists(settings.lists);
+if (typeof settings.radio !== 'string' || (settings.radio && !station(settings.radio))) settings.radio = '';
 if (typeof settings.beside !== 'boolean') settings.beside = false;
 if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
 if (!['slide', 'tilt', 'buttons'].includes(settings.touchSteer)) settings.touchSteer = 'slide';
@@ -361,7 +375,7 @@ canvas.addEventListener('webglcontextrestored', () => {
     } catch (err) {
       renderFault = true;
       console.error('could not restore graphics context:', err);
-      fail('The graphics context was lost and could not be restored. Reload the page to continue.');
+      fail('the graphics context was lost and could not be restored');
     }
   })();
 });
@@ -371,13 +385,18 @@ async function boot() {
   try {
     await init();
     updateViewSize();
-    game = await Game.create(canvas);
+    text.textContent = 'Starting the graphics…';
+    try {
+      game = await Game.create(canvas);
+    } catch (e) {
+      throw new StartError('graphics', e);
+    }
     configureRenderer(game);
     $('backend-tag').textContent = `V1.0 · ${game.backend()}`;
     worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = onWorker;
     worker.onerror = (e) => {
-      const err = new Error(`The physics worker stopped: ${e.message || 'unknown error'}`);
+      const err = new Error(`the physics worker stopped: ${e.message || 'unknown error'}`);
       for (const w of carWaiting.values()) w.fail(err);
       carWaiting.clear();
       fail(err.message);
@@ -391,20 +410,46 @@ async function boot() {
       console.warn('sound worker failed:', e.message || e);
       bakedFor = null;
     };
+    text.textContent = 'Building tonight\'s road…';
     await loadCar();
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
     show('title');
     requestAnimationFrame(loop);
+    text.textContent = '';
   } catch (e) {
-    fail(e instanceof Error ? e.message : String(e));
+    if (e instanceof StartError) fail(e.detail, e.kind);
+    else fail(e instanceof Error ? e.message : String(e));
   }
-  text.textContent = '';
 }
 
-function fail(message: string) {
+/// A start-up step that failed, and which kind: the graphics (the browser or device can't draw the game) or
+/// anything else.
+class StartError extends Error {
+  constructor(readonly kind: 'graphics' | 'other', cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+  get detail(): string { return this.message; }
+}
+
+/// Stop on the loading screen with a plain explanation, what to try, and a button to try again. The technical
+/// reason stays on a small line underneath for anyone reporting it.
+function fail(message: string, kind: 'graphics' | 'other' = 'other') {
   show('loading');
-  $('loading-text').textContent = `This browser couldn't start the game: ${message}. It needs WebGPU or WebGL2.`;
+  const graphics = kind === 'graphics';
+  $('loading-text').textContent = graphics ? 'This browser can\'t draw the game.' : 'The game stopped while starting.';
+  const help = $('loading-help');
+  help.textContent = graphics
+    ? 'Apex Garage needs WebGPU or WebGL2. Try the latest Chrome, Edge, Firefox or Safari, check that hardware acceleration is on in the browser\'s settings, or play on another device.'
+    : 'Reloading usually fixes it. If it keeps happening, try another browser or device.';
+  help.hidden = false;
+  const detail = $('loading-detail');
+  detail.textContent = message ? `Details: ${message}` : '';
+  detail.hidden = !message;
+  const retry = $('loading-retry');
+  retry.hidden = false;
+  retry.onclick = () => location.reload();
+  retry.focus({ preventScroll: true });
 }
 
 // ---------- The car ----------
@@ -511,11 +556,9 @@ window.addEventListener('keydown', (e) => {
 
       if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
-      if (!MUSIC && endlessSeed !== null && k === 'KeyM' && ownMusic.playing) void ownMusic.next();
-      if (!MUSIC && endlessSeed !== null && k === 'KeyN') {
-        if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(endlessSeed);
-        else flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'ADD YOUR MUSIC IN SETTINGS > SOUND', 2500);
-      }
+      if (!MUSIC && endlessSeed !== null && k === 'KeyM') musicNext();
+      if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
+      if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
       if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
@@ -536,6 +579,10 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => { keys.clear(); touch.release(); });
+// Leaving the tab or app mid-drive pauses, so the car isn't left driving itself.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && isDriving()) togglePause();
+});
 
 const touch = new TouchControls($('touch'));
 touch.setMode(settings.touchSteer);
@@ -680,6 +727,8 @@ let wasPanning = false;
 /// The road the title screen shows, and the settings it was started with: DRIVE carries on from it unless they
 /// changed.
 let titleRoad: { seed: number; traffic: number; at: number } | null = null;
+/// A world asked for by a shared link (`?world=CODE`): the first road of the session is that world.
+let sharedWorld = worldFromUrl(location.search);
 /// The glide from the title orbit to the chase camera, while it runs.
 let gliding: { from: Orbit; at: number } | null = null;
 /// The sim's clock when this run began: a run carried on from the title screen started its clock there.
@@ -687,7 +736,7 @@ let runClockFrom = 0;
 
 function prepareTitle() {
   if (!worker) return;
-  const seed = (Math.random() * 0xffffffff) >>> 0;
+  const seed = sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
   titleRoad = { seed, traffic: settings.traffic, at: performance.now() };
   gliding = null;
   conditions.weather = 'clear';
@@ -731,7 +780,9 @@ function startEndless() {
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
-  endlessSeed = fromTitle && titleRoad ? titleRoad.seed : (Math.random() * 0xffffffff) >>> 0;
+  endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
+  // A shared world is driven once; NEW ROAD after it rolls a fresh one.
+  sharedWorld = null;
   runClockFrom = fromTitle && state ? state[S.simTime] : 0;
   if (fromTitle && titleRoad && state) {
     gliding = { from: titleOrbit(carHeading(state), (performance.now() - titleRoad.at) / 1000), at: performance.now() };
@@ -763,7 +814,10 @@ function startEndless() {
   journey.lastAt = 0;
   driveMusic.attach(menuAudio.context);
   if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
-  if (ownMusicOn()) ownMusic.start(endlessSeed);
+  if (radioOn()) { radio.attach(menuAudio.context); void radio.start(settings.radio); }
+  else if (ownMusicOn()) ownMusic.start(endlessSeed);
+  $('hud-player').hidden = MUSIC;
+  refreshPlayer();
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
   txt('hud-mode', `${label} MODE`);
@@ -776,6 +830,7 @@ function startEndless() {
   // The run opens on its first title moment (it says what the old start banner did).
   clearTimeout(titleTimer);
   titleTimer = window.setTimeout(() => regionTitle(Math.max(0, game?.endless_biome() ?? 0), 'HOW FAR CAN YOU GO?'), gliding ? GLIDE_S * 1000 : 1200);
+  startGuide();
   show('hud');
   if (gliding) {
     // The menu slides away over the moving picture while the HUD fades in.
@@ -813,6 +868,8 @@ function leaveEndless() {
   endlessSeed = null;
   showAlbum(false);
   tapeDeck.eject();
+  $('hud-player').hidden = true;
+  player.toggleList(false);
   clearTimeout(titleTimer);
   game?.set_cinematic(false, 0);
   cinema.reset();
@@ -868,12 +925,12 @@ function updateEndlessHud(s: Float32Array) {
 
 // ---------- Forks and the night map (forks.ts) ----------
 
-/// Tonight's route, the forks taken, the next fork ahead and the last region cell decided.
+/// Tonight's route, the junctions taken, the junction ahead and the last one decided.
 let route: MapPoint[] = [];
 let taken: Taken[] = [];
 let nextFork: Fork | null = null;
 let forkDecided = -1;
-let shownForkCell = -1;
+let shownForkId = -1;
 let forkRightOn: boolean | null = null;
 
 function resetForks() {
@@ -881,7 +938,7 @@ function resetForks() {
   taken = [];
   nextFork = null;
   forkDecided = -1;
-  shownForkCell = -1;
+  shownForkId = -1;
   forkRightOn = null;
   setHidden(hudForkEl, true);
 }
@@ -890,51 +947,50 @@ function updateForks(s: Float32Array) {
   if (!game) return;
   const car: [number, number] = [s[0], s[1]];
   record(route, { x: car[0], y: car[1], biome: Math.max(0, endlessBiome) });
-  if (!nextFork || nextFork.cell <= forkDecided) nextFork = readFork(game.endless_fork(car[0] - 1));
+  nextFork = readFork(game.endless_fork());
   const f = nextFork;
-  if (!f || f.cell <= forkDecided) {
+  if (!f || f.id === forkDecided) {
     setHidden(hudForkEl, true);
     return;
   }
-  const ahead = f.x - car[0];
-  const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
+  // Once the car is clearly on one leg, that leg is the road on.
+  const on = readPicked(game.endless_picked(car[0], car[1]));
+  if (on && on.id === f.id) {
+    takeFork(f, on.right, car);
+    return;
+  }
+  const ahead = f.s - s[S.road];
   if (ahead > ANNOUNCE_M) {
     setHidden(hudForkEl, true);
     return;
   }
-  if (ahead > 0) {
-    setHidden(hudForkEl, false);
-    if (f.cell !== shownForkCell) {
-      shownForkCell = f.cell;
-      const [ln, rn] = [Game.biome_name(f.left), Game.biome_name(f.right)];
-      txt('fork-left', `◀ ${ln.toUpperCase()}`);
-      txt('fork-right', `${rn.toUpperCase()} ▶`);
-      forkLeftEl.style.color = REGION_COLOURS[f.left] ?? '';
-      forkRightEl.style.color = REGION_COLOURS[f.right] ?? '';
-    }
-    const right_ = takesRight(offset);
-    if (right_ !== forkRightOn) {
-      forkRightOn = right_;
-      forkLeftEl.classList.toggle('on', !right_);
-      forkRightEl.classList.toggle('on', right_);
-    }
-    txt('fork-dist', ahead > 100 ? `FORK ${Math.round(ahead / 100) * 100} M` : 'FORK');
-    return;
+  setHidden(hudForkEl, false);
+  if (f.id !== shownForkId) {
+    shownForkId = f.id;
+    txt('fork-left', `◀ ${Game.biome_name(f.left).toUpperCase()}`);
+    txt('fork-right', `${Game.biome_name(f.right).toUpperCase()} ▶`);
+    forkLeftEl.style.color = REGION_COLOURS[f.left] ?? '';
+    forkRightEl.style.color = REGION_COLOURS[f.right] ?? '';
   }
-  // Under the gantry: the side of the road decides.
-  takeFork(f, takesRight(offset), car);
+  const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
+  const right_ = takesRight(offset);
+  if (right_ !== forkRightOn) {
+    forkRightOn = right_;
+    forkLeftEl.classList.toggle('on', !right_);
+    forkRightEl.classList.toggle('on', right_);
+  }
+  txt('fork-dist', forkSign(Math.max(0, ahead)));
 }
 
-/// Take fork `f`, for the physics and the drawing alike.
+/// Take junction `f` by leg (`right` for the right-hand one), for the physics and the drawing alike.
 function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
-  forkDecided = f.cell;
+  forkDecided = f.id;
   setHidden(hudForkEl, true);
-  const ok = game?.choose_fork(f.cell, right) ?? false;
-  worker?.postMessage({ type: 'fork', cell: f.cell, right });
+  const ok = game?.choose_fork(f.id, right) ?? false;
+  worker?.postMessage({ type: 'fork', cell: f.id, right });
   const biome = right ? f.right : f.left;
   taken.push({ x: car[0], y: car[1], biome, right });
-  flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR CHOICE`, 3000);
-  nextFork = null;
+  flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR ROAD`, 3000);
   return ok;
 }
 
@@ -1268,6 +1324,7 @@ function showDawn(s: Float32Array) {
   txt('dawn-judge', judged);
   txt('dawn-route', taken.length ? `THE ROUTE · ${taken.length} FORK${taken.length > 1 ? 'S' : ''}, ${taken.map((t) => Game.biome_name(t.biome).toUpperCase()).join(', ')}` : 'THE ROUTE');
   drawMap($('dawn-map') as HTMLCanvasElement);
+  txt('dawn-world', endlessSeed === null ? '' : `WORLD ${worldCode(endlessSeed)}`);
   txt('dawn-lesson-title', card.lesson.title);
   txt('dawn-fact', card.lesson.fact);
   txt('dawn-change', card.lesson.change);
@@ -1289,6 +1346,7 @@ function showDawn(s: Float32Array) {
   touch.release();
   worker?.postMessage({ type: 'pause', paused: true });
   ownMusic.setPaused(true);
+  radio.setPaused(true);
   show('dawn');
 }
 
@@ -1297,6 +1355,7 @@ function keepDriving() {
   paused = false;
   worker?.postMessage({ type: 'pause', paused: false });
   ownMusic.setPaused(false);
+  radio.setPaused(false);
   show('hud');
 }
 
@@ -1315,6 +1374,7 @@ function togglePause() {
   touch.release();
   worker?.postMessage({ type: 'pause', paused });
   ownMusic.setPaused(paused);
+  radio.setPaused(paused);
   if (paused) {
     fillPause();
     show('pause');
@@ -1329,7 +1389,9 @@ function quit() {
   finished = false;
   if (endlessSeed !== null) saveValue('apex.endless.best', endlessBest);
   leaveEndless();
+  stopGuide();
   ownMusic.stop();
+  radio.stop();
   prepareTitle();
   show('title');
 }
@@ -1345,6 +1407,45 @@ function cycleView() {
   saveSettings();
   syncSettings();
   flash(['CHASE CAMERA', 'FAR CAMERA', 'BONNET CAMERA', 'COCKPIT'][settings.view], 1000);
+}
+
+// ---------- First drives' controls guide (guide.ts) ----------
+
+/// How many runs have shown the guide (in this browser).
+let guideRuns = loadNumber('apex.guide.runs', 0);
+/// The guide on this run: seconds driven (pauses don't count) and when last counted, or null when it is not up.
+let guideRun: { t: number; last: number } | null = null;
+
+function startGuide() {
+  const box = $('hud-guide');
+  if (!guideDue(guideRuns)) { box.hidden = true; guideRun = null; return; }
+  guideRuns++;
+  saveValue('apex.guide.runs', guideRuns);
+  const padOn = typeof navigator.getGamepads === 'function' && [...navigator.getGamepads()].some((p) => p?.connected);
+  const device = deviceFor(settings.touch, padOn);
+  $('guide-rows').replaceChildren(...guideRows(device, settings.touchSteer).flatMap(([action, key]) =>
+    [el('span', 'label', action), el('span', 'keycap', key)]));
+  $('guide-goal').textContent = GUIDE_GOAL;
+  box.classList.toggle('touch', device === 'touch');
+  box.classList.remove('out');
+  box.hidden = false;
+  guideRun = { t: 0, last: performance.now() };
+}
+
+function updateGuide(s: Float32Array, now: number) {
+  if (!guideRun) return;
+  guideRun.t += Math.min(0.1, Math.max(0, (now - guideRun.last) / 1000));
+  guideRun.last = now;
+  if (guideUp(guideRun.t, Math.max(0, s[S.road]))) return;
+  guideRun = null;
+  const box = $('hud-guide');
+  box.classList.add('out');
+  window.setTimeout(() => { if (!guideRun) box.hidden = true; }, 700);
+}
+
+function stopGuide() {
+  guideRun = null;
+  $('hud-guide').hidden = true;
 }
 
 function flash(text: string, ms: number) {
@@ -1388,6 +1489,7 @@ function updateHud(s: Float32Array, now: number) {
   txt('hud-rpm-text', `${Math.round(rpm / 50) * 50} RPM`);
 
   updateEndlessHud(s);
+  updateGuide(s, now);
 
   // Every few frames is plenty for the rest.
   if (++hudTick % 6) return;
@@ -1432,6 +1534,7 @@ function fillPause() {
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
   $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
+  $('p-world').textContent = endlessSeed === null ? '-' : worldCode(endlessSeed);
   drawMap($('p-map') as HTMLCanvasElement);
 }
 
@@ -1501,7 +1604,10 @@ function syncSettings() {
   $<HTMLInputElement>('set-own-volume').value = String(settings.ownVolume);
   $<HTMLInputElement>('set-beside').checked = settings.beside;
   ownMusic.setVolume(settings.ownVolume);
+  radio.setVolume(settings.ownVolume);
   if (settings.beside || !settings.sound) ownMusic.stop();
+  if (settings.beside || !settings.sound || !settings.radio) radio.stop();
+  for (const b of all('[data-radio]')) b.setAttribute('aria-checked', String(b.dataset.radio === settings.radio));
   showOwnCount();
   updateMenuAudio();
 }
@@ -1576,13 +1682,199 @@ $<HTMLInputElement>('set-own-volume').oninput = (e) => {
   settings.ownVolume = Number((e.target as HTMLInputElement).value);
   saveSettings();
   ownMusic.setVolume(settings.ownVolume);
+  radio.setVolume(settings.ownVolume);
 };
 $<HTMLInputElement>('set-beside').onchange = (e) => {
   settings.beside = (e.target as HTMLInputElement).checked;
   saveSettings();
   syncSettings();
 };
-ownMusic.onSong = (name) => { if (racing) flash(`♪ ${name.toUpperCase()}`, 3000); };
+ownMusic.onSong = () => refreshPlayer();
+
+// ---------- Live radio (live-radio.ts) ----------
+
+/// Whether a live station should play on this drive.
+function radioOn(): boolean {
+  return settings.sound && !settings.beside && !!settings.radio;
+}
+function buildStationChips() {
+  const row = $('radio-stations');
+  row.innerHTML = '';
+  for (const s of [{ id: '', name: 'OFF' }, ...playlists().map((p) => ({ id: p.id, name: `★ ${p.name.toUpperCase()}` })), ...STATIONS]) {
+    const b = document.createElement('button');
+    b.className = 'chip-btn';
+    b.setAttribute('role', 'radio');
+    b.dataset.radio = s.id;
+    b.textContent = s.name;
+    b.onclick = () => {
+      settings.radio = s.id;
+      saveSettings();
+      syncSettings();
+      // Changing station on a drive tunes straight in.
+      if (racing && endlessSeed !== null && radioOn()) tuneIn(s.id);
+      refreshPlayer();
+    };
+    row.appendChild(b);
+  }
+  for (const b of all('[data-radio]')) b.setAttribute('aria-checked', String(b.dataset.radio === settings.radio));
+}
+buildStationChips();
+showAudiusLists();
+
+/// Load the public playlists of the Audius name typed in Settings > Sound.
+async function connectAudius() {
+  const input = $<HTMLInputElement>('audius-name');
+  const handle = handleFrom(input.value);
+  const status = $('audius-status');
+  if (!handle) {
+    status.textContent = 'TYPE YOUR AUDIUS NAME, E.G. @NIGHTDRIVER';
+    return;
+  }
+  status.textContent = 'LOADING YOUR PLAYLISTS…';
+  try {
+    const lists = await loadPlaylists(handle);
+    settings.audius = handle;
+    settings.lists = lists.slice(0, 50);
+    setPlaylists(settings.lists);
+    if (settings.radio.startsWith('pl:') && !station(settings.radio)) settings.radio = '';
+    saveSettings();
+    buildStationChips();
+    showAudiusLists();
+    refreshPlayer();
+  } catch (e) {
+    console.warn('could not load Audius playlists:', e);
+    status.textContent = String(e).includes('no such') ? `NO AUDIUS ACCOUNT CALLED @${handle.toUpperCase()}` : 'COULD NOT REACH AUDIUS, TRY AGAIN';
+  }
+}
+function showAudiusLists() {
+  $<HTMLInputElement>('audius-name').value = settings.audius ? `@${settings.audius}` : '';
+  const n = playlists().length;
+  $('audius-status').textContent = !settings.audius ? 'NOT CONNECTED'
+    : n ? `@${settings.audius.toUpperCase()} · ${n} PLAYLIST${n > 1 ? 'S' : ''} (★ BELOW AND IN THE PLAYER)`
+    : `@${settings.audius.toUpperCase()} HAS NO PUBLIC PLAYLISTS YET`;
+}
+$('audius-load').onclick = () => void connectAudius();
+$<HTMLInputElement>('audius-name').onkeydown = (e) => { if (e.key === 'Enter') void connectAudius(); e.stopPropagation(); };
+$('audius-forget').onclick = () => {
+  settings.audius = '';
+  settings.lists = [];
+  setPlaylists([]);
+  if (settings.radio.startsWith('pl:')) { settings.radio = ''; radio.stop(); }
+  saveSettings();
+  buildStationChips();
+  showAudiusLists();
+  refreshPlayer();
+};
+radio.onSong = (t) => {
+  const link = $<HTMLAnchorElement>('radio-now');
+  if (!t) {
+    link.textContent = 'COULD NOT REACH THE STATION';
+    link.removeAttribute('href');
+    if (racing) flash('LIVE RADIO COULD NOT CONNECT', 3000);
+    refreshPlayer();
+    return;
+  }
+  link.textContent = `NOW PLAYING: ${credit(t)} (OPEN ON AUDIUS)`;
+  link.href = t.link;
+  refreshPlayer();
+};
+
+// ---------- The music player on the drive screen (player.ts) ----------
+
+function tuneIn(id: string) {
+  ownMusic.stop();
+  radio.attach(menuAudio.context);
+  radio.stop();
+  void radio.start(id);
+}
+/// Next song on whatever is playing (M).
+function musicNext() {
+  if (settings.radio && radio.playing) void radio.next();
+  else if (!settings.radio && ownMusic.playing) void ownMusic.next();
+  refreshPlayer();
+}
+/// Music on or off (N).
+function musicToggle() {
+  if (radioOn() || radio.playing) { ownMusic.stop(); radio.attach(menuAudio.context); radio.toggle(settings.radio); }
+  else if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(endlessSeed ?? 1);
+  else {
+    flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A STATION IN THE PLAYER (TOP RIGHT)', 2500);
+    player.toggleList(false);
+  }
+  refreshPlayer();
+}
+/// The player's picker: a live station, 'own' for your own songs.
+function chooseMusic(id: string) {
+  if (!id) return;
+  settings.beside = false;
+  if (id === 'own') {
+    settings.radio = '';
+    radio.stop();
+    if (ownMusic.tracks.length && settings.sound && !ownMusic.playing) ownMusic.start(endlessSeed ?? 1);
+  } else if (station(id)) {
+    settings.radio = id;
+    if (settings.sound) tuneIn(id);
+  }
+  saveSettings();
+  syncSettings();
+  refreshPlayer();
+}
+const player = new MusicPanel($('hud-player'), {
+  toggle: musicToggle,
+  next: musicNext,
+  prev: () => {
+    if (settings.radio) radio.prev();
+    else ownMusic.prev(endlessSeed ?? 1);
+    refreshPlayer();
+  },
+  pick: (at) => {
+    if (settings.radio) { ownMusic.stop(); radio.attach(menuAudio.context); radio.pick(at); }
+    else ownMusic.pick(at, endlessSeed ?? 1);
+    refreshPlayer();
+  },
+  choose: chooseMusic,
+});
+/// What the player shows now.
+function playerView(): PlayerView {
+  const own = ownMusic.tracks.length > 0;
+  const choice = settings.radio || (own && !settings.beside ? 'own' : '');
+  const choices = [
+    ...(choice ? [] : [{ id: '', name: 'PICK MUSIC…' }]),
+    ...(own ? [{ id: 'own', name: 'YOUR SONGS' }] : []),
+    ...playlists().map((p) => ({ id: p.id, name: `★ ${p.name}` })),
+    ...STATIONS.map((s) => ({ id: s.id, name: `LIVE · ${s.name}` })),
+  ];
+  if (settings.radio) {
+    const t = radio.now;
+    const st = station(settings.radio)!;
+    return {
+      choice, choices,
+      title: t && radio.stationId === st.id ? t.title : radio.playing ? 'TUNING IN…' : st.name,
+      sub: t && radio.stationId === st.id ? `${t.artist} · AUDIUS` : st.playlist ? 'YOUR PLAYLIST ON AUDIUS' : 'TRENDING THIS WEEK ON AUDIUS',
+      link: t && radio.stationId === st.id ? t.link : '',
+      playing: radio.playing,
+      queue: radio.queue(8).map((q) => ({ at: q.at, title: q.track.title, sub: q.track.artist })),
+    };
+  }
+  if (choice === 'own') {
+    const t = ownMusic.now;
+    return {
+      choice, choices,
+      title: t ? t.name : 'YOUR SONGS',
+      sub: `${ownMusic.tracks.length} SONG${ownMusic.tracks.length > 1 ? 'S' : ''} IN THIS BROWSER`,
+      link: '',
+      playing: ownMusic.playing,
+      queue: ownMusic.queue(8).map((q) => ({ at: q.at, title: q.track.name, sub: 'YOUR SONG' })),
+    };
+  }
+  return { choice, choices, title: 'NO MUSIC', sub: settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A LIVE STATION ABOVE', link: '', playing: false, queue: [] };
+}
+function refreshPlayer() {
+  if (endlessSeed === null || MUSIC) return;
+  player.render(playerView());
+}
+// The play state can change on its own (a song ends, a station fails), so check once a second.
+window.setInterval(refreshPlayer, 1000);
 void ownMusic.load().then(showOwnCount);
 
 // Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
@@ -1695,6 +1987,7 @@ for (const b of all('[data-action]')) {
       case 'restart': startEndless(); break;
       case 'quit': quit(); break;
       case 'photo': enterPhoto(); break;
+      case 'copy-world': copyWorld(b); break;
       case 'next-night': saveValue('apex.setup.change', ''); startEndless(); break;
       case 'garage': openGarage(); break;
       case 'keep-driving': keepDriving(); break;
@@ -1702,6 +1995,18 @@ for (const b of all('[data-action]')) {
   });
 }
 $('drive').onclick = () => startEndless();
+
+/// Copy a link to this world, so a friend can drive the same land and roads.
+function copyWorld(button: HTMLElement) {
+  if (endlessSeed === null) return;
+  const link = worldLink(location.origin, location.pathname, endlessSeed);
+  const done = (ok: boolean) => {
+    const was = button.textContent;
+    button.textContent = ok ? 'LINK COPIED' : worldCode(endlessSeed ?? 0);
+    window.setTimeout(() => (button.textContent = was), 1600);
+  };
+  navigator.clipboard?.writeText(link).then(() => done(true), () => done(false)) ?? done(false);
+}
 
 function wireTablist(root: Element | null, onPick: (tab: HTMLElement) => void) {
   if (!root) return;
@@ -1803,7 +2108,7 @@ function loop(now: number) {
     console.error('renderer frame failed:', e);
     if (racing && !paused) togglePause();
     notify('bad', 'GRAPHICS STOPPED', 'The renderer hit an error. Reload the page to continue.', { key: 'webgl', ms: 0 });
-    fail('The renderer stopped unexpectedly. Reload the page to continue.');
+    fail(e instanceof Error ? e.message : String(e));
     return;
   }
 
@@ -1962,6 +2267,8 @@ if (new URLSearchParams(location.search).has('test')) {
     hour: (h: number) => { journey.hour = h; },
     fork: () => ({ next: nextFork, taken, decided: forkDecided, points: route.length }),
     music: () => ownMusic.status(),
+    radio: () => radio.status(),
+    player: () => playerView(),
     takeFork: (right: boolean) => (nextFork && state ? takeFork(nextFork, right, [state[0], state[1]]) : null),
     style: (json: string) => game?.set_style(json),
   };
