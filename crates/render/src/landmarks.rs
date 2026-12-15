@@ -79,7 +79,7 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
     milestones(e, pts, m);
     let h = hash(e.seed() ^ 0x1A4D, k);
     let mid = pts[pts.len() / 2];
-    let biome = e.biome(mid.pos[0]);
+    let biome = e.biome(mid.pos[0], mid.pos[1]);
     // The city builds its own streets.
     if biome == Biome::City {
         return;
@@ -143,7 +143,7 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData) {
 fn milestones(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
     for p in &pts[..pts.len() - 1] {
         let at_km = (p.s / 1000.0).fract() * 1000.0 < STEP * 0.5;
-        if !at_km || p.s < 1.0 || e.biome(p.pos[0]) != Biome::Ghat {
+        if !at_km || p.s < 1.0 || e.biome(p.pos[0], p.pos[1]) != Biome::Ghat {
             continue;
         }
         let left = [-p.dir[1], p.dir[0]];
@@ -394,7 +394,7 @@ mod tests {
             if m.vertices.is_empty() {
                 continue;
             }
-            seen.insert(e.biome(pts[32].pos[0]) as u8);
+            seen.insert(e.biome(pts[32].pos[0], pts[32].pos[1]) as u8);
             // Nothing low over the asphalt: any vertex above the road surface must be high (flags) or off it.
             for v in &m.vertices {
                 let [x, y, z] = v.pos;
