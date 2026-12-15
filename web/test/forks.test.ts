@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFork, lateral, takesRight, forkSign, record, fitter, type MapPoint } from '../src/forks.ts';
+import { readFork, readPicked, lateral, takesRight, forkSign, record, fitter, type MapPoint } from '../src/forks.ts';
 
 test('a fork reads from the game\'s numbers', () => {
   assert.equal(readFork([]), null);
-  assert.deepEqual(readFork([3300, 3, 0, 7]), { x: 3300, cell: 3, left: 0, right: 7 });
+  assert.deepEqual(readFork([3300, 3, 0, 7, 3160]), { s: 3300, id: 3, left: 0, right: 7, gantry: 3160 });
+  assert.equal(readPicked([]), null);
+  assert.deepEqual(readPicked([3, 1]), { id: 3, right: true });
 });
 
 test('the side of the road decides the way', () => {
@@ -17,8 +19,8 @@ test('the side of the road decides the way', () => {
 });
 
 test('the sign counts down and names both ways', () => {
-  assert.equal(forkSign(640, 'Desert', 'Night city'), 'FORK 600 M · ◀ KEEP LEFT: DESERT · KEEP RIGHT: NIGHT CITY ▶');
-  assert.ok(forkSign(40, 'a', 'b').startsWith('FORK NOW'));
+  assert.equal(forkSign(640), 'SPLIT 600 M');
+  assert.equal(forkSign(40), 'PICK A ROAD');
 });
 
 test('the map keeps a point every so often and fits the route in its box', () => {

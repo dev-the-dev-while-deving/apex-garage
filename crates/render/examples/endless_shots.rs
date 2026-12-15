@@ -33,13 +33,18 @@ fn main() {
     while seen.len() < apex_spec::Biome::ALL.len() && s < 120_000.0 {
         world.road.ensure(s + 2000.0);
         let p = world.road.at(s).unwrap();
-        let biome = world.road.biome(p.pos[0]);
+        let biome = world.road.biome(p.pos[0], p.pos[1]);
         // A shot in the middle of each new biome, where lifted biomes are at their highest.
-        let (_, c0, cl) = world.road.cell_at(p.pos[0]);
-        let mid = (p.pos[0] - c0) / cl;
+        let pure = |d: f64| {
+            world.road.at(s + d).is_some_and(|q| {
+                let b = world.road.biomes(q.pos[0], q.pos[1]);
+                b.len() == 1 && b[0].0 == biome
+            })
+        };
         if seen.last() != Some(&biome)
-            && (0.42..0.58).contains(&mid)
-            && world.road.biomes(p.pos[0]).len() == 1
+            && pure(-400.0)
+            && pure(0.0)
+            && pure(400.0)
             && !seen.contains(&biome)
         {
             let car = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32 + d.cg_height);

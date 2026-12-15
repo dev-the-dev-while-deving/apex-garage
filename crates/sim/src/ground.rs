@@ -258,7 +258,7 @@ impl Ground for EndlessGround {
         let surface = match patch {
             apex_spec::Patch::Asphalt => Surface::ASPHALT,
             apex_spec::Patch::Kerb => Surface::KERB,
-            apex_spec::Patch::Grass => match e.biome(x) {
+            apex_spec::Patch::Grass => match e.biome(x, y) {
                 apex_spec::Biome::Desert | apex_spec::Biome::Canyon | apex_spec::Biome::Dunes => {
                     Surface::SAND
                 }
@@ -398,7 +398,7 @@ mod tests {
         while s < 4800.0 {
             let p = e.at(s).unwrap();
             let left = [-p.dir[1], p.dir[0]];
-            if e.biome(p.pos[0]) == apex_spec::Biome::City {
+            if e.biome(p.pos[0], p.pos[1]) == apex_spec::Biome::City {
                 let (x, y) = (p.pos[0] + left[0] * 13.0, p.pos[1] + left[1] * 13.0);
                 if let Some((depth, n)) = g.wall(x, y, p.z + 0.5) {
                     assert!(depth > 0.0 && n.z == 0.0);
@@ -413,10 +413,15 @@ mod tests {
 
     #[test]
     fn wall_deepest_matches_individual_wall_calls() {
-        let mut road = apex_spec::Endless::new(2024);
-        road.ensure(20_000.0);
-        let tunnels = apex_spec::tunnel::tunnels(&road, 0.0, 19_000.0);
-        assert!(!tunnels.is_empty(), "expected tunnels for seed 2024");
+        let (road, tunnels) = [2024u64, 1, 2, 3]
+            .into_iter()
+            .find_map(|seed| {
+                let mut road = apex_spec::Endless::new(seed);
+                road.ensure(35_000.0);
+                let tunnels = apex_spec::tunnel::tunnels(&road, 0.0, 34_000.0);
+                (!tunnels.is_empty()).then_some((road, tunnels))
+            })
+            .expect("expected tunnels for at least one test seed");
         let road = std::sync::Arc::new(std::sync::RwLock::new(road));
         let g = EndlessGround::new(road.clone());
 

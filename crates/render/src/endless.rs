@@ -242,7 +242,7 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
             let stripe = ((cx / 8.0).floor() as i64).rem_euclid(2) == 0;
             let mut col = [0.0f32; 3];
             let mut lava = 0.0;
-            for (b, w) in e.biomes(cx) {
+            for (b, w) in e.biomes(cx, cy) {
                 let k = land_colour(b, zc, steep, noise, stripe);
                 let t = tint(b, e.variant(b));
                 for a in 0..3 {
@@ -305,7 +305,7 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         rng ^= rng >> 27;
         (rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
     };
-    let biome = e.biome(x0 + TILE / 2.0);
+    let biome = e.biome(x0 + TILE / 2.0, y0 + TILE / 2.0);
     let count = match biome {
         Biome::Meadow => 5,
         Biome::Forest => 26,
@@ -563,10 +563,11 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
     let cube = MeshData::unit_box();
     for (i, p) in pts.iter().enumerate().step_by(2) {
         // The city has pavements and the tunnels walls instead.
-        if crate::tunnel::inside(tunnels, p.s, 2.0) || e.biome(p.pos[0]) == Biome::City {
+        if crate::tunnel::inside(tunnels, p.s, 2.0) || e.biome(p.pos[0], p.pos[1]) == Biome::City {
             continue;
         }
-        let mountain = matches!(e.biome(p.pos[0]), Biome::Ghat | Biome::Pass) || p.hairpin;
+        let mountain =
+            matches!(e.biome(p.pos[0], p.pos[1]), Biome::Ghat | Biome::Pass) || p.hairpin;
         let left = [-p.dir[1], p.dir[0]];
         for side in [-1.0, 1.0] {
             let at =
@@ -674,6 +675,11 @@ pub struct EndlessScene {
     pub road: Endless,
     tiles: HashMap<(i32, i32), Tile>,
     chunks: HashMap<u64, Chunk>,
+    /// Chunks of the branch roads at junctions, by junction and chunk number.
+    spur_chunks: HashMap<(i64, u64), Chunk>,
+    /// The road's [`Endless::version`] the chunks were built for, and the junction then waiting.
+    version: u64,
+    pending: Option<apex_spec::endless::Junction>,
     free: Vec<MeshId>,
     /// Distance along the road of the car, m.
     s: f64,
@@ -687,6 +693,9 @@ impl EndlessScene {
             road: Endless::new(seed),
             tiles: HashMap::new(),
             chunks: HashMap::new(),
+            spur_chunks: HashMap::new(),
+            version: 0,
+            pending: None,
             free: Vec::new(),
             s: 0.0,
             glow: 1.0,
@@ -725,6 +734,47 @@ impl EndlessScene {
         self.road.ensure_x(cx + VIEW + TILE + 100.0);
         self.road.ensure(self.s + 1.6 * VIEW);
         self.road.trim(self.s - 2500.0);
+
+        // A junction was decided: the road past it is the other leg now, and places past it are known. Rebuild
+        // those chunks, and the farther land, which may have been built before the road there was generated.
+        if self.road.version() != self.version {
+            self.version = self.road.version();
+            if let Some(j) = self.pending {
+                let from = j.s - 250.0;
+                let span = CHUNK as f64 * STEP;
+                let redo: Vec<u64> = self
+                    .chunks
+                    .keys()
+                    .copied()
+                    .filter(|&k| (k + 1) as f64 * span >= from)
+                    .collect();
+                for k in redo {
+                    if let Some(c) = self.chunks.remove(&k) {
+                        self.free.push(c.mesh);
+                        self.free.extend(c.glow);
+                    }
+                }
+                let legs: Vec<(i64, u64)> = self
+                    .spur_chunks
+                    .keys()
+                    .copied()
+                    .filter(|k| k.0 == j.id)
+                    .collect();
+                for k in legs {
+                    if let Some(c) = self.spur_chunks.remove(&k) {
+                        self.free.push(c.mesh);
+                        self.free.extend(c.glow);
+                    }
+                }
+                for (&(ix, iy), t) in self.tiles.iter_mut() {
+                    let d = ((ix as f64 + 0.5) * TILE - cx).hypot((iy as f64 + 0.5) * TILE - cy);
+                    if d > 300.0 {
+                        t.cell = -1.0;
+                    }
+                }
+            }
+        }
+        self.pending = self.road.junction();
 
         // Road chunks within view.
         let first = (self.road.road().front().map_or(0.0, |p| p.s) / STEP) as u64;
@@ -775,6 +825,61 @@ impl EndlessScene {
                     mesh: id,
                     glow,
                     lamps,
+                },
+            );
+        }
+
+        // The branch roads: the leg on offer at the junction ahead (built a chunk at a time as it is generated)
+        // and legs left behind.
+        let span = CHUNK as f64 * STEP;
+        let mut wanted = Vec::new();
+        for (line, j, live) in self.road.spurs() {
+            for k in lo..=hi {
+                let b = (k + 1) as f64 * span;
+                if b < j.s || (live && b > line.end_s()) {
+                    continue;
+                }
+                wanted.push((j.id, k));
+            }
+        }
+        let stale: Vec<(i64, u64)> = self
+            .spur_chunks
+            .keys()
+            .copied()
+            .filter(|k| !wanted.contains(k))
+            .collect();
+        for k in stale {
+            if let Some(c) = self.spur_chunks.remove(&k) {
+                self.free.push(c.mesh);
+                self.free.extend(c.glow);
+            }
+        }
+        for (id, k) in wanted {
+            if self.spur_chunks.contains_key(&(id, k)) {
+                continue;
+            }
+            let Some((line, _, _)) = self.road.spurs().find(|sp| sp.1.id == id) else {
+                continue;
+            };
+            let mut pts: Vec<RoadPoint> = (0..=CHUNK)
+                .filter_map(|i| line.at((k * CHUNK as u64 + i as u64) as f64 * STEP))
+                .collect();
+            if pts.len() < 2 {
+                continue;
+            }
+            // A hair below the road it leaves, so the two never fight where they overlap at the split.
+            for p in &mut pts {
+                p.z -= 0.03;
+            }
+            let mut mesh = road_mesh(&pts);
+            roadside(&self.road, &pts, &[], &mut mesh);
+            let id_mesh = self.upload(renderer, device, &mesh);
+            self.spur_chunks.insert(
+                (id, k),
+                Chunk {
+                    mesh: id_mesh,
+                    glow: None,
+                    lamps: Vec::new(),
                 },
             );
         }
@@ -854,6 +959,7 @@ impl EndlessScene {
                     color: [1.0, 1.0, 1.0, 0.0],
                 }),
         );
+        out.extend(self.spur_chunks.values().map(|c| item(c.mesh)));
         for c in self.chunks.values() {
             out.push(item(c.mesh));
             if let Some(g) = c.glow {
@@ -886,7 +992,7 @@ impl EndlessScene {
     pub fn biome(&self) -> Biome {
         self.road
             .at(self.s)
-            .map_or(Biome::Meadow, |p| self.road.biome(p.pos[0]))
+            .map_or(Biome::Meadow, |p| self.road.biome(p.pos[0], p.pos[1]))
     }
 }
 
@@ -923,7 +1029,7 @@ impl EndlessScene {
             return 0.0;
         };
         self.road
-            .biomes(p.pos[0])
+            .biomes(p.pos[0], p.pos[1])
             .iter()
             .filter(|(b, _)| *b == Biome::City)
             .map(|(_, w)| *w as f32)
@@ -936,7 +1042,7 @@ impl EndlessScene {
             return biome_range(Biome::Meadow);
         };
         let mut out = [0.0; 4];
-        for (b, w) in self.road.biomes(p.pos[0]) {
+        for (b, w) in self.road.biomes(p.pos[0], p.pos[1]) {
             for (o, v) in out.iter_mut().zip(biome_range(b)) {
                 *o += v * w as f32;
             }

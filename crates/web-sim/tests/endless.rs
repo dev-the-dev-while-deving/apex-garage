@@ -5,13 +5,21 @@ use apex_web_sim::{Session, MX5};
 
 /// Pure pursuit on the road ahead, slowing for corners and crests.
 fn robot(s: &Session) -> Controls {
+    robot_in(s, 0.0)
+}
+
+/// The robot, keeping `right` metres right of the centreline.
+fn robot_in(s: &Session, right: f64) -> Controls {
     let v = &s.world().vehicles()[0];
     let p = v.body.pos;
     let at = s.road_distance().unwrap();
     let speed = v.forward_speed();
     let ahead = s.road_point(at + 8.0 + 0.8 * speed).unwrap();
     let fwd = v.forward();
-    let (dx, dy) = (ahead.pos[0] - p.x, ahead.pos[1] - p.y);
+    let (dx, dy) = (
+        ahead.pos[0] + ahead.dir[1] * right - p.x,
+        ahead.pos[1] - ahead.dir[0] * right - p.y,
+    );
     let alpha = (dy.atan2(dx) - fwd.y.atan2(fwd.x) + std::f64::consts::PI)
         .rem_euclid(std::f64::consts::TAU)
         - std::f64::consts::PI;
@@ -126,7 +134,21 @@ fn traffic_drives_its_lanes_and_gives_way() {
     let mut s = Session::new_endless(spec, 2024, Mode::Realistic).unwrap();
     let mut most = 0;
     for _ in 0..(90 * 100) {
-        let c = robot(&s);
+        let mut c = robot_in(&s, 2.0);
+        // Keep a gap to anything slower ahead in the lane.
+        let (at, v) = (
+            s.road_distance().unwrap(),
+            s.world().vehicles()[0].forward_speed(),
+        );
+        if s.traffic()
+            .unwrap()
+            .cars
+            .iter()
+            .any(|t| t.dir > 0.0 && t.s > at && t.s - at < 15.0 + 1.5 * v && t.speed < v)
+        {
+            c.throttle = 0.0;
+            c.brake = 0.5;
+        }
         s.set_controls(c);
         s.step(0.01);
         let t = s.traffic().unwrap();
@@ -145,7 +167,7 @@ fn traffic_drives_its_lanes_and_gives_way() {
         }
     }
     assert!(most >= 4, "only {most} vehicles");
-    // The robot drives the centreline, between the lanes: it got on fine.
+    // The robot keeps to its own lane: it got on fine.
     assert!(s.road_distance().unwrap() > 1500.0);
 }
 

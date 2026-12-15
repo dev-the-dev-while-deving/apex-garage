@@ -697,11 +697,11 @@ mod tests {
 
     #[test]
     fn the_road_gives_hairpins_and_viewpoints_in_the_twisty_hills() {
-        // Drive the first 20 km of a road and count the cues (all biomes come by in that distance).
+        // Drive the first 40 km of a road and count the cues (ghats and passes come by in that distance).
         let mut road = Endless::new(42);
         let (mut hairpins, mut views, mut outside_ok) = (0, 0, true);
         let mut s = 0.0;
-        while s < 20_000.0 {
+        while s < 40_000.0 {
             road.ensure(s + 400.0);
             let mut cues = Cues::default();
             road_cues(&road, s, &mut cues);
