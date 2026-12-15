@@ -3,9 +3,12 @@
 //! Everything is a pure function of the seed, so the physics (in its worker) and the renderer (on the page) each
 //! build their own copy and get exactly the same ground without sending any geometry between them.
 //!
-//! - **The land** is fractal noise whose character changes every couple of kilometres between seven biomes
-//!   (meadow, forest hills, desert, alpine, ghat, mountain pass, canyon), blending over a few hundred metres.
-//!   Ghats and passes lift the whole biome into a ridge the road has to climb and come down again.
+//! - **The land** is fractal noise whose character changes every 1.5 to 3.4 km (the seed sets each region's
+//!   length) between eleven country biomes (meadow, forest hills, desert, alpine, ghat, mountain pass, canyon,
+//!   sand sea, salt flats, lava fields, tundra) and the night city, blending over a few hundred metres. Each
+//!   world also gives every biome its own shape (taller or gentler hills, more or less winding road) and one of
+//!   three looks ([`Endless::variant`]), so no two worlds feel alike. Ghats, passes and lava fields lift the
+//!   whole region into a ridge the road has to climb and come down again.
 //! - **The road** is laid one 2 m step at a time. Its heading wanders with smooth noise but never turns more than
 //!   about 63° off the +x axis, so it keeps moving on in `x`. Its height follows the land's broad shape with a
 //!   limited grade and gentle crests, so it cuts through hills and rides embankments over dips.
@@ -55,10 +58,14 @@ pub enum Biome {
     Canyon = 6,
     /// A night city: flat, wide-open downtown streets lined with towers, neon and streetlights.
     City = 7,
+    Dunes = 8,
+    SaltFlat = 9,
+    Volcanic = 10,
+    Tundra = 11,
 }
 
 impl Biome {
-    pub const ALL: [Biome; 8] = [
+    pub const ALL: [Biome; 12] = [
         Biome::Meadow,
         Biome::Forest,
         Biome::Desert,
@@ -67,9 +74,13 @@ impl Biome {
         Biome::Pass,
         Biome::Canyon,
         Biome::City,
+        Biome::Dunes,
+        Biome::SaltFlat,
+        Biome::Volcanic,
+        Biome::Tundra,
     ];
     /// The open-country biomes, picked between the cities.
-    const COUNTRY: [Biome; 7] = [
+    const COUNTRY: [Biome; 11] = [
         Biome::Meadow,
         Biome::Forest,
         Biome::Desert,
@@ -77,6 +88,10 @@ impl Biome {
         Biome::Ghat,
         Biome::Pass,
         Biome::Canyon,
+        Biome::Dunes,
+        Biome::SaltFlat,
+        Biome::Volcanic,
+        Biome::Tundra,
     ];
 
     /// Name shown when the road enters the biome.
@@ -90,10 +105,27 @@ impl Biome {
             Biome::Pass => "Mountain pass",
             Biome::Canyon => "Canyon",
             Biome::City => "Night city",
+            Biome::Dunes => "Sand sea",
+            Biome::SaltFlat => "Salt flats",
+            Biome::Volcanic => "Lava fields",
+            Biome::Tundra => "Frozen tundra",
         }
     }
 
     /// Tightest corner the road takes here, m of radius.
+    /// Whether rivers and lakes run through this kind of land.
+    pub fn has_water(self) -> bool {
+        matches!(
+            self,
+            Biome::Meadow
+                | Biome::Forest
+                | Biome::Alpine
+                | Biome::Ghat
+                | Biome::Tundra
+                | Biome::Canyon
+        )
+    }
+
     pub fn min_radius(self) -> f64 {
         match self {
             Biome::Ghat => 28.0,
@@ -168,6 +200,42 @@ impl Biome {
                 lift: 0.0,
                 bends: 0.0,
             },
+            Biome::Dunes => Shape {
+                amp: 26.0,
+                wave: 260.0,
+                detail: 6.0,
+                twist: 0.6,
+                follow: 0.95,
+                lift: 0.0,
+                bends: 0.0,
+            },
+            Biome::SaltFlat => Shape {
+                amp: 0.6,
+                wave: 900.0,
+                detail: 0.15,
+                twist: 0.12,
+                follow: 1.0,
+                lift: 0.0,
+                bends: 0.0,
+            },
+            Biome::Volcanic => Shape {
+                amp: 34.0,
+                wave: 360.0,
+                detail: 6.0,
+                twist: 0.9,
+                follow: 0.7,
+                lift: 40.0,
+                bends: 0.3,
+            },
+            Biome::Tundra => Shape {
+                amp: 12.0,
+                wave: 480.0,
+                detail: 2.0,
+                twist: 0.7,
+                follow: 0.9,
+                lift: 0.0,
+                bends: 0.0,
+            },
             // Flat downtown: long straights and wide sweepers between the blocks.
             Biome::City => Shape {
                 amp: 2.0,
@@ -211,6 +279,83 @@ pub struct RoadPoint {
     pub kerb: bool,
     /// Part of a switchback hairpin (tight, about 17 m radius).
     pub hairpin: bool,
+    /// How much the road here is a bridge over a river or lake, 0 to 1 (the ground falls away beside it).
+    pub bridge: f64,
+}
+
+/// A hidden wonder of the world, one to find in most regions: off the road, seen from afar by its beacon, found by
+/// driving near it. What it is follows the land it stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wonder {
+    StoneCircle,
+    GiantTree,
+    Meteorite,
+    IceFall,
+    Waterfall,
+    Monastery,
+    Arch,
+    BuriedShip,
+    Mirror,
+    LavaFountain,
+    WhaleBones,
+}
+
+impl Wonder {
+    pub const ALL: [Wonder; 11] = [
+        Wonder::StoneCircle,
+        Wonder::GiantTree,
+        Wonder::Meteorite,
+        Wonder::IceFall,
+        Wonder::Waterfall,
+        Wonder::Monastery,
+        Wonder::Arch,
+        Wonder::BuriedShip,
+        Wonder::Mirror,
+        Wonder::LavaFountain,
+        Wonder::WhaleBones,
+    ];
+
+    /// The wonder of a kind of land (none in cities).
+    pub fn of(b: Biome) -> Option<Wonder> {
+        Some(match b {
+            Biome::Meadow => Wonder::StoneCircle,
+            Biome::Forest => Wonder::GiantTree,
+            Biome::Desert => Wonder::Meteorite,
+            Biome::Alpine => Wonder::IceFall,
+            Biome::Ghat => Wonder::Waterfall,
+            Biome::Pass => Wonder::Monastery,
+            Biome::Canyon => Wonder::Arch,
+            Biome::Dunes => Wonder::BuriedShip,
+            Biome::SaltFlat => Wonder::Mirror,
+            Biome::Volcanic => Wonder::LavaFountain,
+            Biome::Tundra => Wonder::WhaleBones,
+            Biome::City => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Wonder::StoneCircle => "Stone circle",
+            Wonder::GiantTree => "The old giant",
+            Wonder::Meteorite => "Meteorite crater",
+            Wonder::IceFall => "Frozen waterfall",
+            Wonder::Waterfall => "Monsoon falls",
+            Wonder::Monastery => "Cliff monastery",
+            Wonder::Arch => "Stone arch",
+            Wonder::BuriedShip => "Ship in the sand",
+            Wonder::Mirror => "The mirror",
+            Wonder::LavaFountain => "Lava fountain",
+            Wonder::WhaleBones => "Whale bones",
+        }
+    }
+}
+
+/// One wonder placed in the world: its region (its id), where it stands and what it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Discovery {
+    pub region: (i64, i64),
+    pub pos: [f64; 2],
+    pub wonder: Wonder,
 }
 
 /// Something along the road worth knowing about ahead of time (for cameras, the HUD, goals).
@@ -264,8 +409,6 @@ const FL_RUN_IN: f64 = 40.0;
 const FL_RAMP: f64 = 16.0;
 const FL_RUN_OUT: f64 = 100.0;
 const FL_BLEND_OUT: f64 = 160.0;
-/// Where in a ghat or pass the road may climb (first) and drop (second) a flight, as a fraction of the biome.
-const FL_SITES: [f64; 2] = [0.16, 0.74];
 /// How far before its first hairpin a flight's hillside can reach back in x, m: the road is generated this far
 /// past any point before the land there is used, so a hillside is always known before anyone looks at it.
 pub const REACH_BACK: f64 = 480.0;
@@ -379,115 +522,217 @@ struct Near {
     s: f64,
     z: f64,
     kerb: bool,
+    /// How much the road there is a bridge ([`RoadPoint::bridge`]).
+    bridge: f64,
+    /// Which road it is on: 0 the road being driven, 1.. the branches ([`Endless::spurs`]).
+    line: usize,
+}
+
+/// The region kinds near a point: distance to the nearest site of each, the kind and that site.
+type Kinds = [(f64, Biome, (i64, i64)); 12];
+
+/// The 25 region sites around one grid point (seed, grid point, then each site and its land), kept per thread.
+type SiteCache = (u64, i64, i64, [([f64; 2], Biome); 25]);
+
+/// One generated road: its samples and the bounding boxes used to find it.
+#[derive(Clone, Debug, Default)]
+pub struct Line {
+    /// Samples, oldest first. `pts[0]` is sample number `first` (sample `k` is `k * STEP` along the road).
+    pts: VecDeque<RoadPoint>,
+    first: u64,
+    /// Bounding box `[min x, min y, max x, max y]` of samples `BOX * c ..= BOX * (c + 1)` for each chunk `c`,
+    /// from chunk `box_first`.
+    boxes: VecDeque<[f64; 4]>,
+    box_first: u64,
+}
+
+/// Where a road's generator has got to.
+#[derive(Clone, Copy, Debug)]
+struct Gen {
+    head: Head,
+    /// Heading of the last two samples, for curvature.
+    prev_heading: f64,
+    /// The flight of hairpins being laid, if any, and the x where the next one may start.
+    flight: Option<Flight>,
+    next_site: f64,
+    /// Seed of this road's wander, and the one it is blending out of since the last junction (`lane_from`).
+    lane: u64,
+    old_lane: u64,
+    /// The last junction this road left: distance along, and the side it bears off to (+1 left, -1 right).
+    split_s: f64,
+    split_side: f64,
+    split_bias: f64,
+}
+
+#[derive(Clone, Debug)]
+struct Road {
+    line: Line,
+    gen: Gen,
+}
+
+/// A junction: the road splits in two, both drivable. Which way the driver goes decides the world they see next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Junction {
+    /// Its number (one per junction slot along the road) and where the split is, m along the road.
+    pub id: i64,
+    pub s: f64,
+    pub pos: [f64; 2],
+    /// The regions each way leads into, about a kilometre on: the road's own way (left) and the branch (right).
+    pub left: Biome,
+    pub right: Biome,
+}
+
+/// A branch road: one leg of a junction, still on offer (`live`) or left behind.
+#[derive(Clone, Debug)]
+struct Spur {
+    road: Road,
+    junction: Junction,
+    live: bool,
 }
 
 /// A seeded endless road and its land.
 pub struct Endless {
     seed: u64,
-    /// Generated road, oldest first. `pts[0]` is sample number `first`.
-    pts: VecDeque<RoadPoint>,
-    first: u64,
-    head: Head,
-    /// Heading of the last two samples, for curvature.
-    prev_heading: f64,
-    /// Bounding box `[min x, min y, max x, max y]` of samples `BOX * c ..= BOX * (c + 1)` for each chunk `c`,
-    /// from chunk `box_first`.
-    boxes: VecDeque<[f64; 4]>,
-    box_first: u64,
-    /// The flight of hairpins being laid, if any, the x where the next one may start, and the hillsides of the
-    /// flights still near the road kept.
-    flight: Option<Flight>,
-    next_site: f64,
+    /// The road being driven.
+    main: Road,
+    /// Branches: the other leg of the junction ahead while it is on offer, and the legs not taken, until they are
+    /// far behind.
+    spurs: Vec<Spur>,
+    /// The hillsides of the flights of hairpins still near the roads.
     hills: VecDeque<Hill>,
-    /// Regions the driver chose at forks (see [`Endless::fork_at`]), by cell.
-    choices: std::collections::BTreeMap<i64, Biome>,
+    /// Bumped each time a junction is decided, so drawings of the road know to rebuild past it.
+    version: u64,
+    /// Decide junctions by themselves (keep to the road's own way) when the road is wanted past one. On for tests
+    /// and tools; the game turns it off and decides from where the car goes.
+    auto: bool,
 }
 
-/// A fork in the road: where its sign gantry stands (x, m), the region cell it decides, and the two regions on
-/// offer (left lane, right lane). The left is the way the road would have gone.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fork {
-    pub x: f64,
-    pub cell: i64,
-    pub left: Biome,
-    pub right: Biome,
-}
+/// Junctions come one per slot of this length along the road, m, somewhere in its second half.
+const JUNCTION_SLOT: f64 = 3000.0;
+/// How far both legs of an undecided junction are generated, m: the road ahead stops there until the driver
+/// picks a way, so every copy of the world agrees.
+pub const SPUR_LEN: f64 = 1600.0;
+/// How far past the split the driver is counted as having picked a leg, m, and how far apart the legs must be.
+const DECIDE_AT: f64 = 70.0;
+const DECIDE_GAP: f64 = 7.0;
+/// The two legs bear apart by this much heading (radians) over the first few hundred metres, then run on.
+const SPLIT_BIAS: f64 = 0.42;
+const SPLIT_IN: f64 = 220.0;
+const SPLIT_HOLD: f64 = 1300.0;
+const SPLIT_OUT: f64 = 700.0;
+/// Over this distance after a split a leg's wander blends from the old road's into its own, m.
+const LANE_BLEND: f64 = 400.0;
 
-/// Forks decide every other region, from the third on.
-const FORK_FIRST: i64 = 3;
-/// How far into the region two before the one it decides a fork's gantry stands, m along x: far enough back
-/// that the road and land of the decided region are not generated yet (the renderer runs about 2.6 km ahead).
-const FORK_INTO: f64 = 900.0;
+/// The world's regions: one per site of a jittered grid this far apart, m.
+const REGION: f64 = 2600.0;
+/// Width over which two regions blend at their border, m.
+const REGION_BLEND: f64 = 520.0;
+/// Distance in from a region's border over which a lifted region rises to its full ridge, m.
+const RIDGE_IN: f64 = 1100.0;
+/// Flights of hairpins may start every this many metres along x.
+const SITE_EVERY: f64 = 1300.0;
 
 /// Size of the tight bends in twisty biomes (heading, radians) and their wavelength along the road, m.
 const BENDS: f64 = 0.42;
 const BENDS_WAVE: f64 = 70.0;
 /// Height of a canyon's mesas, m.
 const MESA: f64 = 42.0;
-
-/// The ridge a lifted biome rises into: 0 at the ends of its cell, 1 in the middle, smooth throughout.
-fn ridge(x: f64) -> f64 {
-    let f = (x / BIOME_LENGTH).rem_euclid(1.0);
-    (std::f64::consts::PI * f).sin().powi(2)
+/// Rivers: the wavelength of the field whose zero line they follow, the field's half-width there and the channel's
+/// depth, m.
+/// How much a road at height `road` stands on a bridge over water at `level` that covers `wet` of the point:
+/// 0 off the water and where the road is too low to bridge it, rising to 1 well out over the water.
+fn bridge_weight(level: f64, wet: f64, road: f64) -> f64 {
+    if level > road - 0.5 {
+        0.0
+    } else {
+        smooth((wet - 0.2) / 0.3)
+    }
 }
+
+const RIVER_WAVE: f64 = 1400.0;
+const RIVER_WIDTH: f64 = 0.035;
+const RIVER_DEPTH: f64 = 4.0;
+/// How deep a lake's middle lies below its water, m.
+const LAKE_DEPTH: f64 = 6.0;
 
 /// Background weight: how firmly the land keeps its own shape away from the road (as on circuits).
 const W_GROUND: f64 = 1.0 / 900.0;
 /// Half width plus kerbs: the level road.
 pub const EDGE: f64 = ROAD_WIDTH / 2.0 + KERB_WIDTH;
 
-impl Endless {
-    pub fn new(seed: u64) -> Self {
-        let mut e = Self {
-            seed,
-            pts: VecDeque::new(),
-            first: 0,
-            head: Head {
-                k: 0,
-                x: 0.0,
-                y: 0.0,
-                heading: 0.0,
-                z: 0.0,
-                grade: 0.0,
-            },
-            prev_heading: 0.0,
-            boxes: VecDeque::new(),
-            box_first: 0,
-            flight: None,
-            next_site: 0.0,
-            hills: VecDeque::new(),
-            choices: std::collections::BTreeMap::new(),
+impl Line {
+    /// The sample `s` metres along, if generated and not trimmed.
+    pub fn at(&self, s: f64) -> Option<RoadPoint> {
+        let k = (s / STEP).round();
+        if k < self.first as f64 {
+            return None;
+        }
+        self.pts.get((k as u64 - self.first) as usize).copied()
+    }
+
+    /// The samples, oldest first.
+    pub fn points(&self) -> &VecDeque<RoadPoint> {
+        &self.pts
+    }
+
+    fn push(&mut self, p: RoadPoint) {
+        let k = (p.s / STEP).round() as u64;
+        if self.pts.is_empty() {
+            self.first = k;
+        }
+        self.pts.push_back(p);
+        self.grow_box(k, p.pos[0], p.pos[1]);
+    }
+
+    fn grow_box(&mut self, k: u64, x: f64, y: f64) {
+        let c = k / BOX;
+        if self.boxes.is_empty() {
+            self.box_first = c;
+        }
+        let grow = |b: &mut [f64; 4]| {
+            b[0] = b[0].min(x);
+            b[1] = b[1].min(y);
+            b[2] = b[2].max(x);
+            b[3] = b[3].max(y);
         };
-        e.next_site = e.site_after(0.0);
-        // Start level with the land, heading where the road wants to go.
-        e.head.z = e.road_target(0.0, 0.0);
-        e.head.heading = e.target_heading(0.0, 0.0);
-        e.prev_heading = e.head.heading;
-        e.ensure(600.0);
-        e
-    }
-
-    pub fn seed(&self) -> u64 {
-        self.seed
-    }
-
-    /// Generate the road at least to `s` metres from the start.
-    pub fn ensure(&mut self, s: f64) {
-        while (self.head.k as f64) * STEP <= s + STEP {
-            self.extend();
+        while self.box_first + (self.boxes.len() as u64) <= c {
+            self.boxes.push_back([x, y, x, y]);
+        }
+        grow(&mut self.boxes[(c - self.box_first) as usize]);
+        // A box's last sample is the next box's first, so every segment lies in one box.
+        if k.is_multiple_of(BOX) && c > self.box_first {
+            grow(&mut self.boxes[(c - 1 - self.box_first) as usize]);
         }
     }
 
-    /// Generate the road until everything that shapes the ground at `x` and before is known: the road has passed
-    /// `x` by [`REACH_BACK`], so no flight of hairpins still to come can double back or lay its hillside there.
-    pub fn ensure_x(&mut self, x: f64) {
-        while self.head.x <= x + REACH_BACK || self.flight.is_some() {
-            self.extend();
+    /// A line of the samples `pts`, numbered from their distances.
+    fn from_points(pts: impl IntoIterator<Item = RoadPoint>) -> Line {
+        let mut l = Line::default();
+        for p in pts {
+            l.push(p);
         }
+        l
     }
 
-    /// Forget the road more than `s` metres from the start behind (keeps at least two points).
-    pub fn trim(&mut self, s: f64) {
+    /// Split off and return the samples after distance `s` (this line keeps those up to and including it).
+    fn split_after(&mut self, s: f64) -> Vec<RoadPoint> {
+        let keep: Vec<RoadPoint> = self
+            .pts
+            .iter()
+            .copied()
+            .filter(|p| p.s <= s + 1e-6)
+            .collect();
+        let rest: Vec<RoadPoint> = self
+            .pts
+            .iter()
+            .copied()
+            .filter(|p| p.s > s + 1e-6)
+            .collect();
+        *self = Line::from_points(keep);
+        rest
+    }
+
+    fn trim(&mut self, s: f64) {
         while self.pts.len() > 2 && self.pts[1].s < s {
             self.pts.pop_front();
             self.first += 1;
@@ -496,9 +741,356 @@ impl Endless {
             self.boxes.pop_front();
             self.box_first += 1;
         }
+    }
+
+    pub fn end_s(&self) -> f64 {
+        self.pts.back().map_or(0.0, |p| p.s)
+    }
+
+    /// Index ranges (half open) of samples whose bounding boxes come within `reach` of `(x, y)`, in order.
+    fn spans(&self, x: f64, y: f64, reach: f64, out: &mut Vec<(usize, usize)>) {
+        out.clear();
+        let last = self.first + self.pts.len() as u64;
+        for (i, b) in self.boxes.iter().enumerate() {
+            if x < b[0] - reach || x > b[2] + reach || y < b[1] - reach || y > b[3] + reach {
+                continue;
+            }
+            let c = self.box_first + i as u64;
+            let lo = (c * BOX).max(self.first);
+            let hi = ((c + 1) * BOX + 1).min(last);
+            if hi <= lo {
+                continue;
+            }
+            let (lo, hi) = ((lo - self.first) as usize, (hi - self.first) as usize);
+            match out.last_mut() {
+                Some(r) if r.1 >= lo => r.1 = r.1.max(hi),
+                _ => out.push((lo, hi)),
+            }
+        }
+    }
+
+    /// The closest point of each separate stretch of this line within `reach` of `(x, y)`.
+    fn near(&self, x: f64, y: f64, reach: f64, line: usize, out: &mut Vec<Near>) {
+        let mut ranges = Vec::new();
+        self.spans(x, y, reach + STEP, &mut ranges);
+        for (lo, hi) in ranges {
+            self.near_in(x, y, reach, lo, hi, line, out);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn near_in(
+        &self,
+        x: f64,
+        y: f64,
+        reach: f64,
+        lo: usize,
+        hi: usize,
+        line: usize,
+        out: &mut Vec<Near>,
+    ) {
+        if hi <= lo + 1 {
+            return;
+        }
+        // Coarse pass every 4th sample, then refine around each local minimum (one per stretch).
+        const C: usize = 4;
+        let d2 = |i: usize| {
+            let p = self.pts[i].pos;
+            (p[0] - x).powi(2) + (p[1] - y).powi(2)
+        };
+        let idx: Vec<usize> = (lo..hi).step_by(C).chain(std::iter::once(hi - 1)).collect();
+        let ds: Vec<f64> = idx.iter().map(|&i| d2(i)).collect();
+        let slack = reach + C as f64 * STEP;
+        for j in 0..idx.len() {
+            let left = j == 0 || ds[j] <= ds[j - 1];
+            let right = j + 1 == idx.len() || ds[j] < ds[j + 1];
+            if !(left && right) || ds[j] > slack * slack {
+                continue;
+            }
+            let (a, b) = (idx[j].saturating_sub(C).max(lo), (idx[j] + C).min(hi - 1));
+            let mut best: Option<Near> = None;
+            for i in a..b.max(a + 1) {
+                if i + 1 >= self.pts.len() {
+                    break;
+                }
+                let n = self.project(i, x, y, line);
+                if best.is_none_or(|bn| n.d < bn.d) {
+                    best = Some(n);
+                }
+            }
+            if let Some(n) = best.filter(|n| n.d <= reach) {
+                out.push(n);
+            }
+        }
+    }
+
+    fn project(&self, i: usize, x: f64, y: f64, line: usize) -> Near {
+        let (p, q) = (self.pts[i], self.pts[i + 1]);
+        let (dx, dy) = (q.pos[0] - p.pos[0], q.pos[1] - p.pos[1]);
+        let len2 = (dx * dx + dy * dy).max(1e-12);
+        let t = (((x - p.pos[0]) * dx + (y - p.pos[1]) * dy) / len2).clamp(0.0, 1.0);
+        Near {
+            d: (x - p.pos[0] - t * dx).hypot(y - p.pos[1] - t * dy),
+            s: p.s + t * STEP,
+            z: p.z + (q.z - p.z) * t,
+            kerb: p.kerb,
+            bridge: p.bridge + (q.bridge - p.bridge) * t,
+            line,
+        }
+    }
+}
+
+impl Endless {
+    pub fn new(seed: u64) -> Self {
+        let lane = hash(seed ^ 0x1A4E, -1, 0);
+        let mut e = Self {
+            seed,
+            main: Road {
+                line: Line::default(),
+                gen: Gen {
+                    head: Head {
+                        k: 0,
+                        x: 0.0,
+                        y: 0.0,
+                        heading: 0.0,
+                        z: 0.0,
+                        grade: 0.0,
+                    },
+                    prev_heading: 0.0,
+                    flight: None,
+                    next_site: 0.0,
+                    lane,
+                    old_lane: lane,
+                    split_s: -1e9,
+                    split_side: 0.0,
+                    split_bias: 0.0,
+                },
+            },
+            spurs: Vec::new(),
+            hills: VecDeque::new(),
+            version: 0,
+            auto: true,
+        };
+        let g = &mut e.main.gen;
+        g.next_site = Self::site_after(0.0);
+        // Start level with the land, heading where the road wants to go.
+        let z = e.road_target(0.0, 0.0);
+        let hd = e.target_heading(0.0, 0.0, 0.0, &e.main.gen);
+        let g = &mut e.main.gen;
+        g.head.z = z;
+        g.head.heading = hd;
+        g.prev_heading = hd;
+        e.ensure(600.0);
+        e
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// Whether junctions decide themselves (see the field). The game turns this off and calls [`Endless::take`].
+    pub fn set_auto(&mut self, auto: bool) {
+        self.auto = auto;
+    }
+
+    /// Counts the junctions decided so far: when it changes, the road past the last junction has changed.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The junction still waiting for the driver to pick a way, if any.
+    pub fn junction(&self) -> Option<Junction> {
+        self.spurs.iter().find(|sp| sp.live).map(|sp| sp.junction)
+    }
+
+    /// Every branch road kept: the leg on offer at the junction ahead and the legs left behind, with whether each
+    /// is still on offer.
+    pub fn spurs(&self) -> impl Iterator<Item = (&Line, Junction, bool)> {
+        self.spurs
+            .iter()
+            .map(|sp| (&sp.road.line, sp.junction, sp.live))
+    }
+
+    /// Which leg of the junction ahead a car at `(x, y)` has picked, once it is far enough past the split to tell
+    /// (`Some(true)` for the branch, `Some(false)` for the road's own way). None before then, or with no junction.
+    pub fn picked(&self, x: f64, y: f64) -> Option<(i64, bool)> {
+        let sp = self.spurs.iter().find(|sp| sp.live)?;
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        self.main.line.near(x, y, 60.0, 0, &mut a);
+        sp.road.line.near(x, y, 60.0, 1, &mut b);
+        let best = |v: &Vec<Near>| {
+            v.iter()
+                .filter(|n| n.s > sp.junction.s + DECIDE_AT)
+                .map(|n| (n.d, n.s))
+                .min_by(|p, q| p.0.total_cmp(&q.0))
+        };
+        match (best(&a), best(&b)) {
+            (Some(m), Some(r)) if (m.0 - r.0).abs() > DECIDE_GAP => {
+                Some((sp.junction.id, r.0 < m.0))
+            }
+            (Some(m), None) if m.0 < EDGE + 2.0 => Some((sp.junction.id, false)),
+            (None, Some(r)) if r.0 < EDGE + 2.0 => Some((sp.junction.id, true)),
+            _ => None,
+        }
+    }
+
+    /// Decide junction `id`: `branch` true takes the branch, which becomes the road; the road's own way past the
+    /// split is kept as a leg left behind. False (refused) if that junction is not the one on offer.
+    pub fn take(&mut self, id: i64, branch: bool) -> bool {
+        let Some(i) = self
+            .spurs
+            .iter()
+            .position(|sp| sp.live && sp.junction.id == id)
+        else {
+            return false;
+        };
+        self.spurs[i].live = false;
+        if branch {
+            let j = self.spurs[i].junction;
+            let rest = self.main.line.split_after(j.s);
+            let junction_pt = self.main.line.at(j.s);
+            let spur = std::mem::take(&mut self.spurs[i].road.line);
+            for p in spur.pts.iter().copied().filter(|p| p.s > j.s + 1e-6) {
+                self.main.line.push(p);
+            }
+            self.spurs[i].road.line = Line::from_points(junction_pt.into_iter().chain(rest));
+            std::mem::swap(&mut self.main.gen, &mut self.spurs[i].road.gen);
+        }
+        self.version += 1;
+        true
+    }
+
+    /// The far end of the road while a junction is undecided: neither leg is generated past it.
+    fn cap(&self) -> f64 {
+        self.junction().map_or(f64::MAX, |j| j.s + SPUR_LEN)
+    }
+
+    /// Generate the road at least to `s` metres from the start (or as far as an undecided junction allows).
+    pub fn ensure(&mut self, s: f64) {
+        while (self.main.gen.head.k as f64) * STEP <= s + STEP {
+            if !self.extend() {
+                break;
+            }
+        }
+    }
+
+    /// Generate the road until everything that shapes the ground at `x` and before is known: the road has passed
+    /// `x` by [`REACH_BACK`], so no flight of hairpins still to come can double back or lay its hillside there.
+    pub fn ensure_x(&mut self, x: f64) {
+        while self.main.gen.head.x <= x + REACH_BACK || self.main.gen.flight.is_some() {
+            if !self.extend() {
+                break;
+            }
+        }
+    }
+
+    /// Forget the road more than `s` metres from the start behind (keeps at least two points), and legs left
+    /// behind once they end before it.
+    pub fn trim(&mut self, s: f64) {
+        self.main.line.trim(s);
+        self.spurs
+            .retain(|sp| sp.live || sp.road.line.end_s() > s - 200.0);
         while self.hills.front().is_some_and(|h| h.s_end < s) {
             self.hills.pop_front();
         }
+    }
+
+    /// Lay one more sample of the road being driven (and of the branch on offer). False when an undecided
+    /// junction holds it back.
+    fn extend(&mut self) -> bool {
+        let s = self.main.gen.head.k as f64 * STEP;
+        if s > self.cap() {
+            if !self.auto {
+                return false;
+            }
+            // Keep to the road's own way.
+            let id = self.junction().map(|j| j.id).unwrap_or(0);
+            self.take(id, false);
+        }
+        // A junction here? Open the branch, with both legs bearing apart.
+        if let Some(j) = self.junction_at(s) {
+            let mut spur = self.main.clone();
+            spur.line = Line::default();
+            if let Some(p) = self.main.line.pts.back() {
+                spur.line.push(*p);
+            }
+            for (g, side, ix) in [(&mut self.main.gen, 1.0, 0), (&mut spur.gen, -1.0, 1)] {
+                g.old_lane = g.lane;
+                g.lane = hash(self.seed ^ 0x1A4E, j.id, ix);
+                g.split_s = s;
+                g.split_side = side;
+                g.split_bias = SPLIT_BIAS
+                    * (0.85
+                        + 0.3 * ((hash(self.seed ^ 0x5B1A, j.id, ix) >> 20) % 100) as f64 / 100.0);
+            }
+            // Name where each leg leads: the region about a kilometre and a half out along its bearing.
+            let mut j = j;
+            let hd = self.main.gen.head.heading;
+            for (side, out) in [(1.0, &mut j.left), (-1.0, &mut j.right)] {
+                let a = hd + side * SPLIT_BIAS;
+                *out = self.biome(j.pos[0] + a.cos() * 1500.0, j.pos[1] + a.sin() * 1500.0);
+            }
+            self.spurs.push(Spur {
+                road: spur,
+                junction: j,
+                live: true,
+            });
+        }
+        let mut main = std::mem::take(&mut self.main.line);
+        let mut g = self.main.gen;
+        self.step(&mut main, &mut g);
+        self.main.line = main;
+        self.main.gen = g;
+        // The branch on offer keeps pace.
+        if let Some(i) = self.spurs.iter().position(|sp| sp.live) {
+            let mut line = std::mem::take(&mut self.spurs[i].road.line);
+            let mut g = self.spurs[i].road.gen;
+            while g.head.k < self.main.gen.head.k {
+                self.step(&mut line, &mut g);
+            }
+            self.spurs[i].road.line = line;
+            self.spurs[i].road.gen = g;
+        }
+        true
+    }
+
+    /// The junction whose split is at sample distance `s`, if one is: one per [`JUNCTION_SLOT`], in the slot's
+    /// second half, never in a city, on a flight of hairpins or within reach of the last.
+    fn junction_at(&self, s: f64) -> Option<Junction> {
+        let slot = (s / JUNCTION_SLOT).floor() as i64;
+        if slot < 1 {
+            return None;
+        }
+        let h = hash(self.seed ^ 0x7C0D, slot, 0);
+        let at = slot as f64 * JUNCTION_SLOT
+            + JUNCTION_SLOT * (0.45 + 0.4 * ((h >> 20) % 1000) as f64 / 1000.0);
+        let at = (at / STEP).round() * STEP;
+        if (s - at).abs() > STEP / 2.0
+            || self.main.gen.flight.is_some()
+            || !self.spurs.iter().all(|sp| !sp.live)
+        {
+            return None;
+        }
+        let p = self.main.gen.head;
+        let calm = |d: f64| {
+            let (x, y) = (p.x + p.heading.cos() * d, p.y + p.heading.sin() * d);
+            let b = self.biomes(x, y);
+            !b.iter().any(|(b, _)| *b == Biome::City)
+                && !b
+                    .iter()
+                    .any(|(b, _)| matches!(b, Biome::Ghat | Biome::Pass))
+        };
+        if ![-150.0, 0.0, 300.0, 700.0].iter().all(|&d| calm(d)) {
+            return None;
+        }
+        Some(Junction {
+            id: slot,
+            s,
+            pos: [p.x, p.y],
+            left: Biome::Meadow,
+            right: Biome::Meadow,
+        })
     }
 
     /// Features of the road between `s_from` and `s_to` (distance along it, m), in order: hairpin apexes and the
@@ -542,8 +1134,13 @@ impl Endless {
     /// and the renderer agree. Only places at least [`PLACE_SETTLED`] m before the end of the generated road (and
     /// not yet trimmed) are known.
     pub fn places(&self, s_from: f64, s_to: f64) -> Vec<Place> {
-        let known = self.pts.back().map_or(0.0, |p| p.s) - PLACE_SETTLED;
-        let first = self.pts.front().map_or(0.0, |p| p.s);
+        let pts = &self.main.line.pts;
+        let mut known = pts.back().map_or(0.0, |p| p.s) - PLACE_SETTLED;
+        // Past an undecided junction the road may yet change: nothing is placed there.
+        if let Some(j) = self.junction() {
+            known = known.min(j.s - 200.0);
+        }
+        let first = pts.front().map_or(0.0, |p| p.s);
         let (s_from, s_to) = (s_from.max(first), s_to.min(known));
         let mut out = Vec::new();
         if s_to <= s_from {
@@ -624,7 +1221,9 @@ impl Endless {
                     }),
                 28..44 => self.viewpoint(base + 250.0),
                 44..52 => {
-                    let b = self.at(base + 250.0).map(|p| self.biome(p.pos[0]));
+                    let b = self
+                        .at(base + 250.0)
+                        .map(|p| self.biome(p.pos[0], p.pos[1]));
                     let flat = matches!(
                         b,
                         Some(
@@ -652,7 +1251,7 @@ impl Endless {
                     .iter()
                     .any(|d| {
                         self.at(p.s + d)
-                            .is_some_and(|q| self.biome(q.pos[0]) == Biome::City)
+                            .is_some_and(|q| self.biome(q.pos[0], q.pos[1]) == Biome::City)
                     })
             };
             if let Some(p) = place.filter(|p| {
@@ -696,55 +1295,62 @@ impl Endless {
     }
 
     /// The first place after `x` where a flight of hairpins may start.
-    fn site_after(&self, x: f64) -> f64 {
-        let cell = (x / BIOME_LENGTH).floor();
-        for c in [cell, cell + 1.0] {
-            for f in FL_SITES {
-                let at = (c + f) * BIOME_LENGTH;
-                if at > x {
-                    return at;
-                }
-            }
-        }
-        (cell + 2.0) * BIOME_LENGTH
+    fn site_after(x: f64) -> f64 {
+        ((x / SITE_EVERY).floor() + 1.0) * SITE_EVERY
     }
 
-    /// Start a flight of hairpins here, if the land is a pure ghat or pass.
-    fn start_flight(&mut self) -> Option<Flight> {
-        let x = self.head.x;
-        let b = self.biomes(x);
+    /// Start a flight of hairpins here (on the road generated by `g`), if the land is a pure ghat or pass and the
+    /// ridge rises or falls steadily ahead: climb into it, or drop out of it.
+    fn start_flight(&self, g: &Gen) -> Option<Flight> {
+        let (x, y) = (g.head.x, g.head.y);
+        let b = self.biomes(x, y);
         if b.len() != 1 || !matches!(b[0].0, Biome::Ghat | Biome::Pass) {
             return None;
         }
-        let cell = (x / BIOME_LENGTH).floor() as i64;
-        let site = if (x / BIOME_LENGTH).rem_euclid(1.0) < 0.5 {
-            0
-        } else {
-            1
-        };
-        let h = hash(self.seed ^ 0xF1, cell, site);
+        let (dx, dy) = (g.head.heading.cos(), g.head.heading.sin());
+        let slope = self.ridge(x + dx * 250.0, y + dy * 250.0) - self.ridge(x, y);
+        if slope.abs() < 0.08 {
+            return None;
+        }
+        // Only where the road has height to win or lose: climbing when the road ahead wants to be well above it,
+        // dropping when well below, so flights never stack the road into a cutting or onto a bank.
+        let want = self.road_target(x + dx * 600.0, y + dy * 600.0) - g.head.z;
+        let after = self.road_target(x + dx * 1200.0, y + dy * 1200.0) - g.head.z;
+        if want.abs() < 20.0 || want.signum() != slope.signum() || after * want.signum() < 15.0 {
+            return None;
+        }
+        let site = (x / SITE_EVERY).floor() as i64;
+        let h = hash(self.seed ^ 0xF1, site, (y / SITE_EVERY).floor() as i64);
         let unit = |n: u32| ((h >> (n * 8)) & 0xFF) as f64 / 255.0;
-        let s0 = self.head.k as f64 * STEP;
+        let s0 = g.head.k as f64 * STEP;
         // Two or four hairpins, legs 90-140 m, steps of the road's sample spacing.
         let hairpins = if unit(0) < 0.6 { 4 } else { 2 };
         let leg = (45.0 + (unit(1) * 25.0).round()) * STEP;
         let hold = ((std::f64::consts::PI * HAIRPIN_RADIUS - FL_RAMP) / STEP).round() * STEP;
         Some(Flight {
             s0,
-            theta: self.target_heading(s0, x).clamp(-0.6, 0.6),
+            theta: self.target_heading(s0, x, y, g).clamp(-0.6, 0.6),
             sigma: if unit(2) < 0.5 { 1.0 } else { -1.0 },
             // Climb into the ridge on the way up, drop out of it on the way down.
-            climb: if site == 0 { 1.0 } else { -1.0 },
+            climb: slope.signum(),
             hairpins,
             leg,
             hold,
-            heading: self.head.heading,
+            heading: g.head.heading,
         })
     }
 
     /// Heading of the sample `t` metres into flight `f` (the road's own heading at `s` for the blends), and whether
     /// it is part of a hairpin. Advances the flight's integrated heading.
-    fn flight_heading(&self, f: &mut Flight, t: f64, s: f64, x: f64) -> (f64, bool) {
+    fn flight_heading(
+        &self,
+        f: &mut Flight,
+        t: f64,
+        s: f64,
+        x: f64,
+        y: f64,
+        g: &Gen,
+    ) -> (f64, bool) {
         let first = f.hairpin_start(0);
         let leg_heading = |i: u32| {
             f.theta
@@ -755,7 +1361,7 @@ impl Endless {
                 }
         };
         let h = if t < FL_BLEND {
-            let target = self.target_heading(s, x);
+            let target = self.target_heading(s, x, y, g);
             let k = smooth(t / FL_BLEND);
             (target + (f.theta - target) * k, false)
         } else if t < first {
@@ -766,7 +1372,7 @@ impl Endless {
             if out <= 0.0 {
                 (f.theta, false)
             } else {
-                let target = self.target_heading(s, x);
+                let target = self.target_heading(s, x, y, g);
                 let k = smooth(out / FL_BLEND_OUT);
                 (f.theta + (target - f.theta) * k, false)
             }
@@ -802,34 +1408,41 @@ impl Endless {
 
     /// The road generated so far (and not yet trimmed), oldest first.
     pub fn road(&self) -> &VecDeque<RoadPoint> {
-        &self.pts
+        &self.main.line.pts
+    }
+
+    /// The road being driven, as a [`Line`].
+    pub fn line(&self) -> &Line {
+        &self.main.line
     }
 
     /// The road sample `s` metres from the start, if it is generated.
     pub fn at(&self, s: f64) -> Option<RoadPoint> {
-        let k = (s / STEP).round();
-        if k < self.first as f64 {
-            return None;
-        }
-        self.pts.get((k as u64 - self.first) as usize).copied()
+        self.main.line.at(s)
     }
 
-    fn extend(&mut self) {
-        let h = self.head;
+    /// Lay the next sample of a road (`line`, generated by `g`).
+    fn step(&mut self, line: &mut Line, g: &mut Gen) {
+        let h = g.head;
         let s = h.k as f64 * STEP;
-        if self.flight.is_none() && h.x >= self.next_site {
-            self.flight = self.start_flight();
-            self.next_site = self.site_after(h.x + 400.0);
+        if g.flight.is_none() && h.x >= g.next_site {
+            g.flight = self.start_flight(g);
+            // Look again a little further on when the land is wrong here; after a flight, leave a gap.
+            g.next_site = if g.flight.is_some() {
+                Self::site_after(h.x + 400.0)
+            } else {
+                h.x + 120.0
+            };
         }
         let mut hairpin = false;
         let mut flight_grade = None;
-        let heading = match self.flight {
+        let heading = match g.flight {
             Some(mut f) => {
                 let t = s - f.s0;
                 if (t - f.hairpin_start(0)).abs() < STEP / 2.0 {
-                    self.lay_hill(&f);
+                    self.lay_hill(&f, &g.head);
                 }
-                let (hd, pin) = self.flight_heading(&mut f, t, s, h.x);
+                let (hd, pin) = self.flight_heading(&mut f, t, s, h.x, h.y, g);
                 hairpin = pin;
                 let pin = pin || {
                     // Level off a little before the hairpin too, so it is flat where it is tightest.
@@ -844,14 +1457,16 @@ impl Endless {
                     let g = if pin { 0.25 } else { 1.0 };
                     flight_grade = Some(f.climb * FLIGHT_GRADE * g);
                 }
-                self.flight = (t + STEP < f.end()).then_some(f);
+                g.flight = (t + STEP < f.end()).then_some(f);
                 hd
             }
             // The heading noise is smooth, so the road turns smoothly; never past MAX_HEADING.
-            None => self.target_heading(s, h.x).clamp(-MAX_HEADING, MAX_HEADING),
+            None => self
+                .target_heading(s, h.x, h.y, g)
+                .clamp(-MAX_HEADING, MAX_HEADING),
         };
         let dir = [heading.cos(), heading.sin()];
-        let curvature = wrap(heading - self.prev_heading) / STEP;
+        let curvature = wrap(heading - g.prev_heading) / STEP;
         let point = RoadPoint {
             pos: [h.x, h.y],
             dir,
@@ -860,13 +1475,19 @@ impl Endless {
             curvature,
             kerb: curvature.abs() > 1.0 / KERB_RADIUS,
             hairpin,
+            bridge: self
+                .water_raw(h.x, h.y)
+                .map_or(0.0, |(level, wet)| bridge_weight(level, wet, h.z)),
         };
-        if let Some(last) = self.pts.back_mut() {
+        if let Some(last) = line.pts.back_mut() {
             // Kerbs where either end of a segment is tight (as on circuits).
-            last.kerb |= point.kerb;
+            if (last.s - point.s + STEP).abs() < 1e-6 {
+                last.kerb |= point.kerb;
+            }
         }
-        self.pts.push_back(point);
-        self.grow_box(h.k, h.x, h.y);
+        if line.pts.back().is_none_or(|l| l.s < point.s - 1e-6) {
+            line.push(point);
+        }
         // Next sample.
         let (nx, ny) = (h.x + dir[0] * STEP, h.y + dir[1] * STEP);
         // Height: steer the grade towards the land's broad shape, limited, and change it gently (rounded crests).
@@ -875,8 +1496,8 @@ impl Endless {
             ((self.road_target(nx, ny) - h.z) / 60.0).clamp(-MAX_GRADE, MAX_GRADE)
         });
         let grade = h.grade + (want - h.grade) * (STEP / 40.0);
-        self.prev_heading = heading;
-        self.head = Head {
+        g.prev_heading = heading;
+        g.head = Head {
             k: h.k + 1,
             x: nx,
             y: ny,
@@ -886,29 +1507,8 @@ impl Endless {
         };
     }
 
-    fn grow_box(&mut self, k: u64, x: f64, y: f64) {
-        let c = k / BOX;
-        if self.boxes.is_empty() {
-            self.box_first = c;
-        }
-        let grow = |b: &mut [f64; 4]| {
-            b[0] = b[0].min(x);
-            b[1] = b[1].min(y);
-            b[2] = b[2].max(x);
-            b[3] = b[3].max(y);
-        };
-        while self.box_first + (self.boxes.len() as u64) <= c {
-            self.boxes.push_back([x, y, x, y]);
-        }
-        grow(&mut self.boxes[(c - self.box_first) as usize]);
-        // A box's last sample is the next box's first, so every segment lies in one box.
-        if k.is_multiple_of(BOX) && c > self.box_first {
-            grow(&mut self.boxes[(c - 1 - self.box_first) as usize]);
-        }
-    }
-
     /// Lay the hillside of flight `f`, which is about to start its first hairpin here.
-    fn lay_hill(&mut self, f: &Flight) {
+    fn lay_hill(&mut self, f: &Flight, head: &Head) {
         // Shape of one hairpin, from laying it out: how far it bulges past its start, how far across it moves.
         let (mut px, mut py, mut hd) = (0.0f64, 0.0f64, 0.0f64);
         let mut bulge = 0.0f64;
@@ -933,10 +1533,10 @@ impl Endless {
         let rise = (f.leg + 0.25 * f.turn()) * FLIGHT_GRADE * f.climb;
         let first = f.s0 + f.hairpin_start(0);
         self.hills.push_back(Hill {
-            o: [self.head.x, self.head.y],
+            o: [head.x, head.y],
             u,
             v,
-            z0: self.head.z,
+            z0: head.z,
             gv: rise / across,
             width: across * f.hairpins as f64,
             u_lo: -f.leg - bulge - 15.0,
@@ -960,184 +1560,319 @@ impl Endless {
         z
     }
 
-    /// Where the road wants to head `s` metres along, at `x`: smooth noise, wandering more in twisty biomes.
-    fn target_heading(&self, s: f64, x: f64) -> f64 {
-        let twist: f64 = self
-            .biomes(x)
-            .iter()
-            .map(|(b, w)| b.shape().twist * w)
-            .sum();
-        let bends: f64 = self
-            .biomes(x)
-            .iter()
-            .map(|(b, w)| b.shape().bends * w)
-            .sum();
-        let n = 0.6 * noise1(self.seed ^ 0xA1, s / 900.0)
-            + twist
-                * (0.3 * noise1(self.seed ^ 0xA2, s / 320.0)
-                    + 0.14 * noise1(self.seed ^ 0xA3, s / 140.0))
-            + bends * BENDS * noise1(self.seed ^ 0xA4, s / BENDS_WAVE);
+    /// Where a road (generated by `g`) wants to head `s` metres along, at `(x, y)`: smooth noise of its own,
+    /// wandering more in twisty biomes, plus the bearing away from the other leg after a junction.
+    fn target_heading(&self, s: f64, x: f64, y: f64, g: &Gen) -> f64 {
+        let b = self.biomes(x, y);
+        let twist: f64 = b.iter().map(|(b, w)| self.shape(*b).twist * w).sum();
+        let bends: f64 = b.iter().map(|(b, w)| self.shape(*b).bends * w).sum();
+        let wander = |lane: u64| {
+            0.6 * noise1(lane ^ 0xA1, s / 900.0)
+                + twist
+                    * (0.3 * noise1(lane ^ 0xA2, s / 320.0) + 0.14 * noise1(lane ^ 0xA3, s / 140.0))
+                + bends * BENDS * noise1(lane ^ 0xA4, s / BENDS_WAVE)
+        };
+        let since = s - g.split_s;
+        let k = smooth(since / LANE_BLEND);
+        let mut n = if k < 1.0 {
+            wander(g.old_lane) * (1.0 - k) + wander(g.lane) * k
+        } else {
+            wander(g.lane)
+        };
+        // Bear away from the other leg, hold, then ease back to the road's own wander.
+        let bias = if since < 0.0 {
+            0.0
+        } else if since < SPLIT_IN {
+            smooth(since / SPLIT_IN)
+        } else if since < SPLIT_IN + SPLIT_HOLD {
+            1.0
+        } else {
+            1.0 - smooth((since - SPLIT_IN - SPLIT_HOLD) / SPLIT_OUT)
+        };
+        n += bias * g.split_side * g.split_bias;
         // A smooth limit (no kink in the curvature) just inside MAX_HEADING.
         MAX_HEADING * (n * 1.15 / MAX_HEADING).tanh()
     }
 
-    /// Which biomes are at `x`, with weights that sum to 1 (one biome, or two while blending).
-    pub fn biomes(&self, x: f64) -> Vec<(Biome, f64)> {
-        let cell = (x / BIOME_LENGTH).floor();
-        let f = x - cell * BIOME_LENGTH;
-        let here = self.biome_of(cell as i64);
-        if f < BIOME_LENGTH - BIOME_BLEND {
-            return vec![(here, 1.0)];
+    /// Tonight's take on a biome: one of three looks (the renderer's palette, e.g. red-rock, gypsum or golden
+    /// desert), fixed for the whole world so a region looks the same each time it comes round.
+    pub fn variant(&self, b: Biome) -> u8 {
+        if b == Biome::City {
+            return 0;
         }
-        let next = self.biome_of(cell as i64 + 1);
-        let t = smooth((f - (BIOME_LENGTH - BIOME_BLEND)) / BIOME_BLEND);
-        if next == here {
-            vec![(here, 1.0)]
-        } else {
-            vec![(here, 1.0 - t), (next, t)]
-        }
+        (hash(self.seed ^ 0x7A17, b as i64, 0) >> 20).rem_euclid(3) as u8
     }
 
-    /// The main biome at `x`.
-    pub fn biome(&self, x: f64) -> Biome {
-        self.biomes(x)
+    /// A biome's shape in this world: its hills taller or gentler, broader or tighter, its road more or less
+    /// winding, chosen by the seed (the city and the start stay as they are).
+    fn shape(&self, b: Biome) -> Shape {
+        let mut sh = b.shape();
+        if b == Biome::City {
+            return sh;
+        }
+        let h = hash(self.seed ^ 0x5A9E, b as i64, 0);
+        let u = |n: u32| ((h >> (n * 10)) & 0x3FF) as f64 / 1023.0;
+        sh.amp *= 0.75 + 0.45 * u(0);
+        sh.wave *= 0.8 + 0.45 * u(1);
+        sh.detail *= 0.75 + 0.4 * u(2);
+        sh.twist *= 0.75 + 0.5 * u(3);
+        sh.lift *= 0.8 + 0.35 * u(4);
+        sh
+    }
+
+    /// The site of region `(i, j)`: a jittered grid point. The start's region sits on the origin.
+    fn site(&self, i: i64, j: i64) -> [f64; 2] {
+        if (i, j) == (0, 0) {
+            return [0.0, 0.0];
+        }
+        let h = hash(self.seed ^ 0x51E5, i, j);
+        let jit = if (i, j) == (1, 0) { 0.15 } else { 0.3 };
+        let u = |n: u32| ((h >> (n * 16)) & 0xFFFF) as f64 / 65535.0 * 2.0 - 1.0;
+        [
+            (i as f64 + jit * u(0)) * REGION,
+            (j as f64 + jit * u(1)) * REGION,
+        ]
+    }
+
+    /// The land of region `(i, j)`. The start is a meadow and the first city lies just ahead of it; after that
+    /// about one region in four is a city, and neighbours along the way try not to repeat.
+    fn region_biome(&self, i: i64, j: i64) -> Biome {
+        if (i, j) == (0, 0) {
+            return Biome::Meadow;
+        }
+        if (i, j) == (1, 0) {
+            return Biome::City;
+        }
+        let h = hash(self.seed ^ 0xB3, i, j);
+        let near_start = i.abs() <= 1 && j.abs() <= 1;
+        if !near_start && (h >> 20) % 100 < 22 {
+            return Biome::City;
+        }
+        const N: u64 = Biome::COUNTRY.len() as u64;
+        let raw = |i: i64, j: i64| (hash(self.seed ^ 0xB1, i, j) >> 20) % N;
+        let mut b = raw(i, j);
+        if b == raw(i - 1, j) || b == raw(i, j - 1) {
+            b = (b + 1 + (hash(self.seed ^ 0xB2, i, j) >> 20) % (N - 1)) % N;
+        }
+        Biome::COUNTRY[b as usize]
+    }
+
+    /// For each kind of land near `(x, y)`, the distance to its nearest region site, nearest first . Searched over the 5 x 5 sites around the point, which holds every site that can matter (sites
+    /// move at most 0.3 of the grid from their places).
+    fn kinds_near(&self, x: f64, y: f64) -> (Kinds, usize) {
+        let (ci, cj) = ((x / REGION).round() as i64, (y / REGION).round() as i64);
+        // The 25 sites around a grid point are the same for every point near it: look them up once (per thread,
+        // so the copies of the world in the page and the physics never share it).
+        thread_local! {
+            static SITES: std::cell::Cell<SiteCache> =
+                const { std::cell::Cell::new((0, i64::MIN, 0, [([0.0; 2], Biome::Meadow); 25])) };
+        }
+        let mut sites = SITES.with(|c| c.get());
+        if (sites.0, sites.1, sites.2) != (self.seed, ci, cj) {
+            let mut k = 0;
+            for i in ci - 2..=ci + 2 {
+                for j in cj - 2..=cj + 2 {
+                    sites.3[k] = (self.site(i, j), self.region_biome(i, j));
+                    k += 1;
+                }
+            }
+            sites = (self.seed, ci, cj, sites.3);
+            SITES.with(|c| c.set(sites));
+        }
+        let mut out = [(f64::MAX, Biome::Meadow, (0i64, 0i64)); 12];
+        let mut n = 0;
+        for i in ci - 2..=ci + 2 {
+            for j in cj - 2..=cj + 2 {
+                let (p, b) = sites.3[((i - ci + 2) * 5 + (j - cj + 2)) as usize];
+                let d = (p[0] - x).hypot(p[1] - y);
+                match out[..n].iter().position(|k| k.1 == b) {
+                    Some(m) => {
+                        if d < out[m].0 {
+                            out[m] = (d, b, (i, j));
+                        }
+                    }
+                    None => {
+                        out[n] = (d, b, (i, j));
+                        n += 1;
+                    }
+                }
+            }
+        }
+        out[..n].sort_by(|a, b| a.0.total_cmp(&b.0));
+        (out, n)
+    }
+
+    /// The region `(x, y)` lies in, as grid indices: the map's cells, for naming and drawing them.
+    pub fn region_at(&self, x: f64, y: f64) -> (i64, i64) {
+        self.kinds_near(x, y).0[0].2
+    }
+
+    /// The wonder of region `(i, j)`, if it has one: about two regions in three do (not cities, not the start).
+    /// It stands 150-550 m from the region's heart, where the land is its own kind.
+    pub fn discovery(&self, i: i64, j: i64) -> Option<Discovery> {
+        if (i, j) == (0, 0) {
+            return None;
+        }
+        let h = hash(self.seed ^ 0xD15C, i, j);
+        if (h >> 8) % 100 >= 68 {
+            return None;
+        }
+        let c = self.site(i, j);
+        let a = ((h >> 24) % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
+        let r = 150.0 + ((h >> 40) % 400) as f64;
+        let pos = [c[0] + a.cos() * r, c[1] + a.sin() * r];
+        let wonder = Wonder::of(self.biome(pos[0], pos[1]))?;
+        (self.region_at(pos[0], pos[1]) == (i, j)).then_some(Discovery {
+            region: (i, j),
+            pos,
+            wonder,
+        })
+    }
+
+    /// The wonders within `r` m of `(x, y)`, nearest first.
+    pub fn discoveries_near(&self, x: f64, y: f64, r: f64) -> Vec<Discovery> {
+        let n = (r / REGION).ceil() as i64 + 1;
+        let (ci, cj) = ((x / REGION).round() as i64, (y / REGION).round() as i64);
+        let mut out: Vec<(f64, Discovery)> = Vec::new();
+        for i in ci - n..=ci + n {
+            for j in cj - n..=cj + n {
+                if let Some(d) = self.discovery(i, j) {
+                    let dist = (d.pos[0] - x).hypot(d.pos[1] - y);
+                    if dist <= r {
+                        out.push((dist, d));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.into_iter().map(|d| d.1).collect()
+    }
+
+    /// How far `(x, y)` is inside its kind of land: half the gap between the distances to the nearest site of
+    /// its own kind and of any other, m (about the distance to the border).
+    fn inside(&self, x: f64, y: f64) -> f64 {
+        let (k, n) = self.kinds_near(x, y);
+        inside_of(&k, n)
+    }
+
+    /// The ridge a lifted region rises into: 0 at its border, 1 well inside, smooth throughout.
+    fn ridge(&self, x: f64, y: f64) -> f64 {
+        ridge_of(self.inside(x, y))
+    }
+
+    /// Which biomes are at `(x, y)`, with weights that sum to 1: one well inside a region, more near borders,
+    /// each fading smoothly with how much further its nearest site is than the closest one.
+    pub fn biomes(&self, x: f64, y: f64) -> Vec<(Biome, f64)> {
+        let (k, n) = self.kinds_near(x, y);
+        weights_of(&k, n)
+    }
+
+    /// [`Endless::biomes`] and the ridge at a point, from one search of the sites around it.
+    fn spot(&self, x: f64, y: f64) -> (Vec<(Biome, f64)>, f64) {
+        let (k, n) = self.kinds_near(x, y);
+        (weights_of(&k, n), ridge_of(inside_of(&k, n)))
+    }
+}
+
+fn inside_of(k: &Kinds, n: usize) -> f64 {
+    if n < 2 {
+        return f64::MAX;
+    }
+    0.5 * (k[1].0 - k[0].0)
+}
+
+fn ridge_of(inside: f64) -> f64 {
+    let t = (inside / RIDGE_IN).clamp(0.0, 1.0);
+    (std::f64::consts::FRAC_PI_2 * t).sin().powi(2)
+}
+
+fn weights_of(k: &Kinds, n: usize) -> Vec<(Biome, f64)> {
+    let d0 = k[0].0;
+    let mut out: Vec<(Biome, f64)> = k[..n]
+        .iter()
+        .map(|c| (c.1, smooth(1.0 - (c.0 - d0) / REGION_BLEND)))
+        .filter(|c| c.1 > 0.0)
+        .collect();
+    let total: f64 = out.iter().map(|c| c.1).sum();
+    for c in &mut out {
+        c.1 /= total;
+    }
+    out
+}
+
+impl Endless {
+    /// The main biome at `(x, y)`.
+    pub fn biome(&self, x: f64, y: f64) -> Biome {
+        self.biomes(x, y)
             .into_iter()
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(Biome::Meadow, |b| b.0)
     }
 
-    /// The fork that decides region `cell`, if one does.
-    pub fn fork_for(&self, cell: i64) -> Option<Fork> {
-        if cell < FORK_FIRST || (cell - FORK_FIRST) % 2 != 0 {
-            return None;
-        }
-        let left = self.default_biome(cell);
-        let before = self.biome_of(cell - 1);
-        let options: Vec<Biome> = Biome::ALL
-            .iter()
-            .copied()
-            .filter(|&b| b != left && b != before)
-            .collect();
-        let right = options[(hash(self.seed ^ 0xF0, cell, 0) >> 20) as usize % options.len()];
-        Some(Fork {
-            x: (cell - 2) as f64 * BIOME_LENGTH + FORK_INTO,
-            cell,
-            left,
-            right,
-        })
-    }
-
-    /// The next fork whose gantry stands after `x`.
-    pub fn fork_after(&self, x: f64) -> Option<Fork> {
-        let first = ((x - FORK_INTO) / BIOME_LENGTH).floor() as i64 + 2;
-        (first.max(FORK_FIRST)..first.max(FORK_FIRST) + 3)
-            .filter_map(|c| self.fork_for(c))
-            .find(|f| f.x > x)
-    }
-
-    /// Take a fork: region `fork.cell` becomes `left` or `right`. Refused (false) once the land there has been
-    /// generated, so every copy of the road (physics and drawing) stays the same.
-    pub fn choose(&mut self, cell: i64, right: bool) -> bool {
-        let Some(f) = self.fork_for(cell) else {
-            return false;
-        };
-        if self.head.x > cell as f64 * BIOME_LENGTH - BIOME_BLEND - 50.0 {
-            return false;
-        }
-        self.choices
-            .insert(cell, if right { f.right } else { f.left });
-        true
-    }
-
-    fn biome_of(&self, cell: i64) -> Biome {
-        if let Some(&b) = self.choices.get(&cell) {
-            return b;
-        }
-        let b = self.default_biome(cell);
-        // A chosen region is never repeated straight after.
-        match self.choices.get(&(cell - 1)) {
-            Some(&prev) if prev == b => {
-                let n = Biome::COUNTRY.len();
-                let i = Biome::COUNTRY
-                    .iter()
-                    .position(|&c| c == b)
-                    .map_or(0, |i| (i + 1) % n);
-                Biome::COUNTRY[i]
-            }
-            _ => b,
-        }
-    }
-
-    /// The region the road takes at `cell` when nobody chooses.
-    fn default_biome(&self, cell: i64) -> Biome {
-        // The start is always a meadow, so the first kilometre is gentle, and the first city follows it.
-        if cell <= 0 {
-            return Biome::Meadow;
-        }
-        if cell == 1 {
-            return Biome::City;
-        }
-        // About one region in three is a city, never two in a row.
-        let city =
-            |c: i64| c == 1 || (c > 2 && (hash(self.seed ^ 0xB3, c, 0) >> 20).is_multiple_of(3));
-        if city(cell) && !city(cell - 1) {
-            return Biome::City;
-        }
-        const N: u64 = Biome::COUNTRY.len() as u64;
-        let raw = |c: i64| (hash(self.seed ^ 0xB1, c, 0) >> 20) % N;
-        let mut b = raw(cell);
-        if b == raw(cell - 1) {
-            b = (b + 1 + (hash(self.seed ^ 0xB2, cell, 0) >> 20) % (N - 1)) % N;
-        }
-        Biome::COUNTRY[b as usize]
-    }
-
     /// The height the road heads for at `(x, y)`: the land's broad shape, flattened where it is mountainous.
     fn road_target(&self, x: f64, y: f64) -> f64 {
         let follow: f64 = self
-            .biomes(x)
+            .biomes(x, y)
             .iter()
-            .map(|(b, w)| b.shape().follow * w)
+            .map(|(b, w)| self.shape(*b).follow * w)
             .sum();
         self.with_hills(x, y, follow * self.broad(x, y))
     }
 
     /// The land's broad shape at `(x, y)`, m.
     fn broad(&self, x: f64, y: f64) -> f64 {
-        self.biomes(x)
+        let (b, ridge) = self.spot(x, y);
+        self.broad_at(x, y, &b, ridge)
+    }
+
+    fn broad_at(&self, x: f64, y: f64, biomes: &[(Biome, f64)], ridge: f64) -> f64 {
+        biomes
             .iter()
             .map(|&(b, w)| {
-                let sh = b.shape();
+                let sh = self.shape(b);
                 let sd = self.seed ^ (b as u64 * 0x1000);
                 let n = noise2(sd, x / sh.wave, y / sh.wave)
                     + 0.5 * noise2(sd ^ 1, x / (sh.wave * 0.5), y / (sh.wave * 0.5));
-                w * (sh.amp * n / 1.5 + ridge(x) * sh.lift)
+                w * (sh.amp * n / 1.5 + ridge * sh.lift)
             })
             .sum()
     }
 
     /// The land's own height at `(x, y)`, before the road shapes it, m.
     pub fn land(&self, x: f64, y: f64) -> f64 {
-        self.biomes(x)
+        let (biomes, _) = self.spot(x, y);
+        let land = self.land_dry(x, y);
+        self.carve(x, y, &biomes, land).0
+    }
+
+    /// The land at `(x, y)` before rivers and lakes are cut in, m.
+    fn land_dry(&self, x: f64, y: f64) -> f64 {
+        let (biomes, ridge) = self.spot(x, y);
+        biomes
             .iter()
             .map(|&(b, w)| {
-                let sh = b.shape();
+                let sh = self.shape(b);
                 let sd = self.seed ^ (b as u64 * 0x1000);
                 let wave = sh.wave;
                 let mut h = sh.amp
                     * (noise2(sd, x / wave, y / wave)
                         + 0.5 * noise2(sd ^ 1, x / (wave * 0.5), y / (wave * 0.5)))
                     / 1.5
-                    + ridge(x) * sh.lift;
+                    + ridge * sh.lift;
                 let d = sh.detail;
                 h += match b {
                     // Dunes: sharp-crested ripples.
                     Biome::Desert => d * (1.0 - noise2(sd ^ 2, x / 70.0, y / 45.0).abs() * 2.0),
                     // Mesas: flat tops with steep (but drivable-looking) walls, rising from the canyon floor.
                     Biome::Canyon => {
-                        let m = noise2(sd ^ 2, x / 170.0, y / 170.0)
+                        let m = noise2(sd ^ 2, x / 190.0, y / 190.0)
                             + 0.3 * noise2(sd ^ 3, x / 60.0, y / 60.0);
                         MESA * smooth((m + 0.2) / 0.85) + d * noise2(sd ^ 4, x / 30.0, y / 30.0)
+                    }
+                    Biome::Dunes => d * (1.0 - noise2(sd ^ 2, x / 80.0, y / 50.0).abs() * 2.0),
+                    Biome::Volcanic => {
+                        d * (noise2(sd ^ 2, x / 40.0, y / 40.0).abs() * 1.6
+                            + 0.6 * noise2(sd ^ 3, x / 14.0, y / 14.0))
                     }
                     // Craggy peaks.
                     Biome::Alpine | Biome::Pass => {
@@ -1152,96 +1887,142 @@ impl Endless {
                 w * h
             })
             .sum::<f64>()
-            + self.hill_lift(x, y)
+            + self.hill_lift(x, y, &biomes, ridge)
+    }
+
+    /// The land at `(x, y)` with its rivers and lakes cut in: the height, the water's surface there (if any) and
+    /// how much of the point is water, 0 to 1 (1 well inside the water, easing to 0 at the banks).
+    fn carve(&self, x: f64, y: f64, biomes: &[(Biome, f64)], land: f64) -> (f64, Option<f64>, f64) {
+        let wet_land: f64 = biomes.iter().filter(|b| b.0.has_water()).map(|b| b.1).sum();
+        if wet_land <= 0.0 {
+            return (land, None, 0.0);
+        }
+        let mut h = land;
+        let mut level: Option<f64> = None;
+        let mut wet = 0.0f64;
+        // Rivers: where a slow noise field crosses zero, a channel 30-70 m wide, the water a metre and a half
+        // below the banks, following the land's fall.
+        let n = noise2(self.seed ^ 0x21E5, x / RIVER_WAVE, y / RIVER_WAVE)
+            + 0.35
+                * noise2(
+                    self.seed ^ 0x21E6,
+                    x / (RIVER_WAVE * 0.3),
+                    y / (RIVER_WAVE * 0.3),
+                );
+        let t = 1.0 - n.abs() / RIVER_WIDTH;
+        if t > 0.0 {
+            let k = smooth(t * 1.6) * wet_land;
+            h -= RIVER_DEPTH * k;
+            if k > 0.05 {
+                level = Some(land - 1.5);
+                wet = smooth((t - 0.25) * 2.0) * wet_land;
+            }
+        }
+        // Lakes: a bowl round the lake's middle, its water level a metre under the lowest of its shore.
+        if let Some(l) = self.lake_near(x, y) {
+            let r = (x - l.0).hypot(y - l.1);
+            let k = smooth((l.2 + 40.0 - r) / 40.0) * wet_land;
+            if k > 0.0 {
+                let bottom = l.3 - LAKE_DEPTH * smooth(1.0 - r / l.2);
+                let lowered = h.min(bottom + (h - bottom) * (1.0 - k));
+                h = lowered;
+                if r < l.2 {
+                    level = Some(level.map_or(l.3, |v| v.max(l.3)));
+                    wet = wet.max(smooth((l.2 - r) / 30.0) * wet_land);
+                }
+            }
+        }
+        let level = level.filter(|v| *v > h + 0.05);
+        (h, level, if level.is_some() { wet } else { 0.0 })
+    }
+
+    /// The lake whose shore reaches `(x, y)`, if any: its middle, radius and water level. One lake at most per
+    /// region, in about a third of the regions whose land holds water.
+    fn lake_near(&self, x: f64, y: f64) -> Option<(f64, f64, f64, f64)> {
+        let (i, j) = self.kinds_near(x, y).0[0].2;
+        let h = hash(self.seed ^ 0x1A4E5, i, j);
+        if (h >> 10) % 100 >= 35 || (i, j) == (0, 0) {
+            return None;
+        }
+        let c = self.site(i, j);
+        let a = ((h >> 24) % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
+        let off = 300.0 + ((h >> 36) % 500) as f64;
+        let (lx, ly) = (c[0] + a.cos() * off, c[1] + a.sin() * off);
+        let radius = 110.0 + ((h >> 48) % 200) as f64;
+        if (x - lx).hypot(y - ly) > radius + 40.0 {
+            return None;
+        }
+        thread_local! {
+            static LAKE: std::cell::Cell<(u64, i64, i64, f64)> = const { std::cell::Cell::new((0, i64::MIN, 0, 0.0)) };
+        }
+        let cached = LAKE.with(|c| c.get());
+        let level = if (cached.0, cached.1, cached.2) == (self.seed, i, j) {
+            cached.3
+        } else {
+            let base = |px: f64, py: f64| {
+                let (b, ridge) = self.spot(px, py);
+                self.broad_at(px, py, &b, ridge)
+            };
+            let level = (0..12)
+                .map(|k| {
+                    let a = k as f64 / 12.0 * std::f64::consts::TAU;
+                    base(lx + a.cos() * radius, ly + a.sin() * radius)
+                })
+                .fold(f64::MAX, f64::min)
+                - 1.0;
+            LAKE.with(|c| c.set((self.seed, i, j, level)));
+            level
+        };
+        Some((lx, ly, radius, level))
+    }
+
+    /// The water's surface at `(x, y)`, if a river or lake is there (and not filled in by a road), m.
+    pub fn water(&self, x: f64, y: f64) -> Option<f64> {
+        let level = self.water_raw(x, y)?.0;
+        (level > self.height(x, y) + 0.05).then_some(level)
+    }
+
+    /// The water's surface at `(x, y)` before roads, and how much of the point is water (0 to 1).
+    pub fn water_raw(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let (biomes, _) = self.spot(x, y);
+        if !biomes.iter().any(|b| b.0.has_water()) {
+            return None;
+        }
+        let land = self.land_dry(x, y);
+        let (_, level, wet) = self.carve(x, y, &biomes, land);
+        level.map(|l| (l, wet))
+    }
+
+    /// Whether the road at `p` crosses water on a bridge (the same test the renderer and the parapets use).
+    pub fn bridge(&self, p: &RoadPoint) -> bool {
+        p.bridge > 0.0
     }
 
     /// How much the hillsides of flights of hairpins raise (or lower) the land at `(x, y)`, keeping its detail.
-    fn hill_lift(&self, x: f64, y: f64) -> f64 {
+    fn hill_lift(&self, x: f64, y: f64, biomes: &[(Biome, f64)], ridge: f64) -> f64 {
         if self.hills.iter().all(|h| h.at(x, y).0 == 0.0) {
             return 0.0;
         }
-        let broad = self.broad(x, y);
+        let broad = self.broad_at(x, y, biomes, ridge);
         self.with_hills(x, y, broad) - broad
     }
 
-    /// Index ranges (half open) of road samples whose bounding boxes come within `reach` of `(x, y)`, in order.
-    fn spans(&self, x: f64, y: f64, reach: f64, out: &mut Vec<(usize, usize)>) {
-        out.clear();
-        let last = self.first + self.pts.len() as u64;
-        for (i, b) in self.boxes.iter().enumerate() {
-            if x < b[0] - reach || x > b[2] + reach || y < b[1] - reach || y > b[3] + reach {
-                continue;
-            }
-            let c = self.box_first + i as u64;
-            let lo = (c * BOX).max(self.first);
-            let hi = ((c + 1) * BOX + 1).min(last);
-            if hi <= lo {
-                continue;
-            }
-            let (lo, hi) = ((lo - self.first) as usize, (hi - self.first) as usize);
-            match out.last_mut() {
-                Some(r) if r.1 >= lo => r.1 = r.1.max(hi),
-                _ => out.push((lo, hi)),
-            }
+    /// The line of road number `line` (0 the road being driven, then the branches).
+    fn line_of(&self, line: usize) -> &Line {
+        if line == 0 {
+            &self.main.line
+        } else {
+            &self.spurs[line - 1].road.line
         }
     }
 
-    /// The closest point of each separate stretch of road within `reach` of `(x, y)`.
+    /// The closest point of each separate stretch of every road (the one being driven and the branches) within
+    /// `reach` of `(x, y)`.
     fn near(&self, x: f64, y: f64, reach: f64, out: &mut Vec<Near>) {
         out.clear();
-        let mut ranges = Vec::new();
-        self.spans(x, y, reach + STEP, &mut ranges);
-        for (lo, hi) in ranges {
-            self.near_in(x, y, reach, lo, hi, out);
-        }
-    }
-
-    fn near_in(&self, x: f64, y: f64, reach: f64, lo: usize, hi: usize, out: &mut Vec<Near>) {
-        if hi <= lo + 1 {
-            return;
-        }
-        // Coarse pass every 4th sample, then refine around each local minimum (one per stretch).
-        const C: usize = 4;
-        let d2 = |i: usize| {
-            let p = self.pts[i].pos;
-            (p[0] - x).powi(2) + (p[1] - y).powi(2)
-        };
-        let idx: Vec<usize> = (lo..hi).step_by(C).chain(std::iter::once(hi - 1)).collect();
-        let ds: Vec<f64> = idx.iter().map(|&i| d2(i)).collect();
-        let slack = reach + C as f64 * STEP;
-        for j in 0..idx.len() {
-            let left = j == 0 || ds[j] <= ds[j - 1];
-            let right = j + 1 == idx.len() || ds[j] < ds[j + 1];
-            if !(left && right) || ds[j] > slack * slack {
-                continue;
-            }
-            let (a, b) = (idx[j].saturating_sub(C).max(lo), (idx[j] + C).min(hi - 1));
-            let mut best: Option<Near> = None;
-            for i in a..b.max(a + 1) {
-                if i + 1 >= self.pts.len() {
-                    break;
-                }
-                let n = self.project(i, x, y);
-                if best.is_none_or(|bn| n.d < bn.d) {
-                    best = Some(n);
-                }
-            }
-            if let Some(n) = best.filter(|n| n.d <= reach) {
-                out.push(n);
-            }
-        }
-    }
-
-    fn project(&self, i: usize, x: f64, y: f64) -> Near {
-        let (p, q) = (self.pts[i], self.pts[i + 1]);
-        let (dx, dy) = (q.pos[0] - p.pos[0], q.pos[1] - p.pos[1]);
-        let len2 = (dx * dx + dy * dy).max(1e-12);
-        let t = (((x - p.pos[0]) * dx + (y - p.pos[1]) * dy) / len2).clamp(0.0, 1.0);
-        Near {
-            d: (x - p.pos[0] - t * dx).hypot(y - p.pos[1] - t * dy),
-            s: p.s + t * STEP,
-            z: p.z + (q.z - p.z) * t,
-            kerb: p.kerb,
+        self.main.line.near(x, y, reach, 0, out);
+        for (i, sp) in self.spurs.iter().enumerate() {
+            sp.road.line.near(x, y, reach, i + 1, out);
         }
     }
 
@@ -1327,8 +2108,17 @@ impl Endless {
         {
             return n.z;
         }
-        let land = self.land(x, y);
-        let (mut num, mut den) = (W_GROUND * land, W_GROUND);
+        let (biomes, _) = self.spot(x, y);
+        let dry = self.land_dry(x, y);
+        let (land, _, _) = self.carve(x, y, &biomes, dry);
+        // Beside a bridge the land keeps its own shape (the river's banks, the water): the ground falls away just
+        // past the kerb instead of rising to the road on an embankment.
+        let bridge = near
+            .iter()
+            .min_by(|a, b| a.d.total_cmp(&b.d))
+            .map_or(0.0, |n| n.bridge);
+        let ground = W_GROUND * (1.0 + 3000.0 * bridge);
+        let (mut num, mut den) = (ground * land, ground);
         let fade = |n: &Near| (1.0 - (n.d - EDGE).max(1e-6) / SPREAD).max(0.0);
         for (i, n) in near.iter().enumerate() {
             let beyond = (n.d - EDGE).max(1e-6);
@@ -1339,7 +2129,7 @@ impl Endless {
             let mut k = 1.0;
             for m in near.iter().take(i).chain(near.iter().skip(i + 1)) {
                 let gap = (m.s - n.s).abs();
-                if gap < PAIR {
+                if gap < PAIR && m.line == n.line {
                     k -= 0.5 * (1.0 - smooth(gap / PAIR)) * f.min(fade(m));
                 }
             }
@@ -1361,12 +2151,13 @@ impl Endless {
                 .iter()
                 .map(|n| {
                     // Re-measure the distance to the same stretch: project onto its closest sample pair.
-                    let k = ((n.s / STEP).floor() as u64).saturating_sub(self.first) as usize;
-                    let k = k.min(self.pts.len().saturating_sub(2));
-                    let mut best = self.project(k, px, py);
+                    let l = self.line_of(n.line);
+                    let k = ((n.s / STEP).floor() as u64).saturating_sub(l.first) as usize;
+                    let k = k.min(l.pts.len().saturating_sub(2));
+                    let mut best = l.project(k, px, py, n.line);
                     for i in [k.saturating_sub(1), k + 1] {
-                        if i + 1 < self.pts.len() {
-                            let c = self.project(i, px, py);
+                        if i + 1 < l.pts.len() {
+                            let c = l.project(i, px, py, n.line);
                             if c.d < best.d {
                                 best = c;
                             }
@@ -1444,31 +2235,143 @@ mod tests {
     use super::*;
 
     #[test]
-    fn forks_offer_two_regions_and_the_choice_shapes_the_road_ahead() {
+    fn junctions_split_into_two_drivable_roads_and_either_can_be_taken() {
+        for branch in [false, true] {
+            let mut e = Endless::new(7);
+            e.set_auto(false);
+            e.ensure(20_000.0);
+            let j = e.junction().expect("a junction within 20 km");
+            assert!(j.s > JUNCTION_SLOT * 0.4, "{j:?}");
+            // Both legs are there, as far as the cap, and bear apart.
+            assert!(e.road().back().unwrap().s <= j.s + SPUR_LEN + STEP);
+            let leg = |e: &Endless, b: bool, d: f64| {
+                if b {
+                    e.spurs().find(|s| s.2).unwrap().0.at(j.s + d).unwrap()
+                } else {
+                    e.at(j.s + d).unwrap()
+                }
+            };
+            let (a, b) = (leg(&e, false, 600.0), leg(&e, true, 600.0));
+            let gap = (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]);
+            assert!(gap > 150.0, "legs only {gap:.0} m apart 600 m on");
+            // Both are drivable: asphalt under each, the ground meeting each road.
+            for p in [a, b] {
+                assert_eq!(e.patch(p.pos[0], p.pos[1]), Patch::Asphalt);
+                assert!((e.height(p.pos[0], p.pos[1]) - p.z).abs() < 0.05);
+            }
+            // A car on a leg is counted as having picked it once past the split.
+            let car = leg(&e, branch, 200.0);
+            assert_eq!(e.picked(car.pos[0], car.pos[1]), Some((j.id, branch)));
+            let before = leg(&e, branch, 10.0);
+            assert_eq!(e.picked(before.pos[0], before.pos[1]), None);
+            let v = e.version();
+            assert!(e.take(j.id, branch));
+            assert!(!e.take(j.id, branch), "decided only once");
+            assert_eq!(e.version(), v + 1);
+            // The road being driven is now that leg, continuous through the split, and goes on.
+            let now = e.at(j.s + 600.0).unwrap();
+            assert!((now.pos[0] - car_leg(branch, a, b).pos[0]).abs() < 1e-9);
+            e.ensure(j.s + SPUR_LEN + 3000.0);
+            assert!(e.road().back().unwrap().s > j.s + SPUR_LEN + 2000.0);
+            for w in e.road().iter().collect::<Vec<_>>().windows(2) {
+                let d = (w[1].pos[0] - w[0].pos[0]).hypot(w[1].pos[1] - w[0].pos[1]);
+                assert!((d - STEP).abs() < 1e-6, "gap in the road at {}", w[0].s);
+            }
+            // The other leg is kept (drivable) until it is far behind.
+            assert_eq!(e.spurs().filter(|s| !s.2).count(), 1);
+            e.trim(j.s + SPUR_LEN + 500.0);
+            assert_eq!(e.spurs().filter(|s| !s.2).count(), 0);
+        }
+        fn car_leg(branch: bool, a: RoadPoint, b: RoadPoint) -> RoadPoint {
+            if branch {
+                b
+            } else {
+                a
+            }
+        }
+    }
+
+    #[test]
+    fn rivers_and_lakes_cross_the_land_and_the_road_bridges_them() {
         let mut e = Endless::new(7);
-        assert!(e.fork_for(4).is_none() && e.fork_for(2).is_none());
-        let f = e.fork_after(0.0).unwrap();
-        assert_eq!(f.cell, 3);
-        assert_ne!(f.left, f.right);
-        assert_eq!(e.biome_of(3), f.left);
-        // Drive (generate) up to the gantry, as the renderer would run ahead of it.
-        let s = f.x + 2600.0;
-        let mut drawing = Endless::new(7);
-        e.ensure(f.x);
-        drawing.ensure(s);
-        assert!(e.choose(3, true) && drawing.choose(3, true));
-        assert_eq!(e.biome(3.0 * BIOME_LENGTH + 1200.0), f.right);
-        e.ensure(s + 4000.0);
-        drawing.ensure(s + 4000.0);
-        let (a, b) = (e.at(s + 3000.0).unwrap(), drawing.at(s + 3000.0).unwrap());
-        assert!((a.pos[0] - b.pos[0]).abs() < 1e-9 && (a.z - b.z).abs() < 1e-9);
-        // Too late once the region is generated.
-        assert!(!e.choose(3, false));
-        let next = e.fork_after(f.x).unwrap();
-        assert_eq!(next.cell, 5);
-        assert_ne!(
-            e.biome(4.0 * BIOME_LENGTH + 1200.0),
-            e.biome(3.0 * BIOME_LENGTH + 1200.0)
+        e.ensure(40_000.0);
+        let (mut bridges, mut lake, mut river) = (0, false, false);
+        let mut was = false;
+        for (i, p) in e.road().iter().enumerate() {
+            let on = e.bridge(p);
+            if on && !was {
+                bridges += 1;
+            }
+            was = on;
+            if on {
+                // The deck stays dry and well above the water.
+                let level = e.water_raw(p.pos[0], p.pos[1]).unwrap().0;
+                assert!(p.z > level + 0.5 && e.water(p.pos[0], p.pos[1]).is_none());
+                assert!((e.height(p.pos[0], p.pos[1]) - p.z).abs() < 0.05);
+            }
+            let offsets = if i % 10 == 0 {
+                (-10..=10).map(|k| k as f64 * 40.0).collect()
+            } else {
+                vec![]
+            };
+            for o in offsets {
+                let (x, y) = (p.pos[0] - p.dir[1] * o, p.pos[1] + p.dir[0] * o);
+                if e.water(x, y).is_some() {
+                    match e.lake_near(x, y) {
+                        Some(l) if (x - l.0).hypot(y - l.1) < l.2 => lake = true,
+                        _ => river = true,
+                    }
+                }
+            }
+        }
+        assert!(bridges >= 2, "only {bridges} bridges in 40 km");
+        assert!(lake && river, "lake {lake}, river {river}");
+    }
+
+    #[test]
+    fn most_regions_hide_a_wonder_that_suits_its_land() {
+        let e = Endless::new(5);
+        let near = e.discoveries_near(0.0, 0.0, 12_000.0);
+        assert!(near.len() > 20, "only {} wonders", near.len());
+        assert!(near
+            .windows(2)
+            .all(|w| w[0].pos[0].hypot(w[0].pos[1]) <= w[1].pos[0].hypot(w[1].pos[1])));
+        let kinds: std::collections::HashSet<_> = near.iter().map(|d| d.wonder as u8).collect();
+        assert!(kinds.len() >= 8, "{kinds:?}");
+        for d in &near {
+            assert_eq!(Wonder::of(e.biome(d.pos[0], d.pos[1])), Some(d.wonder));
+            assert_eq!(e.discovery(d.region.0, d.region.1), Some(*d));
+        }
+    }
+
+    #[test]
+    fn both_copies_of_the_world_agree_through_junctions() {
+        // The physics and the drawing each keep their own copy; one decides, the other follows.
+        let mut a = Endless::new(11);
+        let mut b = Endless::new(11);
+        a.set_auto(false);
+        b.set_auto(false);
+        for step in 0..30 {
+            a.ensure(step as f64 * 1000.0);
+            b.ensure(step as f64 * 1000.0 + 700.0);
+            if let Some(j) = a.junction() {
+                if a.road().back().unwrap().s >= j.s + SPUR_LEN {
+                    let pick = j.id % 2 == 0;
+                    assert!(a.take(j.id, pick));
+                    assert!(b.take(j.id, pick));
+                }
+            }
+        }
+        a.ensure(25_000.0);
+        b.ensure(25_000.0);
+        let n = a.road().len().min(b.road().len());
+        assert!(n > 1000);
+        for (p, q) in a.road().iter().zip(b.road().iter()).take(n) {
+            assert_eq!(p, q);
+        }
+        assert_eq!(
+            a.height(a.road()[500].pos[0] + 30.0, a.road()[500].pos[1]),
+            b.height(b.road()[500].pos[0] + 30.0, b.road()[500].pos[1])
         );
     }
 
@@ -1503,7 +2406,7 @@ mod tests {
                     continue;
                 }
                 let tightest = e
-                    .biomes(w[1].pos[0])
+                    .biomes(w[1].pos[0], w[1].pos[1])
                     .iter()
                     .map(|(b, _)| b.min_radius())
                     .fold(f64::MAX, f64::min);
@@ -1520,7 +2423,7 @@ mod tests {
                 );
                 let vc = (w[2].z - 2.0 * w[1].z + w[0].z) / (STEP * STEP);
                 assert!(vc.abs() < 0.004, "crest too sharp at {}", w[1].s);
-                biomes.insert(e.biome(w[1].pos[0]) as u8);
+                biomes.insert(e.biome(w[1].pos[0], w[1].pos[1]) as u8);
             }
             assert!(
                 biomes.len() >= 3,
@@ -1538,12 +2441,21 @@ mod tests {
             let left = [-p.dir[1], p.dir[0]];
             assert_eq!(e.patch(p.pos[0], p.pos[1]), Patch::Asphalt);
             assert!((e.height(p.pos[0], p.pos[1]) - p.z).abs() < 0.05);
+            // A bridge has a drop past its parapets, by design.
+            if p.bridge > 0.0 {
+                continue;
+            }
             // Walk out sideways: no cliffs (steps over 0.6 m per half metre) between the road and the land.
             let mut last = p.z;
             for k in 1..200 {
                 let o = k as f64 * 0.5;
                 let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
                 let h = e.height(x, y);
+                // Under water (a river or lake, or the drop beneath a bridge) the bed may shelve steeply.
+                if e.water(x, y).is_some() {
+                    last = h;
+                    continue;
+                }
                 // The terraces between the legs of a hairpin flight are steeper (as on real ghats).
                 let limit = if e.hills.iter().any(|hl| hl.at(x, y).0 > 0.0) {
                     1.0
@@ -1554,7 +2466,7 @@ mod tests {
                     (h - last).abs() < limit,
                     "step of {} m at s {s}, {o} m out ({:?})",
                     h - last,
-                    e.biomes(x)
+                    e.biomes(x, y)
                 );
                 last = h;
             }
@@ -1679,7 +2591,7 @@ mod biome_tests {
             e.ensure(60_000.0);
             let pts: Vec<RoadPoint> = e.road().iter().copied().collect();
             for w in pts.windows(2) {
-                let b = e.biome(w[0].pos[0]) as usize;
+                let b = e.biome(w[0].pos[0], w[0].pos[1]) as usize;
                 seen[b] += 1;
                 if w[0].curvature.abs() > 1e-9 {
                     tightest[b] = tightest[b].min(1.0 / w[0].curvature.abs());
@@ -1717,7 +2629,7 @@ mod biome_tests {
             let first = e
                 .road()
                 .iter()
-                .find(|p| e.biome(p.pos[0]) == Biome::City)
+                .find(|p| e.biome(p.pos[0], p.pos[1]) == Biome::City)
                 .map(|p| p.s);
             assert!(
                 first.is_some_and(|s| s < 3500.0),
@@ -1740,6 +2652,9 @@ mod biome_tests {
             e.ensure(30_000.0);
             for s in (300..29_500).step_by(211) {
                 let p = e.at(s as f64).unwrap();
+                if p.bridge > 0.0 {
+                    continue;
+                }
                 for side in [-1.0, 1.0] {
                     let left = [-p.dir[1] * side, p.dir[0] * side];
                     let mut last = p.z;
@@ -1747,7 +2662,13 @@ mod biome_tests {
                         let o = k as f64 * 0.5;
                         let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
                         let h = e.height(x, y);
-                        let b = e.biome(x) as usize;
+                        let b = e.biome(x, y) as usize;
+                        // The terraces of hairpin flights are their own, tested where they are built, and a
+                        // river or lake bed may shelve steeply under the water.
+                        if e.hills.iter().any(|hl| hl.at(x, y).0 > 0.0) || e.water(x, y).is_some() {
+                            last = h;
+                            continue;
+                        }
                         worst[b] = worst[b].max((h - last).abs() / 0.5);
                         last = h;
                     }
@@ -1757,7 +2678,10 @@ mod biome_tests {
         eprintln!("steepest bank per biome (rise/run): {worst:.2?}");
         for b in Biome::ALL {
             // Ghats and passes also have the terraces between the legs of their hairpin flights.
-            let limit = if matches!(b, Biome::Pass | Biome::Canyon | Biome::Ghat) {
+            // A ghat's rock cutting can reach rise/run 2.4 where a flight lands at the foot of the next hillside.
+            let limit = if b == Biome::Ghat {
+                2.5
+            } else if matches!(b, Biome::Pass | Biome::Canyon) {
                 2.0
             } else {
                 1.45

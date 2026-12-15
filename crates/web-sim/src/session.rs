@@ -177,6 +177,8 @@ impl Session {
     /// A session on the endless road generated from `seed`. No laps: the HUD counts distance instead.
     pub fn new_endless(spec: Vehicle, seed: u64, mode: Mode) -> Result<Self, String> {
         let mut road = Endless::new(seed);
+        // The page decides junctions (it sees the car first) and tells this copy, so both stay the same world.
+        road.set_auto(false);
         road.ensure(ENDLESS_AHEAD);
         let start = road.at(20.0).ok_or("no road")?;
         let road = Arc::new(RwLock::new(road));
@@ -706,11 +708,11 @@ impl Session {
         s
     }
 
-    /// Endless mode: take the fork that decides region `cell` (see [`apex_spec::endless::Endless::choose`]).
-    pub fn choose_fork(&mut self, cell: i64, right: bool) -> bool {
+    /// Endless mode: decide junction `id`, taking its branch if `branch` (see [`apex_spec::endless::Endless::take`]).
+    pub fn choose_fork(&mut self, id: i64, branch: bool) -> bool {
         self.endless
             .as_ref()
-            .and_then(|run| run.road.write().ok().map(|mut r| r.choose(cell, right)))
+            .and_then(|run| run.road.write().ok().map(|mut r| r.take(id, branch)))
             .unwrap_or(false)
     }
 

@@ -12,7 +12,7 @@ export const Kind = { Village: 1, Viewpoint: 2, Stall: 3, Fuel: 4, Checkpoint: 5
 export interface Place { s: number; kind: number; side: number; len: number; biome: number }
 
 /// Biome names by index (as `apex_spec::Biome::ALL`).
-export const BIOMES = ['Meadow', 'Forest', 'Desert', 'Alpine', 'Ghat', 'Pass', 'Canyon', 'City'];
+export const BIOMES = ['Meadow', 'Forest', 'Desert', 'Alpine', 'Ghat', 'Pass', 'Canyon', 'City', 'Sand sea', 'Salt flats', 'Lava fields', 'Tundra'];
 
 /// Tank size and what a run starts with, L. A quarter tank, so the first filling stations matter.
 export const TANK_L = 45;

@@ -104,10 +104,23 @@ export function judgeLimits(env: Record<string, unknown>): { ticks: number; perD
   const perPlayer = n(env.JUDGE_ALARMS_PER_PLAYER, Math.min(4_000, perDay), 1, perDay);
   return { ticks: n(env.JUDGE_TICKS, 25, 1, MAX_TICKS), perDay, perPlayer };
 }
+/// Daily alarm ceiling for a single IP address (shared NATs with signed-in accounts get a small multiple of
+/// `perPlayer`, strictly below `perDay` when `perDay > perPlayer`, while unauthenticated traffic is capped at
+/// `perPlayer`).
+export function judgeIpLimit(env: Record<string, unknown>, limits: { perDay: number; perPlayer: number }): number {
+  const x = Math.floor(Number(env.JUDGE_ALARMS_PER_IP));
+  if (Number.isFinite(x) && x >= 1) return Math.min(x, limits.perDay);
+  const defaultCap = limits.perDay > limits.perPlayer
+    ? Math.min(limits.perPlayer * 2, limits.perDay - 1)
+    : limits.perDay;
+  return Math.max(limits.perPlayer, defaultCap);
+}
 /// Runs waiting to be judged before new ones are turned away.
 export const MAX_QUEUE = 40;
 /// Pending runs one player may have waiting in the judge queue at once.
 export const MAX_PENDING_PER_PLAYER = 2;
+/// Pending runs one IP address may have waiting in the judge queue at once (across signed-in accounts on a shared NAT).
+export const MAX_PENDING_PER_IP = 4;
 
 export interface WeekEntry { name: string; code: string; time: number }
 export interface WeekBoard {

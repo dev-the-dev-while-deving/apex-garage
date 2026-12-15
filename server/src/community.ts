@@ -73,22 +73,60 @@ export function isRude(text: string): boolean {
 /// uploads and votes from one player or one address.
 export class Limiter {
   private hits = new Map<string, { until: number; n: number }>();
+  private lastSweep = -Infinity;
+  private readonly maxEntries: number;
+  private readonly sweepIntervalMs: number;
+
+  constructor(maxEntries = 10_000, sweepIntervalMs = 60_000) {
+    this.maxEntries = Math.max(1, Math.floor(maxEntries));
+    this.sweepIntervalMs = Math.max(0, sweepIntervalMs);
+  }
+
+  get size(): number {
+    return this.hits.size;
+  }
 
   /// Count a hit; false when the key is over its limit for this window.
   hit(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
     const h = this.hits.get(key);
-    if (!h || now >= h.until) {
-      this.hits.set(key, { until: now + windowMs, n: 1 });
-      if (this.hits.size > 10_000) this.sweep(now);
-      return true;
+    if (h) {
+      if (now < h.until) {
+        if (h.n >= limit) return false;
+        h.n++;
+        return true;
+      }
+      this.hits.delete(key);
+    } else if (this.hits.size >= this.maxEntries) {
+      if (now - this.lastSweep >= this.sweepIntervalMs) this.sweep(now);
+      if (this.hits.size >= this.maxEntries) this.evictOne(now);
     }
-    if (h.n >= limit) return false;
-    h.n++;
+    this.hits.set(key, { until: now + windowMs, n: 1 });
     return true;
   }
 
   private sweep(now: number) {
+    this.lastSweep = now;
     for (const [k, h] of this.hits) if (now >= h.until) this.hits.delete(k);
+  }
+
+  /// Evict one entry when at capacity, preferring an expired or soonest-expiring entry near the front
+  /// of insertion order so short-window bursts do not displace long-window counters.
+  private evictOne(now: number) {
+    let victim: string | undefined;
+    let earliest = Infinity;
+    let checked = 0;
+    for (const [k, h] of this.hits) {
+      if (now >= h.until) {
+        this.hits.delete(k);
+        return;
+      }
+      if (h.until < earliest) {
+        earliest = h.until;
+        victim = k;
+      }
+      if (++checked >= 16) break;
+    }
+    if (victim !== undefined) this.hits.delete(victim);
   }
 }
 
