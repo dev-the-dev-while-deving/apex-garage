@@ -295,6 +295,64 @@ struct Shape {
     bends: f64,
 }
 
+/// What a stretch of road is like to drive: its surface and markings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RoadKind {
+    /// An ordinary two-lane road: dashed centre line, edge lines.
+    #[default]
+    Asphalt = 0,
+    /// A trunk road: fresh black asphalt, double centre line with reflective studs.
+    Highway = 1,
+    /// A country lane: worn, patched asphalt with no lines.
+    Lane = 2,
+    /// Packed gravel: loose, less grip, no lines.
+    Gravel = 3,
+    /// Old stone setts through wine and mountain villages: a little less grip, a little more drag.
+    Cobbles = 4,
+}
+
+impl RoadKind {
+    pub const ALL: [RoadKind; 5] = [
+        RoadKind::Asphalt,
+        RoadKind::Highway,
+        RoadKind::Lane,
+        RoadKind::Gravel,
+        RoadKind::Cobbles,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RoadKind::Asphalt => "Road",
+            RoadKind::Highway => "Highway",
+            RoadKind::Lane => "Country lane",
+            RoadKind::Gravel => "Gravel road",
+            RoadKind::Cobbles => "Cobbles",
+        }
+    }
+
+    /// How often each kind turns up in a land, out of 100: asphalt, highway, lane, gravel, cobbles.
+    fn odds(b: Biome) -> [u32; 5] {
+        match b {
+            Biome::City => [100, 0, 0, 0, 0],
+            Biome::Meadow => [40, 20, 35, 0, 5],
+            Biome::Forest | Biome::Marsh => [40, 0, 45, 15, 0],
+            Biome::Desert => [35, 30, 0, 35, 0],
+            Biome::Alpine => [50, 0, 25, 10, 15],
+            Biome::Ghat => [60, 0, 30, 10, 0],
+            Biome::Pass => [50, 0, 0, 50, 0],
+            Biome::Canyon => [40, 15, 0, 45, 0],
+            Biome::Dunes => [30, 20, 0, 50, 0],
+            Biome::SaltFlat => [30, 50, 0, 20, 0],
+            Biome::Volcanic => [45, 0, 0, 55, 0],
+            Biome::Tundra => [30, 0, 20, 50, 0],
+            Biome::Vineyard => [35, 0, 30, 10, 25],
+        }
+    }
+}
+
+/// How long a stretch of one kind of road runs, m (it also changes where the land does).
+const KIND_STRETCH: f64 = 1800.0;
+
 /// A point on the generated road.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoadPoint {
@@ -312,6 +370,8 @@ pub struct RoadPoint {
     pub hairpin: bool,
     /// How much the road here is a bridge over a river or lake, 0 to 1 (the ground falls away beside it).
     pub bridge: f64,
+    /// What kind of road it is here.
+    pub kind: RoadKind,
 }
 
 /// A hidden wonder of the world, one to find in most regions: off the road, seen from afar by its beacon, found by
@@ -563,6 +623,7 @@ struct Near {
     kerb: bool,
     /// How much the road there is a bridge ([`RoadPoint::bridge`]).
     bridge: f64,
+    kind: RoadKind,
     /// Which road it is on: 0 the road being driven, 1.. the branches ([`Endless::spurs`]).
     line: usize,
 }
@@ -874,6 +935,7 @@ impl Line {
             z: p.z + (q.z - p.z) * t,
             kerb: p.kerb,
             bridge: p.bridge + (q.bridge - p.bridge) * t,
+            kind: p.kind,
             line,
         }
     }
@@ -1517,6 +1579,7 @@ impl Endless {
             bridge: self
                 .water_raw(h.x, h.y)
                 .map_or(0.0, |(level, wet)| bridge_weight(level, wet, h.z)),
+            kind: self.road_kind(h.k as f64 * STEP, h.x, h.y, hairpin),
         };
         if let Some(last) = line.pts.back_mut() {
             // Kerbs where either end of a segment is tight (as on circuits).
@@ -2095,6 +2158,34 @@ impl Endless {
         v.into_iter().min_by(|a, b| a.d.total_cmp(&b.d))
     }
 
+    /// The kind of road at distance `s` at `(x, y)`: drawn per stretch from the seed, by the land's odds. The
+    /// first stretch and hairpin flights are always plain asphalt.
+    fn road_kind(&self, s: f64, x: f64, y: f64, hairpin: bool) -> RoadKind {
+        let stretch = (s / KIND_STRETCH).floor() as i64;
+        if stretch < 1 || hairpin || self.hills.iter().any(|h| h.at(x, y).0 > 0.0) {
+            return RoadKind::Asphalt;
+        }
+        let odds = RoadKind::odds(self.biome(x, y));
+        let mut r = (hash(self.seed ^ 0x20AD, stretch, 0) >> 20) % 100;
+        for (k, o) in RoadKind::ALL.iter().zip(odds) {
+            if r < o as u64 {
+                return *k;
+            }
+            r -= o as u64;
+        }
+        RoadKind::Asphalt
+    }
+
+    /// What is under `(x, y)`, and on the road, what kind of road it is.
+    pub fn surface(&self, x: f64, y: f64) -> (Patch, RoadKind) {
+        match self.on_road(x, y) {
+            Some(n) if n.d <= ROAD_WIDTH / 2.0 => (Patch::Asphalt, n.kind),
+            Some(n) if n.kerb && n.d <= EDGE => (Patch::Kerb, n.kind),
+            Some(n) => (Patch::Grass, n.kind),
+            None => (Patch::Grass, RoadKind::Asphalt),
+        }
+    }
+
     /// What is under `(x, y)`.
     pub fn patch(&self, x: f64, y: f64) -> Patch {
         match self.on_road(x, y) {
@@ -2389,6 +2480,35 @@ mod tests {
         }
         assert!(bridges >= 2, "only {bridges} bridges in 40 km");
         assert!(lake && river, "lake {lake}, river {river}");
+    }
+
+    #[test]
+    fn road_kinds_vary_by_stretch_and_suit_the_land() {
+        let mut seen = std::collections::HashSet::new();
+        for seed in [1u64, 2, 3] {
+            let mut e = Endless::new(seed);
+            e.ensure(60_000.0);
+            for p in e.road().iter() {
+                let b = e.biome(p.pos[0], p.pos[1]);
+                seen.insert(p.kind as u8);
+                if p.s < KIND_STRETCH || p.hairpin || b == Biome::City {
+                    assert_eq!(p.kind, RoadKind::Asphalt, "at {} in {}", p.s, b.name());
+                }
+                assert!(RoadKind::odds(b)[p.kind as usize] > 0 || p.kind == RoadKind::Asphalt);
+            }
+            // The surface under the road (midway between samples) agrees with the road's kind.
+            let pts: Vec<RoadPoint> = e.road().iter().copied().collect();
+            let mut agree = 0;
+            for w in pts.windows(2) {
+                let (x, y) = (
+                    (w[0].pos[0] + w[1].pos[0]) / 2.0,
+                    (w[0].pos[1] + w[1].pos[1]) / 2.0,
+                );
+                agree += (e.surface(x, y) == (Patch::Asphalt, w[0].kind)) as usize;
+            }
+            assert!(agree * 100 > pts.len() * 99, "{agree} of {}", pts.len());
+        }
+        assert_eq!(seen.len(), RoadKind::ALL.len(), "kinds seen: {seen:?}");
     }
 
     #[test]

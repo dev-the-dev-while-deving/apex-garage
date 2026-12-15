@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use apex_spec::endless::{Biome, Endless, RoadPoint, EDGE, KERB_WIDTH, ROAD_WIDTH, STEP};
+use apex_spec::endless::{Biome, Endless, RoadKind, RoadPoint, EDGE, KERB_WIDTH, ROAD_WIDTH, STEP};
 use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::MeshData;
@@ -562,11 +562,24 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
         const ACROSS: [f32; 10] = [
             -1.0, -0.744, -0.611, -0.389, -0.256, 0.256, 0.389, 0.611, 0.744, 1.0,
         ];
+        let kind = w[0].kind;
+        let k = (w[0].s / STEP).round() as i64;
+        let base = match kind {
+            RoadKind::Highway => [0.20, 0.21, 0.23],
+            RoadKind::Lane => [0.34, 0.35, 0.34],
+            RoadKind::Gravel => [0.60, 0.52, 0.40],
+            RoadKind::Cobbles => [0.44, 0.42, 0.40],
+            RoadKind::Asphalt => ASPHALT,
+        };
         for (j, x) in ACROSS.windows(2).enumerate() {
-            let col = if j % 2 == 1 {
-                ASPHALT.map(|c| c * 0.8)
-            } else {
-                ASPHALT
+            let col = match kind {
+                // Setts in a checker of slightly different stones.
+                RoadKind::Cobbles if (j as i64 + k) % 2 == 0 => base.map(|c| c * 0.72),
+                RoadKind::Cobbles => base,
+                // Gravel: the wheel tracks packed darker, loose stone between them.
+                RoadKind::Gravel if j % 2 == 1 => base.map(|c| c * 0.78),
+                _ if j % 2 == 1 => base.map(|c| c * 0.8),
+                _ => base,
             };
             let (x0, x1) = (x[0] * hw, x[1] * hw);
             m.quad(
@@ -584,7 +597,10 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
         let cell = (s / 37.0).floor();
         let h = crate::landmarks::hash(0xA5F1, cell as u64);
         let from = cell * 37.0 + crate::landmarks::unit(h, 1) as f64 * 20.0;
-        if crate::landmarks::unit(h, 0) < 0.3
+        let patched = matches!(kind, RoadKind::Asphalt | RoadKind::Lane);
+        let chance = if kind == RoadKind::Lane { 0.7 } else { 0.3 };
+        if patched
+            && crate::landmarks::unit(h, 0) < chance
             && s >= from
             && s < from + 4.0 + crate::landmarks::unit(h, 2) as f64 * 10.0
         {
@@ -603,7 +619,11 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
             );
         }
         let e = Vec3::Z * 0.025;
+        let lined = matches!(kind, RoadKind::Asphalt | RoadKind::Highway);
         for s in [-1.0f32, 1.0] {
+            if !lined {
+                break;
+            }
             let (a0, a1) = (p + l * s * (hw - 0.45), p + l * s * (hw - 0.2));
             let (b0, b1) = (q + lq * s * (hw - 0.45), q + lq * s * (hw - 0.2));
             if s > 0.0 {
@@ -612,15 +632,41 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
                 m.quad([a1 + e, b1 + e, b0 + e, a0 + e], LINE);
             }
         }
-        let k = (w[0].s / STEP).round() as i64;
-        if (k / 2) % 2 == 0 {
+        if kind == RoadKind::Highway {
+            // A double centre line, and a white stud every few metres between.
+            for (c0, c1) in [(-0.26f32, -0.14f32), (0.14, 0.26)] {
+                m.quad(
+                    [
+                        p + l * c0 + e,
+                        q + lq * c0 + e,
+                        q + lq * c1 + e,
+                        p + l * c1 + e,
+                    ],
+                    [0.95, 0.78, 0.22],
+                );
+            }
+            if k % 3 == 0 {
+                let c = 0.07f32;
+                let f = q - p;
+                let stud = Vec3::Z * 0.04;
+                m.quad(
+                    [
+                        p - l * c + stud,
+                        p + f * 0.12 - l * c + stud,
+                        p + f * 0.12 + l * c + stud,
+                        p + l * c + stud,
+                    ],
+                    [1.0, 1.0, 1.0],
+                );
+            }
+        } else if kind == RoadKind::Asphalt && (k / 2) % 2 == 0 {
             let c = 0.08f32;
             m.quad(
                 [p - l * c + e, q - lq * c + e, q + lq * c + e, p + l * c + e],
                 LINE,
             );
         }
-        if w[0].kerb {
+        if w[0].kerb && lined {
             let col = if k % 2 == 0 { KERB_RED } else { LINE };
             for s in [-1.0f32, 1.0] {
                 let (a0, a1) = (p + l * s * hw, p + l * s * (hw + kw));
