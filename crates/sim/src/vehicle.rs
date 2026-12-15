@@ -344,17 +344,36 @@ impl Vehicle {
                 .request_shift(to, tr.top_gear(), tr.shift_time);
             self.pending_shift = 0;
         }
-        if s.auto_shift
-            && !self.powertrain.shifting()
-            && self.powertrain.gear >= 1
-            && self.powertrain.clutch_locked
-        {
-            let rpm = self.powertrain.rpm();
+        if s.auto_shift && !self.powertrain.shifting() && self.powertrain.gear >= 1 {
             let g = self.powertrain.gear;
-            if rpm > p.engine.redline_rpm - 150.0 && g < tr.top_gear() {
+            // The revs the road speed asks for in this gear. Off the road the driven wheels leave the ground over
+            // bumps and spin up to the limiter with the car going no faster: an upshift on the engine's revs then
+            // only takes drive away, gear after gear. So shift up only when the road speed is near the limit too,
+            // and shift down by the road speed when the clutch is slipping (the car stopped dead in a high gear,
+            // say against a tree, would otherwise stay in that gear for good, stuck at full revs).
+            let driven_r = p
+                .corners
+                .iter()
+                .find(|c| c.driven)
+                .map_or(0.3, |c| c.tyre.radius);
+            let road_rpm = crate::powertrain::omega_to_rpm(
+                tr.ratio(g) * self.forward_speed().max(0.0) / driven_r,
+            );
+            let rpm = if self.powertrain.clutch_locked {
+                self.powertrain.rpm()
+            } else {
+                road_rpm
+            };
+            let limit = p.engine.redline_rpm - 150.0;
+            if self.powertrain.clutch_locked
+                && rpm > limit
+                && road_rpm > 0.8 * limit
+                && g < tr.top_gear()
+            {
                 self.powertrain
                     .request_shift(g + 1, tr.top_gear(), tr.shift_time);
             } else if g > 1 {
+                let rpm = rpm.min(road_rpm);
                 let lower_rpm = rpm * tr.ratio(g - 1) / tr.ratio(g);
                 if rpm < p.engine.idle_rpm + 1500.0 && lower_rpm < p.engine.redline_rpm - 800.0 {
                     self.powertrain
@@ -565,6 +584,12 @@ impl Vehicle {
                 let target =
                     eng.idle_rpm + throttle * (eng.peak_torque_rpm() - eng.idle_rpm).max(0.0);
                 let in_rpm = omega_to_rpm(omega_in.abs());
+                if pt.clutch_locked && in_rpm < eng.idle_rpm - 250.0 {
+                    // The gearbox side has been dragged below idle (the wheels stopped dead, say against a wall):
+                    // open up, as an automated manual's anti-stall does, so the engine keeps running.
+                    pt.clutch_locked = false;
+                    pt.auto_clutch = 0.0;
+                }
                 if pt.shifting() {
                     // Clutch held open while the gear changes.
                     pt.auto_clutch = 0.0;
