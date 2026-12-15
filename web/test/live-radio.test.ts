@@ -26,7 +26,7 @@ test('only free, whole, normal-length songs are played', () => {
     { ...ok, id: 'gated', is_stream_gated: true },
     { ...ok, id: 'locked', access: { stream: false } },
     { ...ok, id: 'gone', is_delete: true },
-    { ...ok, id: 'short', duration: 30 },
+    { ...ok, id: 'short', duration: 20 },
     { ...ok, id: 'long', duration: 3600 },
     { ...ok, id: 5 },
     null,
@@ -57,4 +57,31 @@ test('up next wraps round the play order and never repeats the song playing', ()
   assert.deepEqual(upcoming(-1, 3, 8), [0, 1, 2]);
   assert.deepEqual(upcoming(0, 1, 8), []);
   assert.deepEqual(upcoming(0, 0, 8), []);
+});
+
+import { handleFrom, parsePlaylists, setPlaylists, playlists } from '../src/live-radio.ts';
+
+test('an Audius name comes from a handle, @handle or a profile link', () => {
+  assert.equal(handleFrom(' @NightFox '), 'NightFox');
+  assert.equal(handleFrom('https://audius.co/night_fox/playlist/x'), 'night_fox');
+  assert.equal(handleFrom('audius.co/nf'), 'nf');
+  assert.equal(handleFrom('not a name'), '');
+  assert.equal(handleFrom(''), '');
+});
+
+test('your public playlists become stations that play your list', () => {
+  const lists = parsePlaylists({ data: [
+    { id: 'vWywd48', playlist_name: 'Night drive', track_count: 6 },
+    { id: 'priv', playlist_name: 'Secret', is_private: true },
+    { id: 'empty', playlist_name: 'Empty', track_count: 0 },
+    { id: 9, playlist_name: 'Bad' },
+  ] });
+  assert.deepEqual(lists, [{ id: 'vWywd48', name: 'Night drive' }]);
+  setPlaylists([...lists, { id: '../x', name: 'evil' }]);
+  assert.equal(playlists().length, 1);
+  const s = station('pl:vWywd48')!;
+  assert.equal(s.name, 'Night drive');
+  assert.equal(chartUrl(s), 'https://api.audius.co/v1/playlists/vWywd48/tracks?app_name=apex-garage');
+  setPlaylists([]);
+  assert.equal(station('pl:vWywd48'), null);
 });

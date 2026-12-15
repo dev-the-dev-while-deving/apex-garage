@@ -350,6 +350,13 @@
         <div class="stack-8">
           <div class="bar"><span class="label">LIVE RADIO</span><span class="label">FROM AUDIUS</span></div>
           <div class="row gap-6 wrap" role="radiogroup" aria-label="Live radio station" id="radio-stations"></div>
+          <div class="bar"><span class="label">YOUR AUDIUS PLAYLISTS</span><span class="label" id="audius-status">NOT CONNECTED</span></div>
+          <div class="row gap-8 wrap">
+            <input type="text" id="audius-name" class="text-input" placeholder="@your-audius-name" maxlength="64" autocomplete="off" spellcheck="false" aria-label="Your Audius name">
+            <button class="btn small" id="audius-load">LOAD MY PLAYLISTS</button>
+            <button class="btn small" id="audius-forget">FORGET</button>
+          </div>
+          <p class="body muted-text">Make playlists for free at <a href="https://audius.co" target="_blank" rel="noopener">audius.co</a> (browser or phone app), put them in the order you like, then type your Audius name here. Each public playlist becomes a ★ station that plays in your order, and the player's list lets you jump to any song in it. Edit a playlist on Audius and press LOAD again to pick up the changes.</p>
           <a class="body muted-text" id="radio-now" target="_blank" rel="noopener">PICK A STATION TO STREAM THIS WEEK'S TRENDING TRACKS WHILE YOU DRIVE</a>
         </div>
         <div class="stack-8">

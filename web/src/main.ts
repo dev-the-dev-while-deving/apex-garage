@@ -17,7 +17,7 @@ import { dawnCard, booksFromState, readMemory } from './dawn.ts';
 import { chaseOrbit, glide, GLIDE_S, headingOf, titleOrbit, type Orbit } from './title.ts';
 import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
-import { LiveRadio, STATIONS, station, credit } from './live-radio.ts';
+import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
 import { MusicPanel, type PlayerView } from './player.ts';
 import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
@@ -113,6 +113,9 @@ interface Settings {
   beside: boolean;
   /// Live radio station (live-radio.ts), '' for none. When one is picked it plays instead of your own files.
   radio: string;
+  /// Your Audius name, and the public playlists last loaded for it (each one a station).
+  audius: string;
+  lists: { id: string; name: string }[];
 }
 
 /// HUD text as last written, so a frame only touches the page where something changed: rewriting the same text
@@ -127,11 +130,14 @@ let rpmLit = -1;
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
-  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false, radio: '' });
+  curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false, radio: '', audius: '', lists: [] });
 if (typeof settings.traffic !== 'number') settings.traffic = 1;
 if (typeof settings.ownVolume !== 'number') settings.ownVolume = 0.7;
 const ownMusic = new OwnMusic();
 const radio = new LiveRadio();
+if (typeof settings.audius !== 'string') settings.audius = '';
+if (!Array.isArray(settings.lists)) settings.lists = [];
+setPlaylists(settings.lists);
 if (typeof settings.radio !== 'string' || (settings.radio && !station(settings.radio))) settings.radio = '';
 if (typeof settings.beside !== 'boolean') settings.beside = false;
 if (!['auto', 'high', 'low'].includes(settings.quality)) settings.quality = 'auto';
@@ -1665,9 +1671,10 @@ ownMusic.onSong = () => refreshPlayer();
 function radioOn(): boolean {
   return settings.sound && !settings.beside && !!settings.radio;
 }
-{
+function buildStationChips() {
   const row = $('radio-stations');
-  for (const s of [{ id: '', name: 'OFF' }, ...STATIONS]) {
+  row.innerHTML = '';
+  for (const s of [{ id: '', name: 'OFF' }, ...playlists().map((p) => ({ id: p.id, name: `★ ${p.name.toUpperCase()}` })), ...STATIONS]) {
     const b = document.createElement('button');
     b.className = 'chip-btn';
     b.setAttribute('role', 'radio');
@@ -1683,7 +1690,55 @@ function radioOn(): boolean {
     };
     row.appendChild(b);
   }
+  for (const b of all('[data-radio]')) b.setAttribute('aria-checked', String(b.dataset.radio === settings.radio));
 }
+buildStationChips();
+showAudiusLists();
+
+/// Load the public playlists of the Audius name typed in Settings > Sound.
+async function connectAudius() {
+  const input = $<HTMLInputElement>('audius-name');
+  const handle = handleFrom(input.value);
+  const status = $('audius-status');
+  if (!handle) {
+    status.textContent = 'TYPE YOUR AUDIUS NAME, E.G. @NIGHTDRIVER';
+    return;
+  }
+  status.textContent = 'LOADING YOUR PLAYLISTS…';
+  try {
+    const lists = await loadPlaylists(handle);
+    settings.audius = handle;
+    settings.lists = lists.slice(0, 50);
+    setPlaylists(settings.lists);
+    if (settings.radio.startsWith('pl:') && !station(settings.radio)) settings.radio = '';
+    saveSettings();
+    buildStationChips();
+    showAudiusLists();
+    refreshPlayer();
+  } catch (e) {
+    console.warn('could not load Audius playlists:', e);
+    status.textContent = String(e).includes('no such') ? `NO AUDIUS ACCOUNT CALLED @${handle.toUpperCase()}` : 'COULD NOT REACH AUDIUS, TRY AGAIN';
+  }
+}
+function showAudiusLists() {
+  $<HTMLInputElement>('audius-name').value = settings.audius ? `@${settings.audius}` : '';
+  const n = playlists().length;
+  $('audius-status').textContent = !settings.audius ? 'NOT CONNECTED'
+    : n ? `@${settings.audius.toUpperCase()} · ${n} PLAYLIST${n > 1 ? 'S' : ''} (★ BELOW AND IN THE PLAYER)`
+    : `@${settings.audius.toUpperCase()} HAS NO PUBLIC PLAYLISTS YET`;
+}
+$('audius-load').onclick = () => void connectAudius();
+$<HTMLInputElement>('audius-name').onkeydown = (e) => { if (e.key === 'Enter') void connectAudius(); e.stopPropagation(); };
+$('audius-forget').onclick = () => {
+  settings.audius = '';
+  settings.lists = [];
+  setPlaylists([]);
+  if (settings.radio.startsWith('pl:')) { settings.radio = ''; radio.stop(); }
+  saveSettings();
+  buildStationChips();
+  showAudiusLists();
+  refreshPlayer();
+};
 radio.onSong = (t) => {
   const link = $<HTMLAnchorElement>('radio-now');
   if (!t) {
@@ -1760,6 +1815,7 @@ function playerView(): PlayerView {
   const choices = [
     ...(choice ? [] : [{ id: '', name: 'PICK MUSIC…' }]),
     ...(own ? [{ id: 'own', name: 'YOUR SONGS' }] : []),
+    ...playlists().map((p) => ({ id: p.id, name: `★ ${p.name}` })),
     ...STATIONS.map((s) => ({ id: s.id, name: `LIVE · ${s.name}` })),
   ];
   if (settings.radio) {
@@ -1768,7 +1824,7 @@ function playerView(): PlayerView {
     return {
       choice, choices,
       title: t && radio.stationId === st.id ? t.title : radio.playing ? 'TUNING IN…' : st.name,
-      sub: t && radio.stationId === st.id ? `${t.artist} · AUDIUS` : 'TRENDING THIS WEEK ON AUDIUS',
+      sub: t && radio.stationId === st.id ? `${t.artist} · AUDIUS` : st.playlist ? 'YOUR PLAYLIST ON AUDIUS' : 'TRENDING THIS WEEK ON AUDIUS',
       link: t && radio.stationId === st.id ? t.link : '',
       playing: radio.playing,
       queue: radio.queue(8).map((q) => ({ at: q.at, title: q.track.title, sub: q.track.artist })),

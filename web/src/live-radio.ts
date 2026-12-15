@@ -11,7 +11,8 @@ import { upcoming } from './player.ts';
 export const RADIO_APP = 'apex-garage';
 const API = 'https://api.audius.co/v1';
 
-export interface Station { readonly id: string; readonly name: string; readonly genre: string }
+/// A station: an Audius genre chart, or (with `playlist`) one of your own Audius playlists.
+export interface Station { readonly id: string; readonly name: string; readonly genre: string; readonly playlist?: string }
 
 /// The stations in Settings > Sound: Audius genres that suit a night drive.
 export const STATIONS: readonly Station[] = [
@@ -25,12 +26,63 @@ export const STATIONS: readonly Station[] = [
   { id: 'rock', name: 'ROCK', genre: 'Rock' },
 ];
 
-export function station(id: string): Station | null {
-  return STATIONS.find((s) => s.id === id) ?? null;
+// ---------- Your own Audius playlists ----------
+// Make playlists at audius.co (free account, browser or phone app), type your Audius name in the game, and each
+// public playlist becomes a station that plays in your order.
+
+let mine: Station[] = [];
+
+/// The playlists loaded for your Audius name, as stations ("pl:" + the playlist's id).
+export function setPlaylists(list: readonly { id: string; name: string }[]) {
+  mine = list
+    .filter((p) => typeof p?.id === 'string' && /^[A-Za-z0-9]{1,16}$/.test(p.id) && typeof p.name === 'string')
+    .map((p) => ({ id: `pl:${p.id}`, name: p.name.trim().slice(0, 40) || 'PLAYLIST', genre: '', playlist: p.id }));
+}
+export function playlists(): readonly Station[] {
+  return mine;
 }
 
-/// The chart a station plays: this week's trending tracks in its genre.
+/// An Audius name from what was typed: "@name", "name" or a profile link. '' when it can't be one.
+export function handleFrom(input: string): string {
+  let t = input.trim();
+  const m = t.match(/^(?:https?:\/\/)?(?:www\.)?audius\.co\/([^/?#]+)/i);
+  if (m) t = m[1];
+  t = t.replace(/^@/, '');
+  return /^[A-Za-z0-9_.]{1,40}$/.test(t) ? t : '';
+}
+
+/// The public playlists and albums in a `/users/{id}/playlists` answer.
+export function parsePlaylists(data: unknown): { id: string; name: string }[] {
+  const list = Array.isArray((data as { data?: unknown })?.data) ? (data as { data: Record<string, unknown>[] }).data : [];
+  const out: { id: string; name: string }[] = [];
+  for (const p of list) {
+    if (typeof p?.id !== 'string' || typeof p.playlist_name !== 'string') continue;
+    if (p.is_private === true || p.is_delete === true || p.is_stream_gated === true) continue;
+    if (typeof p.track_count === 'number' && p.track_count < 1) continue;
+    out.push({ id: p.id, name: p.playlist_name });
+  }
+  return out;
+}
+
+/// Find an Audius account by name and read its public playlists.
+export async function loadPlaylists(handle: string): Promise<{ id: string; name: string }[]> {
+  const who = await fetch(`${API}/users/handle/${encodeURIComponent(handle)}?app_name=${RADIO_APP}`);
+  if (who.status === 404) throw new Error('no such Audius name');
+  if (!who.ok) throw new Error(`user ${who.status}`);
+  const id = ((await who.json()) as { data?: { id?: unknown } })?.data?.id;
+  if (typeof id !== 'string') throw new Error('no such Audius name');
+  const res = await fetch(`${API}/users/${encodeURIComponent(id)}/playlists?app_name=${RADIO_APP}&limit=50`);
+  if (!res.ok) throw new Error(`playlists ${res.status}`);
+  return parsePlaylists(await res.json());
+}
+
+export function station(id: string): Station | null {
+  return STATIONS.find((s) => s.id === id) ?? mine.find((s) => s.id === id) ?? null;
+}
+
+/// The songs a station plays: this week's trending tracks in its genre, or your playlist in its order.
 export function chartUrl(s: Station): string {
+  if (s.playlist) return `${API}/playlists/${encodeURIComponent(s.playlist)}/tracks?app_name=${RADIO_APP}`;
   return `${API}/tracks/trending?app_name=${RADIO_APP}&time=week&genre=${encodeURIComponent(s.genre)}`;
 }
 
@@ -47,7 +99,7 @@ interface ApiTrack {
   access?: { stream?: unknown } | null; user?: { name?: unknown; handle?: unknown } | null;
 }
 
-/// The songs a chart can play: free to stream, not deleted, longer than a minute and under fifteen.
+/// The songs a chart can play: free to stream, not deleted, longer than 30 seconds and under fifteen minutes.
 export function playable(data: unknown): RadioTrack[] {
   const list = Array.isArray((data as { data?: unknown })?.data) ? (data as { data: ApiTrack[] }).data : [];
   const out: RadioTrack[] = [];
@@ -56,7 +108,7 @@ export function playable(data: unknown): RadioTrack[] {
     if (t.is_streamable === false || t.is_stream_gated === true || t.is_delete === true || t.is_available === false) continue;
     if (t.access && t.access.stream === false) continue;
     const d = typeof t.duration === 'number' ? t.duration : 0;
-    if (d < 60 || d > 900) continue;
+    if (d < 30 || d > 900) continue;
     const artist = typeof t.user?.name === 'string' && t.user.name ? t.user.name : typeof t.user?.handle === 'string' ? t.user.handle : 'Unknown artist';
     const link = typeof t.permalink === 'string' && t.permalink.startsWith('/') ? `https://audius.co${t.permalink}` : 'https://audius.co';
     out.push({ id: t.id, title: t.title.trim().slice(0, 64), artist: artist.trim().slice(0, 40), link });
@@ -188,9 +240,9 @@ export class LiveRadio {
       const list = playable(await res.json());
       if (!this.playing || this.st !== s) return;
       if (!list.length) throw new Error('no playable songs');
-      // Start somewhere new each night, then go down the chart.
+      // A chart starts somewhere new each night; your playlist starts at the top, in your order.
       this.list = list;
-      this.at = Math.floor(Math.random() * list.length) - 1;
+      this.at = s.playlist ? -1 : Math.floor(Math.random() * list.length) - 1;
       await this.next();
     } catch (e) {
       console.warn('radio could not tune in:', e);
