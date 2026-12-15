@@ -252,17 +252,71 @@ let controlsReturn = 'title';
 /// Where Escape goes from each menu screen: one step back up the menu tree.
 const ESCAPE_TO: Record<string, string> = { controls: 'title' };
 
+/// Whether the player asked their system for less motion: transitions then cut (almost) straight away.
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+/// Screens that fade out rather than vanish (each fades in by itself, see style.css's screen-in), and how long, ms.
+const FADES_OUT = new Set(['loading', 'pause', 'controls', 'photo', 'dawn', 'garage']);
+const FADE_MS = 220;
+/// Hide a screen or panel, fading it out first where it has an exit (its `.out` class) and motion is wanted.
+function fadeHide(el: HTMLElement, fade = true) {
+  if (el.hidden || el.classList.contains('out')) return;
+  if (!fade || calm) { el.hidden = true; return; }
+  el.classList.add('out');
+  el.dataset.outAt = String(window.setTimeout(() => {
+    if (!el.classList.contains('out')) return;
+    el.classList.remove('out');
+    el.hidden = true;
+  }, FADE_MS));
+}
+/// Whether a panel is up (and not on its way out).
+const isOpen = (el: HTMLElement) => !el.hidden && !el.classList.contains('out');
+/// Show a screen or panel, cancelling a fade-out still running on it.
+function fadeShow(el: HTMLElement) {
+  clearTimeout(Number(el.dataset.outAt ?? 0));
+  el.classList.remove('out');
+  el.hidden = false;
+}
+
 function show(name: string) {
   const prev = screen;
   if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
   updateMenuAudio();
-  for (const id of screens) $(id).hidden = id !== name && !((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
+  for (const id of screens) {
+    const on = id === name || ((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
+    if (on) fadeShow($(id));
+    else fadeHide($(id), FADES_OUT.has(id));
+  }
   // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
   const first = $(name).querySelector<HTMLElement>('.primary:not([disabled]):not([hidden])') ?? $(name).querySelector<HTMLElement>('button:not([disabled])');
   if (name === 'pause') pushDialog($('pause'), first);
   else if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
 }
+
+/// The curtain: a fade to black and back over a change of world (a new road, the next night, back to the title),
+/// so the picture never jumps. `change` runs while the screen is black; the curtain lifts once the new world has
+/// had a few frames to draw.
+let curtainBusy = false;
+function curtain(change: () => void | Promise<void>) {
+  if (curtainBusy) return;
+  const c = $('curtain');
+  if (calm) { void change(); return; }
+  curtainBusy = true;
+  c.hidden = false;
+  requestAnimationFrame(() => c.classList.add('on'));
+  window.setTimeout(async () => {
+    try { await change(); } finally {
+      let frames = 0;
+      const lift = () => {
+        if (++frames < 4) { requestAnimationFrame(lift); return; }
+        c.classList.remove('on');
+        window.setTimeout(() => { if (!c.classList.contains('on')) c.hidden = true; curtainBusy = false; }, CURTAIN_MS);
+      };
+      requestAnimationFrame(lift);
+    }
+  }, CURTAIN_MS);
+}
+const CURTAIN_MS = 380;
 
 // ---------- Engine start-up ----------
 
@@ -512,6 +566,10 @@ window.addEventListener('keydown', (e) => {
   const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
   if (e.target instanceof HTMLInputElement && e.target.type === 'range' && k !== 'Escape') return;
   if (inInput) return;
+  if (screen === 'pause' && (isOpen($('explorer')) || isOpen($('album')))) {
+    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB') { e.preventDefault(); closePausePanel(); }
+    return;
+  }
   if (screen === 'hud' || screen === 'pause') {
     if (k === 'Escape' || k === 'KeyP') { e.preventDefault(); togglePause(); return; }
   }
@@ -535,8 +593,8 @@ window.addEventListener('keydown', (e) => {
       if (!MUSIC && endlessSeed !== null && k === 'KeyM') musicNext();
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
       if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
-      if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
-      if (endlessSeed !== null && k === 'Tab') { e.preventDefault(); showExplorer($('explorer').hidden); }
+      if (endlessSeed !== null && k === 'KeyB') showAlbum(!isOpen($('album')));
+      if (endlessSeed !== null && k === 'Tab') { e.preventDefault(); showExplorer(!isOpen($('explorer'))); }
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
@@ -1158,14 +1216,32 @@ function drawExplorer(canvas: HTMLCanvasElement) {
 let explorerTimer = 0;
 function showExplorer(on: boolean) {
   const el = $('explorer');
-  el.hidden = !on;
+  if (on) fadeShow(el); else fadeHide(el);
   clearInterval(explorerTimer);
   if (on) {
     drawExplorer($('explorer-map') as HTMLCanvasElement);
     explorerTimer = window.setInterval(() => drawExplorer($('explorer-map') as HTMLCanvasElement), 1000);
   }
 }
-$('explorer-close').onclick = () => showExplorer(false);
+$('explorer-close').onclick = () => closePausePanel();
+
+/// From the pause menu: the map or the postcards over the paused road (the pause menu steps aside until they close),
+/// so touch and gamepad players reach them too.
+function pausePanel(which: 'explorer' | 'album') {
+  if (screen !== 'pause' || endlessSeed === null) return;
+  fadeHide($('pause'));
+  if (which === 'explorer') showExplorer(true); else showAlbum(true);
+  $(`${which}-close`).focus({ preventScroll: true });
+}
+/// Close the map or postcards; from the pause menu, the menu comes back.
+function closePausePanel() {
+  showExplorer(false);
+  showAlbum(false);
+  if (screen === 'pause') {
+    fadeShow($('pause'));
+    pushDialog($('pause'), $('pause').querySelector<HTMLElement>('.primary'));
+  }
+}
 
 /// Draw tonight's route on a canvas: the road coloured by region, a ring where each fork was taken.
 /// Tonight's physics measurements (lessons.ts).
@@ -1300,8 +1376,8 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
 /// The postcard album (B on the endless road, and from the setup card).
 function showAlbum(on: boolean) {
   const el = $('album');
-  el.hidden = !on;
-  if (!on) return;
+  if (!on) { fadeHide(el); return; }
+  fadeShow(el);
   const keys = albumKeys();
   const extra = [...postcards].filter((k) => !keys.includes(k));
   $('album-count').textContent = `${keys.filter((k) => postcards.has(k)).length} OF ${keys.length}`;
@@ -1310,7 +1386,7 @@ function showAlbum(on: boolean) {
     return `<div class="postcard${got ? ' got' : ''}">${got ? '' : '? '}${stampLabel(k)}</div>`;
   }).join('');
 }
-$('album-close').onclick = () => showAlbum(false);
+$('album-close').onclick = () => closePausePanel();
 
 const SKY_NEWS: Record<Sky, string> = { clear: ' · SKIES CLEARING', cloudy: ' · CLOUD ROLLING IN', rain: ' · RAIN AHEAD', fog: ' · MIST AHEAD' };
 
@@ -1492,7 +1568,7 @@ async function driveFromGarage() {
   startEndless();
 }
 
-$('garage-drive').onclick = () => { void driveFromGarage(); };
+$('garage-drive').onclick = () => curtain(driveFromGarage);
 $('garage-back').onclick = () => show('dawn');
 
 /// Sunrise: stop the night, add it up, and show the dawn card (dawn.ts).
@@ -1659,8 +1735,14 @@ function stopGuide() {
 
 function flash(text: string, ms: number) {
   const el = $('hud-message');
+  if (isOpen(el) && el.textContent !== text) {
+    // A new message over an old one: play its entrance again.
+    el.classList.remove('again');
+    void el.offsetWidth;
+    el.classList.add('again');
+  }
   el.textContent = text;
-  el.hidden = false;
+  fadeShow(el);
   messageUntil = performance.now() + ms;
 }
 
@@ -1732,7 +1814,7 @@ function updateHud(s: Float32Array, now: number) {
     $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;
     $('as-esc').className = 'chip on';
   }
-  if (now > messageUntil) $('hud-message').hidden = true;
+  if (now > messageUntil) fadeHide($('hud-message'));
 }
 
 function fillPause() {
@@ -2206,12 +2288,15 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': startEndless(); break;
-      case 'quit': quit(); break;
+      case 'restart': curtain(() => startEndless()); break;
+      case 'quit': curtain(() => quit()); break;
       case 'photo': enterPhoto(); break;
+      case 'map': pausePanel('explorer'); break;
+      case 'album': pausePanel('album'); break;
+      case 'unstick': resetCar(); togglePause(); break;
       case 'copy-world': copyWorld(b); break;
       case 'run-card': shareRunCard(b); break;
-      case 'next-night': saveValue('apex.setup.change', ''); startEndless(); break;
+      case 'next-night': saveValue('apex.setup.change', ''); curtain(() => startEndless()); break;
       case 'garage': openGarage(); break;
       case 'keep-driving': keepDriving(); break;
     }
@@ -2219,11 +2304,11 @@ for (const b of all('[data-action]')) {
 }
 $('drive').onclick = () => startEndless();
 // The day's shared road: the same world for everyone today, built fresh rather than the one behind the menu.
-$('daily').onclick = () => {
+$('daily').onclick = () => curtain(() => {
   sharedWorld = dailySeed(new Date());
   titleRoad = null;
   startEndless();
-};
+});
 $('daily-hint').textContent = `ONE WORLD FOR EVERYONE TODAY · ${worldCode(dailySeed(new Date()))}`;
 
 /// Copy a link to this world, so a friend can drive the same land and roads.
