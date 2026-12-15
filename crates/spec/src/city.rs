@@ -516,8 +516,8 @@ mod tests {
     #[test]
     fn tunnel_walkways_are_walls() {
         let mut e = Endless::new(2024);
-        e.ensure(12_000.0);
-        let t = tunnels(&e, 0.0, 11_000.0);
+        e.ensure(40_000.0);
+        let t = tunnels(&e, 0.0, 39_000.0);
         let (a, b) = t[0];
         let mut near = |s: f64, f: TunnelVisitor<'_>| {
             let ts = tunnels(&e, s - 10.0, s + 10.0);

@@ -64,4 +64,4 @@ export function fitter(route: readonly { x: number; y: number }[], w: number, h:
 }
 
 /// The CSS colour of a region on the map and the HUD (the same hues as its sign panel, crates/render/src/places.rs).
-export const REGION_COLOURS = ['#8cf273', '#40cc66', '#ffc766', '#80ccff', '#4dff99', '#ebf2ff', '#ff7340', '#ff59e6'];
+export const REGION_COLOURS = ['#8cf273', '#40cc66', '#ffc766', '#80ccff', '#4dff99', '#ebf2ff', '#ff7340', '#ff59e6', '#ffb35c', '#f4f4fa', '#ff4a1c', '#a8d4ff'];

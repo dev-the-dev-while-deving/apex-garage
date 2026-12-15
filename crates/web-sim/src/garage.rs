@@ -235,17 +235,8 @@ pub fn build_vehicle(base: &str, parts: &str) -> Result<Vehicle, String> {
 
 /// Peak power from the full-throttle curve (with the exhaust's torque scale), sampled every 50 rpm: `(kW, rpm)`.
 fn peak_power(p: &VehicleParams) -> (f64, f64) {
-    let e = &p.engine;
-    let mut best = (0.0, 0.0);
-    let mut rpm = e.idle_rpm;
-    while rpm <= e.redline_rpm {
-        let kw = e.full_torque(rpm) * rpm * std::f64::consts::TAU / 60.0 / 1000.0;
-        if kw > best.0 {
-            best = (kw, rpm);
-        }
-        rpm += 50.0;
-    }
-    best
+    let (w, rpm) = p.engine.peak_power();
+    (w / 1000.0, rpm)
 }
 
 /// A dyno sheet: the engine's full-throttle torque and power from idle to the redline, at the crank and (through
@@ -255,15 +246,26 @@ pub fn dyno(car: &Vehicle) -> Result<Value, ParamsError> {
     let e = &p.engine;
     let eff = p.transmission.efficiency;
     let (mut rpm, mut torque, mut power, mut wheel) = (vec![], vec![], vec![], vec![]);
-    let mut r = (e.idle_rpm / 100.0).ceil() * 100.0;
-    while r <= e.redline_rpm + 1e-6 {
-        let t = e.full_torque(r);
-        let kw = t * r * std::f64::consts::TAU / 60.0 / 1000.0;
-        rpm.push(r);
-        torque.push((t * 10.0).round() / 10.0);
-        power.push((kw * 10.0).round() / 10.0);
-        wheel.push((kw * eff * 10.0).round() / 10.0);
-        r += 100.0;
+    if e.idle_rpm.is_finite() && e.redline_rpm.is_finite() {
+        let lo = e
+            .idle_rpm
+            .clamp(0.0, apex_sim::params::EngineParams::MAX_SAMPLE_RPM);
+        let hi = e
+            .redline_rpm
+            .clamp(0.0, apex_sim::params::EngineParams::MAX_SAMPLE_RPM);
+        let start = (lo / 100.0).ceil() * 100.0;
+        if start <= hi + 1e-6 {
+            let steps = (((hi + 1e-6) - start) / 100.0).floor() as usize;
+            for i in 0..=steps {
+                let r = start + i as f64 * 100.0;
+                let t = e.full_torque(r);
+                let kw = t * r * std::f64::consts::TAU / 60.0 / 1000.0;
+                rpm.push(r);
+                torque.push((t * 10.0).round() / 10.0);
+                power.push((kw * 10.0).round() / 10.0);
+                wheel.push((kw * eff * 10.0).round() / 10.0);
+            }
+        }
     }
     let (kw, kw_rpm) = peak_power(&p);
     let (nm, nm_rpm) =
@@ -344,13 +346,7 @@ fn limits_from_runs(
 ) -> apex_sim::racing_line::CarLimits {
     const G: f64 = 9.81;
     let v0: f64 = 100.0 / 3.6;
-    let e = &p.engine;
-    let mut peak: f64 = 0.0;
-    let mut rpm = e.idle_rpm;
-    while rpm <= e.redline_rpm {
-        peak = peak.max(e.full_torque(rpm) * rpm * std::f64::consts::TAU / 60.0);
-        rpm += 50.0;
-    }
+    let peak = p.engine.peak_power().0;
     let front_share = p.cg_to_rear / p.wheelbase;
     let (driven_share, k) = match p.transmission.driven_axle {
         apex_spec::Axle::Front => (front_share, -1.0),

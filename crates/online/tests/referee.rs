@@ -97,6 +97,55 @@ fn broken_cars_and_tracks_are_refused() {
 }
 
 #[test]
+fn oversized_tracks_are_refused_by_referee() {
+    let alternating: Vec<[f64; 2]> = (0..20)
+        .map(|i| {
+            if i % 2 == 0 {
+                [-20_000.0, -20_000.0]
+            } else {
+                [20_000.0, 20_000.0]
+            }
+        })
+        .collect();
+    let long_json = serde_json::json!({
+        "format": apex_spec::TRACK_FORMAT,
+        "id": "oversized",
+        "name": "Oversized",
+        "width_m": 12.0,
+        "control_points": alternating,
+    })
+    .to_string();
+    let err = Referee::new(&long_json, "fun", 3)
+        .err()
+        .expect("oversized chord track should be refused");
+    assert!(err.contains("longer than 50 km"), "{err}");
+    assert!(apex_web_sim::load_track(&long_json).is_err());
+
+    let too_many: Vec<[f64; 2]> = (0..=apex_spec::MAX_CONTROL_POINTS)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / (apex_spec::MAX_CONTROL_POINTS + 1) as f64;
+            [500.0 * a.cos(), 500.0 * a.sin()]
+        })
+        .collect();
+    let many_json = serde_json::json!({
+        "format": apex_spec::TRACK_FORMAT,
+        "id": "many-points",
+        "name": "Many Points",
+        "width_m": 12.0,
+        "control_points": too_many,
+    })
+    .to_string();
+    let err = Referee::new(&many_json, "fun", 3)
+        .err()
+        .expect("track with too many control points should be refused");
+    assert!(
+        err.contains(&apex_spec::MAX_CONTROL_POINTS.to_string()),
+        "{err}"
+    );
+    assert!(apex_web_sim::load_track(&many_json).is_err());
+}
+
+#[test]
 fn track_keys_follow_the_layout() {
     let a = apex_online::track_key("").unwrap();
     assert_eq!(a, apex_online::track_key(TEST_LOOP).unwrap());

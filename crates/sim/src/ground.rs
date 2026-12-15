@@ -259,7 +259,12 @@ impl Ground for EndlessGround {
             apex_spec::Patch::Asphalt => Surface::ASPHALT,
             apex_spec::Patch::Kerb => Surface::KERB,
             apex_spec::Patch::Grass => match e.biome(x) {
-                apex_spec::Biome::Desert | apex_spec::Biome::Canyon => Surface::SAND,
+                apex_spec::Biome::Desert | apex_spec::Biome::Canyon | apex_spec::Biome::Dunes => {
+                    Surface::SAND
+                }
+                // Hard salt crust grips like a kerb; lava fields are loose cinder.
+                apex_spec::Biome::SaltFlat => Surface::KERB,
+                apex_spec::Biome::Volcanic => Surface::GRAVEL,
                 // The city's verges are paved.
                 apex_spec::Biome::City => Surface::KERB,
                 _ => Surface::GRASS,
