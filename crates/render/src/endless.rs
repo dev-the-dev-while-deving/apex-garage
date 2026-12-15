@@ -24,7 +24,6 @@ const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
 const CHUNK: usize = apex_spec::city::CHUNK;
 
-const ASPHALT: [f32; 3] = [0.30, 0.31, 0.34];
 /// The night sky held in still water.
 const WATER: [f32; 3] = [0.045, 0.075, 0.13];
 const LINE: [f32; 3] = [0.92, 0.92, 0.9];
@@ -545,7 +544,16 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
 }
 
 /// The road between samples `pts[0]` and `pts[last]`: asphalt, edge lines, a dashed centre line, kerbs.
-pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
+/// The road as two meshes: the running surface, drawn with the road material ([`ROAD_MATERIAL`]) so the
+/// shader paints asphalt, setts or gravel per pixel at their true size, and the marks on it (lines, studs,
+/// kerbs) as ordinary matte surfaces.
+///
+/// The surface's vertex colours are not colours: red and green carry the road's direction (as `0.5 + 0.5 *
+/// dir`), and blue carries the road kind and the position across the road, as `(kind + 0.98 * across) / 6`
+/// with `across` from 0 (left edge) to 1 (right edge) and kind 0 asphalt, 1 highway, 2 lane, 3 gravel, 4 cobbles,
+/// 5 a patch of newer asphalt.
+pub fn road_mesh(pts: &[RoadPoint]) -> (MeshData, MeshData) {
+    let mut surf = MeshData::default();
     let mut m = MeshData::default();
     let hw = (ROAD_WIDTH / 2.0) as f32;
     let kw = KERB_WIDTH as f32;
@@ -558,38 +566,32 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
     for w in pts.windows(2) {
         let ((p, l), (q, lq)) = (at(&w[0]), at(&w[1]));
         let up = Vec3::Z * 0.02;
-        // The asphalt in strips across: the wheel tracks of each lane worn darker and smoother.
-        const ACROSS: [f32; 10] = [
-            -1.0, -0.744, -0.611, -0.389, -0.256, 0.256, 0.389, 0.611, 0.744, 1.0,
-        ];
         let kind = w[0].kind;
         let k = (w[0].s / STEP).round() as i64;
-        let base = match kind {
-            RoadKind::Highway => [0.20, 0.21, 0.23],
-            RoadKind::Lane => [0.34, 0.35, 0.34],
-            RoadKind::Gravel => [0.60, 0.52, 0.40],
-            RoadKind::Cobbles => [0.44, 0.42, 0.40],
-            RoadKind::Asphalt => ASPHALT,
+        let code = |kind: f32, across: f32, d: [f64; 2]| {
+            [
+                0.5 + 0.5 * d[0] as f32,
+                0.5 + 0.5 * d[1] as f32,
+                (kind + 0.98 * across.clamp(0.0, 1.0)) / 6.0,
+            ]
         };
-        for (j, x) in ACROSS.windows(2).enumerate() {
-            let col = match kind {
-                // Setts in a checker of slightly different stones.
-                RoadKind::Cobbles if (j as i64 + k) % 2 == 0 => base.map(|c| c * 0.72),
-                RoadKind::Cobbles => base,
-                // Gravel: the wheel tracks packed darker, loose stone between them.
-                RoadKind::Gravel if j % 2 == 1 => base.map(|c| c * 0.78),
-                _ if j % 2 == 1 => base.map(|c| c * 0.8),
-                _ => base,
-            };
-            let (x0, x1) = (x[0] * hw, x[1] * hw);
-            m.quad(
+        let kn = road_kind_code(kind);
+        // Two strips across, so `across` interpolates exactly between the edges.
+        for (x0, x1) in [(-1.0f32, 0.0f32), (0.0, 1.0)] {
+            let (a0, a1) = (x0 * 0.5 + 0.5, x1 * 0.5 + 0.5);
+            surf.quad_colored(
                 [
-                    p + l * x0 + up,
-                    q + lq * x0 + up,
-                    q + lq * x1 + up,
-                    p + l * x1 + up,
+                    p + l * x0 * hw + up,
+                    q + lq * x0 * hw + up,
+                    q + lq * x1 * hw + up,
+                    p + l * x1 * hw + up,
                 ],
-                col,
+                [
+                    code(kn, a0, w[0].dir),
+                    code(kn, a0, w[1].dir),
+                    code(kn, a1, w[1].dir),
+                    code(kn, a1, w[0].dir),
+                ],
             );
         }
         // Now and then a patch of newer, darker asphalt over one lane.
@@ -608,14 +610,20 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
             let (x0, x1) = (side * 0.4, side * (hw - 0.6));
             let (x0, x1) = if side > 0.0 { (x0, x1) } else { (x1, x0) };
             let e = Vec3::Z * 0.022;
-            m.quad(
+            let (u0, u1) = (x0 / (2.0 * hw) + 0.5, x1 / (2.0 * hw) + 0.5);
+            surf.quad_colored(
                 [
                     p + l * x0 + e,
                     q + lq * x0 + e,
                     q + lq * x1 + e,
                     p + l * x1 + e,
                 ],
-                ASPHALT.map(|c| c * 0.74),
+                [
+                    code(5.0, u0, w[0].dir),
+                    code(5.0, u0, w[1].dir),
+                    code(5.0, u1, w[1].dir),
+                    code(5.0, u1, w[0].dir),
+                ],
             );
         }
         let e = Vec3::Z * 0.025;
@@ -679,7 +687,20 @@ pub fn road_mesh(pts: &[RoadPoint]) -> MeshData {
             }
         }
     }
-    m
+    (surf, m)
+}
+
+/// Draw-item alpha that selects the road material in the scene shader (see [`road_mesh`]).
+pub const ROAD_MATERIAL: f32 = 7.0;
+
+fn road_kind_code(kind: RoadKind) -> f32 {
+    match kind {
+        RoadKind::Asphalt => 0.0,
+        RoadKind::Highway => 1.0,
+        RoadKind::Lane => 2.0,
+        RoadKind::Gravel => 3.0,
+        RoadKind::Cobbles => 4.0,
+    }
 }
 
 /// Parapet blocks on the drop-off side of mountain roads (ghats and passes), painted in alternating yellow and
@@ -845,6 +866,8 @@ struct Tile {
 /// A built road chunk: its solid mesh, the glowing parts (city lights, tunnel strips) and its lights.
 struct Chunk {
     mesh: MeshId,
+    /// The running surface, drawn with the road material.
+    road: Option<MeshId>,
     glow: Option<MeshId>,
     lamps: Vec<StreetLamp>,
 }
@@ -946,6 +969,7 @@ impl EndlessScene {
                 for k in redo {
                     if let Some(c) = self.chunks.remove(&k) {
                         self.free.push(c.mesh);
+                        self.free.extend(c.road);
                         self.free.extend(c.glow);
                     }
                 }
@@ -958,6 +982,7 @@ impl EndlessScene {
                 for k in legs {
                     if let Some(c) = self.spur_chunks.remove(&k) {
                         self.free.push(c.mesh);
+                        self.free.extend(c.road);
                         self.free.extend(c.glow);
                     }
                 }
@@ -984,6 +1009,7 @@ impl EndlessScene {
         for k in stale {
             if let Some(c) = self.chunks.remove(&k) {
                 self.free.push(c.mesh);
+                self.free.extend(c.road);
                 self.free.extend(c.glow);
             }
         }
@@ -1001,7 +1027,9 @@ impl EndlessScene {
             };
             let (s0, s1) = (pts[0].s, pts[pts.len() - 1].s);
             let tunnels = crate::tunnel::tunnels(&self.road, s0 - 200.0, s1 + 200.0);
-            let mut mesh = road_mesh(&pts);
+            let (surface, mut mesh) = road_mesh(&pts);
+            let road =
+                (!surface.vertices.is_empty()).then(|| self.upload(renderer, device, &surface));
             let mut glow = MeshData::default();
             let mut lamps = Vec::new();
             roadside(&self.road, &pts, &tunnels, &mut mesh);
@@ -1018,6 +1046,7 @@ impl EndlessScene {
                 k,
                 Chunk {
                     mesh: id,
+                    road,
                     glow,
                     lamps,
                 },
@@ -1046,6 +1075,7 @@ impl EndlessScene {
         for k in stale {
             if let Some(c) = self.spur_chunks.remove(&k) {
                 self.free.push(c.mesh);
+                self.free.extend(c.road);
                 self.free.extend(c.glow);
             }
         }
@@ -1066,13 +1096,16 @@ impl EndlessScene {
             for p in &mut pts {
                 p.z -= 0.03;
             }
-            let mut mesh = road_mesh(&pts);
+            let (surface, mut mesh) = road_mesh(&pts);
+            let road =
+                (!surface.vertices.is_empty()).then(|| self.upload(renderer, device, &surface));
             roadside(&self.road, &pts, &[], &mut mesh);
             let id_mesh = self.upload(renderer, device, &mesh);
             self.spur_chunks.insert(
                 (id, k),
                 Chunk {
                     mesh: id_mesh,
+                    road,
                     glow: None,
                     lamps: Vec::new(),
                 },
@@ -1192,6 +1225,18 @@ impl EndlessScene {
                 }),
         );
         out.extend(self.spur_chunks.values().map(|c| item(c.mesh)));
+        // The road surfaces, in the road material.
+        out.extend(
+            self.chunks
+                .values()
+                .chain(self.spur_chunks.values())
+                .filter_map(|c| c.road)
+                .map(|mesh| DrawItem {
+                    mesh,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, ROAD_MATERIAL],
+                }),
+        );
         for (m, g) in self.wonders.values() {
             out.push(item(*m));
             if let Some(g) = g {
