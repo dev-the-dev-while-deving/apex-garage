@@ -90,6 +90,59 @@ fn streets(
     // Streetlights.
     lamps.extend(crate::street::lamps_along(points, step, half_width + 0.4));
 
+    // Street furniture on the pavements: bollards at the kerb, bins and benches, and cables slung across the
+    // street between the buildings.
+    let every = (12.0 / step).round().max(1.0) as usize;
+    for (j, i) in (0..n).step_by(every).enumerate() {
+        let (p, f) = at(i);
+        let left = Vec3::new(-f.y, f.x, 0.0);
+        let yaw = f.y.atan2(f.x);
+        for side in [-1.0f32, 1.0] {
+            let kerb = p + left * side * (hw + 0.45);
+            for k in [-1.5f32, 0.0, 1.5] {
+                put(
+                    kerb + f * k + Vec3::Z * 0.6,
+                    Vec3::new(0.18, 0.18, 0.8),
+                    yaw,
+                    [0.22, 0.22, 0.24, 1.0],
+                );
+            }
+            match (rng.next() * 4.0) as i32 {
+                0 => put(
+                    p + left * side * (hw + pave - 1.0) + f * 4.0 + Vec3::Z * 0.65,
+                    Vec3::new(0.6, 0.6, 1.0),
+                    yaw,
+                    [0.12, 0.2, 0.14, 1.0],
+                ),
+                1 => {
+                    let at = p + left * side * (hw + pave - 1.2) + f * 4.0;
+                    put(
+                        at + Vec3::Z * 0.6,
+                        Vec3::new(1.8, 0.5, 0.08),
+                        yaw,
+                        [0.3, 0.2, 0.12, 1.0],
+                    );
+                    put(
+                        at + Vec3::Z * 0.3,
+                        Vec3::new(1.6, 0.4, 0.5),
+                        yaw,
+                        [0.1, 0.1, 0.11, 1.0],
+                    );
+                }
+                _ => {}
+            }
+        }
+        if j % 3 == 1 {
+            let across = hw + pave + 2.0;
+            put(
+                p + Vec3::Z * (7.5 + rng.next()) + f * rng.range(-3.0, 3.0),
+                Vec3::new(0.06, across * 2.0, 0.06),
+                yaw,
+                [0.05, 0.05, 0.06, 1.0],
+            );
+        }
+    }
+
     // Buildings: the footprints come from `lots` (shared with the physics); the dressing is decided here.
     for lot in lots {
         if lot.kind != LotKind::Building {
@@ -175,6 +228,60 @@ fn streets(
                     }
                 }
             }
+            // Every window, lit or dark, gets a sill, so the facade has a rhythm even where nobody is home.
+            let toward = -left * side;
+            for row in 0..rows.clamp(0, 14) {
+                for col in 0..cols.max(0) {
+                    let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
+                    let up = 4.5 + row as f32 * 3.6;
+                    put(
+                        face + f * along + Vec3::Z * (p.z + up - 0.82) + toward * 0.1,
+                        Vec3::new(1.7, 0.24, 0.1),
+                        yaw,
+                        trim,
+                    );
+                }
+            }
+            // Some blocks are flats: balconies with railings on alternate bays.
+            if rng.next() < 0.3 && cols > 1 {
+                for row in 0..rows.clamp(0, 12) {
+                    for col in (0..cols).step_by(2) {
+                        let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
+                        let up = 4.5 + row as f32 * 3.6 - 1.2;
+                        let at = face + f * along + Vec3::Z * (p.z + up) + toward * 0.6;
+                        put(at, Vec3::new(2.6, 1.2, 0.14), yaw, trim);
+                        put(
+                            at + toward * 0.55 + Vec3::Z * 0.55,
+                            Vec3::new(2.6, 0.06, 1.0),
+                            yaw,
+                            [tint[0] * 0.7, tint[1] * 0.7, tint[2] * 0.7, 1.0],
+                        );
+                    }
+                }
+            }
+            // Roof clutter: air-conditioning boxes, a water tank, a mast.
+            let roof = p.z + tall + 0.9;
+            for _ in 0..(2 + (rng.next() * 4.0) as i32) {
+                let at = centre
+                    + f * rng.range(-width * 0.35, width * 0.35)
+                    + left * rng.range(-depth * 0.3, depth * 0.3)
+                    + Vec3::Z * (roof + 0.4);
+                put(at, Vec3::new(1.3, 0.9, 0.8), yaw, trim);
+            }
+            if rng.next() < 0.5 {
+                let at = centre + f * rng.range(-width * 0.3, width * 0.3) + Vec3::Z * roof;
+                put(at + Vec3::Z * 1.0, Vec3::new(0.15, 0.15, 2.0), yaw, trim);
+                put(
+                    at + Vec3::Z * 2.6,
+                    Vec3::new(2.2, 2.2, 1.8),
+                    yaw,
+                    [tint[0] * 1.4, tint[1] * 1.3, tint[2] * 1.2, 1.0],
+                );
+            }
+            if rng.next() < 0.4 {
+                let at = centre + f * rng.range(-width * 0.3, width * 0.3) + Vec3::Z * (roof + 3.0);
+                put(at, Vec3::new(0.12, 0.12, 6.0), yaw, trim);
+            }
             // Shopfront: a lit strip at street level, often with a neon sign above.
             if rng.next() < 0.7 {
                 let neon = NEON[(rng.next() * NEON.len() as f32) as usize % NEON.len()];
@@ -182,9 +289,9 @@ fn streets(
                 let panes = ((width - 2.0) / 3.2).max(1.0) as i32;
                 // Dimmer than the neon above, so the shop glows and the sign reads.
                 let shop = if rng.next() < 0.5 {
-                    [0.42, 0.35, 0.24]
+                    [0.52, 0.43, 0.29]
                 } else {
-                    [0.27, 0.34, 0.40]
+                    [0.33, 0.42, 0.49]
                 };
                 for k in 0..panes {
                     let along =
@@ -194,6 +301,18 @@ fn streets(
                         Vec3::new((width - 3.2) / panes as f32 - 0.6, 0.1, 2.0),
                         yaw,
                         [shop[0], shop[1], shop[2], 0.0],
+                    );
+                }
+                // An awning over the shop, now and then.
+                if rng.next() < 0.5 {
+                    let col = AWNINGS[(rng.next() * AWNINGS.len() as f32) as usize % AWNINGS.len()];
+                    let at = face + toward * 1.0 + Vec3::Z * (p.z + 3.3);
+                    put(at, Vec3::new(width - 2.0, 2.0, 0.12), yaw, col);
+                    put(
+                        at + toward * 1.0 - Vec3::Z * 0.25,
+                        Vec3::new(width - 2.0, 0.06, 0.5),
+                        yaw,
+                        col,
                     );
                 }
                 let sign_up = rng.range(4.5, 8.0);
@@ -260,6 +379,14 @@ fn streets(
         }
     }
 }
+
+/// Awning colours (faded, as night shows them).
+const AWNINGS: [[f32; 4]; 4] = [
+    [0.32, 0.08, 0.08, 1.0],
+    [0.08, 0.2, 0.14, 1.0],
+    [0.1, 0.13, 0.28, 1.0],
+    [0.3, 0.22, 0.08, 1.0],
+];
 
 /// Shipping container colours: rust red, blue, green, white, orange, grey (faded, as night shows them).
 const CONTAINERS: [[f32; 3]; 6] = [
