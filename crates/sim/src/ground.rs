@@ -214,11 +214,14 @@ impl Ground for EndlessGround {
             apex_spec::Patch::Grass
                 if matches!(
                     e.biome(x),
-                    apex_spec::Biome::Desert | apex_spec::Biome::Canyon
+                    apex_spec::Biome::Desert | apex_spec::Biome::Canyon | apex_spec::Biome::Dunes
                 ) =>
             {
                 Surface::SAND
             }
+            // Hard salt crust grips like a kerb; lava fields are loose cinder.
+            apex_spec::Patch::Grass if e.biome(x) == apex_spec::Biome::SaltFlat => Surface::KERB,
+            apex_spec::Patch::Grass if e.biome(x) == apex_spec::Biome::Volcanic => Surface::GRAVEL,
             // The city's verges are paved.
             apex_spec::Patch::Grass if e.biome(x) == apex_spec::Biome::City => Surface::KERB,
             apex_spec::Patch::Grass | apex_spec::Patch::Gravel => Surface::GRASS,

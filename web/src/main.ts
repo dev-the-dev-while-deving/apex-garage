@@ -19,6 +19,7 @@ import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './l
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
 import { MusicPanel, type PlayerView } from './player.ts';
+import { worldCode, worldFromUrl, worldLink } from './world-code.ts';
 import { readFork, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
@@ -687,6 +688,8 @@ let wasPanning = false;
 /// The road the title screen shows, and the settings it was started with: DRIVE carries on from it unless they
 /// changed.
 let titleRoad: { seed: number; traffic: number; at: number } | null = null;
+/// A world asked for by a shared link (`?world=CODE`): the first road of the session is that world.
+let sharedWorld = worldFromUrl(location.search);
 /// The glide from the title orbit to the chase camera, while it runs.
 let gliding: { from: Orbit; at: number } | null = null;
 /// The sim's clock when this run began: a run carried on from the title screen started its clock there.
@@ -694,7 +697,7 @@ let runClockFrom = 0;
 
 function prepareTitle() {
   if (!worker) return;
-  const seed = (Math.random() * 0xffffffff) >>> 0;
+  const seed = sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
   titleRoad = { seed, traffic: settings.traffic, at: performance.now() };
   gliding = null;
   conditions.weather = 'clear';
@@ -738,7 +741,9 @@ function startEndless() {
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
-  endlessSeed = fromTitle && titleRoad ? titleRoad.seed : (Math.random() * 0xffffffff) >>> 0;
+  endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
+  // A shared world is driven once; NEW ROAD after it rolls a fresh one.
+  sharedWorld = null;
   runClockFrom = fromTitle && state ? state[S.simTime] : 0;
   if (fromTitle && titleRoad && state) {
     gliding = { from: titleOrbit(carHeading(state), (performance.now() - titleRoad.at) / 1000), at: performance.now() };
@@ -1298,6 +1303,7 @@ function showDawn(s: Float32Array) {
   txt('dawn-judge', judged);
   txt('dawn-route', taken.length ? `THE ROUTE · ${taken.length} FORK${taken.length > 1 ? 'S' : ''}, ${taken.map((t) => Game.biome_name(t.biome).toUpperCase()).join(', ')}` : 'THE ROUTE');
   drawMap($('dawn-map') as HTMLCanvasElement);
+  txt('dawn-world', endlessSeed === null ? '' : `WORLD ${worldCode(endlessSeed)}`);
   txt('dawn-lesson-title', card.lesson.title);
   txt('dawn-fact', card.lesson.fact);
   txt('dawn-change', card.lesson.change);
@@ -1509,6 +1515,7 @@ function fillPause() {
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
   $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
+  $('p-world').textContent = endlessSeed === null ? '-' : worldCode(endlessSeed);
   drawMap($('p-map') as HTMLCanvasElement);
 }
 
@@ -1961,6 +1968,7 @@ for (const b of all('[data-action]')) {
       case 'restart': startEndless(); break;
       case 'quit': quit(); break;
       case 'photo': enterPhoto(); break;
+      case 'copy-world': copyWorld(b); break;
       case 'next-night': saveValue('apex.setup.change', ''); startEndless(); break;
       case 'garage': openGarage(); break;
       case 'keep-driving': keepDriving(); break;
@@ -1968,6 +1976,18 @@ for (const b of all('[data-action]')) {
   });
 }
 $('drive').onclick = () => startEndless();
+
+/// Copy a link to this world, so a friend can drive the same land and roads.
+function copyWorld(button: HTMLElement) {
+  if (endlessSeed === null) return;
+  const link = worldLink(location.origin, location.pathname, endlessSeed);
+  const done = (ok: boolean) => {
+    const was = button.textContent;
+    button.textContent = ok ? 'LINK COPIED' : worldCode(endlessSeed ?? 0);
+    window.setTimeout(() => (button.textContent = was), 1600);
+  };
+  navigator.clipboard?.writeText(link).then(() => done(true), () => done(false)) ?? done(false);
+}
 
 function wireTablist(root: Element | null, onPick: (tab: HTMLElement) => void) {
   if (!root) return;
