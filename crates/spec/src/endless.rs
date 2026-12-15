@@ -113,6 +113,19 @@ impl Biome {
     }
 
     /// Tightest corner the road takes here, m of radius.
+    /// Whether rivers and lakes run through this kind of land.
+    pub fn has_water(self) -> bool {
+        matches!(
+            self,
+            Biome::Meadow
+                | Biome::Forest
+                | Biome::Alpine
+                | Biome::Ghat
+                | Biome::Tundra
+                | Biome::Canyon
+        )
+    }
+
     pub fn min_radius(self) -> f64 {
         match self {
             Biome::Ghat => 28.0,
@@ -266,6 +279,8 @@ pub struct RoadPoint {
     pub kerb: bool,
     /// Part of a switchback hairpin (tight, about 17 m radius).
     pub hairpin: bool,
+    /// How much the road here is a bridge over a river or lake, 0 to 1 (the ground falls away beside it).
+    pub bridge: f64,
 }
 
 /// A hidden wonder of the world, one to find in most regions: off the road, seen from afar by its beacon, found by
@@ -507,6 +522,8 @@ struct Near {
     s: f64,
     z: f64,
     kerb: bool,
+    /// How much the road there is a bridge ([`RoadPoint::bridge`]).
+    bridge: f64,
     /// Which road it is on: 0 the road being driven, 1.. the branches ([`Endless::spurs`]).
     line: usize,
 }
@@ -620,6 +637,23 @@ const BENDS: f64 = 0.42;
 const BENDS_WAVE: f64 = 70.0;
 /// Height of a canyon's mesas, m.
 const MESA: f64 = 42.0;
+/// Rivers: the wavelength of the field whose zero line they follow, the field's half-width there and the channel's
+/// depth, m.
+/// How much a road at height `road` stands on a bridge over water at `level` that covers `wet` of the point:
+/// 0 off the water and where the road is too low to bridge it, rising to 1 well out over the water.
+fn bridge_weight(level: f64, wet: f64, road: f64) -> f64 {
+    if level > road - 0.5 {
+        0.0
+    } else {
+        smooth((wet - 0.2) / 0.3)
+    }
+}
+
+const RIVER_WAVE: f64 = 1400.0;
+const RIVER_WIDTH: f64 = 0.035;
+const RIVER_DEPTH: f64 = 4.0;
+/// How deep a lake's middle lies below its water, m.
+const LAKE_DEPTH: f64 = 6.0;
 
 /// Background weight: how firmly the land keeps its own shape away from the road (as on circuits).
 const W_GROUND: f64 = 1.0 / 900.0;
@@ -800,6 +834,7 @@ impl Line {
             s: p.s + t * STEP,
             z: p.z + (q.z - p.z) * t,
             kerb: p.kerb,
+            bridge: p.bridge + (q.bridge - p.bridge) * t,
             line,
         }
     }
@@ -1440,6 +1475,9 @@ impl Endless {
             curvature,
             kerb: curvature.abs() > 1.0 / KERB_RADIUS,
             hairpin,
+            bridge: self
+                .water_raw(h.x, h.y)
+                .map_or(0.0, |(level, wet)| bridge_weight(level, wet, h.z)),
         };
         if let Some(last) = line.pts.back_mut() {
             // Kerbs where either end of a segment is tight (as on circuits).
@@ -1802,6 +1840,13 @@ impl Endless {
 
     /// The land's own height at `(x, y)`, before the road shapes it, m.
     pub fn land(&self, x: f64, y: f64) -> f64 {
+        let (biomes, _) = self.spot(x, y);
+        let land = self.land_dry(x, y);
+        self.carve(x, y, &biomes, land).0
+    }
+
+    /// The land at `(x, y)` before rivers and lakes are cut in, m.
+    fn land_dry(&self, x: f64, y: f64) -> f64 {
         let (biomes, ridge) = self.spot(x, y);
         biomes
             .iter()
@@ -1843,6 +1888,114 @@ impl Endless {
             })
             .sum::<f64>()
             + self.hill_lift(x, y, &biomes, ridge)
+    }
+
+    /// The land at `(x, y)` with its rivers and lakes cut in: the height, the water's surface there (if any) and
+    /// how much of the point is water, 0 to 1 (1 well inside the water, easing to 0 at the banks).
+    fn carve(&self, x: f64, y: f64, biomes: &[(Biome, f64)], land: f64) -> (f64, Option<f64>, f64) {
+        let wet_land: f64 = biomes.iter().filter(|b| b.0.has_water()).map(|b| b.1).sum();
+        if wet_land <= 0.0 {
+            return (land, None, 0.0);
+        }
+        let mut h = land;
+        let mut level: Option<f64> = None;
+        let mut wet = 0.0f64;
+        // Rivers: where a slow noise field crosses zero, a channel 30-70 m wide, the water a metre and a half
+        // below the banks, following the land's fall.
+        let n = noise2(self.seed ^ 0x21E5, x / RIVER_WAVE, y / RIVER_WAVE)
+            + 0.35
+                * noise2(
+                    self.seed ^ 0x21E6,
+                    x / (RIVER_WAVE * 0.3),
+                    y / (RIVER_WAVE * 0.3),
+                );
+        let t = 1.0 - n.abs() / RIVER_WIDTH;
+        if t > 0.0 {
+            let k = smooth(t * 1.6) * wet_land;
+            h -= RIVER_DEPTH * k;
+            if k > 0.05 {
+                level = Some(land - 1.5);
+                wet = smooth((t - 0.25) * 2.0) * wet_land;
+            }
+        }
+        // Lakes: a bowl round the lake's middle, its water level a metre under the lowest of its shore.
+        if let Some(l) = self.lake_near(x, y) {
+            let r = (x - l.0).hypot(y - l.1);
+            let k = smooth((l.2 + 40.0 - r) / 40.0) * wet_land;
+            if k > 0.0 {
+                let bottom = l.3 - LAKE_DEPTH * smooth(1.0 - r / l.2);
+                let lowered = h.min(bottom + (h - bottom) * (1.0 - k));
+                h = lowered;
+                if r < l.2 {
+                    level = Some(level.map_or(l.3, |v| v.max(l.3)));
+                    wet = wet.max(smooth((l.2 - r) / 30.0) * wet_land);
+                }
+            }
+        }
+        let level = level.filter(|v| *v > h + 0.05);
+        (h, level, if level.is_some() { wet } else { 0.0 })
+    }
+
+    /// The lake whose shore reaches `(x, y)`, if any: its middle, radius and water level. One lake at most per
+    /// region, in about a third of the regions whose land holds water.
+    fn lake_near(&self, x: f64, y: f64) -> Option<(f64, f64, f64, f64)> {
+        let (i, j) = self.kinds_near(x, y).0[0].2;
+        let h = hash(self.seed ^ 0x1A4E5, i, j);
+        if (h >> 10) % 100 >= 35 || (i, j) == (0, 0) {
+            return None;
+        }
+        let c = self.site(i, j);
+        let a = ((h >> 24) % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
+        let off = 300.0 + ((h >> 36) % 500) as f64;
+        let (lx, ly) = (c[0] + a.cos() * off, c[1] + a.sin() * off);
+        let radius = 110.0 + ((h >> 48) % 200) as f64;
+        if (x - lx).hypot(y - ly) > radius + 40.0 {
+            return None;
+        }
+        thread_local! {
+            static LAKE: std::cell::Cell<(u64, i64, i64, f64)> = const { std::cell::Cell::new((0, i64::MIN, 0, 0.0)) };
+        }
+        let cached = LAKE.with(|c| c.get());
+        let level = if (cached.0, cached.1, cached.2) == (self.seed, i, j) {
+            cached.3
+        } else {
+            let base = |px: f64, py: f64| {
+                let (b, ridge) = self.spot(px, py);
+                self.broad_at(px, py, &b, ridge)
+            };
+            let level = (0..12)
+                .map(|k| {
+                    let a = k as f64 / 12.0 * std::f64::consts::TAU;
+                    base(lx + a.cos() * radius, ly + a.sin() * radius)
+                })
+                .fold(f64::MAX, f64::min)
+                - 1.0;
+            LAKE.with(|c| c.set((self.seed, i, j, level)));
+            level
+        };
+        Some((lx, ly, radius, level))
+    }
+
+    /// The water's surface at `(x, y)`, if a river or lake is there (and not filled in by a road), m.
+    pub fn water(&self, x: f64, y: f64) -> Option<f64> {
+        let level = self.water_raw(x, y)?.0;
+        (level > self.height(x, y) + 0.05).then_some(level)
+    }
+
+    /// The water's surface at `(x, y)` before roads, and how much of the point is water (0 to 1).
+    pub fn water_raw(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let (biomes, _) = self.spot(x, y);
+        if !biomes.iter().any(|b| b.0.has_water()) {
+            return None;
+        }
+        let land = self.land_dry(x, y);
+        let (_, level, wet) = self.carve(x, y, &biomes, land);
+        level.map(|l| (l, wet))
+    }
+
+    /// Whether the road at `p` crosses water on a bridge (the same test the renderer and the parapets use).
+    pub fn bridge(&self, p: &RoadPoint) -> bool {
+        p.bridge > 0.0
     }
 
     /// How much the hillsides of flights of hairpins raise (or lower) the land at `(x, y)`, keeping its detail.
@@ -1955,8 +2108,17 @@ impl Endless {
         {
             return n.z;
         }
-        let land = self.land(x, y);
-        let (mut num, mut den) = (W_GROUND * land, W_GROUND);
+        let (biomes, _) = self.spot(x, y);
+        let dry = self.land_dry(x, y);
+        let (land, _, _) = self.carve(x, y, &biomes, dry);
+        // Beside a bridge the land keeps its own shape (the river's banks, the water): the ground falls away just
+        // past the kerb instead of rising to the road on an embankment.
+        let bridge = near
+            .iter()
+            .min_by(|a, b| a.d.total_cmp(&b.d))
+            .map_or(0.0, |n| n.bridge);
+        let ground = W_GROUND * (1.0 + 3000.0 * bridge);
+        let (mut num, mut den) = (ground * land, ground);
         let fade = |n: &Near| (1.0 - (n.d - EDGE).max(1e-6) / SPREAD).max(0.0);
         for (i, n) in near.iter().enumerate() {
             let beyond = (n.d - EDGE).max(1e-6);
@@ -2130,6 +2292,43 @@ mod tests {
     }
 
     #[test]
+    fn rivers_and_lakes_cross_the_land_and_the_road_bridges_them() {
+        let mut e = Endless::new(7);
+        e.ensure(40_000.0);
+        let (mut bridges, mut lake, mut river) = (0, false, false);
+        let mut was = false;
+        for (i, p) in e.road().iter().enumerate() {
+            let on = e.bridge(p);
+            if on && !was {
+                bridges += 1;
+            }
+            was = on;
+            if on {
+                // The deck stays dry and well above the water.
+                let level = e.water_raw(p.pos[0], p.pos[1]).unwrap().0;
+                assert!(p.z > level + 0.5 && e.water(p.pos[0], p.pos[1]).is_none());
+                assert!((e.height(p.pos[0], p.pos[1]) - p.z).abs() < 0.05);
+            }
+            let offsets = if i % 10 == 0 {
+                (-10..=10).map(|k| k as f64 * 40.0).collect()
+            } else {
+                vec![]
+            };
+            for o in offsets {
+                let (x, y) = (p.pos[0] - p.dir[1] * o, p.pos[1] + p.dir[0] * o);
+                if e.water(x, y).is_some() {
+                    match e.lake_near(x, y) {
+                        Some(l) if (x - l.0).hypot(y - l.1) < l.2 => lake = true,
+                        _ => river = true,
+                    }
+                }
+            }
+        }
+        assert!(bridges >= 2, "only {bridges} bridges in 40 km");
+        assert!(lake && river, "lake {lake}, river {river}");
+    }
+
+    #[test]
     fn most_regions_hide_a_wonder_that_suits_its_land() {
         let e = Endless::new(5);
         let near = e.discoveries_near(0.0, 0.0, 12_000.0);
@@ -2242,12 +2441,21 @@ mod tests {
             let left = [-p.dir[1], p.dir[0]];
             assert_eq!(e.patch(p.pos[0], p.pos[1]), Patch::Asphalt);
             assert!((e.height(p.pos[0], p.pos[1]) - p.z).abs() < 0.05);
+            // A bridge has a drop past its parapets, by design.
+            if p.bridge > 0.0 {
+                continue;
+            }
             // Walk out sideways: no cliffs (steps over 0.6 m per half metre) between the road and the land.
             let mut last = p.z;
             for k in 1..200 {
                 let o = k as f64 * 0.5;
                 let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
                 let h = e.height(x, y);
+                // Under water (a river or lake, or the drop beneath a bridge) the bed may shelve steeply.
+                if e.water(x, y).is_some() {
+                    last = h;
+                    continue;
+                }
                 // The terraces between the legs of a hairpin flight are steeper (as on real ghats).
                 let limit = if e.hills.iter().any(|hl| hl.at(x, y).0 > 0.0) {
                     1.0
@@ -2444,6 +2652,9 @@ mod biome_tests {
             e.ensure(30_000.0);
             for s in (300..29_500).step_by(211) {
                 let p = e.at(s as f64).unwrap();
+                if p.bridge > 0.0 {
+                    continue;
+                }
                 for side in [-1.0, 1.0] {
                     let left = [-p.dir[1] * side, p.dir[0] * side];
                     let mut last = p.z;
@@ -2452,8 +2663,9 @@ mod biome_tests {
                         let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
                         let h = e.height(x, y);
                         let b = e.biome(x, y) as usize;
-                        // The terraces of hairpin flights are their own, tested where they are built.
-                        if e.hills.iter().any(|hl| hl.at(x, y).0 > 0.0) {
+                        // The terraces of hairpin flights are their own, tested where they are built, and a
+                        // river or lake bed may shelve steeply under the water.
+                        if e.hills.iter().any(|hl| hl.at(x, y).0 > 0.0) || e.water(x, y).is_some() {
                             last = h;
                             continue;
                         }
