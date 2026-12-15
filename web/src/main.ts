@@ -24,6 +24,8 @@ import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, RE
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
+import { Moments, momentAt, STRETCH_M, MOMENT_NAMES, type MomentKind } from './moments.ts';
+import { treeLayout } from './tree.ts';
 import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
@@ -916,6 +918,22 @@ function updateEndlessHud(s: Float32Array) {
   updateForks(s);
   updateWonders(s);
   updateRoadKind(s);
+  updateMoments(s);
+}
+
+/// Tonight's rare moments (moments.ts), in the order they came, and the stretch of road last looked at.
+let tonightMoments: MomentKind[] = [];
+let momentStretch = -1;
+function updateMoments(s: Float32Array) {
+  if (endlessSeed === null) return;
+  const n = Math.floor(s[S.road] / STRETCH_M);
+  if (n === momentStretch) return;
+  momentStretch = n;
+  const kind = momentAt(endlessSeed, n, endlessBiome, journey.sky);
+  if (!kind || moments.playing) return;
+  moments.start(kind, (endlessSeed ^ n) >>> 0);
+  tonightMoments.push(kind);
+  flash(`RARE MOMENT · ${MOMENT_NAMES[kind]}`, 3500);
 }
 
 /// The kind of road under the car (RoadKind index), so a change of surface is announced.
@@ -946,6 +964,8 @@ function resetForks() {
   $('hud-wonder').hidden = true;
   route = [];
   taken = [];
+  tonightMoments = [];
+  momentStretch = -1;
   nextFork = null;
   forkDecided = -1;
   $('hud-fork').hidden = true;
@@ -994,7 +1014,7 @@ function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
   const ok = game?.choose_fork(f.id, right) ?? false;
   worker?.postMessage({ type: 'fork', cell: f.id, right });
   const biome = right ? f.right : f.left;
-  taken.push({ x: car[0], y: car[1], biome, right });
+  taken.push({ x: car[0], y: car[1], biome, other: right ? f.left : f.right, right });
   flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR ROAD`, 3000);
   return ok;
 }
@@ -1158,6 +1178,39 @@ function drawRing(canvas: HTMLCanvasElement, m: NightMeasures) {
   ctx.font = '10px monospace';
   ctx.fillText(`${max} G`, cx + r - 28, cy - 4);
   ctx.fillText('BRAKE', cx + 4, cy + r - 2);
+}
+
+/// The dawn tree (tree.ts): tonight's forks from dusk at the bottom to dawn at the top, roads not taken greyed.
+function drawTree(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const { width: w, height: h } = canvas;
+  ctx.clearRect(0, 0, w, h);
+  const start = route.length ? route[0].biome : 0;
+  const { segments, labels } = treeLayout(start, taken, w, h);
+  ctx.lineCap = 'round';
+  for (const sg of segments) {
+    ctx.strokeStyle = REGION_COLOURS[sg.biome] ?? '#ccc';
+    ctx.globalAlpha = sg.taken ? 1 : 0.35;
+    ctx.lineWidth = sg.taken ? 4 : 2;
+    ctx.setLineDash(sg.taken ? [] : [4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(sg.x0, sg.y0);
+    ctx.lineTo(sg.x1, sg.y1);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 0.6;
+  ctx.font = '10px monospace';
+  ctx.fillStyle = '#ffffff';
+  for (const l of labels) {
+    ctx.textAlign = l.align;
+    ctx.fillText(Game.biome_name(l.biome).toUpperCase(), l.x, l.y + 3);
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'center';
+  ctx.fillText('DAWN', w / 2, 10);
+  ctx.fillText('DUSK', w / 2, h - 2);
 }
 
 function drawMap(canvas: HTMLCanvasElement) {
@@ -1452,6 +1505,9 @@ function showDawn(s: Float32Array) {
   txt('dawn-judge', judged);
   txt('dawn-route', taken.length ? `THE ROUTE · ${taken.length} FORK${taken.length > 1 ? 'S' : ''}, ${taken.map((t) => Game.biome_name(t.biome).toUpperCase()).join(', ')}` : 'THE ROUTE');
   drawMap($('dawn-map') as HTMLCanvasElement);
+  drawTree($('dawn-tree') as HTMLCanvasElement);
+  const seen = [...new Set(tonightMoments)].map((k) => MOMENT_NAMES[k]);
+  txt('dawn-moments', seen.length ? `RARE MOMENTS TONIGHT · ${seen.join(', ')}` : 'NO RARE MOMENTS TONIGHT · THEY COME ROUND ONE STRETCH IN TEN OR SO');
   txt('dawn-world', endlessSeed === null ? '' : `WORLD ${worldCode(endlessSeed)}`);
   txt('dawn-lesson-title', card.lesson.title);
   txt('dawn-fact', card.lesson.fact);
@@ -2236,6 +2292,7 @@ function loop(now: number) {
     lastGear = gear;
     const showFx = live && screen === 'hud' && settings.effects >= 1;
     speedLines.update(mps, Math.min(dt, 0.1), showFx, showFx && feel ? limitCue(grip, slide, surf, mps) : 0);
+    moments.update(Math.min(dt, 0.1), live && screen === 'hud');
   }
   const [w, h] = sizeCanvas();
   const frozen = paused;
@@ -2268,6 +2325,7 @@ function loop(now: number) {
 }
 
 const speedLines = new SpeedLines($('speed-fx') as HTMLCanvasElement);
+const moments = new Moments($('sky-fx') as HTMLCanvasElement);
 
 // ---------- Photo mode ----------
 
