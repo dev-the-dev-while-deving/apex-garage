@@ -1,16 +1,23 @@
-// Forks on the endless road and the night map. Every other region, a sign gantry over the road offers two ways
-// on (crates/spec/src/endless.rs `Endless::fork_for`): keep left for one region, keep right for the other. The
-// side of the road the car is on as it passes under the gantry decides. The night map keeps the route driven.
+// Junctions on the endless road and the night map. Every few kilometres the road really splits in two
+// (crates/spec/src/endless.rs `Endless::junction`): a sign gantry before the split names the region each leg
+// heads for, and whichever leg the car drives onto becomes the road on. The night map keeps the route driven.
 // Pure functions, so the page and the tests agree.
 
-export interface Fork { readonly x: number; readonly cell: number; readonly left: number; readonly right: number }
+/// A junction ahead: where it splits and where its gantry stands (distance along the road, m), its id and the
+/// regions the left and right legs lead to.
+export interface Fork { readonly s: number; readonly id: number; readonly left: number; readonly right: number; readonly gantry: number }
 
-/// A fork from `Game.endless_fork`'s numbers, if there is one.
+/// A junction from `Game.endless_fork`'s numbers, if there is one.
 export function readFork(v: ArrayLike<number>): Fork | null {
-  return v.length >= 4 ? { x: v[0], cell: v[1], left: v[2], right: v[3] } : null;
+  return v.length >= 5 ? { s: v[0], id: v[1], left: v[2], right: v[3], gantry: v[4] } : null;
 }
 
-/// How far ahead of the gantry the sign is announced, m.
+/// The leg a car is on, from `Game.endless_picked`'s numbers, once it can be told.
+export function readPicked(v: ArrayLike<number>): { id: number; right: boolean } | null {
+  return v.length >= 2 ? { id: v[0], right: v[1] > 0.5 } : null;
+}
+
+/// How far ahead of the split the sign is announced, m.
 export const ANNOUNCE_M = 700;
 
 /// The car's offset from the middle of the road, m (positive left of the direction of travel), from the road
@@ -23,15 +30,14 @@ export function lateral(car: [number, number], here: ArrayLike<number>, ahead: A
   return (dx * (car[1] - here[1]) - dy * (car[0] - here[0])) / len;
 }
 
-/// Which way the car takes the fork: the right-hand region if it is right of the middle line.
+/// Which way the car is heading for at a junction: the right-hand leg if it is right of the middle line.
 export function takesRight(offset: number): boolean {
   return offset < 0;
 }
 
-/// What the HUD says on the way to a fork `metres` ahead.
-export function forkSign(metres: number, left: string, right: string): string {
-  const m = metres > 100 ? `${Math.round(metres / 100) * 100} M` : 'NOW';
-  return `FORK ${m} · ◀ KEEP LEFT: ${left.toUpperCase()} · KEEP RIGHT: ${right.toUpperCase()} ▶`;
+/// What the HUD says on the way to a split `metres` ahead.
+export function forkSign(metres: number): string {
+  return metres > 100 ? `SPLIT ${Math.round(metres / 100) * 100} M` : 'PICK A ROAD';
 }
 
 /// One point of the night map: where the car was, and the region there.
@@ -64,4 +70,4 @@ export function fitter(route: readonly { x: number; y: number }[], w: number, h:
 }
 
 /// The CSS colour of a region on the map and the HUD (the same hues as its sign panel, crates/render/src/places.rs).
-export const REGION_COLOURS = ['#8cf273', '#40cc66', '#ffc766', '#80ccff', '#4dff99', '#ebf2ff', '#ff7340', '#ff59e6'];
+export const REGION_COLOURS = ['#8cf273', '#40cc66', '#ffc766', '#80ccff', '#4dff99', '#ebf2ff', '#ff7340', '#ff59e6', '#ffb35c', '#f4f4fa', '#ff4a1c', '#a8d4ff'];

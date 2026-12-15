@@ -140,7 +140,7 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .film-btn { font-size: 12px; padding: 10px 12px; letter-spacing: 0.1em; }
 .film-btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 body.cine .cine-title { top: auto; bottom: calc(var(--bar) + 5%); }
-body.cine .hud-tl, body.cine .hud-bl, body.cine .hud-br, body.cine #hud-tape, body.cine #hud-message { opacity: 0; transition: opacity 0.6s; }
+body.cine .hud-tl, body.cine .hud-bl, body.cine .hud-br, body.cine #hud-tape, body.cine #hud-player, body.cine #hud-message { opacity: 0; transition: opacity 0.6s; }
 body.cine .film-btn, body.cine #pause-btn { opacity: 0.35; }
 body.cine .film-btn:hover, body.cine #pause-btn:hover { opacity: 1; }
 /* Flow meter: a slim bar at the top middle; it glows as it fills, a call-out flashes under it for each near miss. */
@@ -653,6 +653,10 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 .night-map { width: 100%; height: auto; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); image-rendering: pixelated; }
 .dawn-ring { width: 200px; height: 200px; align-self: center; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); }
 @media (max-width: 640px) { .hud-fork { font-size: 10px; gap: 6px; } }
+/* The hidden wonders: a pointer under the fork sign, and the explorer map (Tab). */
+.hud-wonder { position: absolute; left: 50%; top: calc(104px + var(--sat)); transform: translateX(-50%); padding: 6px 12px; font-size: 12px; color: #ffd27a; pointer-events: none; white-space: nowrap; }
+.explorer { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(600px, 94vw); max-height: 92vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; z-index: 7; }
+.explorer-map { width: 100%; height: auto; aspect-ratio: 1; background: rgba(8, 10, 14, 0.85); border: 2px solid var(--line); }
 
 /* The title screen is tonight's road waiting behind the menu: the menu sits on a shade, not a wall, and slides
    away over the moving picture when you DRIVE (title.ts). */
@@ -677,3 +681,22 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 body.cine .guide { opacity: 0; }
 @media (max-height: 520px) { .guide { gap: 4px; padding: 6px 10px; } .guide-rows { gap: 3px 10px; } .guide-goal { display: none; } }
 @media (prefers-reduced-motion: reduce) { .guide { transition: none; } }
+
+/* The music player on the drive screen (player.ts): source picker, song, controls and the songs coming up. */
+.player { pointer-events: auto; padding: 8px 10px; gap: 4px; width: 230px; }
+.player-pick { font: inherit; font-size: 10px; color: var(--accent); background: #0e1116; border: 2px solid var(--line-2); padding: 2px 4px; cursor: pointer; }
+.player-pick:focus-visible { border-color: var(--accent); outline: none; }
+.player-title { color: inherit; text-decoration: none; }
+.player-title[href]:hover { color: var(--accent); }
+.player .ic-pause, .player[data-state="play"] .ic-play { display: none; }
+.player[data-state="play"] .ic-pause { display: inline; }
+.player[data-state="stop"] .player-title { color: var(--muted); }
+.player.open [data-pl="list"] { border-color: var(--accent); color: var(--accent); }
+.player-queue { list-style: none; margin: 4px 0 0; padding: 0; max-height: 40vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.player-queue button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 4px 6px; background: transparent; border: 2px solid transparent; color: inherit; font: inherit; font-size: 10px; text-align: left; cursor: pointer; }
+.player-queue button span, .player-queue button small { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-queue button small { font-size: 9px; color: var(--muted); }
+.player-queue button:hover, .player-queue button:focus-visible { border-color: var(--accent); }
+.player-empty { font-size: 10px; color: var(--muted); padding: 4px 6px; }
+@media (max-width: 760px) { .player { width: 160px; } }
+.player-queue::before { content: 'UP NEXT · CLICK ONE TO PLAY IT'; font-size: 9px; color: var(--accent); padding: 2px 6px 4px; }
