@@ -334,6 +334,127 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
     (m, glow)
 }
 
+/// Ground cover along a road chunk: tufts of grass (dry, lush, frosted or reeds by land), the odd flower, and
+/// rows of vines in the wine hills. Only near the road, where it is seen up close; the far land stays plain.
+/// Tufts are small closed spikes, so they light the same from every side. The land is looked up at a few
+/// distances out once every 8 m and shared by everything between, since each lookup searches the road.
+fn cover(e: &Endless, k: u64, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut MeshData) {
+    let mut rng = crate::landmarks::hash(e.seed() ^ 0x6A55, k) | 1;
+    let mut next = || {
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        (rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f32 / (1u64 << 53) as f32
+    };
+    const GROUP: usize = 4;
+    for group in pts.chunks(GROUP) {
+        let p = &group[group.len() / 2];
+        if p.bridge > 0.01
+            || tunnels
+                .iter()
+                .any(|&(a, b)| p.s > a - 15.0 && p.s < b + 15.0)
+        {
+            continue;
+        }
+        let biome = e.biome(p.pos[0], p.pos[1]);
+        // Tufts per side per 2 m, how tall, and the colours at the root and the tip.
+        let (count, tall, root, tip): (f32, f32, [f32; 3], [f32; 3]) = match biome {
+            Biome::Meadow => (5.0, 0.6, [0.10, 0.20, 0.06], [0.42, 0.56, 0.20]),
+            Biome::Forest => (3.5, 0.5, [0.06, 0.14, 0.06], [0.22, 0.40, 0.16]),
+            Biome::Ghat => (5.0, 0.7, [0.06, 0.18, 0.06], [0.26, 0.52, 0.18]),
+            Biome::Alpine => (3.5, 0.4, [0.08, 0.16, 0.10], [0.30, 0.46, 0.26]),
+            Biome::Pass => (2.0, 0.4, [0.16, 0.14, 0.08], [0.46, 0.42, 0.24]),
+            Biome::Marsh => (5.0, 1.3, [0.14, 0.16, 0.06], [0.52, 0.50, 0.24]),
+            Biome::Vineyard => (2.5, 0.5, [0.14, 0.16, 0.06], [0.48, 0.48, 0.22]),
+            Biome::Tundra => (2.0, 0.35, [0.18, 0.20, 0.18], [0.62, 0.64, 0.58]),
+            Biome::Desert | Biome::Canyon => (1.2, 0.5, [0.30, 0.22, 0.12], [0.70, 0.58, 0.34]),
+            Biome::Dunes | Biome::Volcanic => (0.5, 0.4, [0.20, 0.16, 0.10], [0.52, 0.44, 0.28]),
+            Biome::City | Biome::SaltFlat => continue,
+        };
+        let dir = Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0);
+        let left = Vec3::new(-dir.y, dir.x, 0.0);
+        let base = Vec3::new(p.pos[0] as f32, p.pos[1] as f32, 0.0);
+        let span = group.len() as f32 * STEP as f32;
+        for side in [-1.0f32, 1.0] {
+            let ground = OUT.map(|o| {
+                let at = base + left * side * (EDGE as f32 + o);
+                let (x, y) = (at.x as f64, at.y as f64);
+                let clear =
+                    e.water(x, y).is_none() && e.distance_to_road(x, y, EDGE + 0.8).is_none();
+                (e.height(x, y) as f32, clear)
+            });
+            // Height and clearance `off` metres beyond the edge, between the samples.
+            let land = |off: f32| -> Option<f32> {
+                let seg = OUT.iter().rposition(|&o| o <= off).unwrap_or(0).min(2);
+                let f = ((off - OUT[seg]) / (OUT[seg + 1] - OUT[seg])).clamp(0.0, 1.0);
+                let (g0, g1) = (ground[seg], ground[seg + 1]);
+                (if f < 0.5 { g0.1 } else { g1.1 }).then_some(g0.0 + (g1.0 - g0.0) * f)
+            };
+            // Vine rows: a leafy hedge on posts, parallel to the road, every 2.5 m.
+            if biome == Biome::Vineyard {
+                for row in 0..8 {
+                    let off = 7.0 + row as f32 * 2.5;
+                    let Some(z) = land(off) else { continue };
+                    let at = base + left * side * (EDGE as f32 + off);
+                    let shade = 0.8 + next() * 0.4;
+                    m.push_box(
+                        Vec3::new(span - 0.6, 0.7, 1.1),
+                        Quat::from_rotation_z(dir.y.atan2(dir.x)),
+                        Vec3::new(at.x, at.y, z + 0.85),
+                        [0.10 * shade, 0.24 * shade, 0.09 * shade],
+                    );
+                    let post = at - dir * (span * 0.5 - 0.3);
+                    m.push_box(
+                        Vec3::new(0.12, 0.12, 1.5),
+                        Quat::IDENTITY,
+                        Vec3::new(post.x, post.y, z + 0.7),
+                        [0.30, 0.24, 0.18],
+                    );
+                }
+            }
+            let n = (count * group.len() as f32 + next()) as i32;
+            for _ in 0..n {
+                let off = OUT[0] + next().powi(2) * (OUT[3] - OUT[0]);
+                let Some(z) = land(off) else { continue };
+                let at = base + left * side * (EDGE as f32 + off) + dir * ((next() - 0.5) * span);
+                let h = tall * (0.6 + next() * 0.8);
+                let flower = biome == Biome::Meadow && next() < 0.06;
+                let tip = if flower {
+                    [[0.95, 0.92, 0.80], [0.95, 0.80, 0.25], [0.70, 0.50, 0.85]]
+                        [(next() * 3.0) as usize % 3]
+                } else {
+                    tip.map(|c| c * (0.8 + next() * 0.4))
+                };
+                // Two or three blades leaning out from one root.
+                for b in 0..(2 + (next() * 2.0) as i32) {
+                    let a = next() * std::f32::consts::TAU + b as f32;
+                    let lean = Vec3::new(a.cos(), a.sin(), 0.0) * h * 0.35;
+                    spike(
+                        m,
+                        Vec3::new(at.x, at.y, z - 0.08),
+                        lean + Vec3::Z * h,
+                        0.05 + h * 0.05,
+                        root,
+                        tip,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Distances beyond the road's edge, m, where ground cover samples the land.
+const OUT: [f32; 4] = [1.2, 5.0, 11.0, 23.0];
+
+/// A thin three-sided spike from `root` to `root + up`, its base `r` across: one grass blade or reed.
+fn spike(m: &mut MeshData, root: Vec3, up: Vec3, r: f32, c0: [f32; 3], c1: [f32; 3]) {
+    let tip = root + up;
+    let b = [0.0f32, 2.094, 4.189].map(|a| root + Vec3::new(a.cos() * r, a.sin() * r, 0.0));
+    for j in 0..3 {
+        m.tri_colored([b[j], b[(j + 1) % 3], tip], [c0, c0, c1]);
+    }
+}
+
 /// Trees (rocks in the desert) for a tile, baked into its mesh. Placed from the seed, clear of the road.
 fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
     let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
@@ -349,11 +470,11 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
     };
     let biome = e.biome(x0 + TILE / 2.0, y0 + TILE / 2.0);
     let count = match biome {
-        Biome::Meadow => 5,
-        Biome::Forest => 26,
+        Biome::Meadow => 12,
+        Biome::Forest => 36,
         Biome::Desert => 5,
         Biome::Alpine => 12,
-        Biome::Ghat => 30,
+        Biome::Ghat => 36,
         Biome::Pass => 6,
         Biome::Canyon => 4,
         Biome::City => 0,
@@ -528,16 +649,42 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
                     ),
                     [0.4, 0.28, 0.18],
                 );
-                put(
-                    m,
-                    &cone,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(radius * 2.0, radius * 2.0, height * 0.85),
-                        Quat::IDENTITY,
-                        p + Vec3::Z * height * 0.2,
-                    ),
-                    green.map(|c| c * shade),
-                );
+                if tall > 1.0 || biome == Biome::Forest && r1 < 0.5 {
+                    // A conifer in three tiers, each a little turned, so the outline is ragged, not a cone.
+                    for t in 0..3 {
+                        let f = t as f32 / 3.0;
+                        put(
+                            m,
+                            &cone,
+                            Mat4::from_scale_rotation_translation(
+                                Vec3::new(radius * 2.0, radius * 2.0, height * 0.5)
+                                    * (1.0 - f * 0.3),
+                                Quat::from_rotation_z(r2 * 7.0 + t as f32),
+                                p + Vec3::Z * height * (0.18 + f * 0.3),
+                            ),
+                            green.map(|c| c * shade * (0.9 + f * 0.2)),
+                        );
+                    }
+                } else {
+                    // A broadleaf: a cluster of leafy masses round the top of the trunk.
+                    for t in 0..4 {
+                        let a = r1 * 9.0 + t as f32 * 1.7;
+                        let off = Vec3::new(a.cos(), a.sin(), 0.0) * radius * 0.45;
+                        let s = radius * (0.95 - t as f32 * 0.12);
+                        put(
+                            m,
+                            &cube,
+                            Mat4::from_scale_rotation_translation(
+                                Vec3::new(s * 1.3, s * 1.2, s * 0.9),
+                                Quat::from_rotation_z(a)
+                                    * Quat::from_rotation_x(0.3 * (t as f32 - 1.5)),
+                                p + off * (t.min(3) as f32 / 3.0)
+                                    + Vec3::Z * height * (0.55 + 0.12 * t as f32),
+                            ),
+                            green.map(|c| c * shade * (0.85 + 0.1 * t as f32)),
+                        );
+                    }
+                }
             }
         }
     }
@@ -1035,6 +1182,7 @@ impl EndlessScene {
             roadside(&self.road, &pts, &tunnels, &mut mesh);
             crate::landmarks::landmarks(&self.road, k, &pts, &mut mesh, &mut glow);
             crate::places::places(&self.road, &pts, &tunnels, &mut mesh);
+            cover(&self.road, k, &pts, &tunnels, &mut mesh);
             crate::city::endless(
                 &self.road, k, &pts, &tunnels, &mut mesh, &mut glow, &mut lamps,
             );
