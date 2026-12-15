@@ -146,6 +146,46 @@ fn main() {
             spots.push(("fork-split", j.s + 20.0));
         }
     }
+    // `water` as the fifth argument: the first bridges over rivers and a lakeside.
+    if args.get(4).map(String::as_str) == Some("water") {
+        spots.clear();
+        world.road.ensure(60_000.0);
+        let (mut bridges, mut lakes) = (0, 0);
+        let mut s = 500.0;
+        while s < 58_000.0 && (bridges < 3 || lakes < 2) {
+            let p = world.road.at(s).unwrap();
+            let left = [-p.dir[1], p.dir[0]];
+            if bridges < 3
+                && world
+                    .road
+                    .water_raw(p.pos[0], p.pos[1])
+                    .is_some_and(|w| w.1 > 0.2)
+            {
+                bridges += 1;
+                let name: &'static str = Box::leak(format!("bridge-{bridges}").into_boxed_str());
+                eprintln!("{name} at {s}");
+                spots.push((name, s - 70.0));
+                s += 3000.0;
+                continue;
+            }
+            if lakes < 2
+                && [-90.0, 90.0].iter().any(|o| {
+                    world
+                        .road
+                        .water(p.pos[0] + left[0] * o, p.pos[1] + left[1] * o)
+                        .is_some()
+                })
+            {
+                lakes += 1;
+                let name: &'static str = Box::leak(format!("waterside-{lakes}").into_boxed_str());
+                eprintln!("{name} at {s}");
+                spots.push((name, s));
+                s += 3000.0;
+                continue;
+            }
+            s += 20.0;
+        }
+    }
     // `wonder` as the fifth argument: the first few wonders the road passes near.
     if args.get(4).map(String::as_str) == Some("wonder") {
         spots.clear();
