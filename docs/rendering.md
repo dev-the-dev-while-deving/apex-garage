@@ -49,6 +49,15 @@ Each mesh is drawn once per frame with all its copies instanced, so the whole te
 trees and the stands is a handful of draw calls. Only features that also exist in WebGL2 are used: no compute
 shaders, no storage buffers, 8-bit colour targets and `Depth32Float`.
 
+## Road material
+
+The endless road's running surface is its own mesh per chunk, drawn with draw-item alpha `7.0`
+(`endless::ROAD_MATERIAL`). Its vertex colours carry data, not colour: the road's direction in red and green and
+`(kind + 0.98 * across) / 6` in blue. `road_surface` in `scene.wgsl` paints it per pixel at true size: asphalt
+with aggregate, worn wheel tracks and tar-sealed cracks, darker highway, crumbling lanes, gravel, and 18 x 12 cm
+setts that fade to their average colour where a pixel covers more than one stone. Lines, studs and kerbs stay
+ordinary matte quads on top.
+
 ## Style dials
 
 | Dial | What it does |
@@ -108,6 +117,5 @@ and three-quarter view, plus a ghost next to a solid car.
 
 - Cascaded shadow maps for very distant hills (the single `1024x1024` shadow map covers a `58 m` radius around the camera).
 - Planar or screen-space reflections beyond wet-asphalt sheen and stylized clearcoat highlights.
-- Textured road/terrain materials beyond vertex-shaded 3D kerbs, rubbered racing groove, and procedural scenery.
 - Custom user-uploaded 3D car meshes (custom vehicles currently select a `BodyStyle` profile).
 - Browser integration is done: see `web/README.md`.

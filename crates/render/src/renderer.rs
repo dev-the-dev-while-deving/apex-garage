@@ -2,13 +2,21 @@
 //!
 //! 0. Shadow map: 1024x1024 directional depth pass with texel-snapped frustum (skipped in showroom or when disabled).
 //! 1. Scene: the 3D world at screen size divided by the pixel size, into colour plus a small G-buffer.
-//! 2. Bloom: half low-res emissive & sun-glint extract + separable Gaussian blur.
-//! 3. Pixel pass: sky dome with drifting clouds, dark-indigo ink outlines, bloom composite, colour grade,
-//!    and 32^3 perceptual OKLab palette LUT with ordered dithering.
-//! 4. Upscale: the low-resolution image blown up to the screen with crisp square pixels.
+//! 2. Bloom: half low-res emissive & sun-glint extract + two rounds of separable Gaussian blur (a tight core and
+//!    a wide halo).
+//! 3. Exposure: one 1x1 pass that meters the scene and eases the eye's adaptation towards it.
+//! 4. Pixel pass: screen-space traced reflections, ambient occlusion and bounce light, sky dome with drifting
+//!    clouds, dark-indigo ink outlines, bloom composite, exposure and HDR tone mapping, colour grade, and 32^3
+//!    perceptual OKLab palette LUT with ordered dithering.
+//! 5. Upscale: the low-resolution image blown up to the screen with crisp square pixels (and, on an HDR display,
+//!    lights pushed past paper white).
 //!
-//! Only features that also work on WebGL2 are used (no compute, no storage buffers, 8-bit colour targets + Depth32Float),
-//! so the same renderer runs on WebGPU and the WebGL2 fallback.
+//! HDR: the scene, G-buffer and bloom are half-float (`Rgba16Float`) where the device can draw into it, so lights
+//! keep their real brightness (several times white) until the tone map rolls them off. Where it can't (some WebGL2
+//! devices) they stay 8-bit and everything still works, clipped at white as before.
+//!
+//! Only features that also work on WebGL2 are used (no compute, no storage buffers), so the same renderer runs on
+//! WebGPU and the WebGL2 fallback.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -19,6 +27,13 @@ use crate::scene::{Camera, MeshId, Scene};
 use crate::style::{parse_hex, StyleDials, MAX_PALETTE};
 
 const LOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The scene, G-buffer and bloom targets when the device can draw into half floats.
+pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// How much brighter than white an unlit emissive (neon, lamps, brake lights) is drawn in HDR.
+const EMISSIVE_GAIN: f32 = 2.6;
+/// The scene brightness (geometric mean luminance of what is drawn, sky left out) the Night Run look was made at:
+/// the auto exposure leaves a scene this bright as it is and only adapts away from it.
+const EXPOSURE_KEY: f32 = 0.065;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_SIZE: u32 = 1024;
 const SHADOW_RADIUS: f32 = 58.0;
@@ -58,6 +73,8 @@ struct Globals {
     street_pos: [[f32; 4]; MAX_STREET_LIGHTS],
     street_col: [[f32; 4]; MAX_STREET_LIGHTS],
     liveries: [crate::livery::LiveryGpu; crate::livery::MAX_LIVERIES],
+    /// HDR: x = emissive gain (1 without HDR), yzw unused.
+    hdr: [f32; 4],
 }
 
 #[repr(C)]
@@ -101,12 +118,24 @@ struct PostUniform {
     night: [f32; 4],
     /// Far mountain ranges on the horizon (see [`crate::scene::Scene::range`]).
     range: [f32; 4],
+    /// This frame's view-projection (for tracing rays across the screen).
+    view_proj: [[f32; 4]; 4],
+    /// Screen-space tracing: x = reflection steps (0 = off), y = occlusion taps (0 = off), z = bounce light (0 = off),
+    /// w = reflections on dry ground (0 to 1).
+    trace: [f32; 4],
+    /// HDR: x = metering key (scene brightness the look was made for), y = how far the eye adapts (0 = fixed,
+    /// 1 = fully), z = lowest exposure, w = highest exposure.
+    exposure: [f32; 4],
+    /// HDR: x = 1 with an HDR scene, y = tone-map knee (below it colours pass unchanged), zw unused.
+    hdr: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct UpUniform {
     info: [f32; 4],
+    /// x = how far past white the brightest lights go on an HDR display (0 = SDR), yzw unused.
+    hdr: [f32; 4],
 }
 
 #[repr(C)]
@@ -369,7 +398,13 @@ struct Targets {
     bloom_extract_bind: wgpu::BindGroup,
     bloom_h_bind: wgpu::BindGroup,
     bloom_v_bind: wgpu::BindGroup,
-    post_bind: wgpu::BindGroup,
+    bloom_h2_bind: wgpu::BindGroup,
+    bloom_v2_bind: wgpu::BindGroup,
+    /// The eye's adaptation, ping-ponged between two 1x1 targets: frame n reads one and writes the other.
+    exposure: [wgpu::TextureView; 2],
+    exposure_bind: [wgpu::BindGroup; 2],
+    /// Pixel pass bind groups, one per exposure target it reads.
+    post_bind: [wgpu::BindGroup; 2],
     up_bind: wgpu::BindGroup,
 }
 
@@ -386,6 +421,20 @@ pub struct FrameInfo {
 
 pub struct Renderer {
     output_format: wgpu::TextureFormat,
+    /// The scene, G-buffer and bloom targets' format: [`HDR_FORMAT`], or 8-bit where the device can't draw floats.
+    scene_format: wgpu::TextureFormat,
+    exposure_pipeline: wgpu::RenderPipeline,
+    exposure_layout: wgpu::BindGroupLayout,
+    bloom_h2_uniform: wgpu::Buffer,
+    bloom_v2_uniform: wgpu::Buffer,
+    /// Which exposure target this frame writes (the other one holds last frame's).
+    exposure_flip: usize,
+    /// Seconds since the last frame, for the eye's adaptation (0 = snap straight to the scene, as for stills).
+    frame_dt: f32,
+    /// Screen-space tracing quality: 0 off, 1 light, 2 full.
+    trace_level: u32,
+    /// How far past white lights go on the display (0 = an SDR display).
+    hdr_display: f32,
     shadow_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
     bloom_extract_pipeline: wgpu::RenderPipeline,
@@ -510,6 +559,25 @@ fn upload_mesh(device: &wgpu::Device, data: &MeshData) -> GpuMesh {
 impl Renderer {
     /// Create a renderer that draws into textures of `output_format` (the surface format in the browser).
     pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat) -> Self {
+        Self::with_scene_format(device, output_format, HDR_FORMAT)
+    }
+
+    /// Whether `adapter` can draw the HDR scene (half-float targets it can render into, blend-free, and filter).
+    pub fn hdr_supported(adapter: &wgpu::Adapter) -> bool {
+        let f = adapter.get_texture_format_features(HDR_FORMAT);
+        f.allowed_usages
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+            && f.flags
+                .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
+    }
+
+    /// Like [`Renderer::new`], with the scene drawn into `scene_format`: [`HDR_FORMAT`] for HDR, or
+    /// `Rgba8Unorm` where the device can't draw into floats.
+    pub fn with_scene_format(
+        device: &wgpu::Device,
+        output_format: wgpu::TextureFormat,
+        scene_format: wgpu::TextureFormat,
+    ) -> Self {
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shadow"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
@@ -529,6 +597,10 @@ impl Renderer {
         let up_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("upscale"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/upscale.wgsl").into()),
+        });
+        let exposure_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("exposure"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/exposure.wgsl").into()),
         });
 
         let shadow_view = device
@@ -626,6 +698,16 @@ impl Renderer {
                 texture_entry(3, true),
                 sampler_entry(4),
                 texture_entry(5, false),
+                texture_entry(6, false),
+            ],
+        });
+        let exposure_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("exposure"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(1, false),
+                texture_entry(2, false),
+                texture_entry(3, false),
             ],
         });
         let up_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -675,6 +757,8 @@ impl Renderer {
         let extract_uniform = mk_uniform("bloom extract", std::mem::size_of::<ExtractUniform>());
         let bloom_h_uniform = mk_uniform("bloom h", std::mem::size_of::<BlurUniform>());
         let bloom_v_uniform = mk_uniform("bloom v", std::mem::size_of::<BlurUniform>());
+        let bloom_h2_uniform = mk_uniform("bloom h2", std::mem::size_of::<BlurUniform>());
+        let bloom_v2_uniform = mk_uniform("bloom v2", std::mem::size_of::<BlurUniform>());
         let post_uniform = mk_uniform("post", std::mem::size_of::<PostUniform>());
         let up_uniform = mk_uniform("upscale", std::mem::size_of::<UpUniform>());
 
@@ -753,7 +837,7 @@ impl Renderer {
             immediate_size: 0,
         });
         let low_target = Some(wgpu::ColorTargetState {
-            format: LOW_FORMAT,
+            format: scene_format,
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         });
@@ -829,14 +913,21 @@ impl Renderer {
             &bloom_shader,
             "fs_extract",
             &bloom_extract_layout,
-            LOW_FORMAT,
+            scene_format,
         );
         let bloom_blur_pipeline = fullscreen(
             "bloom blur",
             &bloom_shader,
             "fs_blur",
             &bloom_blur_layout,
-            LOW_FORMAT,
+            scene_format,
+        );
+        let exposure_pipeline = fullscreen(
+            "exposure",
+            &exposure_shader,
+            "fs",
+            &exposure_layout,
+            scene_format,
         );
         let post_pipeline = fullscreen("post", &post_shader, "fs", &post_layout, LOW_FORMAT);
         let up_pipeline = fullscreen("upscale", &up_shader, "fs", &up_layout, output_format);
@@ -858,6 +949,15 @@ impl Renderer {
 
         let mut r = Self {
             output_format,
+            scene_format,
+            exposure_pipeline,
+            exposure_layout,
+            bloom_h2_uniform,
+            bloom_v2_uniform,
+            exposure_flip: 0,
+            frame_dt: 0.0,
+            trace_level: 2,
+            hdr_display: 0.0,
             shadow_pipeline,
             scene_pipeline,
             bloom_extract_pipeline,
@@ -963,6 +1063,74 @@ impl Renderer {
         self.output_format
     }
 
+    /// Whether the scene is drawn in HDR (half floats), not clipped at white.
+    pub fn hdr_scene(&self) -> bool {
+        self.scene_format == HDR_FORMAT
+    }
+
+    /// Seconds since the last frame, so the eye adapts to dark and bright at a natural pace. 0 (the default)
+    /// snaps it straight to each frame, which is what stills want.
+    pub fn set_frame_dt(&mut self, dt: f32) {
+        self.frame_dt = dt.max(0.0);
+    }
+
+    /// Screen-space tracing (reflections, ambient occlusion, bounce light): 0 off, 1 light, 2 full.
+    pub fn set_trace_level(&mut self, level: u32) {
+        self.trace_level = level.min(2);
+    }
+
+    pub fn trace_level(&self) -> u32 {
+        self.trace_level
+    }
+
+    /// Draw into an HDR display's extra range: the brightest lights go up to `1 + headroom` times paper white
+    /// (0 for an SDR display). Only meaningful when the output target is an extended-range float format.
+    pub fn set_hdr_display(&mut self, headroom: f32) {
+        self.hdr_display = headroom.clamp(0.0, 4.0);
+    }
+
+    /// Point the upscale at a new output format (when the canvas switches between SDR and HDR).
+    pub fn set_output_format(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        if format == self.output_format {
+            return;
+        }
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("upscale"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/upscale.wgsl").into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("upscale"),
+            bind_group_layouts: &[Some(&self.up_layout)],
+            immediate_size: 0,
+        });
+        self.up_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("upscale"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.output_format = format;
+    }
+
     fn ensure_palette_lut(&mut self, queue: &wgpu::Queue, palette: &[String]) -> usize {
         if palette.is_empty() {
             return 0;
@@ -1036,12 +1204,64 @@ impl Renderer {
                 })
                 .create_view(&Default::default())
         };
-        let color = make("low colour", low, LOW_FORMAT);
-        let gbuf = make("low gbuffer", low, LOW_FORMAT);
+        let hdr = self.scene_format;
+        let color = make("low colour", low, hdr);
+        let gbuf = make("low gbuffer", low, hdr);
         let depth = make("low depth", low, DEPTH_FORMAT);
-        let bloom_a = make("bloom a", bloom_size, LOW_FORMAT);
-        let bloom_b = make("bloom b", bloom_size, LOW_FORMAT);
+        let bloom_a = make("bloom a", bloom_size, hdr);
+        let bloom_b = make("bloom b", bloom_size, hdr);
         let finished = make("low finished", low, LOW_FORMAT);
+        let exposure = [
+            make("exposure a", (1, 1), hdr),
+            make("exposure b", (1, 1), hdr),
+        ];
+        let exposure_bind = [0, 1].map(|k| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("exposure"),
+                layout: &self.exposure_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.extract_uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&color),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&gbuf),
+                    },
+                    // Frame writing target k reads the other one: last frame's adaptation.
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&exposure[1 - k]),
+                    },
+                ],
+            })
+        });
+        let blur_bind = |label: &str, uniform: &wgpu::Buffer, src: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.bloom_blur_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(src),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                    },
+                ],
+            })
+        };
+        let bloom_h2_bind = blur_bind("bloom h2", &self.bloom_h2_uniform, &bloom_a);
+        let bloom_v2_bind = blur_bind("bloom v2", &self.bloom_v2_uniform, &bloom_b);
 
         let bloom_extract_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bloom extract"),
@@ -1097,35 +1317,42 @@ impl Renderer {
                 },
             ],
         });
-        let post_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post"),
-            layout: &self.post_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.post_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&color),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&gbuf),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&bloom_a),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&self.lut_view),
-                },
-            ],
+        let post_bind = [0, 1].map(|k| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("post"),
+                layout: &self.post_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.post_uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&color),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&gbuf),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&bloom_a),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&self.lut_view),
+                    },
+                    // The exposure this frame's metering pass wrote.
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&exposure[k]),
+                    },
+                ],
+            })
         });
         let up_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("upscale"),
@@ -1156,6 +1383,10 @@ impl Renderer {
             bloom_extract_bind,
             bloom_h_bind,
             bloom_v_bind,
+            bloom_h2_bind,
+            bloom_v2_bind,
+            exposure,
+            exposure_bind,
             post_bind,
             up_bind,
         });
@@ -1294,6 +1525,12 @@ impl Renderer {
                 }
                 l
             },
+            hdr: [
+                if self.hdr_scene() { EMISSIVE_GAIN } else { 1.0 },
+                0.0,
+                0.0,
+                0.0,
+            ],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -1311,7 +1548,8 @@ impl Renderer {
                 atmo.disc_color[2],
                 showroom_f,
             ],
-            info: [low.0 as f32, low.1 as f32, cam.far, 0.0],
+            // w: seconds since the last frame for the eye's adaptation (0 snaps to this frame).
+            info: [low.0 as f32, low.1 as f32, cam.far, self.frame_dt],
         };
         queue.write_buffer(&self.extract_uniform, 0, bytemuck::bytes_of(&extract_u));
         let bh = BlurUniform {
@@ -1332,8 +1570,16 @@ impl Renderer {
         };
         queue.write_buffer(&self.bloom_h_uniform, 0, bytemuck::bytes_of(&bh));
         queue.write_buffer(&self.bloom_v_uniform, 0, bytemuck::bytes_of(&bv));
+        // The second round blurs the blurred glow again with taps twice as far apart: the wide halo round bright lights.
+        let wide = |b: BlurUniform| BlurUniform {
+            dir: [b.dir[0] * 2.0, b.dir[1] * 2.0, b.dir[2], b.dir[3]],
+        };
+        queue.write_buffer(&self.bloom_h2_uniform, 0, bytemuck::bytes_of(&wide(bh)));
+        queue.write_buffer(&self.bloom_v2_uniform, 0, bytemuck::bytes_of(&wide(bv)));
 
-        let bloom_strength = if scene.showroom { 0.45 } else { 0.68 };
+        let bloom_strength = if scene.showroom { 0.45 } else { 0.68 }
+            // HDR lights are several times brighter: the glow takes them at the same overall strength.
+            * if self.hdr_scene() { 0.36 } else { 0.9 };
         let post = PostUniform {
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             camera_pos: [cam.eye.x, cam.eye.y, cam.eye.z, scene.time_s],
@@ -1375,6 +1621,18 @@ impl Renderer {
             } else {
                 scene.range
             },
+            view_proj: view_proj.to_cols_array_2d(),
+            trace: match (self.trace_level, scene.showroom) {
+                (_, true) | (0, _) => [0.0; 4],
+                (1, _) => [12.0, 4.0, 0.0, 0.2],
+                _ => [24.0, 8.0, 1.0, 0.2],
+            },
+            exposure: if self.hdr_scene() && !scene.showroom {
+                [EXPOSURE_KEY, 0.45, 0.95, 1.6]
+            } else {
+                [EXPOSURE_KEY, 0.0, 1.0, 1.0]
+            },
+            hdr: [if self.hdr_scene() { 1.0 } else { 0.0 }, 0.62, 0.0, 0.0],
             sun_px: {
                 // Where the sun's disc lands on the low-res image (w 1 when it is in front of the camera).
                 let far = cam.eye + Vec3::from(sun) * cam.far * 0.5;
@@ -1404,6 +1662,16 @@ impl Renderer {
             0,
             bytemuck::bytes_of(&UpUniform {
                 info: [pixel_size as f32, srgb, pixel_shift[0], pixel_shift[1]],
+                hdr: [
+                    if self.output_format == HDR_FORMAT {
+                        self.hdr_display
+                    } else {
+                        0.0
+                    },
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
             }),
         );
 
@@ -1669,6 +1937,30 @@ impl Renderer {
             &self.bloom_blur_pipeline,
             &targets.bloom_v_bind,
         );
+        fullscreen_pass(
+            &mut encoder,
+            "bloom h2",
+            &targets.bloom_b,
+            &self.bloom_blur_pipeline,
+            &targets.bloom_h2_bind,
+        );
+        fullscreen_pass(
+            &mut encoder,
+            "bloom v2",
+            &targets.bloom_a,
+            &self.bloom_blur_pipeline,
+            &targets.bloom_v2_bind,
+        );
+
+        // Pass 3: meter the scene into this frame's exposure target (reading last frame's from the other).
+        let k = self.exposure_flip;
+        fullscreen_pass(
+            &mut encoder,
+            "exposure",
+            &targets.exposure[k],
+            &self.exposure_pipeline,
+            &targets.exposure_bind[k],
+        );
 
         // Pass 3 & 4: pixel pass (sky, clouds, outlines, bloom, grade, OKLab LUT) + upscale.
         fullscreen_pass(
@@ -1676,7 +1968,7 @@ impl Renderer {
             "pixel pass",
             &targets.finished,
             &self.post_pipeline,
-            &targets.post_bind,
+            &targets.post_bind[k],
         );
         fullscreen_pass(
             &mut encoder,
@@ -1686,6 +1978,7 @@ impl Renderer {
             &targets.up_bind,
         );
         queue.submit([encoder.finish()]);
+        self.exposure_flip = 1 - k;
 
         FrameInfo {
             low_res: (
@@ -1695,7 +1988,7 @@ impl Renderer {
             pixel_shift,
             draw_calls: self.shadow_ranges_scratch.len() as u32
                 + self.ranges_scratch.len() as u32
-                + 5,
+                + 8,
             instances: self.data_scratch.len() as u32,
         }
     }

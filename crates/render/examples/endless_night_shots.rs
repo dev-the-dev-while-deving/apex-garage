@@ -60,6 +60,8 @@ fn main() {
         .map(|s| s + 500.0);
     let tunnel = tunnel::tunnels(road, 300.0, 28_000.0).first().copied();
     let mut spots = Vec::new();
+    // Shots aimed at something off the road (a wonder) rather than down it.
+    let mut looks: Vec<(&'static str, Vec3)> = Vec::new();
     spots.extend(city.map(|s| ("city", s)));
     if let Some((a, b)) = tunnel {
         spots.push(("tunnel-mouth", a - 45.0));
@@ -69,14 +71,17 @@ fn main() {
     // `new` for the sand sea, salt flats, lava fields and tundra.
     if matches!(
         args.get(4).map(String::as_str),
-        Some("mountains") | Some("new")
+        Some("mountains") | Some("new") | Some("lands")
     ) {
         let newb = args.get(4).map(String::as_str) == Some("new");
+        let lands = args.get(4).map(String::as_str) == Some("lands");
         use apex_spec::Biome;
         world.road.ensure(150_000.0);
         let road = &world.road;
         spots.clear();
-        let list: Vec<(&str, Biome)> = if newb {
+        let list: Vec<(&str, Biome)> = if lands {
+            vec![("wetlands", Biome::Marsh), ("wine-hills", Biome::Vineyard)]
+        } else if newb {
             vec![
                 ("dunes", Biome::Dunes),
                 ("salt", Biome::SaltFlat),
@@ -144,6 +149,127 @@ fn main() {
             spots.push(("fork-split", j.s + 20.0));
         }
     }
+    // `kit` as the fifth argument: the first few chunks whose landmarks glow (lit hamlets, wind farms, masts).
+    if args.get(4).map(String::as_str) == Some("kit") {
+        spots.clear();
+        world.road.ensure(40_000.0);
+        let mut n = 0;
+        for k in 1..300u64 {
+            let Some(pts) = apex_render::endless::chunk_points(&world.road, k) else {
+                continue;
+            };
+            let (mut m, mut g) = (
+                apex_render::mesh::MeshData::default(),
+                apex_render::mesh::MeshData::default(),
+            );
+            apex_render::landmarks::landmarks(&world.road, k, &pts, &mut m, &mut g);
+            if g.vertices.is_empty() {
+                continue;
+            }
+            n += 1;
+            let name: &'static str = Box::leak(format!("kit-{n}").into_boxed_str());
+            eprintln!("{name} at {}", pts[0].s);
+            spots.push((name, pts[0].s));
+            if n == 5 {
+                break;
+            }
+        }
+    }
+    // `roads` as the fifth argument: the middle of the first stretch of each kind of road.
+    if args.get(4).map(String::as_str) == Some("roads") {
+        use apex_spec::RoadKind;
+        spots.clear();
+        world.road.ensure(80_000.0);
+        for (name, want) in [
+            ("highway", RoadKind::Highway),
+            ("lane", RoadKind::Lane),
+            ("gravel", RoadKind::Gravel),
+            ("cobbles", RoadKind::Cobbles),
+        ] {
+            let at = (0..39_000).map(|i| i as f64 * 2.0).find(|&s| {
+                (0..6).all(|k| {
+                    world
+                        .road
+                        .at(s + k as f64 * 20.0)
+                        .is_some_and(|p| p.kind == want)
+                })
+            });
+            if let Some(s) = at {
+                spots.push((name, s + 60.0));
+            }
+        }
+    }
+    // `water` as the fifth argument: the first bridges over rivers and a lakeside.
+    if args.get(4).map(String::as_str) == Some("water") {
+        spots.clear();
+        world.road.ensure(60_000.0);
+        let (mut bridges, mut lakes) = (0, 0);
+        let mut s = 500.0;
+        while s < 58_000.0 && (bridges < 3 || lakes < 2) {
+            let p = world.road.at(s).unwrap();
+            let left = [-p.dir[1], p.dir[0]];
+            if bridges < 3
+                && world
+                    .road
+                    .water_raw(p.pos[0], p.pos[1])
+                    .is_some_and(|w| w.1 > 0.2)
+            {
+                bridges += 1;
+                let name: &'static str = Box::leak(format!("bridge-{bridges}").into_boxed_str());
+                eprintln!("{name} at {s}");
+                spots.push((name, s - 70.0));
+                s += 3000.0;
+                continue;
+            }
+            if lakes < 2
+                && [-90.0, 90.0].iter().any(|o| {
+                    world
+                        .road
+                        .water(p.pos[0] + left[0] * o, p.pos[1] + left[1] * o)
+                        .is_some()
+                })
+            {
+                lakes += 1;
+                let name: &'static str = Box::leak(format!("waterside-{lakes}").into_boxed_str());
+                eprintln!("{name} at {s}");
+                spots.push((name, s));
+                s += 3000.0;
+                continue;
+            }
+            s += 20.0;
+        }
+    }
+    // `wonder` as the fifth argument: the first few wonders the road passes near.
+    if args.get(4).map(String::as_str) == Some("wonder") {
+        spots.clear();
+        world.road.ensure(60_000.0);
+        let mut seen: Vec<apex_spec::endless::Wonder> = Vec::new();
+        let mut s = 500.0;
+        while s < 58_000.0 && seen.len() < 6 {
+            let p = world.road.at(s).unwrap();
+            if let Some(d) = world
+                .road
+                .discoveries_near(p.pos[0], p.pos[1], 260.0)
+                .first()
+            {
+                if !seen.contains(&d.wonder)
+                    && world
+                        .road
+                        .distance_to_road(d.pos[0], d.pos[1], 45.0)
+                        .is_none()
+                {
+                    seen.push(d.wonder);
+                    let name: &'static str =
+                        Box::leak(format!("wonder-{}", seen.len()).into_boxed_str());
+                    eprintln!("{name}: {} at {s}", d.wonder.name());
+                    spots.push((name, s - 120.0));
+                    let gz = world.road.height(d.pos[0], d.pos[1]) as f32;
+                    looks.push((name, Vec3::new(d.pos[0] as f32, d.pos[1] as f32, gz + 18.0)));
+                }
+            }
+            s += 20.0;
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 
@@ -203,7 +329,17 @@ fn main() {
         };
         let shot = |back: f32| {
             let at = pos - fwd * back;
+            let look = looks.iter().find(|l| l.0 == name).map(|l| l.1);
             let camera = match cam.as_str() {
+                _ if look.is_some() => {
+                    let t = look.unwrap();
+                    let to = (t - at).normalize();
+                    Camera {
+                        eye: at - to * 25.0 + Vec3::Z * 12.0,
+                        target: t,
+                        ..Camera::chase(at, fwd, 7.5, 2.4)
+                    }
+                }
                 "low" => Camera {
                     eye: at + fwd * 6.0 + left * 3.0 + Vec3::Z * 0.6,
                     target: at - fwd * 4.0 + Vec3::Z * 1.0,
@@ -238,8 +374,10 @@ fn main() {
             }
         };
         // A frame from 1.6 m back first, so the still has the move of a car at speed.
-        gpu.render(1280, 720, &shot(1.6), &style);
-        let (px, _) = gpu.render(1280, 720, &shot(0.0), &style);
+        // Full HD, so a game pixel is the size the game draws it on a 1080p screen.
+        let (ww, hh) = (1920u32, 1080u32);
+        gpu.render(ww, hh, &shot(1.6), &style);
+        let (px, _) = gpu.render(ww, hh, &shot(0.0), &style);
         let file = format!(
             "{name}-{cam}{}.png",
             if weather == Weather::Rain {
@@ -251,8 +389,8 @@ fn main() {
         image::save_buffer(
             out.join(&file),
             &px,
-            1280,
-            720,
+            ww,
+            hh,
             image::ExtendedColorType::Rgba8,
         )
         .unwrap();

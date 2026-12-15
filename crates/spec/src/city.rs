@@ -400,6 +400,15 @@ pub fn wall(
             best = Some((depth, [-left[0] * side, -left[1] * side]));
         }
     }
+    // A bridge's parapets (drawn at EDGE + 0.3, 0.35 m thick), so the car cannot drive off into the river.
+    let inner = crate::endless::EDGE + 0.15;
+    if d.abs() > inner && d.abs() < inner + 2.0 && z < p.z + 1.5 && e.bridge(&p) {
+        let depth = d.abs() - inner;
+        let side = d.signum();
+        if best.is_none_or(|(b, _)| depth > b) {
+            best = Some((depth, [-left[0] * side, -left[1] * side]));
+        }
+    }
     if d.abs() > ROAD_WIDTH / 2.0 + PAVE {
         let k = (s / STEP) as u64 / CHUNK as u64;
         for kk in k.saturating_sub(1)..=k + 1 {
@@ -491,6 +500,27 @@ mod tests {
             let q = [p.pos[0] + left[0] * 12.0, p.pos[1] + left[1] * 12.0];
             assert!(wall(&e, q[0], q[1], p.z, &none, &mut lots).is_none());
         }
+    }
+
+    #[test]
+    fn bridge_parapets_keep_the_car_out_of_the_river() {
+        let mut e = Endless::new(7);
+        e.ensure(40_000.0);
+        let p = *e
+            .road()
+            .iter()
+            .find(|p| p.bridge > 0.5)
+            .expect("a bridge in 40 km");
+        let none = |_: f64| Vec::new();
+        let mut lots = |_: u64| Vec::new();
+        let left = [-p.dir[1], p.dir[0]];
+        for side in [-1.0, 1.0] {
+            let o = (crate::endless::EDGE + 0.6) * side;
+            let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
+            let (depth, n) = wall(&e, x, y, p.z + 0.4, &none, &mut lots).expect("parapet");
+            assert!(depth > 0.3 && (n[0] * left[0] + n[1] * left[1]) * side < -0.99);
+        }
+        assert!(wall(&e, p.pos[0], p.pos[1], p.z + 0.4, &none, &mut lots).is_none());
     }
 
     #[test]

@@ -380,6 +380,12 @@ export class EngineAudio {
   private profile: SoundProfile | null = null;
   private bank: Float32Array | null = null;
   private volume = 0.8;
+  /// Everything heard goes through `bus`: straight out, and into the two rooms (tunnel and city) by how much of
+  /// each the car is in. See `setSpace`.
+  private bus: GainNode | null = null;
+  private tunnelWet: GainNode | null = null;
+  private cityWet: GainNode | null = null;
+  private passBys: PassBys | null = null;
 
   get started(): boolean { return this.starting !== null; }
 
@@ -399,7 +405,7 @@ export class EngineAudio {
       await ctx.audioWorklet.addModule(url);
       URL.revokeObjectURL(url);
       const node = new AudioWorkletNode(ctx, 'apex-engine', { numberOfInputs: 0, outputChannelCount: [2] });
-      node.connect(ctx.destination);
+      node.connect(this.space(ctx));
       this.node = node;
       if (this.profile) node.port.postMessage({ profile: this.profile });
       if (this.bank) node.port.postMessage({ bank: this.bank });
@@ -430,8 +436,161 @@ export class EngineAudio {
     this.node?.port.postMessage(tyre ? { rpm, throttle, on, speed, tyre } : { rpm, throttle, on, speed });
   }
 
+  /// The space round the car, each 0 to 1: how far into a tunnel and how deep into a city it is. A tunnel is a
+  /// long hard tube, so it rings for well over a second; a city street throws back short slaps off the buildings.
+  setSpace(tunnel: number, city: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.tunnelWet || !this.cityWet) return;
+    const t = ctx.currentTime;
+    this.tunnelWet.gain.setTargetAtTime(0.5 * tunnel, t, 0.12);
+    this.cityWet.gain.setTargetAtTime(0.2 * city * (1 - tunnel), t, 0.4);
+  }
+
+  /// The traffic round the car, as sent to the renderer (8 numbers a vehicle, see `SimCore::traffic_state`),
+  /// heard as it goes by. `x`, `y` and `heading` are the car's. An empty list silences it.
+  traffic(cars: ArrayLike<number>, x: number, y: number, heading: number) {
+    if (this.ctx && this.passBys) this.passBys.update(this.ctx, cars, x, y, heading, this.volume);
+  }
+
+  private space(ctx: AudioContext): AudioNode {
+    const bus = ctx.createGain();
+    bus.connect(ctx.destination);
+    const room = (ir: AudioBuffer) => {
+      const verb = ctx.createConvolver();
+      verb.buffer = ir;
+      const wet = ctx.createGain();
+      wet.gain.value = 0;
+      bus.connect(verb).connect(wet).connect(ctx.destination);
+      return wet;
+    };
+    // Tunnel: walls about 5 m off each side, so dense flutter every ~30 ms, then a long dark tail.
+    this.tunnelWet = room(impulse(ctx, 2.2, 2.6, [0.017, 0.031, 0.046, 0.06, 0.075, 0.092], 0.75, 0.9));
+    // City: a few distinct slaps off facades 10 to 30 m away, and a short tail.
+    this.cityWet = room(impulse(ctx, 0.9, 5.5, [0.06, 0.11, 0.17], 0.6, 0.5));
+    this.bus = bus;
+    this.passBys = new PassBys(ctx, bus);
+    return bus;
+  }
+
   /// A gear change: 1 up, -1 down.
   shift(dir: number) {
     if (dir) this.node?.port.postMessage({ shift: dir });
+  }
+}
+
+/// A room's echo, made up rather than recorded: decaying noise, a little different each side for width, with
+/// `early` reflections (s) at the front. `decay` is how fast it dies (per second, e-folds); `dark` how much the
+/// tail loses its top as it goes (hard surfaces still soak up highs over time).
+function impulse(ctx: BaseAudioContext, seconds: number, decay: number, early: number[], earlyGain: number, dark: number): AudioBuffer {
+  const sr = ctx.sampleRate, n = Math.floor(seconds * sr);
+  const buf = ctx.createBuffer(2, n, sr);
+  let seed = 0x9e3779b9;
+  const rand = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296 * 2 - 1; };
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      // Builds up over the first 10 ms rather than starting at full strength.
+      const env = Math.exp(-decay * t) * Math.min(1, t / 0.01);
+      const k = 1 - Math.min(0.92, dark * t * 1.5);
+      lp += (rand() - lp) * k;
+      d[i] = lp * env * 0.35;
+    }
+    early.forEach((at, j) => {
+      const i = Math.floor((at * (1 + (ch ? 0.07 : 0) * (j % 2 ? 1 : -1))) * sr);
+      if (i < n) d[i] += earlyGain * Math.pow(0.8, j) * (ch === j % 2 ? 1 : 0.6);
+    });
+  }
+  return buf;
+}
+
+const SOUND_MPS = 343;
+/// How many passing vehicles are heard at once: the nearest few.
+const VOICES = 3;
+
+interface Voice { idx: number; dist: number; gain: GainNode; pan: StereoPannerNode; hiss: BiquadFilterNode; hum: OscillatorNode; doppler: number }
+
+/// The traffic heard going by. Each of the nearest few vehicles gets a voice: tyre and wind hiss (filtered noise)
+/// and a low engine hum, louder as it nears, panned to its side, and pitched by the Doppler effect from how fast
+/// the gap is closing, so an oncoming truck rises and then drops as it passes.
+export class PassBys {
+  private voices: Voice[] = [];
+  private last = 0;
+
+  constructor(ctx: AudioContext, out: AudioNode) {
+    const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const nd = noise.getChannelData(0);
+    for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+    for (let v = 0; v < VOICES; v++) {
+      const src = ctx.createBufferSource();
+      src.buffer = noise;
+      src.loop = true;
+      src.loopStart = v * 0.3;
+      const hiss = ctx.createBiquadFilter();
+      hiss.type = 'bandpass';
+      hiss.frequency.value = 700;
+      hiss.Q.value = 0.6;
+      const hum = ctx.createOscillator();
+      hum.type = 'sawtooth';
+      hum.frequency.value = 80;
+      const humTone = ctx.createBiquadFilter();
+      humTone.type = 'lowpass';
+      humTone.frequency.value = 320;
+      const humGain = ctx.createGain();
+      humGain.gain.value = 0.35;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const pan = ctx.createStereoPanner();
+      src.connect(hiss).connect(gain);
+      hum.connect(humTone).connect(humGain).connect(gain);
+      gain.connect(pan).connect(out);
+      src.start();
+      hum.start();
+      this.voices.push({ idx: -1, dist: 0, gain, pan, hiss, hum, doppler: 1 });
+    }
+  }
+
+  update(ctx: AudioContext, cars: ArrayLike<number>, x: number, y: number, heading: number, volume: number) {
+    const now = ctx.currentTime;
+    const dt = Math.min(0.25, Math.max(1e-3, now - this.last));
+    this.last = now;
+    const n = Math.floor(cars.length / 8);
+    const distOf = (i: number) => Math.hypot(cars[i * 8] - x, cars[i * 8 + 1] - y);
+    // Let go of vehicles that have gone out of earshot or out of the list, then take the nearest unheard ones.
+    for (const v of this.voices) if (v.idx >= n || (v.idx >= 0 && distOf(v.idx) > 80)) v.idx = -1;
+    const near: [number, number][] = [];
+    for (let i = 0; i < n; i++) {
+      const d = distOf(i);
+      if (d < 70 && !this.voices.some((v) => v.idx === i)) near.push([d, i]);
+    }
+    near.sort((a, b) => a[0] - b[0]);
+    for (const v of this.voices) {
+      if (v.idx < 0 && near.length) {
+        const [d, i] = near.shift()!;
+        v.idx = i;
+        v.dist = d;
+        v.doppler = 1;
+      }
+    }
+    const rx = Math.sin(heading), ry = -Math.cos(heading);
+    for (const v of this.voices) {
+      if (v.idx < 0) {
+        v.gain.gain.setTargetAtTime(0, now, 0.15);
+        continue;
+      }
+      const i = v.idx * 8;
+      const dx = cars[i] - x, dy = cars[i + 1] - y, d = Math.hypot(dx, dy);
+      // How fast the gap opens (m/s, positive going away), and the pitch that gives.
+      const opening = Math.max(-70, Math.min(70, (d - v.dist) / dt));
+      v.dist = d;
+      v.doppler += (SOUND_MPS / (SOUND_MPS + opening) - v.doppler) * 0.35;
+      const big = cars[i + 4] >= 1 && cars[i + 4] <= 3;
+      const level = 0.55 * volume * (big ? 1.4 : 1) * Math.min(1, Math.pow(5 / Math.max(d, 1.5), 1.5));
+      v.gain.gain.setTargetAtTime(level, now, 0.05);
+      v.pan.pan.setTargetAtTime(Math.max(-0.9, Math.min(0.9, (dx * rx + dy * ry) / Math.max(d, 2))), now, 0.05);
+      v.hiss.frequency.setTargetAtTime((big ? 520 : 760) * v.doppler, now, 0.05);
+      v.hum.frequency.setTargetAtTime((big ? 46 : 82) * v.doppler, now, 0.05);
+    }
   }
 }

@@ -15,6 +15,7 @@
 </head>
 <body>
 <canvas id="view" aria-label="The road"></canvas>
+<canvas id="sky-fx" aria-hidden="true"></canvas>
 <canvas id="speed-fx" aria-hidden="true"></canvas>
 
 <!-- Loading and errors -->
@@ -37,6 +38,7 @@
     </div>
     <nav class="menu" aria-label="Main menu">
       <button class="btn primary big" id="drive"><span>DRIVE</span><span class="hint">AN ENDLESS ROAD THROUGH THE NIGHT</span></button>
+      <button class="btn" id="daily"><span>TONIGHT'S ROAD</span><span class="hint" id="daily-hint">ONE WORLD FOR EVERYONE TODAY</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS · DISPLAY · SOUND</span></button>
     </nav>
     <div class="car-card">
@@ -119,6 +121,13 @@
   <div class="hud-fork box" id="hud-fork" role="status" hidden>
     <span class="fork-side" id="fork-left"></span><span class="fork-mid" id="fork-dist"></span><span class="fork-side" id="fork-right"></span>
   </div>
+  <div class="hud-wonder box" id="hud-wonder" role="status" hidden></div>
+  <div class="explorer box" id="explorer" hidden aria-label="Explorer map">
+    <span class="h2">MAP <span class="small" id="map-count"></span></span>
+    <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The lands around you, your route and the wonders"></canvas>
+    <span class="small">? marks a wonder not yet found: follow its beacon and pick the road that leads there. Tab closes.</span>
+    <button class="btn" id="explorer-close">CLOSE</button>
+  </div>
   <div class="album box" id="album" hidden aria-label="Postcard album">
     <span class="h2">POSTCARDS <span class="small" id="album-count"></span></span>
     <span class="small">Stop at chai stalls, dhabas, viewpoints and villages, and reach every region. Stamps stay in this browser.</span>
@@ -192,6 +201,11 @@
       <span class="label muted-text" id="dawn-world"></span>
       <canvas class="night-map" id="dawn-map" width="560" height="150" aria-label="Map of the night's route"></canvas>
     </div>
+    <div class="stack-8">
+      <span class="label">TONIGHT'S CHOICES</span>
+      <canvas class="night-map" id="dawn-tree" width="560" height="220" aria-label="Tonight's forks as a tree: the roads taken in colour, the roads not taken greyed"></canvas>
+      <span class="label muted-text" id="dawn-moments"></span>
+    </div>
     <p class="body dawn-judge" id="dawn-judge" hidden></p>
     <div class="card-inner stack-8 dawn-lesson">
       <span class="label accent">THINK LIKE AN ENGINEER</span>
@@ -200,7 +214,7 @@
       <p class="body"><span class="label accent">CHANGE ONE THING</span><br><span id="dawn-change"></span></p>
       <p class="body muted-text" id="dawn-measure"></p>
     </div>
-    <p class="body" id="dawn-world"></p>
+    <p class="body" id="dawn-lesson-world"></p>
     <div class="card-inner stack-8 dawn-phys">
       <span class="label accent">TONIGHT'S PHYSICS</span>
       <h2 class="strong" id="dawn-phys-title">-</h2>
@@ -214,6 +228,7 @@
     <div class="dawn-actions">
       <button class="btn primary" data-action="garage">TO THE GARAGE</button>
       <button class="btn" data-action="next-night">NEXT NIGHT</button>
+      <button class="btn" data-action="run-card">SHARE RUN CARD</button>
       <button class="btn" data-action="keep-driving">KEEP DRIVING</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
     </div>
@@ -321,7 +336,7 @@
         </div>
         <div class="row gap-12"><span class="label w160">QUALITY</span>
           <div class="row gap-6" role="radiogroup" aria-label="Picture quality">
-            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Draws coarser when the frame rate drops, finer when there is room">AUTO</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Drops effects, then shadows, when the frame rate drops; keeps the pixels sharp">AUTO</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-quality="high">HIGH</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-quality="low">LOW</button>
           </div>
@@ -332,6 +347,13 @@
             <button class="chip-btn" role="radio" aria-checked="false" data-effects="1">LOW</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-effects="2">HIGH</button>
           </div>
+        </div>
+        <div class="row gap-12"><span class="label w160">HDR SCREEN</span>
+          <div class="row gap-6" role="radiogroup" aria-label="HDR screen">
+            <button class="chip-btn" role="radio" aria-checked="false" data-hdr="1" title="Lights shine past paper white on an HDR display (Chrome with WebGPU)">ON</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-hdr="0">OFF</button>
+          </div>
+          <span class="label" id="hdr-note"></span>
         </div>
         <div class="row gap-12"><span class="label w160">TRAFFIC</span>
           <div class="row gap-6" role="radiogroup" aria-label="Traffic on the endless road">

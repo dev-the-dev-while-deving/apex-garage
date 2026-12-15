@@ -21,6 +21,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; height: 100dvh; background: var(--bg); color: var(--text); font-family: var(--pixel); overflow: hidden; }
 canvas#view { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; touch-action: none; }
+canvas#sky-fx { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; pointer-events: none; }
 canvas#speed-fx { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; pointer-events: none; }
 [hidden] { display: none !important; }
 button { font: inherit; color: inherit; }
@@ -653,6 +654,10 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 .night-map { width: 100%; height: auto; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); image-rendering: pixelated; }
 .dawn-ring { width: 200px; height: 200px; align-self: center; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); }
 @media (max-width: 640px) { .hud-fork { font-size: 10px; gap: 6px; } }
+/* The hidden wonders: a pointer under the fork sign, and the explorer map (Tab). */
+.hud-wonder { position: absolute; left: 50%; top: calc(104px + var(--sat)); transform: translateX(-50%); padding: 6px 12px; font-size: 12px; color: #ffd27a; pointer-events: none; white-space: nowrap; }
+.explorer { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(600px, 94vw); max-height: 92vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; z-index: 7; }
+.explorer-map { width: 100%; height: auto; aspect-ratio: 1; background: rgba(8, 10, 14, 0.85); border: 2px solid var(--line); }
 
 /* The title screen is tonight's road waiting behind the menu: the menu sits on a shade, not a wall, and slides
    away over the moving picture when you DRIVE (title.ts). */
