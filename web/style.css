@@ -64,6 +64,7 @@ h1, h2, p { margin: 0; }
 .dim { color: var(--muted); }
 .muted-text { color: var(--muted); }
 .warn { color: var(--warn); font-size: 12px; }
+#own-error:empty { margin-top: -8px; height: 0; overflow: hidden; }
 .num-xl { font-size: 60px; font-weight: 700; line-height: 1; }
 .num-l { font-size: 34px; font-weight: 700; line-height: 1; }
 .num-m { font-size: 24px; font-weight: 700; line-height: 1; }
