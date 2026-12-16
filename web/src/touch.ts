@@ -52,8 +52,12 @@ export class TouchControls {
   private slide = 0;
   /// Arrow buttons (BUTTONS mode) held down, by pointer.
   private arrows = new Map<number, 'left' | 'right'>();
+  /// Arrow buttons (BUTTONS mode) held down via keyboard Enter/Space.
+  private keyArrows = new Set<'left' | 'right'>();
   /// Which pedal each pedal thumb is on.
   private feet = new Map<number, 'gas' | 'brake' | null>();
+  /// Pedals held down via keyboard Enter/Space.
+  private keyFeet = new Set<'gas' | 'brake'>();
   private tilt = 0;
   private tiltZero: number | null = null;
   private tiltListening = false;
@@ -77,16 +81,50 @@ export class TouchControls {
     z.addEventListener('pointerdown', (e) => this.steerDown(e));
     z.addEventListener('pointermove', (e) => this.steerMove(e));
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) z.addEventListener(t, (e) => this.steerUp(e));
+    z.addEventListener('keydown', (e) => this.arrowKeyDown(e));
+    z.addEventListener('keyup', (e) => this.arrowKeyUp(e));
+    for (const b of qa<HTMLElement>(z, '[data-arrow]')) {
+      b.addEventListener('blur', () => {
+        const side = b.dataset.arrow as 'left' | 'right' | undefined;
+        if (side && this.keyArrows.delete(side)) this.markArrows();
+      });
+    }
     const p = this.pedals;
     p.addEventListener('pointerdown', (e) => this.pedalAt(e, true));
     p.addEventListener('pointermove', (e) => this.pedalAt(e, false));
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) p.addEventListener(t, (e) => this.pedalUp(e));
+    p.addEventListener('keydown', (e) => this.pedalKeyDown(e));
+    p.addEventListener('keyup', (e) => this.pedalKeyUp(e));
+    for (const el of qa<HTMLElement>(p, '[data-pedal]')) {
+      el.addEventListener('blur', () => {
+        const kind = el.dataset.pedal as 'gas' | 'brake' | undefined;
+        if (kind && this.keyFeet.delete(kind)) this.markPedals();
+      });
+    }
     for (const b of qa<HTMLElement>(root, '[data-shift]')) {
-      b.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
+      const triggerShift = () => {
         if (b.dataset.shift === 'up') this.up = true;
         else this.down = true;
         buzz(8);
+      };
+      b.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        triggerShift();
+      });
+      b.addEventListener('keydown', (e) => {
+        if (!isActivateKey(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) triggerShift();
+      });
+      b.addEventListener('keyup', (e) => {
+        if (!isActivateKey(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      b.addEventListener('click', (e) => {
+        // Pointer taps already shift on pointerdown (click.detail >= 1); allow programmatic/AT clicks (detail === 0).
+        if (e.detail === 0) triggerShift();
       });
     }
     for (const el of [z, p, ...qa<HTMLElement>(root, '[data-shift]')]) el.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -126,13 +164,15 @@ export class TouchControls {
     this.steerId = null;
     this.slide = 0;
     this.arrows.clear();
+    this.keyArrows.clear();
     this.feet.clear();
+    this.keyFeet.clear();
     this.gas = this.brk = this.arrowSteer = 0;
     this.tiltZero = null;
     this.ring.hidden = true;
     this.steerZone.classList.remove('steering');
-    for (const el of qa(this.pedals, '.held')) el.classList.remove('held');
-    for (const el of qa(this.steerZone, '.held')) el.classList.remove('held');
+    this.markPedals();
+    this.markArrows();
   }
 
   /// Tilt needs permission on iOS, and only from a tap: ask from the button that turned it on.
@@ -152,8 +192,8 @@ export class TouchControls {
   /// The controls for this frame.
   read(dt: number): TouchOut {
     const want = (on: boolean) => (on ? 1 : 0);
-    const onGas = [...this.feet.values()].includes('gas');
-    const onBrake = [...this.feet.values()].includes('brake');
+    const onGas = this.keyFeet.has('gas') || [...this.feet.values()].includes('gas');
+    const onBrake = this.keyFeet.has('brake') || [...this.feet.values()].includes('brake');
     this.gas = onGas ? Math.min(1, this.gas + dt / THROTTLE_RAMP_S) : 0;
     this.brk = onBrake ? Math.min(1, this.brk + dt / BRAKE_RAMP_S) : 0;
     let steer = 0;
@@ -163,7 +203,7 @@ export class TouchControls {
       steer = shapeSteer(Math.max(-1, Math.min(1, this.tilt / TILT_RANGE)));
     } else {
       // Buttons ease in like the keyboard does, and let go faster.
-      const held = [...this.arrows.values()];
+      const held = [...this.arrows.values(), ...this.keyArrows];
       const target = want(held.includes('left')) - want(held.includes('right'));
       const rate = target === 0 || Math.sign(target) !== Math.sign(this.arrowSteer) ? 5 : 2.6;
       this.arrowSteer += Math.max(-rate * dt, Math.min(rate * dt, target - this.arrowSteer));
@@ -234,8 +274,29 @@ export class TouchControls {
     this.steerZone.classList.remove('steering');
   }
 
+  private arrowKeyDown(e: KeyboardEvent) {
+    if (this.mode !== 'buttons' || !isActivateKey(e)) return;
+    const side = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-arrow]')?.dataset.arrow as 'left' | 'right' | undefined;
+    if (!side) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!this.keyArrows.has(side)) {
+      this.keyArrows.add(side);
+      this.markArrows();
+    }
+  }
+
+  private arrowKeyUp(e: KeyboardEvent) {
+    if (!isActivateKey(e)) return;
+    const side = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-arrow]')?.dataset.arrow as 'left' | 'right' | undefined;
+    if (!side || (this.mode !== 'buttons' && !this.keyArrows.has(side))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (this.keyArrows.delete(side)) this.markArrows();
+  }
+
   private markArrows() {
-    const held = new Set(this.arrows.values());
+    const held = new Set([...this.arrows.values(), ...this.keyArrows]);
     for (const b of qa<HTMLElement>(this.steerZone, '[data-arrow]')) b.classList.toggle('held', held.has(b.dataset.arrow as 'left' | 'right'));
   }
 
@@ -275,8 +336,31 @@ export class TouchControls {
     this.markPedals();
   }
 
+  private pedalKeyDown(e: KeyboardEvent) {
+    if (!isActivateKey(e)) return;
+    const kind = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-pedal]')?.dataset.pedal as 'gas' | 'brake' | undefined;
+    if (!kind) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!this.keyFeet.has(kind)) {
+      this.keyFeet.add(kind);
+      if (kind !== this.lastPedal) buzz(6);
+      this.lastPedal = kind;
+      this.markPedals();
+    }
+  }
+
+  private pedalKeyUp(e: KeyboardEvent) {
+    if (!isActivateKey(e)) return;
+    const kind = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-pedal]')?.dataset.pedal as 'gas' | 'brake' | undefined;
+    if (!kind) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (this.keyFeet.delete(kind)) this.markPedals();
+  }
+
   private markPedals() {
-    const on = new Set(this.feet.values());
+    const on = new Set([...this.feet.values(), ...this.keyFeet]);
     for (const el of qa<HTMLElement>(this.pedals, '[data-pedal]')) el.classList.toggle('held', on.has(el.dataset.pedal as 'gas' | 'brake'));
   }
 
@@ -295,6 +379,11 @@ export class TouchControls {
       this.tilt = -a;
     });
   }
+}
+
+/// Whether a keyboard event activates a focused button (Enter or Space).
+function isActivateKey(e: KeyboardEvent): boolean {
+  return e.key === 'Enter' || e.key === ' ' || e.code === 'Space' || e.code === 'Enter';
 }
 
 /// Every element under `root` matching `sel`, as an array.
