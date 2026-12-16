@@ -781,18 +781,6 @@ impl<'a> IntoIterator for &'a BiomeWeights {
     }
 }
 
-/// Reusable scratch buffer for road proximity queries on [`Endless`].
-#[derive(Default)]
-pub struct RoadQueryScratch {
-    near: NearBuf,
-}
-
-impl RoadQueryScratch {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 /// A seeded endless road and its land.
 pub struct Endless {
     seed: u64,
@@ -2677,18 +2665,17 @@ impl Endless {
     }
 
     /// Ground height at `(x, y)` together with [`Endless::road_near_low`] at `reach`, computed from a
-    /// single road proximity scan reusing `scratch`.
+    /// single road proximity scan.
     pub fn height_and_road_near_low(
         &self,
         x: f64,
         y: f64,
         reach: f64,
-        scratch: &mut RoadQueryScratch,
     ) -> (f64, Option<(f64, f64)>) {
         let query_reach = (EDGE + SPREAD).max(reach);
-        scratch.near.clear();
-        self.for_each_near(x, y, query_reach, |n| scratch.near.push(n));
-        let near = scratch.near.as_slice();
+        let mut v = NearBuf::new();
+        self.for_each_near(x, y, query_reach, |n| v.push(n));
+        let near = v.as_slice();
         let h = self.blend(x, y, near);
         let mut road: Option<(f64, f64)> = None;
         for n in near {
@@ -2833,12 +2820,6 @@ struct NearBuf {
     inline: [Near; INLINE_NEAR],
     len: usize,
     overflow: Vec<Near>,
-}
-
-impl Default for NearBuf {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl NearBuf {
@@ -3388,7 +3369,6 @@ mod tests {
 
     #[test]
     fn height_and_road_near_low_matches_separate_queries() {
-        let mut scratch = RoadQueryScratch::new();
         let reaches = [
             EDGE + 1.5 * 4.0,
             EDGE + 1.5 * 8.0,
@@ -3410,8 +3390,7 @@ mod tests {
                     let expected_h = e.height(x, y);
                     for &reach in &reaches {
                         let expected_road = e.road_near_low(x, y, reach);
-                        let (got_h, got_road) =
-                            e.height_and_road_near_low(x, y, reach, &mut scratch);
+                        let (got_h, got_road) = e.height_and_road_near_low(x, y, reach);
                         assert!(
                             (got_h - expected_h).abs() < 1e-12,
                             "seed {seed} s {s} offset {offset} reach {reach}: height {got_h} != {expected_h}"
@@ -3459,6 +3438,16 @@ mod tests {
         assert!((total - 1.0).abs() < 1e-12);
         let collected: Vec<_> = blend.into_iter().collect();
         assert_eq!(collected.as_slice(), &*blend);
+
+        // Verify BiomeWeights holds all Biome::ALL.len() biomes without truncation.
+        let mut all_kinds: Kinds = [(0.0, Biome::Meadow, (0, 0)); Biome::ALL.len()];
+        for (i, &b) in Biome::ALL.iter().enumerate() {
+            all_kinds[i] = (i as f64, b, (i as i64, 0));
+        }
+        let full = weights_of(&all_kinds, Biome::ALL.len());
+        assert_eq!(full.len(), Biome::ALL.len());
+        let sum: f64 = full.iter().map(|&(_, w)| w).sum();
+        assert!((sum - 1.0).abs() < 1e-12);
     }
 }
 

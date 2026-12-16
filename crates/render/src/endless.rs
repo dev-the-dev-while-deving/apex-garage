@@ -7,9 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use apex_spec::endless::{
-    Biome, Endless, RoadKind, RoadPoint, RoadQueryScratch, EDGE, KERB_WIDTH, ROAD_WIDTH, STEP,
-};
+use apex_spec::endless::{Biome, Endless, RoadKind, RoadPoint, EDGE, KERB_WIDTH, ROAD_WIDTH, STEP};
 use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::MeshData;
@@ -258,7 +256,6 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
     let reach = EDGE + 1.5 * cell;
     // Heights on the grid with a ring of one extra cell all round, so normals at the tile's edge match its
     // neighbour's and the land shades smoothly across tiles.
-    let mut scratch = RoadQueryScratch::default();
     let w = n + 3;
     let mut z = Vec::with_capacity(w * w);
     let mut raw = Vec::with_capacity(w * w);
@@ -266,7 +263,7 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
         let y = y0 + (j as f64 - 1.0) * cell;
         for i in 0..w {
             let x = x0 + (i as f64 - 1.0) * cell;
-            let (h, road_near) = e.height_and_road_near_low(x, y, reach, &mut scratch);
+            let (h, road_near) = e.height_and_road_near_low(x, y, reach);
             let sunk = match road_near {
                 Some((d, road)) => {
                     let sink = (0.15 + 0.1 * (cell - 4.0))
@@ -405,7 +402,7 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
         }
     }
     if cell <= 8.0 {
-        trees(e, ix, iy, &mut m, &mut scratch);
+        trees(e, ix, iy, &mut m);
     }
     (m, glow)
 }
@@ -556,7 +553,7 @@ fn tree_count(biome: Biome) -> usize {
 }
 
 /// Trees (rocks in the desert) for a tile, baked into its mesh. Placed from the seed, clear of the road.
-fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData, scratch: &mut RoadQueryScratch) {
+fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
     let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
     let mut rng =
         (e.seed() ^ (ix as u64).wrapping_mul(0x9E37_79B9) ^ (iy as u64).wrapping_mul(0x85EB_CA6B))
@@ -602,7 +599,7 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData, scratch: &mut RoadQuer
         let tn = tint(biome, e.variant(biome));
         let put =
             |m: &mut MeshData, mesh: &MeshData, t: Mat4, col: [f32; 3]| put(m, mesh, t, col, tn);
-        let (h, road) = e.height_and_road_near_low(x, y, EDGE + 9.0, scratch);
+        let (h, road) = e.height_and_road_near_low(x, y, EDGE + 9.0);
         if road.is_some() {
             continue;
         }
