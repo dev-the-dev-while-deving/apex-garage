@@ -266,6 +266,42 @@ fn main() {
             s += 20.0;
         }
     }
+    // `rivers` as the fifth argument: running rivers and still lakes seen from their banks near the road.
+    if args.get(4).map(String::as_str) == Some("rivers") {
+        spots.clear();
+        world.road.ensure(60_000.0);
+        let (mut rivers, mut lakes) = (0, 0);
+        let mut s = 300.0;
+        'scan: while s < 58_000.0 && (rivers < 3 || lakes < 2) {
+            let p = world.road.at(s).unwrap();
+            let left = [-p.dir[1], p.dir[0]];
+            for o in [40.0, -40.0, 70.0, -70.0, 110.0, -110.0] {
+                let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
+                let Some(level) = world.road.water(x, y) else {
+                    continue;
+                };
+                let [fx, fy] = world.road.water_flow(x, y);
+                let running = fx.hypot(fy) > 0.8;
+                let name: &'static str = match (running, rivers < 3, lakes < 2) {
+                    (true, true, _) => {
+                        rivers += 1;
+                        Box::leak(format!("river-{rivers}").into_boxed_str())
+                    }
+                    (false, _, true) => {
+                        lakes += 1;
+                        Box::leak(format!("lake-{lakes}").into_boxed_str())
+                    }
+                    _ => continue,
+                };
+                eprintln!("{name} at {s}, {o} m across");
+                spots.push((name, s));
+                looks.push((name, Vec3::new(x as f32, y as f32, level as f32)));
+                s += 2500.0;
+                continue 'scan;
+            }
+            s += 25.0;
+        }
+    }
     // `wonder` as the fifth argument: the first few wonders the road passes near.
     if args.get(4).map(String::as_str) == Some("wonder") {
         spots.clear();
@@ -361,9 +397,22 @@ fn main() {
                 _ if look.is_some() => {
                     let t = look.unwrap();
                     let to = (t - at).normalize();
+                    // Water from its bank: low, most of the way across, looking over it.
+                    let bank = name.starts_with("river") || name.starts_with("lake");
                     Camera {
-                        eye: at - to * 25.0 + Vec3::Z * 12.0,
-                        target: t,
+                        eye: if bank {
+                            let flat = Vec3::new(t.x - at.x, t.y - at.y, 0.0);
+                            let e = at + flat * 0.6;
+                            let ground = world.road.height(e.x as f64, e.y as f64) as f32;
+                            Vec3::new(e.x, e.y, (ground + 2.0).max(t.z + 2.5))
+                        } else {
+                            at - to * 25.0 + Vec3::Z * 12.0
+                        },
+                        target: if bank {
+                            t + Vec3::new(t.x - at.x, t.y - at.y, 0.0) * 0.5
+                        } else {
+                            t
+                        },
                         ..Camera::chase(at, fwd, 7.5, 2.4)
                     }
                 }
@@ -380,6 +429,12 @@ fn main() {
                 "low" => Camera {
                     eye: at + fwd * 6.0 + left * 3.0 + Vec3::Z * 0.6,
                     target: at - fwd * 4.0 + Vec3::Z * 1.0,
+                    ..Camera::chase(at, fwd, 7.5, 2.4)
+                },
+                // Off the side of the road, down at the water: for bridges and lakesides.
+                "river" => Camera {
+                    eye: at + Vec3::Z * 2.0,
+                    target: at + left * 55.0 + fwd * 8.0 - Vec3::Z * 3.0,
                     ..Camera::chase(at, fwd, 7.5, 2.4)
                 },
                 "high" => Camera {
@@ -414,7 +469,41 @@ fn main() {
         // Full HD, so a game pixel is the size the game draws it on a 1080p screen.
         let (ww, hh) = (1920u32, 1080u32);
         gpu.render(ww, hh, &shot(1.6), &style);
-        let (px, _) = gpu.render(ww, hh, &shot(0.0), &style);
+        // APEX_WAKE=1 on a water shot: something ploughs across the water at 7 m/s for two seconds first, so
+        // the still shows its wake (the wave square, see apex_render::waves).
+        let wake_at = looks.iter().find(|l| l.0 == name).map(|l| l.1);
+        let px = match wake_at {
+            Some(t) if std::env::var("APEX_WAKE").is_ok() => {
+                gpu.renderer.set_frame_dt(1.0 / 60.0);
+                // APEX_WAKE=0 runs the same frames on still water, for a before/after pair.
+                let push = if std::env::var("APEX_WAKE").as_deref() == Ok("0") {
+                    0.0
+                } else {
+                    2.5
+                };
+                let side = Vec3::new(-fwd.y, fwd.x, 0.0);
+                let mut last = Vec::new();
+                for k in 0..120 {
+                    let src = t - side * 7.0 + side * (k as f32 / 60.0 * 7.0);
+                    let mut sc = shot(0.0);
+                    sc.time_s = k as f32 / 60.0;
+                    sc.wave_centre = Some([t.x, t.y]);
+                    sc.wakes = [-0.8f32, 0.8]
+                        .map(|o| apex_render::waves::Wake {
+                            x: src.x + fwd.x * o,
+                            y: src.y + fwd.y * o,
+                            radius: 0.55,
+                            push,
+                        })
+                        .to_vec();
+                    let w = if k == 119 { ww } else { 320 };
+                    let h = if k == 119 { hh } else { 180 };
+                    last = gpu.render(w, h, &sc, &style).0;
+                }
+                last
+            }
+            _ => gpu.render(ww, hh, &shot(0.0), &style).0,
+        };
         let file = format!(
             "{name}-{cam}{}.png",
             if weather == Weather::Rain {

@@ -33,7 +33,7 @@ struct Post {
     trace: vec4f,
     // Auto exposure: x = key, y = adaptation (0 = fixed exposure 1), z = lowest, w = highest exposure.
     exposure: vec4f,
-    // x = 1 with an HDR scene (tone map on), y = tone-map knee.
+    // x = 1 with an HDR scene (tone map on), y = tone-map knee, z = raindrops on the lens (0 = none).
     hdr: vec4f,
     // God rays: x = sun (or moon) shaft strength (0 = off), y = taps towards the sun, z = how thick the air is for
     // the lamps' light (0 = off), w = how many streetlights scatter.
@@ -320,6 +320,41 @@ fn scene_at(c: vec2i) -> vec3f {
     return textureLoad(color_tex, q, 0).rgb;
 }
 
+// Raindrops sitting on the lens in the rain: domes of water that bend the picture behind them (upside down, as a
+// drop does), gather and slide slowly down, more of them the harder it rains. Returns where to look instead, as a
+// move in low-res pixels (xy), and how much of this pixel is drop (z).
+fn lens_drops(frag: vec2f, t: f32, rain: f32) -> vec3f {
+    let cell = p.info.z / 7.0;
+    let q = frag / cell;
+    let base = vec2i(floor(q));
+    var out = vec3f(0.0);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let c = base + vec2i(dx, dy);
+            let h = hash2(c);
+            let h2 = hash2(c + vec2i(31, 77));
+            let h3 = hash2(c + vec2i(91, 13));
+            let age = fract(t * (0.05 + 0.06 * h3) + h);
+            // Only some cells hold a drop, more in heavier rain; each fades in, sits, then runs off.
+            let alive = step(h2, rain * 0.8) * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.75, 1.0, age));
+            if (alive <= 0.0) {
+                continue;
+            }
+            let r = 0.12 + 0.22 * h3;
+            let centre = vec2f(c) + vec2f(0.25 + 0.5 * h2, 0.2 + 0.4 * h + age * age * 0.5);
+            let to = (q - centre) / r;
+            let d = length(to);
+            if (d < 1.0) {
+                let cover = (1.0 - smoothstep(0.75, 1.0, d)) * alive;
+                if (cover > out.z) {
+                    out = vec3f(-to * r * cell * 1.6, cover);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 // Where a point `d` m along this pixel's ray was on screen last frame, as a move in low-res pixels.
 fn screen_motion(frag: vec2f, d: f32) -> vec2f {
     let size = vec2f(p.info.y, p.info.z);
@@ -444,10 +479,17 @@ fn traced_reflection(frag: vec2f, d: f32, n: vec3f, wobble: f32, reach: f32) -> 
     return vec4f(0.0);
 }
 
-// Is pixel `q` an unlit emissive (lamp, neon, brake light)? The scene marks them with a half-length normal.
+// Is pixel `q` an unlit emissive (lamp, neon, brake light)? The scene marks them with a 0.44-long normal.
 fn emissive_at(q: vec2i) -> bool {
     let raw = textureLoad(gbuf_tex, clamp_px(q), 0).rgb * 2.0 - 1.0;
-    return length(raw) < 0.72;
+    return length(raw) < 0.53;
+}
+
+// Is pixel `q` open water (river, lake)? The scene marks it with a 0.62-long normal.
+fn water_at(q: vec2i) -> bool {
+    let raw = textureLoad(gbuf_tex, clamp_px(q), 0).rgb * 2.0 - 1.0;
+    let l = length(raw);
+    return l > 0.53 && l < 0.72;
 }
 
 // Is pixel `q` matte ground (road, paving, land), which may mirror? The scene marks it with a 0.84-long normal.
@@ -746,6 +788,15 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     if (is_sky) {
         c = sky(frag.xy);
     }
+    if (p.hdr.z > 0.01) {
+        let drop = lens_drops(frag.xy, p.camera_pos.w, p.hdr.z);
+        if (drop.z > 0.0) {
+            let o = vec2i(drop.xy);
+            // A little soft (two taps), and brighter at its rim where it catches the light.
+            let seen = (scene_at(pc + o) + scene_at(pc + o + vec2i(1, 0))) * 0.5;
+            c = mix(c, seen * 1.08, drop.z * 0.9);
+        }
+    }
 
     // Traced ambient occlusion and bounce light (lamps and neon colouring what stands near them).
     if (p.trace.y > 0.0 && !is_sky && !emissive_at(pc) && dc_raw < 160.0) {
@@ -833,6 +884,19 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
             let dry = c + max(hit.rgb - max(c, vec3f(0.6)), vec3f(0.0)) * shine;
             let wet_c = c * (1.0 - 0.5 * shine) + hit.rgb * shine;
             c = mix(dry, wet_c, wet);
+        }
+    }
+
+    // Traced reflections in water: a true mirror (banks, trees, bridges, lamps), broken up by the waves, which
+    // already bend the normal. Fresnel for water, so it mirrors most at a low angle; the scene shaded the sky.
+    if (p.trace.x > 0.0 && !is_sky && water_at(pc)) {
+        let n = normal_at(pc);
+        let hit = traced_reflection(frag.xy, dc_raw, n, 0.0, 500.0);
+        if (hit.a > 0.0) {
+            let ndv = max(dot(-ray_dir(frag.xy), n), 0.0);
+            let fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+            // Swap the scene's sky guess for what the ray found, in proportion to how much water mirrors here.
+            c = mix(c, hit.rgb, min(hit.a, 0.95) * fres);
         }
     }
 

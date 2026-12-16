@@ -6,7 +6,15 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["schema"]
+schema = ["dep:schemars"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
+
+[[example]]
+name = "part_schema"
+required-features = ["schema"]
