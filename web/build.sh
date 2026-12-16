@@ -33,7 +33,7 @@ if command -v wasm-opt >/dev/null; then
 fi
 
 npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/*
-for w in sim-worker sound-worker; do
+for w in sim-worker sound-worker world-worker; do
   npx esbuild src/$w.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/$w.js" --external:./pkg/*
 done
 cp index.html style.css "$OUT/"
@@ -45,6 +45,8 @@ HASH=$(cat "$OUT"/pkg/* | sha256sum | cut -c1-10)
 mv "$OUT/pkg" "$OUT/pkg-$HASH"
 sed -i "s#\./pkg/#./pkg-$HASH/#g" "$OUT/main.js" "$OUT/sim-worker.js" "$OUT/sound-worker.js"
 sed -i "s#\"pkg/#\"pkg-$HASH/#g" "$OUT/index.html"
+sed -i "s#\./pkg/#./pkg-$HASH/#g" "$OUT/world-worker.js"
+grep -q "pkg-$HASH/" "$OUT/world-worker.js" || { echo "pkg rename missed the world worker" >&2; exit 1; }
 grep -q "pkg-$HASH/" "$OUT/main.js" && grep -q "pkg-$HASH/" "$OUT/sim-worker.js" && grep -q "pkg-$HASH/" "$OUT/sound-worker.js" && grep -q "pkg-$HASH/" "$OUT/index.html" || { echo "pkg rename missed an import" >&2; exit 1; }
 
 # Content-hash the worker scripts after their pkg/ imports are rewritten, then update main.js before hashing it.
@@ -54,6 +56,10 @@ SOUND_HASH=$(sha256sum "$OUT/sound-worker.js" | cut -c1-10)
 mv "$OUT/sound-worker.js" "$OUT/sound-worker-$SOUND_HASH.js"
 sed -i "s#\./sim-worker\.js#./sim-worker-$SIM_HASH.js#g" "$OUT/main.js"
 sed -i "s#\./sound-worker\.js#./sound-worker-$SOUND_HASH.js#g" "$OUT/main.js"
+WORLD_HASH=$(sha256sum "$OUT/world-worker.js" | cut -c1-10)
+mv "$OUT/world-worker.js" "$OUT/world-worker-$WORLD_HASH.js"
+sed -i "s#\./world-worker\.js#./world-worker-$WORLD_HASH.js#g" "$OUT/main.js"
+grep -q "world-worker-$WORLD_HASH.js" "$OUT/main.js" || { echo "world worker rename missed main.js" >&2; exit 1; }
 grep -q "sim-worker-$SIM_HASH.js" "$OUT/main.js" && grep -q "sound-worker-$SOUND_HASH.js" "$OUT/main.js" || { echo "worker rename missed a reference" >&2; exit 1; }
 
 # Content-hash main.js and style.css and rewrite index.html to reference them.

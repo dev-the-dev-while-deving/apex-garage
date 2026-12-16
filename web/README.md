@@ -4,6 +4,8 @@ The playable game. Plain TypeScript and DOM for the screens, two WebAssembly mod
 
 - `apex_web` (`crates/web`): the renderer, on the main thread. WebGPU where the browser has it, WebGL2 otherwise.
 - `apex_web_sim` (`crates/web-sim`): the physics, in a Web Worker (`src/sim-worker.ts`), so drawing never slows it.
+- `apex_web` again, in a second Web Worker (`src/world-worker.ts`, page side `src/world-build.ts`): builds the endless
+  world's land tiles and road chunks off the page's thread from the same seed and junctions, so new land never costs a frame.
 
 `src/main.ts` runs the screens, input (keyboard, gamepad, touch), the HUD and the frame loop.
 `src/sound-worker.ts` bakes the engine sound whenever the car changes (`crates/web-sim/src/bake.rs`): a physical
