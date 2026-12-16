@@ -3,7 +3,7 @@
 //! inside it.
 //!
 //! ```text
-//! cargo run --release -p apex-render --example endless_night_shots -- <out-dir> [seed] [camera: chase|low|high] [weather: clear|rain]
+//! cargo run --release -p apex-render --example endless_night_shots -- <out-dir> [seed] [camera: chase|low|high|sun] [weather: clear|rain]
 //! ```
 //!
 //! Needs a GPU, or a software Vulkan driver such as lavapipe.
@@ -40,6 +40,11 @@ fn main() {
             ..Conditions::new(None, weather)
         },
     );
+    // APEX_SHAFTS=0: no god rays (for before/after stills).
+    let mut style = style;
+    if std::env::var("APEX_SHAFTS").is_ok_and(|v| v == "0") {
+        style.shafts = 0.0;
+    }
     let mut gpu = Headless::new().expect("no GPU adapter found");
     let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
     let boxes = gpu.renderer.box_mesh();
@@ -337,6 +342,16 @@ fn main() {
                     Camera {
                         eye: at - to * 25.0 + Vec3::Z * 12.0,
                         target: t,
+                        ..Camera::chase(at, fwd, 7.5, 2.4)
+                    }
+                }
+                // Into the sun (or moon): for god rays through trees and past buildings.
+                "sun" => {
+                    let sd = Vec3::from(style.sun_dir());
+                    let flat = Vec3::new(sd.x, sd.y, 0.0).normalize_or(fwd);
+                    Camera {
+                        eye: at - flat * 9.0 + Vec3::Z * 2.2,
+                        target: at + flat * 40.0 + Vec3::Z * (2.0 + sd.z.max(0.0) * 40.0),
                         ..Camera::chase(at, fwd, 7.5, 2.4)
                     }
                 }
