@@ -2542,7 +2542,9 @@ impl WorldWorker {
             return Vec::new();
         };
         let forks: Vec<(i64, bool)> = forks
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|f| (f[0] as i64, f[1] > 0.5))
             .collect();
         // The result carries the version of the road it was built on, which the page checks against its own.
