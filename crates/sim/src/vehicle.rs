@@ -132,8 +132,8 @@ impl Vehicle {
 
     /// Put the vehicle at rest on the ground at `(x, y)`, facing `heading` radians from the x axis.
     pub fn place(&mut self, ground: &dyn Ground, env: &Environment, x: f64, y: f64, heading: f64) {
-        let h = ground.sample(x, y).height;
-        self.place_on(env, x, y, h, heading);
+        let hit = ground.sample(x, y);
+        self.place_on(env, x, y, hit.height, hit.normal, heading);
     }
 
     /// [`Vehicle::place`] on the ground at height `h`: where one road crosses another, the one it is placed on.
@@ -146,13 +146,23 @@ impl Vehicle {
         z: f64,
         heading: f64,
     ) {
-        let h = ground.sample_at(x, y, z + 0.5).height;
-        self.place_on(env, x, y, h, heading);
+        let hit = ground.sample_at(x, y, z + 0.5);
+        self.place_on(env, x, y, hit.height, hit.normal, heading);
     }
 
-    fn place_on(&mut self, env: &Environment, x: f64, y: f64, h: f64, heading: f64) {
-        self.body.pos = DVec3::new(x, y, h + self.params.cg_height);
-        self.body.rot = DQuat::from_rotation_z(heading);
+    /// Put the car at rest on ground of height `h` and surface normal `n` at `(x, y)`: square to the ground (on a
+    /// grade or a banked road it leans with it, so all four tyres touch at once), facing `heading`.
+    fn place_on(&mut self, env: &Environment, x: f64, y: f64, h: f64, n: DVec3, heading: f64) {
+        let n = if n.is_finite() && n.z > 0.5 {
+            n.normalize()
+        } else {
+            DVec3::Z
+        };
+        let flat = DVec3::new(heading.cos(), heading.sin(), 0.0);
+        let fwd = (flat - n * flat.dot(n)).normalize();
+        let rot = DQuat::from_mat3(&glam::DMat3::from_cols(fwd, n.cross(fwd), n));
+        self.body.pos = DVec3::new(x, y, h) + n * self.params.cg_height;
+        self.body.rot = rot.normalize();
         self.body.vel = DVec3::ZERO;
         self.body.ang_vel = DVec3::ZERO;
         for (w, c) in self.wheels.iter_mut().zip(&self.params.corners) {
@@ -165,6 +175,64 @@ impl Vehicle {
                 ..Default::default()
             };
         }
+        self.powertrain = PowertrainState::new(self.params.engine.idle_rpm);
+        self.powertrain.store_j = self
+            .params
+            .engine
+            .hybrid
+            .as_ref()
+            .map_or(0.0, |h| h.store_j);
+        self.steer_angle = 0.0;
+        self.tc_scale = 1.0;
+        self.pending_shift = 0;
+        self.water = WaterCache::default();
+        self.water_depth = 0.0;
+        self.drowned = false;
+        self.reset_energy(env);
+    }
+
+    /// Let a just-placed car sink onto its springs where it stands, brakes on, then leave it completely still.
+    /// Placing alone sets each spring to its static length on level ground, which a real car's weight, its
+    /// downforce-stiff springs and a sloped road all disagree with: dropped like that it hops, rocks and (on a
+    /// steep grade) can tip over. About `secs` of physics runs here with the car held in place, so the first
+    /// frame the player sees is the settled car.
+    pub fn settle(&mut self, ground: &dyn Ground, env: &Environment, secs: f64) {
+        const DT: f64 = 0.001;
+        let (x, y) = (self.body.pos.x, self.body.pos.y);
+        let controls = self.controls;
+        self.controls = Controls {
+            brake: 1.0,
+            handbrake: 1.0,
+            ..Default::default()
+        };
+        let steps = (secs / DT).round() as usize;
+        for i in 0..steps {
+            self.substep(DT, ground, env);
+            // Only up and down and tipping onto the springs: held where it was put, and calmed as it goes.
+            self.body.pos.x = x;
+            self.body.pos.y = y;
+            self.body.vel.x = 0.0;
+            self.body.vel.y = 0.0;
+            let calm = if i * 2 < steps { 0.995 } else { 0.98 };
+            self.body.vel.z *= calm;
+            self.body.ang_vel *= calm;
+            if !(self.body.pos.is_finite() && self.body.rot.is_finite()) {
+                break;
+            }
+        }
+        self.body.vel = DVec3::ZERO;
+        self.body.ang_vel = DVec3::ZERO;
+        for w in &mut self.wheels {
+            w.omega = 0.0;
+            w.compression_rate = 0.0;
+            w.slip_ratio = 0.0;
+            w.wheel_slip = 0.0;
+            w.slip_angle = 0.0;
+            w.fx = 0.0;
+            w.fy = 0.0;
+            w.deflection = Default::default();
+        }
+        self.controls = controls;
         self.powertrain = PowertrainState::new(self.params.engine.idle_rpm);
         self.powertrain.store_j = self
             .params
@@ -412,6 +480,8 @@ impl Vehicle {
         // Rivers and lakes round the car, looked up again only once it has moved a little (slow to find).
         self.water.refresh(&self.body, p, ground);
         let mut depth = [0.0f64; 4];
+        // Rain water standing on the road under each tyre, m (see Environment::film).
+        let mut film = [0.0f64; 4];
         let mut strut = [0.0f64; 4];
         let mut damper_force = [0.0f64; 4];
         for (i, cp) in p.corners.iter().enumerate() {
@@ -443,6 +513,13 @@ impl Vehicle {
                 strut[i] = sp.spring * comp + bump_stop + damp;
                 damper_force[i] = damp;
                 let centre = mount - up * length;
+                // Puddles only matter once water can stand (see Environment).
+                let pool = if env.wetness > 0.3 {
+                    ground.pool(mount.x, mount.y)
+                } else {
+                    1.0
+                };
+                film[i] = env.film(pool);
                 contacts[i] = Some(Contact {
                     mount,
                     point: centre - n * r,
@@ -450,7 +527,7 @@ impl Vehicle {
                     n_up,
                     grip: hit.surface.grip
                         * env.wet_grip(hit.surface.grip)
-                        * (1.0 - env.aquaplane_loss(speed, p.corners[i].tyre.tread_mm))
+                        * (1.0 - env.aquaplane_loss_at(speed, p.corners[i].tyre.tread_mm, pool))
                         * ford_grip(depth[i], r),
                     rolling: hit.surface.rolling,
                 });
@@ -895,12 +972,18 @@ impl Vehicle {
         self.energy.body_ground_j += body_ground(body, p, ground, dt);
         self.energy.water_j += water_body(body, p, &self.water, dt);
         for i in 0..4 {
-            // Tyres ploughing through water deeper than a film: drag on the part of each one under it.
-            if let (Some(k), Some(w)) = (contacts[i].as_ref(), self.water.cols[i]) {
-                let d = depth[i].min(2.0 * p.corners[i].tyre.radius);
-                if d > 0.005 {
+            // Tyres ploughing through water: a river or lake (drag on the part of each one under it, against the
+            // current), or rain standing on the road (a puddle tugs the car towards it).
+            if let Some(k) = contacts[i].as_ref() {
+                let (d, flow) = match self.water.cols[i] {
+                    Some(w) if depth[i] > film[i] => {
+                        (depth[i].min(2.0 * p.corners[i].tyre.radius), w.flow)
+                    }
+                    _ => (film[i], DVec3::ZERO),
+                };
+                if d > 0.0005 {
                     let v = body.point_velocity(k.point);
-                    let rel = v - w.flow;
+                    let rel = v - flow;
                     let rel = rel - DVec3::Z * rel.z;
                     let f = -0.5 * WATER_DENSITY * WATER_CD * TYRE_WIDTH * d * rel.length() * rel;
                     body.apply_force_at(f, k.point);
@@ -1138,10 +1221,13 @@ fn water_body(body: &mut RigidBody, p: &VehicleParams, water: &WaterCache, dt: f
         let rel = v - hit.flow;
         let (vx, vy, vz) = (rel.dot(fwd), rel.dot(side), rel.z);
         let q = 0.5 * WATER_DENSITY * WATER_CD;
-        let drag = -q
-            * (fwd * (sub * w * vx.abs() * vx)
-                + side * (sub * l * vy.abs() * vy)
-                + DVec3::Z * (area * vz.abs() * vz));
+        // Drag can stop this quarter's motion through the water within a step but never reverse it: explicit
+        // quadratic drag that overshoots grows each step (a car knocked hard in deep water used to be thrown out
+        // at hundreds of m/s).
+        let most = 0.25 * p.mass / dt;
+        let stop = |k: f64, v: f64| (q * k * v.abs() * v).clamp(-most * v.abs(), most * v.abs());
+        let drag =
+            -(fwd * stop(sub * w, vx) + side * stop(sub * l, vy) + DVec3::Z * stop(area, vz));
         let lift = DVec3::Z * (WATER_DENSITY * 9.81 * area * sub * HULL_SHARE);
         let f = drag + lift;
         body.apply_force_at(f, at);
@@ -1285,6 +1371,65 @@ mod tests {
         let err = wv.energy_balance_error(&env).abs();
         assert!(
             err < 0.01 * wv.energy.losses_j().abs().max(1000.0),
+            "balance off by {err} J"
+        );
+    }
+
+    /// Flat ground in a downpour with puddles down its left side (y > 0) and a drained crown on the right.
+    struct PuddleSide;
+
+    impl Ground for PuddleSide {
+        fn sample(&self, x: f64, y: f64) -> crate::ground::GroundHit {
+            FlatGround::default().sample(x, y)
+        }
+        fn pool(&self, _x: f64, y: f64) -> f64 {
+            if y > 0.0 {
+                1.6
+            } else {
+                0.4
+            }
+        }
+    }
+
+    #[test]
+    fn a_puddle_under_one_side_tugs_the_car_towards_it_and_floats_those_tyres_first() {
+        let spec = apex_spec::parse_vehicle(F1).unwrap();
+        let env = Environment {
+            wetness: 1.0,
+            ..Environment::default()
+        };
+        let mut world = World::new(Box::new(PuddleSide), env);
+        let id = world
+            .add_spec(&spec, Mode::Realistic, 0.0, 0.0, 0.0)
+            .unwrap();
+        for _ in 0..500 {
+            world.substep_once();
+        }
+        let speed = 45.0;
+        {
+            let v = world.vehicle_mut(id);
+            v.body.vel = v.forward() * speed;
+            for (w, c) in v.wheels.iter_mut().zip(&v.params.corners) {
+                w.omega = speed / c.tyre.radius;
+            }
+            v.reset_energy(&env);
+        }
+        for _ in 0..800 {
+            world.set_controls(id, Controls::default());
+            world.substep_once();
+        }
+        let v = world.vehicle(id);
+        // The left tyres drag through deeper water: the nose swings left (yaw up, towards +y).
+        let heading = v.forward();
+        assert!(heading.y > 0.002, "heading {heading:?}");
+        assert!(
+            env.aquaplane_loss_at(speed, 0.0, 1.6) > env.aquaplane_loss_at(speed, 0.0, 0.4) + 0.2,
+            "the puddle side floats first"
+        );
+        assert!(v.energy.water_j > 100.0, "film took {} J", v.energy.water_j);
+        let err = v.energy_balance_error(&env).abs();
+        assert!(
+            err < 0.01 * v.energy.losses_j().abs().max(1000.0),
             "balance off by {err} J"
         );
     }

@@ -38,17 +38,35 @@ const AQUAPLANE_PER_MM_KMH: f64 = 12.0;
 /// car on slicks in a downpour stays drivable if it slows down).
 const AQUAPLANE_MAX_LOSS: f64 = 0.5;
 
+/// Deepest rain water stands on a road in a downpour, m (estimated: road drainage is designed to keep it to a few
+/// millimetres; 4 mm is a heavy-rain puddle).
+pub const FILM_MAX_M: f64 = 0.004;
+
 impl Environment {
     /// Share of grip lost to aquaplaning at `speed` m/s on tyres with `tread_mm` of tread: nothing on a dry or
     /// damp road, rising with the square of speed over the onset speed once water stands.
     pub fn aquaplane_loss(&self, speed: f64, tread_mm: f64) -> f64 {
-        let standing = ((self.wetness - STANDING_FROM) / (1.0 - STANDING_FROM)).clamp(0.0, 1.0);
+        self.aquaplane_loss_at(speed, tread_mm, 1.0)
+    }
+
+    /// [`Environment::aquaplane_loss`] where `pool` times the road's average water stands (see
+    /// [`crate::Ground::pool`]): a tyre through a puddle floats sooner, one on the crown between puddles later.
+    pub fn aquaplane_loss_at(&self, speed: f64, tread_mm: f64, pool: f64) -> f64 {
+        let wet = (self.wetness * pool.max(0.0)).clamp(0.0, 1.0);
+        let standing = ((wet - STANDING_FROM) / (1.0 - STANDING_FROM)).clamp(0.0, 1.0);
         if standing <= 0.0 {
             return 0.0;
         }
         let onset = (AQUAPLANE_SLICK_KMH + AQUAPLANE_PER_MM_KMH * tread_mm.max(0.0)) / 3.6;
         let x2 = (speed / onset).powi(2);
         standing * AQUAPLANE_MAX_LOSS * x2 / (1.0 + x2)
+    }
+
+    /// Depth of rain water standing on the road where `pool` times its average stands, m: none until water stands,
+    /// up to [`FILM_MAX_M`] in a flood.
+    pub fn film(&self, pool: f64) -> f64 {
+        let wet = (self.wetness * pool.max(0.0)).clamp(0.0, 1.0);
+        ((wet - STANDING_FROM) / (1.0 - STANDING_FROM)).clamp(0.0, 1.0) * FILM_MAX_M
     }
 
     /// Grip on a surface of dry grip `dry` at this wetness, as a factor of its dry grip.
@@ -144,6 +162,12 @@ impl World {
     /// [`World::place_vehicle`] on the road at about height `z` (where the track crosses itself, the right one).
     pub fn place_vehicle_at(&mut self, id: VehicleId, x: f64, y: f64, z: f64, heading: f64) {
         self.vehicles[id.0].place_at(self.ground.as_ref(), &self.env, x, y, z, heading);
+    }
+
+    /// Let a just-placed vehicle settle onto its springs where it stands, then leave it at rest (see
+    /// [`Vehicle::settle`]). Its energy books start again from the settled car.
+    pub fn settle_vehicle(&mut self, id: VehicleId) {
+        self.vehicles[id.0].settle(self.ground.as_ref(), &self.env, 1.5);
     }
 
     pub fn vehicle(&self, id: VehicleId) -> &Vehicle {

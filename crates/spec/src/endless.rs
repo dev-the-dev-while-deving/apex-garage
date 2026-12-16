@@ -805,6 +805,9 @@ const LAKE_DEPTH: f64 = 6.0;
 const W_GROUND: f64 = 1.0 / 900.0;
 /// Half width plus kerbs: the level road.
 pub const EDGE: f64 = ROAD_WIDTH / 2.0 + KERB_WIDTH;
+/// How far below a bridge's deck something is under the bridge rather than on it, m (estimated: a car on the deck
+/// never has a wheel mount or a body corner this far below the road).
+pub const UNDER_DECK: f64 = 0.5;
 
 impl Line {
     /// The sample `s` metres along, if generated and not trimmed.
@@ -2658,6 +2661,33 @@ impl Endless {
             den += w;
         }
         num / den
+    }
+
+    /// [`Endless::height_normal`] for something at height `z`: under a bridge (more than [`UNDER_DECK`] below its
+    /// deck) the ground is the land and riverbed beneath it, not the deck overhead. Without this a car in the
+    /// river that drifted under a bridge found itself metres inside the "ground" and was thrown into the sky.
+    pub fn height_normal_at(&self, x: f64, y: f64, z: f64) -> (f64, [f64; 3]) {
+        let mut closest: Option<Near> = None;
+        self.for_each_near(x, y, EDGE, |n| {
+            if n.d <= EDGE && closest.is_none_or(|b| n.d < b.d) {
+                closest = Some(n);
+            }
+        });
+        let under = closest.is_some_and(|n| n.bridge > 0.05 && z < n.z - UNDER_DECK);
+        if !under {
+            return self.height_normal(x, y);
+        }
+        const E: f64 = 0.05;
+        let land = |px: f64, py: f64| {
+            let (biomes, n, ridge) = self.spot(px, py);
+            let dry = self.land_dry_at(px, py, &biomes[..n], ridge);
+            self.carve(px, py, &biomes[..n], dry).0
+        };
+        let h = land(x, y);
+        let dx = (land(x + E, y) - land(x - E, y)) / (2.0 * E);
+        let dy = (land(x, y + E) - land(x, y - E)) / (2.0 * E);
+        let len = (dx * dx + dy * dy + 1.0).sqrt();
+        (h, [-dx / len, -dy / len, 1.0 / len])
     }
 
     /// Height, upward unit normal `[nx, ny, nz]`, surface patch, and road kind at `(x, y)`, finding nearby road

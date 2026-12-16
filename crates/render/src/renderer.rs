@@ -128,7 +128,8 @@ struct PostUniform {
     /// HDR: x = metering key (scene brightness the look was made for), y = how far the eye adapts (0 = fixed,
     /// 1 = fully), z = lowest exposure, w = highest exposure.
     exposure: [f32; 4],
-    /// HDR: x = 1 with an HDR scene, y = tone-map knee (below it colours pass unchanged), zw unused.
+    /// HDR: x = 1 with an HDR scene, y = tone-map knee (below it colours pass unchanged), z = raindrops on the lens
+    /// (0 = none), w unused.
     hdr: [f32; 4],
     /// God rays: x = sun/moon shaft strength (0 = off), y = taps towards the sun, z = air thickness for lamp light
     /// (0 = off), w = how many streetlights scatter.
@@ -1661,7 +1662,17 @@ impl Renderer {
             } else {
                 [EXPOSURE_KEY, 0.0, 1.0, 1.0]
             },
-            hdr: [if self.hdr_scene() { 1.0 } else { 0.0 }, 0.62, 0.0, 0.0],
+            hdr: [
+                if self.hdr_scene() { 1.0 } else { 0.0 },
+                0.62,
+                // Raindrops on the lens (off on the lowest quality, where nothing is traced).
+                if self.hdr_scene() && self.trace_level > 0 && !scene.showroom {
+                    atmo.rain
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
             shafts: if scene.showroom || self.trace_level == 0 || style.shafts <= 0.0 {
                 [0.0; 4]
             } else {

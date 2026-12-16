@@ -422,9 +422,11 @@ pub fn wall_at(
             best = Some((depth, [-left[0] * side, -left[1] * side]));
         }
     }
-    // A bridge's parapets (drawn at EDGE + 0.3, 0.35 m thick), so the car cannot drive off into the river.
+    // A bridge's parapets (drawn at EDGE + 0.3, 0.35 m thick), so the car cannot drive off into the river. They
+    // stand on the deck: a car down in the river below meets none (they used to shove it in under the deck).
     let inner = crate::endless::EDGE + 0.15;
-    if d.abs() > inner && d.abs() < inner + 2.0 && z < p.z + 1.5 && e.bridge(&p) {
+    let at_deck = z < p.z + 1.5 && z > p.z - crate::endless::UNDER_DECK;
+    if d.abs() > inner && d.abs() < inner + 2.0 && at_deck && e.bridge(&p) {
         let depth = d.abs() - inner;
         let side = d.signum();
         if best.is_none_or(|(b, _)| depth > b) {

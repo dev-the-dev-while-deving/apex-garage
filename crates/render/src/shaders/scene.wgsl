@@ -785,13 +785,20 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     let wet = g.extra.x;
     if (wet > 0.0 && n.z > 0.8 && mat_kind == 1u && !showroom) {
         let p_noise = vnoise2(i.world.xy * 0.20) * 0.68 + vnoise2(i.world.xy * 0.52 + vec2f(13.1, 7.7)) * 0.32;
-        let puddle = smoothstep(0.36, 0.68, p_noise);
+        // The same puddles the tyres find (apex_spec::puddles): water stands where the road holds more than half
+        // a full soaking, so light rain shows only their middles and a downpour spreads them.
+        let puddle = smoothstep(0.45, 0.8, wet * (0.5 + 1.1 * smoothstep(0.36, 0.68, p_noise)));
         let fres = pow(1.0 - ndv, 4.0);
         let glint = pow(max(dot(refl, g.sun_dir.xyz), 0.0), 85.0) * shadow;
         let wet_darken = 1.0 - (0.18 + 0.24 * puddle) * wet;
         let mirror_mix = (0.28 + 0.68 * puddle) * fres * wet;
         let sky_mirror = mix(g.fog.rgb, g.sky_top.rgb, 0.35);
         c = c * wet_darken + (sky_mirror * mirror_mix * 0.75 + g.sun_color.rgb * glint * (0.35 + 0.65 * puddle) * 0.65 * wet);
+        // Rain still falling rings the puddles.
+        if (g.hdr.z > 0.01 && puddle > 0.2 && i.view_z < 40.0) {
+            let rr = rain_rings(i.world.xy, g.hdr.y);
+            c += sky_mirror * rr.z * smoothstep(0.4, 0.9, puddle) * g.hdr.z * (1.0 - smoothstep(15.0, 40.0, i.view_z)) * 0.35;
+        }
         // Streetlights mirrored in the wet tarmac: a glossy highlight that stretches towards the camera at a
         // grazing angle, the long shimmering reflections of a city street at night.
         for (var si = 0u; si < 64u; si++) {

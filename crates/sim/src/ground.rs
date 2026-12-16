@@ -79,6 +79,12 @@ pub trait Ground: Send + Sync {
     fn water(&self, _x: f64, _y: f64) -> Option<WaterHit> {
         None
     }
+
+    /// How much rain water stands at `(x, y)` against the road's average (1): more in puddles, less on the crown
+    /// between them. The renderer paints the same puddles (see [`apex_spec::puddles`]).
+    fn pool(&self, x: f64, y: f64) -> f64 {
+        apex_spec::puddles::pool(x, y)
+    }
 }
 
 /// An infinite flat plane.
@@ -306,6 +312,22 @@ impl Ground for EndlessGround {
         }
     }
 
+    /// Under a bridge, the land beneath it (see [`apex_spec::Endless::height_normal_at`]).
+    fn sample_at(&self, x: f64, y: f64, z: f64) -> GroundHit {
+        let mut hit = self.sample(x, y);
+        // Only something well below the surface here can be under a bridge (rare: the usual sample stands).
+        if hit.height > z + apex_spec::endless::UNDER_DECK {
+            let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+            let (height, n) = e.height_normal_at(x, y, z);
+            if height < hit.height - apex_spec::endless::UNDER_DECK {
+                hit.height = height;
+                hit.normal = DVec3::new(n[0], n[1], n[2]);
+                hit.surface = Surface::GRASS;
+            }
+        }
+        hit
+    }
+
     /// The rivers and lakes the renderer draws, with the current their waves run with.
     fn water(&self, x: f64, y: f64) -> Option<WaterHit> {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());
@@ -354,8 +376,11 @@ impl Ground for EndlessGround {
                 }
             }
             // A bridge's parapets (drawn at EDGE + 0.3, 0.35 m thick), so the car cannot drive off into the river.
+            // They stand on the deck: a car down in the river below meets none (they used to shove it in under the
+            // deck).
             let inner = apex_spec::endless::EDGE + 0.15;
-            if d.abs() > inner && d.abs() < inner + 2.0 && z < p.z + 1.5 && e.bridge(&p) {
+            let at_deck = z < p.z + 1.5 && z > p.z - apex_spec::endless::UNDER_DECK;
+            if d.abs() > inner && d.abs() < inner + 2.0 && at_deck && e.bridge(&p) {
                 let depth = d.abs() - inner;
                 let side = d.signum();
                 if best.is_none_or(|(b, _)| depth > b) {
