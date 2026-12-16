@@ -2,6 +2,7 @@
 use crate::bodies::Detailed;
 
 /// A car's kit pieces by name, with their meshes.
+#[cfg(feature = "detailed-bodies")]
 pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
     match which {
         Detailed::Roadster => &[
@@ -278,4 +279,10 @@ pub fn kit_pieces(which: Detailed) -> &'static [(&'static str, &'static [u8])] {
             ),
         ],
     }
+}
+
+/// A car's kit pieces by name, with their meshes.
+#[cfg(not(feature = "detailed-bodies"))]
+pub fn kit_pieces(_which: Detailed) -> &'static [(&'static str, &'static [u8])] {
+    &[]
 }
