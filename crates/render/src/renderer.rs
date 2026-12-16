@@ -1538,8 +1538,9 @@ impl Renderer {
             },
             hdr: [
                 if self.hdr_scene() { EMISSIVE_GAIN } else { 1.0 },
-                0.0,
-                0.0,
+                // Water's waves and rain rings: the clock (wrapped, so a long run keeps its precision) and rain.
+                scene.time_s.rem_euclid(3600.0),
+                atmo.rain,
                 0.0,
             ],
         };
