@@ -352,6 +352,29 @@ impl RoadKind {
 
 /// How long a stretch of one kind of road runs, m (it also changes where the land does).
 const KIND_STRETCH: f64 = 1800.0;
+/// Side of the grid weather forms on, m: one storm or mist bank at most per cell.
+const WEATHER_CELL: f64 = 4000.0;
+/// Time for a soaked road to dry to a third of its water, s.
+const ROAD_DRIES: f64 = 100.0;
+/// Chances of a storm and of a mist bank forming over each land (in [`Biome`] order): the ghats' monsoon and the
+/// city's wet streets, mist on the wetlands and passes, nothing but clear air over the sand and salt. Chosen for
+/// the look (about as often as the old per-stretch weather), not measured.
+const WEATHER_ODDS: [(f64, f64); 14] = [
+    (0.25, 0.12),
+    (0.35, 0.35),
+    (0.0, 0.0),
+    (0.25, 0.35),
+    (0.8, 0.2),
+    (0.12, 0.6),
+    (0.0, 0.0),
+    (0.8, 0.12),
+    (0.0, 0.1),
+    (0.0, 0.0),
+    (0.12, 0.5),
+    (0.12, 0.4),
+    (0.35, 0.65),
+    (0.25, 0.0),
+];
 /// How far each side of the change from one kind of road to the next the two kinds mix, m.
 const KIND_BLEND: f64 = 60.0;
 
@@ -1939,6 +1962,79 @@ fn weights_of(k: &Kinds, n: usize) -> Vec<(Biome, f64)> {
 
 impl Endless {
     /// The main biome at `(x, y)`.
+    /// The weather at `(x, y)` `t` seconds into a run: how hard it rains and how thick the mist is, each 0 to 1.
+    /// Weather is made of places, not one state for the whole world: storms and mist banks a kilometre or two
+    /// across, dealt over the land by what suits it (monsoon on the ghats and in the city, none over the sand),
+    /// all drifting on one wind, so a storm can be driven into, through and out of, or seen coming.
+    pub fn weather_at(&self, x: f64, y: f64, t: f64) -> (f64, f64) {
+        let (wx, wy) = self.wind();
+        // Where the air over (x, y) now was at the start: storms are fixed in the moving air.
+        let (ax, ay) = (x - wx * t, y - wy * t);
+        let (ci, cj) = (
+            (ax / WEATHER_CELL).floor() as i64,
+            (ay / WEATHER_CELL).floor() as i64,
+        );
+        let (mut rain, mut fog) = (0.0f64, 0.0f64);
+        for j in cj - 1..=cj + 1 {
+            for i in ci - 1..=ci + 1 {
+                let h = hash(self.seed ^ 0x57_0A11, i, j);
+                let u = |k: u32| ((h >> (k * 10)) & 1023) as f64 / 1023.0;
+                let (sx, sy) = (
+                    (i as f64 + 0.2 + 0.6 * u(0)) * WEATHER_CELL,
+                    (j as f64 + 0.2 + 0.6 * u(1)) * WEATHER_CELL,
+                );
+                // What the cell holds follows the land under where it formed.
+                let b = self.biome(sx, sy) as usize;
+                let (wet, misty) = WEATHER_ODDS[b.min(WEATHER_ODDS.len() - 1)];
+                let roll = u(2);
+                let kind = if roll < wet {
+                    0
+                } else if roll < wet + misty {
+                    1
+                } else {
+                    continue;
+                };
+                let radius = 700.0 + 900.0 * u(3);
+                let d = (ax - sx).hypot(ay - sy) / radius;
+                if d >= 1.0 {
+                    continue;
+                }
+                // A soft edge, the heart of the storm hardest.
+                let v = (0.55 + 0.45 * u(4)) * smooth((1.0 - d) / 0.45);
+                if kind == 0 {
+                    rain = rain.max(v);
+                } else {
+                    fog = fog.max(v);
+                }
+            }
+        }
+        (rain, fog)
+    }
+
+    /// The wind the weather drifts on, m/s: one per world, 5 to 12 m/s.
+    pub fn wind(&self) -> (f64, f64) {
+        let h = hash(self.seed ^ 0x3D1A, 0, 0);
+        let a = (h & 0xFFFF) as f64 / 65536.0 * std::f64::consts::TAU;
+        let v = 5.0 + 7.0 * ((h >> 16) & 0xFFFF) as f64 / 65536.0;
+        (v * a.cos(), v * a.sin())
+    }
+
+    /// How wet the road is at `(x, y)` `t` s into a run, 0 to 1: it soaks within seconds under rain and dries
+    /// over a few minutes once the rain has passed, so a road a storm has crossed shines for a while after.
+    pub fn wet_at(&self, x: f64, y: f64, t: f64) -> f64 {
+        (0..10)
+            .map(|k| {
+                let ago = k as f64 * 20.0;
+                if t >= ago {
+                    self.weather_at(x, y, t - ago).0 * (-ago / ROAD_DRIES).exp()
+                } else {
+                    0.0
+                }
+            })
+            .fold(0.0, f64::max)
+            .min(1.0)
+    }
+
     /// One biome at `(x, y)`, dealt by the weights of [`Endless::biomes`] with `r` in [0, 1): near a border each
     /// land comes up as often as it is there, so what grows or stands on the land can blend as the ground does.
     pub fn biome_pick(&self, x: f64, y: f64, r: f64) -> Biome {
@@ -2573,6 +2669,45 @@ mod tests {
             assert!(agree * 100 > pts.len() * 99, "{agree} of {}", pts.len());
         }
         assert_eq!(seen.len(), RoadKind::ALL.len(), "kinds seen: {seen:?}");
+    }
+
+    #[test]
+    fn weather_is_places_that_drift_and_leave_the_road_wet() {
+        let e = Endless::new(11);
+        let (wx, wy) = e.wind();
+        assert!((5.0..=12.0).contains(&wx.hypot(wy)));
+        // Somewhere in 20 km square, at the start, it rains, and over most of it it doesn't.
+        let spots: Vec<(f64, f64)> = (0..1600)
+            .map(|i| ((i % 40) as f64 * 500.0, (i / 40) as f64 * 500.0))
+            .collect();
+        let rain: Vec<f64> = spots
+            .iter()
+            .map(|p| e.weather_at(p.0, p.1, 0.0).0)
+            .collect();
+        let (wet, dry) = (
+            rain.iter().filter(|r| **r > 0.3).count(),
+            rain.iter().filter(|r| **r == 0.0).count(),
+        );
+        assert!(wet > 20 && dry > 800, "{wet} wet, {dry} dry spots");
+        // A storm moves with the wind: where it rains now, the same rain is downwind later.
+        let (i, _) = rain
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        let (x, y) = spots[i];
+        let later = e.weather_at(x + wx * 120.0, y + wy * 120.0, 120.0).0;
+        assert!((later - rain[i]).abs() < 1e-9);
+        // The road stays wet for a while after the storm has gone, then dries.
+        let t_gone = (0..400)
+            .map(|k| k as f64 * 5.0)
+            .find(|&t| e.weather_at(x, y, t).0 == 0.0)
+            .expect("the storm never leaves");
+        let wet_after = e.wet_at(x, y, t_gone + 20.0);
+        assert!(wet_after > 0.3 * rain[i], "{wet_after}");
+        assert!(
+            e.wet_at(x, y, t_gone + 900.0) < 0.05 || e.weather_at(x, y, t_gone + 900.0).0 > 0.0
+        );
     }
 
     #[test]
