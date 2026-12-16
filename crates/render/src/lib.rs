@@ -24,6 +24,7 @@ pub mod style;
 pub mod track;
 pub mod traffic;
 pub mod tunnel;
+pub mod waves;
 pub mod wonders;
 
 #[cfg(not(target_arch = "wasm32"))]
