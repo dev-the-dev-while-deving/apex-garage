@@ -114,6 +114,28 @@ fn main() {
             }
         }
     }
+    // `blends` as the fifth argument: where one kind of road turns into another, and where a forest meets other land.
+    if args.get(4).map(String::as_str) == Some("blends") {
+        world.road.ensure(60_000.0);
+        let road = &world.road;
+        spots.clear();
+        let pts: Vec<_> = road.road().iter().copied().collect();
+        if let Some(w) = pts
+            .windows(2)
+            .find(|w| w[0].kind != w[1].kind && w[1].s.rem_euclid(1800.0) < 4.0)
+        {
+            spots.push(("road-kinds", w[1].s - 30.0));
+        }
+        let edge = (0..25_000).map(|i| i as f64 * 2.0).find(|&s| {
+            road.at(s).is_some_and(|p| {
+                let b = road.biomes(p.pos[0], p.pos[1]);
+                b.len() == 2
+                    && b.iter()
+                        .any(|(k, w)| *k == apex_spec::Biome::Forest && (0.4..0.6).contains(w))
+            })
+        });
+        spots.extend(edge.map(|s| ("forest-edge", s)));
+    }
     // `city` as the fifth argument: a downtown street, a harbour and an overpass knot.
     if args.get(4).map(String::as_str) == Some("city") {
         use apex_spec::city::{chunk_points, district, knot_site, District};
