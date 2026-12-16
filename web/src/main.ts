@@ -24,6 +24,7 @@ import { dailySeed, worldCode, worldFromUrl, worldLink } from './world-code.ts';
 import { drawRunCard } from './run-card.ts';
 import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
+import { worldStart, worldPump, worldStats } from './world-build.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
 import { Moments, momentAt, STRETCH_M, MOMENT_NAMES, type MomentKind } from './moments.ts';
@@ -394,7 +395,7 @@ canvas.addEventListener('webglcontextrestored', () => {
       game = g;
       configureRenderer(g);
       if (vehicle) { try { g.set_vehicle(vehicle); } catch { /* fallback stock */ } }
-      if (endlessSeed !== null) g.set_endless(endlessSeed);
+      if (endlessSeed !== null) { g.set_endless(endlessSeed); worldStart(endlessSeed); }
       renderFault = false;
       notify('good', 'GRAPHICS RESTORED', 'Renderer recovered.', { key: 'webgl', ms: 3000 });
     } catch (err) {
@@ -779,6 +780,7 @@ function prepareTitle() {
   conditions.weather = 'clear';
   applyConditions();
   game?.set_endless(seed);
+  worldStart(seed);
   game?.set_sky(NIGHT_START, 'clear', 'clear', 0);
   worker.postMessage({ type: 'start', wetness: 0, mode, vehicle, endless: seed, traffic: settings.traffic });
 }
@@ -830,6 +832,7 @@ function startEndless() {
   } else {
     gliding = null;
     game?.set_endless(endlessSeed);
+    worldStart(endlessSeed);
   }
   titleRoad = null;
   endlessBiome = 0;
@@ -916,6 +919,7 @@ function leaveEndless() {
   cinema.reset();
   $('film-btn').setAttribute('aria-pressed', 'false');
   game?.clear_endless();
+  worldStart(null);
   $('hud-flow').hidden = true;
   applyConditions();
 }
@@ -2465,6 +2469,7 @@ function loop(now: number) {
   applyQuality(h);
   let res: ReturnType<Game['frame']>;
   try {
+    if (endlessSeed !== null) worldPump(game);
     res = game.frame(w, h, frozen ? 0 : dt);
   } catch (e) {
     renderFault = true;
@@ -2592,6 +2597,7 @@ function aimRig() {
 
 if (new URLSearchParams(location.search).has('test')) {
   (window as unknown as { apexTest: object }).apexTest = {
+    world: () => ({ ...worldStats }),
     vehicle: () => vehicle,
     feel: () => {
       if (!state) return null;
