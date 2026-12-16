@@ -1,5 +1,6 @@
-// Endless mode's journey: one night, dusk to dawn. Each new stretch of land brings weather that suits it
-// (monsoon rain and mist on the ghats, cloud on the passes, clear skies over the desert and canyons), and the
+// Endless mode's journey: one night, dusk to dawn. Each new stretch of land brings a sky that suits it
+// (cloud on the passes, clear skies over the desert and canyons). Rain and mist are no longer picked here: they
+// are places in the world (Endless::weather_at) that drift with the wind, and the page eases into them. The
 // clock runs with driving time through five chapters, from golden hour at 19:00 to sunrise at 06:30, about 25
 // minutes in all, with midnight the longest.
 // Pure functions, so the page and the tests agree.

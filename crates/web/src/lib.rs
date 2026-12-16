@@ -2268,6 +2268,17 @@ impl Game {
         })
     }
 
+    /// Endless mode's weather at `(x, y)` `t` s into the run: `[rain, mist, road wetness]`, each 0 to 1 (see
+    /// `Endless::weather_at`). Empty off Endless mode.
+    pub fn endless_weather(&self, x: f32, y: f32, t: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        let (x, y, t) = (x as f64, y as f64, t as f64);
+        let (rain, fog) = e.road.weather_at(x, y, t);
+        vec![rain as f32, fog as f32, e.road.wet_at(x, y, t) as f32]
+    }
+
     /// The worker could not build `job` (`[kind, a, b, c]`): ask for it again later.
     pub fn endless_drop(&mut self, job: &[f64]) {
         if let (Some(e), Some(j)) = (
