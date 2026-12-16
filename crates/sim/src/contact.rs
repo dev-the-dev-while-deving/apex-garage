@@ -231,23 +231,18 @@ pub fn wall(v: &Vehicle, f: Footprint, ground: &dyn Ground) -> Option<Kick> {
     let flat = |d: DVec3| DVec3::new(d.x, d.y, 0.0).normalize_or(DVec3::X);
     let u = flat(v.forward());
     let side = DVec3::Z.cross(u);
-    let mut deepest: Option<(f64, DVec3, DVec3)> = None;
-    for (s, t) in [
+    let qs = [
         (1.0, 1.0),
         (1.0, -1.0),
         (-1.0, 1.0),
         (-1.0, -1.0),
         (1.0, 0.0),
         (-1.0, 0.0),
-    ] {
-        let q = p + u * (s * f.half_length) + side * (t * f.half_width);
-        if let Some((depth, n)) = ground.wall(q.x, q.y, p.z) {
-            if deepest.is_none_or(|(d, _, _)| depth > d) {
-                deepest = Some((depth, n, q));
-            }
-        }
-    }
-    let (depth, n, point) = deepest?;
+    ]
+    .map(|(s, t)| p + u * (s * f.half_length) + side * (t * f.half_width));
+    let pts = qs.map(|q| (q.x, q.y));
+    let (idx, depth, n) = ground.wall_deepest(&pts, p.z)?;
+    let point = qs[idx];
     let r = point - p;
     let inv_i = v.body.inertia_world().inverse();
     let m = 1.0 / v.body.mass;

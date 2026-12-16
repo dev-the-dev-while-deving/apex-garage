@@ -165,8 +165,22 @@ fn grey(a: [f32; 3]) -> f32 {
     0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2]
 }
 
+/// Per-channel quantization step (out of 255) for dynamically blended sky/night palette entries.
+/// Bounded below a 32^3 LUT voxel (8.23/255) and Bayer dithering spread so slow fades stay smooth
+/// without triggering per-frame LUT rebuilds on 1/255 clock or weather drift.
+const DYNAMIC_PALETTE_QUANT_STEP: u8 = 4;
+
 fn to_hex(c: [f32; 3]) -> String {
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
+}
+
+fn to_hex_quantized(c: [f32; 3], step: u8) -> String {
+    let s = step.max(1) as u16;
+    let b = |v: f32| {
+        let raw = (v.clamp(0.0, 1.0) * 255.0).round() as u16;
+        (((raw + s / 2) / s) * s).min(255) as u8
+    };
     format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
 }
 
@@ -309,11 +323,13 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
     };
     // How far from the look's own day the clock has taken the sky (0 midday colours, 1 night), and how dark it is.
     let (mut dusk, mut dark) = (0.0, 0.0);
+    let mut sun_elev: Option<f32> = None;
 
     // A look with its own clock (a night look) keeps it, whatever the race's time of day, unless a journey's clock
     // (the endless night, dusk to dawn) moves it.
     if let Some(hour) = c.clock.or(base.hour).or(c.hour) {
         let e = sun_elevation(hour);
+        sun_elev = Some(e);
         let (t, h, l, amb) = sky_at(e, (day.top, day.horizon, day.light, base.ambient));
         (day.top, day.horizon, day.ambient) = (t, h, amb);
         // The sun crosses the sky from the east (90°) at dawn, through the look's own azimuth at midday.
@@ -386,14 +402,66 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
     // copy of the palette's nearest colour (which changes nothing) as the sky turns, so pixels move to it bit
     // by bit instead of the whole picture snapping when a colour appears. The sky's own colours come too, so
     // a sunset glows in its real colours rather than the nearest of the day's.
+    //
+    // Quantize the palette's blend inputs (sun elevation, weather fade, and mix weights) in lockstep alongside a
+    // bounded per-channel step so all 15 dynamic palette entries step together instead of triggering staggered
+    // LUT rebuilds on 1/255 clock or fade drift, while continuous sky_top / sky_horizon / sun_color stay smooth.
+    let quant_unit = |a: f32| (a.clamp(0.0, 1.0) * 48.0).round() / 48.0;
     let grey_in = dark.max(sky.cloud);
     let sky_in = dusk.max(sky.cloud);
     if !s.palette.is_empty() && (grey_in > 0.0 || sky_in > 0.0) {
         let own = base.palette_rgb();
-        let (top0, horizon0) = (
-            hex(&base.sky_top, sky.top),
-            hex(&base.sky_horizon, sky.horizon),
+        let (top0, horizon0, light0) = (
+            hex(&base.sky_top, [0.23, 0.44, 0.69]),
+            hex(&base.sky_horizon, [0.84, 0.93, 0.99]),
+            hex(&base.sun_color, [1.0, 0.96, 0.86]),
         );
+        let mut p_day = Sky {
+            top: top0,
+            horizon: horizon0,
+            light: light0,
+            ambient: base.ambient,
+            saturation: base.saturation,
+            fog: base.fog_density,
+            disc: 1.0,
+            wet: 0.0,
+            rain: 0.0,
+            cloud: 0.0,
+            cloud_cover: 0.25,
+            lamps: 0.0,
+        };
+        let (mut p_dusk, mut p_dark, mut p_night) = (0.0f32, 0.0f32, 0.0f32);
+        if let Some(e) = sun_elev {
+            let ep = (e * 4.0).round() * 0.25;
+            let (pt, ph, _, pamb) =
+                sky_at(ep, (p_day.top, p_day.horizon, p_day.light, base.ambient));
+            (p_day.top, p_day.horizon, p_day.ambient) = (pt, ph, pamb);
+            p_day.lamps = smoothstep(3.0, -4.0, ep);
+            p_night = smoothstep(-1.0, -9.0, ep);
+            p_dusk = 1.0 - smoothstep(14.0, 24.0, ep);
+            p_dark = 1.0 - smoothstep(2.0, 14.0, ep);
+        }
+        let p_now = weathered(c.weather, &p_day);
+        let p_sky = if c.fading > 0.0 && c.was != c.weather {
+            blend(&p_now, &weathered(c.was, &p_day), quant_unit(c.fading))
+        } else {
+            p_now
+        };
+        let p_lamps = p_sky.lamps.max(p_day.lamps);
+        let p_street = base.street_lamps.clamp(0.0, 1.0) * p_lamps;
+        let p_haze = 0.55 * p_street * p_night;
+        let pal_horizon = mix(
+            p_sky.horizon,
+            parse_hex("#3b2442").unwrap_or([0.0; 3]),
+            p_haze,
+        );
+        let pal_top = mix(
+            p_sky.top,
+            parse_hex("#0a0a1c").unwrap_or([0.0; 3]),
+            p_haze * 0.6,
+        );
+        let q_grey = quant_unit(p_dark.max(p_sky.cloud));
+        let q_sky = quant_unit(p_dusk.max(p_sky.cloud));
         let mid = |t: [f32; 3], h: [f32; 3]| mix(t, h, 0.5);
         // Each extra colour starts on the palette colour nearest where it starts (a grey or night colour where it
         // is, a sky colour where the look's own sky is), so it stays put while the sky it follows moves.
@@ -401,20 +469,27 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
             .iter()
             .map(|h| {
                 let c = parse_hex(h).unwrap_or([0.0; 3]);
-                (c, c, grey_in)
+                (c, c, grey_in > 0.0, q_grey)
             })
             .chain([
-                (sky.horizon, horizon0, sky_in),
-                (mid(sky.top, sky.horizon), mid(top0, horizon0), sky_in),
-                (sky.top, top0, sky_in),
+                (pal_horizon, horizon0, sky_in > 0.0, q_sky),
+                (
+                    mid(pal_top, pal_horizon),
+                    mid(top0, horizon0),
+                    sky_in > 0.0,
+                    q_sky,
+                ),
+                (pal_top, top0, sky_in > 0.0, q_sky),
             ]);
-        for (colour, from, amount) in extra {
+        for (colour, from, active, amount) in extra {
             if s.palette.len() >= MAX_PALETTE {
                 break;
             }
-            if amount > 0.0 {
-                s.palette
-                    .push(to_hex(mix(nearest(&own, from), colour, amount)));
+            if active {
+                s.palette.push(to_hex_quantized(
+                    mix(nearest(&own, from), colour, amount),
+                    DYNAMIC_PALETTE_QUANT_STEP,
+                ));
             }
         }
     }
@@ -619,6 +694,49 @@ mod tests {
             "{} {}",
             dusk.1.street,
             dawn.1.street
+        );
+    }
+
+    #[test]
+    fn dynamic_palette_updates_are_quantized_while_sky_dials_stay_smooth() {
+        let night = StyleDials::preset("nightrun").unwrap();
+        let mut prev_pal: Vec<String> = Vec::new();
+        let mut prev_sky = (String::new(), String::new(), String::new());
+        let mut pal_changes = 0usize;
+        let mut sky_changes = 0usize;
+
+        // Sweep through dusk (19:00 to 21:00) in 1,200 fine steps.
+        for k in 0..=1200 {
+            let hour = 19.0 + 2.0 * (k as f32 / 1200.0);
+            let (s, _) = apply(
+                &night,
+                &Conditions {
+                    clock: Some(hour),
+                    ..Conditions::new(None, Weather::Clear)
+                },
+            );
+            if s.palette != prev_pal {
+                pal_changes += 1;
+                prev_pal = s.palette;
+            }
+            let sky = (s.sky_top, s.sky_horizon, s.sun_color);
+            if sky != prev_sky {
+                sky_changes += 1;
+                prev_sky = sky;
+            }
+        }
+        // Continuous sky dials update smoothly (~300+ distinct values), while palette rebuilds stay infrequent.
+        assert!(
+            sky_changes > 200,
+            "expected smooth sky dials, got only {sky_changes} changes"
+        );
+        assert!(
+            pal_changes < 120,
+            "expected quantized dynamic palette updates, got {pal_changes} changes"
+        );
+        assert!(
+            sky_changes > pal_changes * 2,
+            "expected sky dials ({sky_changes}) to update much more finely than palette ({pal_changes})"
         );
     }
 }

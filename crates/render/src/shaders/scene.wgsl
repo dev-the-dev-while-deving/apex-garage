@@ -801,16 +801,26 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         }
         // Streetlights mirrored in the wet tarmac: a glossy highlight that stretches towards the camera at a
         // grazing angle, the long shimmering reflections of a city street at night.
+        let spec_exp = 700.0 + 900.0 * puddle;
+        let spec_scale = wet * (0.25 + 0.75 * puddle) * 0.85;
         for (var si = 0u; si < 64u; si++) {
             let sp = g.street_pos[si];
             if (sp.w <= 0.0) {
                 break;
             }
-            {
-                let to_l = normalize(sp.xyz - i.world);
+            let sc = g.street_col[si];
+            let to = sp.xyz - i.world;
+            let d2 = dot(to, to);
+            let spec_reach = sc.w * 2.5;
+            if (d2 < spec_reach * spec_reach) {
+                let d = max(sqrt(d2), 1e-3);
+                let to_l = to / d;
                 let h = normalize(to_l + view_dir);
-                let gloss = pow(max(dot(n, h), 0.0), 700.0 + 900.0 * puddle);
-                c += g.street_col[si].rgb * min(gloss, 1.0) * sp.w * wet * (0.25 + 0.75 * puddle) * 0.85;
+                let ndh = dot(n, h);
+                if (ndh > 0.985) {
+                    let gloss = pow(ndh, spec_exp);
+                    c += sc.rgb * min(gloss, 1.0) * sp.w * spec_scale;
+                }
             }
         }
     }

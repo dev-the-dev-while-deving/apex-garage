@@ -393,7 +393,18 @@ impl Terrain {
     }
 
     fn patch_on(&self, x: f64, y: f64, z: Option<f64>) -> Patch {
-        match self.on_road(x, y, z) {
+        let road = self.on_road(x, y, z);
+        self.patch_from_road(x, y, z, road)
+    }
+
+    fn patch_from_road(
+        &self,
+        x: f64,
+        y: f64,
+        z: Option<f64>,
+        road: Option<(f64, f64, u32)>,
+    ) -> Patch {
+        match road {
             Some((d, _, _)) if d <= self.half_width => return Patch::Asphalt,
             Some((d, _, i)) if self.segs[i as usize].kerb && d <= self.edge => return Patch::Kerb,
             _ => {}
@@ -448,6 +459,42 @@ impl Terrain {
         (h, [-dx / len, -dy / len, 1.0 / len])
     }
 
+    /// Height, upward unit normal `[nx, ny, nz]`, and surface patch at `(x, y)`, reusing one road lookup.
+    pub fn sample(&self, x: f64, y: f64) -> (f64, [f64; 3], Patch) {
+        let road = self.on_road(x, y, None);
+        let patch = self.patch_from_road(x, y, None, road);
+        if !self.hilly {
+            return (0.0, [0.0, 0.0, 1.0], patch);
+        }
+        let h = match road {
+            Some((d, z, _)) if d <= self.edge => z,
+            _ => self.height_off_road(x, y),
+        };
+        const E: f64 = 0.05;
+        let dx = (self.height(x + E, y) - self.height(x - E, y)) / (2.0 * E);
+        let dy = (self.height(x, y + E) - self.height(x, y - E)) / (2.0 * E);
+        let len = (dx * dx + dy * dy + 1.0).sqrt();
+        (h, [-dx / len, -dy / len, 1.0 / len], patch)
+    }
+
+    /// [`Terrain::sample`] under something at height `z` (see [`Terrain::height_at`]).
+    pub fn sample_at(&self, x: f64, y: f64, z: f64) -> (f64, [f64; 3], Patch) {
+        let road = self.on_road(x, y, Some(z));
+        let patch = self.patch_from_road(x, y, Some(z), road);
+        if !self.hilly {
+            return (0.0, [0.0, 0.0, 1.0], patch);
+        }
+        let h = match road {
+            Some((d, rz, _)) if d <= self.edge => rz,
+            _ => self.height(x, y),
+        };
+        const E: f64 = 0.05;
+        let dx = (self.height_at(x + E, y, z) - self.height_at(x - E, y, z)) / (2.0 * E);
+        let dy = (self.height_at(x, y + E, z) - self.height_at(x, y - E, z)) / (2.0 * E);
+        let len = (dx * dx + dy * dy + 1.0).sqrt();
+        (h, [-dx / len, -dy / len, 1.0 / len], patch)
+    }
+
     /// Height of the ground at `(x, y)`, m. Where roads cross, the lower road (the bridge stands above it).
     pub fn height(&self, x: f64, y: f64) -> f64 {
         if !self.hilly {
@@ -458,6 +505,10 @@ impl Terrain {
                 return z;
             }
         }
+        self.height_off_road(x, y)
+    }
+
+    fn height_off_road(&self, x: f64, y: f64) -> f64 {
         let Some(list) = self.wide.get(&self.key(x, y)) else {
             return 0.0;
         };
@@ -531,4 +582,41 @@ fn left_of(s: &Seg) -> [f64; 2] {
 
 fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_and_sample_at_match_separate_queries() {
+        for path in ["../../tracks/test-loop.json", "../../tracks/suzuka.json"] {
+            let text =
+                std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let track = crate::parse_track(&text).unwrap();
+            let terrain = Terrain::new(&track);
+            let line = track.centreline(2.0);
+            for p in line.iter().step_by(11) {
+                let left = [-p.dir[1], p.dir[0]];
+                for &lat in &[0.0, 4.0, 6.2, 10.0, -7.0] {
+                    let (x, y) = (p.pos[0] + left[0] * lat, p.pos[1] + left[1] * lat);
+                    let (h, n, patch) = terrain.sample(x, y);
+                    let (eh, en) = terrain.height_normal(x, y);
+                    let ep = terrain.patch(x, y);
+                    assert_eq!(h, eh);
+                    assert_eq!(n, en);
+                    assert_eq!(patch, ep);
+
+                    for &z in &[p.z, p.z + 7.0, p.z - 7.0] {
+                        let (hz, nz, pz) = terrain.sample_at(x, y, z);
+                        let (ehz, enz) = terrain.height_normal_at(x, y, z);
+                        let epz = terrain.patch_at(x, y, z);
+                        assert_eq!(hz, ehz);
+                        assert_eq!(nz, enz);
+                        assert_eq!(pz, epz);
+                    }
+                }
+            }
+        }
+    }
 }

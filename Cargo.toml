@@ -12,14 +12,23 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1.0"
-apex-spec = { path = "crates/spec" }
+apex-spec = { path = "crates/spec", default-features = false }
 apex-sim = { path = "crates/sim" }
-apex-render = { path = "crates/render" }
+apex-render = { path = "crates/render", default-features = false }
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[profile.wasm-release.package.apex-sim]
+opt-level = 3
 
 # The physics needs optimising to run its validation tests in a reasonable time, even in debug builds.
 [profile.dev.package.apex-sim]
