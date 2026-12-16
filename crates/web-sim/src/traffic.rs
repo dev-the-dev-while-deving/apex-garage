@@ -194,6 +194,11 @@ impl Traffic {
             Biome::Canyon => 3.0,
             // The city is the busiest: traffic to weave through under the neon.
             Biome::City => 10.0,
+            // Empty country: the odd lorry across the sand and salt, a few cars over the lava and the ice.
+            Biome::Dunes | Biome::SaltFlat => 2.0,
+            Biome::Volcanic | Biome::Tundra => 3.0,
+            Biome::Marsh => 4.0,
+            Biome::Vineyard => 6.0,
         };
         (n * self.density).round() as usize
     }
@@ -209,7 +214,13 @@ impl Traffic {
                 r if r < 0.85 => Kind::Bus,
                 _ => Kind::Auto,
             },
-            Biome::Pass | Biome::Desert | Biome::Canyon => match r {
+            Biome::Pass
+            | Biome::Desert
+            | Biome::Canyon
+            | Biome::Dunes
+            | Biome::SaltFlat
+            | Biome::Volcanic
+            | Biome::Tundra => match r {
                 r if r < 0.45 => Kind::Hatch,
                 r if r < 0.65 => Kind::Van,
                 r if r < 0.9 => Kind::Truck,
@@ -242,7 +253,7 @@ impl Traffic {
             .retain(|c| c.s > player_s - BEHIND && c.s < player_s + AHEAD + 100.0);
         let biome = road
             .at(player_s)
-            .map_or(Biome::Meadow, |p| road.biome(p.pos[0]));
+            .map_or(Biome::Meadow, |p| road.biome(p.pos[0], p.pos[1]));
         if !self.filled {
             self.filled = true;
             for i in 0..self.wanted(biome) {

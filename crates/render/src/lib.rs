@@ -11,6 +11,7 @@ pub mod city;
 pub mod endless;
 pub mod engines;
 pub mod film;
+pub mod kit;
 pub mod kit_list;
 pub mod landmarks;
 pub mod livery;
@@ -23,6 +24,8 @@ pub mod style;
 pub mod track;
 pub mod traffic;
 pub mod tunnel;
+pub mod waves;
+pub mod wonders;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod headless;

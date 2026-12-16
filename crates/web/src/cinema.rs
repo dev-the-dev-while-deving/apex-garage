@@ -111,6 +111,18 @@ pub fn biome_grade(biome: usize) -> Grade {
         6 => ([0.0, 0.03, 0.045], [1.1, 0.98, 0.88]),
         // Night city: violet shadows, neon-warm highlights.
         7 => ([0.02, 0.0, 0.05], [1.06, 0.97, 1.06]),
+        // Sand sea: warm amber.
+        8 => ([0.04, 0.025, 0.0], [1.07, 1.0, 0.88]),
+        // Salt flats: clean, cold white.
+        9 => ([0.01, 0.015, 0.03], [1.0, 1.01, 1.04]),
+        // Lava fields: crushed blacks, red highlights.
+        10 => ([0.0, 0.0, 0.01], [1.1, 0.95, 0.88]),
+        // Tundra: icy blue.
+        11 => ([0.0, 0.02, 0.05], [0.95, 1.0, 1.08]),
+        // Wetlands: green-grey mist.
+        12 => ([0.0, 0.03, 0.025], [0.97, 1.02, 0.98]),
+        // Wine hills: warm terracotta.
+        13 => ([0.04, 0.015, 0.02], [1.07, 0.98, 0.92]),
         _ => ([0.0; 3], [1.0; 3]),
     };
     Grade { lift, gain }
@@ -689,11 +701,11 @@ mod tests {
 
     #[test]
     fn the_road_gives_hairpins_and_viewpoints_in_the_twisty_hills() {
-        // Drive the first 20 km of a road and count the cues (all biomes come by in that distance).
+        // Drive the first 40 km of a road and count the cues (ghats and passes come by in that distance).
         let mut road = Endless::new(42);
         let (mut hairpins, mut views, mut outside_ok) = (0, 0, true);
         let mut s = 0.0;
-        while s < 20_000.0 {
+        while s < 40_000.0 {
             road.ensure(s + 400.0);
             let mut cues = Cues::default();
             road_cues(&road, s, &mut cues);

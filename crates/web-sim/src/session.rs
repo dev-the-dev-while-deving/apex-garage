@@ -13,7 +13,7 @@ use crate::laps::LapClock;
 use crate::race::{condition_for, grid_pose, Assists, Learned, Race, RaceConfig};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 82;
+pub const STATE_LEN: usize = 84;
 
 /// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
 const ENDLESS_AHEAD: f64 = 1500.0;
@@ -177,6 +177,8 @@ impl Session {
     /// A session on the endless road generated from `seed`. No laps: the HUD counts distance instead.
     pub fn new_endless(spec: Vehicle, seed: u64, mode: Mode) -> Result<Self, String> {
         let mut road = Endless::new(seed);
+        // The page decides junctions (it sees the car first) and tells this copy, so both stay the same world.
+        road.set_auto(false);
         road.ensure(ENDLESS_AHEAD);
         let start = road.at(20.0).ok_or("no road")?;
         let road = Arc::new(RwLock::new(road));
@@ -560,6 +562,8 @@ impl Session {
     /// | 64 | slipstream: share of aero drag taken away, 0-0.6 |
     /// | 65 | hottest brake disc, °C |
     /// | 66 | weakest brake's bite, share of full (cold or faded brakes below 1) |
+    /// | 82 | water over the ground under the deepest wheel, m (0 on dry land) |
+    /// | 83 | engine drowned: its intake is under water (1) or not (0) |
     pub fn state(&self) -> [f32; STATE_LEN] {
         let v = self.world.vehicle(self.car);
         let t = v.telemetry();
@@ -684,7 +688,7 @@ impl Session {
         s[73] = mj(e.tyre_slip_j);
         s[74] = mj(e.drivetrain_j + e.clutch_j);
         s[75] = mj(e.engine_braking_j);
-        s[76] = mj(e.dampers_j + e.body_ground_j + e.aero_lift_j);
+        s[76] = mj(e.dampers_j + e.body_ground_j + e.aero_lift_j + e.water_j);
         s[77] = (e.distance_m / 1000.0) as f32;
         // Hybrid: energy the generator caught under braking, energy the motor gave the crank, and how full the
         // store is (-1 without one).
@@ -703,14 +707,17 @@ impl Session {
         } else {
             0.0
         };
+        // Rivers and lakes: how deep the car is in, and whether the water has reached the engine's intake.
+        s[82] = v.water_depth as f32;
+        s[83] = if v.drowned { 1.0 } else { 0.0 };
         s
     }
 
-    /// Endless mode: take the fork that decides region `cell` (see [`apex_spec::endless::Endless::choose`]).
-    pub fn choose_fork(&mut self, cell: i64, right: bool) -> bool {
+    /// Endless mode: decide junction `id`, taking its branch if `branch` (see [`apex_spec::endless::Endless::take`]).
+    pub fn choose_fork(&mut self, id: i64, branch: bool) -> bool {
         self.endless
             .as_ref()
-            .and_then(|run| run.road.write().ok().map(|mut r| r.choose(cell, right)))
+            .and_then(|run| run.road.write().ok().map(|mut r| r.take(id, branch)))
             .unwrap_or(false)
     }
 

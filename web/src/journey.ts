@@ -1,5 +1,6 @@
-// Endless mode's journey: one night, dusk to dawn. Each new stretch of land brings weather that suits it
-// (monsoon rain and mist on the ghats, cloud on the passes, clear skies over the desert and canyons), and the
+// Endless mode's journey: one night, dusk to dawn. Each new stretch of land brings a sky that suits it
+// (cloud on the passes, clear skies over the desert and canyons). Rain and mist are no longer picked here: they
+// are places in the world (Endless::weather_at) that drift with the wind, and the page eases into them. The
 // clock runs with driving time through five chapters, from golden hour at 19:00 to sunrise at 06:30, about 25
 // minutes in all, with midnight the longest.
 // Pure functions, so the page and the tests agree.
@@ -16,6 +17,14 @@ const ODDS: readonly (readonly [number, number, number, number])[] = [
   [0.85, 0.15, 0, 0],
   // The city: often wet, for the reflections.
   [0.4, 0.2, 0.35, 0.05],
+  // Sand sea, salt flats: dry and clear. Lava fields: smoke and haze. Tundra: snow cloud and fog.
+  [0.85, 0.1, 0, 0.05],
+  [0.9, 0.1, 0, 0],
+  [0.4, 0.3, 0.05, 0.25],
+  [0.4, 0.35, 0.05, 0.2],
+  // Wetlands: mist over the water. Wine hills: mostly clear.
+  [0.35, 0.2, 0.15, 0.3],
+  [0.7, 0.2, 0.1, 0],
 ];
 const SKIES: readonly Sky[] = ['clear', 'cloudy', 'rain', 'fog'];
 

@@ -199,9 +199,9 @@ impl SimCore {
         self.session.reset_to_track();
     }
 
-    /// Endless mode: take the fork that decides region `cell` (the right-hand region if `right`).
-    pub fn choose_fork(&mut self, cell: i32, right: bool) -> bool {
-        self.session.choose_fork(cell as i64, right)
+    /// Endless mode: decide junction `id`, taking its right-hand branch if `branch`.
+    pub fn choose_fork(&mut self, id: i32, branch: bool) -> bool {
+        self.session.choose_fork(id as i64, branch)
     }
 
     pub fn set_mode(&mut self, mode: &str) {
@@ -527,6 +527,17 @@ pub fn class_json(vehicle: &str) -> Result<String, JsError> {
         vehicle
     };
     let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    let report = apex_spec::validate_vehicle(&car);
+    let errors: Vec<String> = report
+        .errors()
+        .map(|i| format!("{}: {}", i.path, i.message))
+        .collect();
+    if !errors.is_empty() {
+        return Err(JsError::new(&format!(
+            "this car has problems: {}",
+            errors.join("; ")
+        )));
+    }
     garage::class_of(&car)
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e.to_string()))

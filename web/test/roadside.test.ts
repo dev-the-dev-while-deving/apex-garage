@@ -71,8 +71,8 @@ test('fuel burns with the physics, runs dry into a limp, and a station fills the
 
 test('the album lists every region and its stops', () => {
   const keys = albumKeys();
-  // 8 regions, and 3 stops in each but the city.
-  assert.equal(keys.length, 29);
+  // 14 regions, and 3 stops in each but the city.
+  assert.equal(keys.length, 53);
   assert.ok(keys.includes('region:City') && !keys.includes('village:City'));
   assert.ok(keys.includes('chai:Ghat') && keys.includes('dhaba:Desert'));
   assert.equal(stampLabel('view:Pass'), 'Viewpoint · Pass');

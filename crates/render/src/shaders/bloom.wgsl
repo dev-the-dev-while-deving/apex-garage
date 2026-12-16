@@ -42,16 +42,17 @@ fn sample_extract(q: vec2i, dims: vec2i) -> vec3f {
 
     // Half-length normal in gbuf signals an unlit emissive pixel (brake lights, headlights, gantry).
     let raw_n = gb.rgb * 2.0 - 1.0;
-    let is_emissive = length(raw_n) < 0.72;
+    let is_emissive = length(raw_n) < 0.53;
     let max_c = max(col.r, max(col.g, col.b));
     if (is_emissive && max_c > 0.42) {
         return col.rgb * smoothstep(0.40, 0.75, max_c) * 1.45;
     }
 
-    // Subtle bloom on crisp clearcoat / wet sun glints.
+    // Subtle bloom on crisp clearcoat / wet sun glints; in HDR, anything lit past white (a headlight pool,
+    // a streetlight's reflection in the wet road) glows by how far past white it is.
     let luma = dot(col.rgb, vec3f(0.299, 0.587, 0.114));
     let glint = smoothstep(0.87, 1.0, luma) * 0.50;
-    return col.rgb * glint;
+    return col.rgb * glint + col.rgb * max(luma - 1.0, 0.0) * 0.6;
 }
 
 @fragment
@@ -65,7 +66,8 @@ fn fs_extract(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let avg = (a + b + c + d) * 0.25;
     let peak = max(max(a, b), max(c, d));
     // Preserve thin 1px brake lights & headlights during 2x2 downsample.
-    let out_c = clamp(mix(avg, peak, 0.65), vec3f(0.0), vec3f(1.0));
+    // Clamped well above white (HDR) so one stray hot pixel can't flood the glow.
+    let out_c = clamp(mix(avg, peak, 0.65), vec3f(0.0), vec3f(24.0));
     return vec4f(out_c, 1.0);
 }
 
@@ -86,5 +88,5 @@ fn fs_blur(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     acc += textureSample(src_tex, src_smp, uv - step * 1.384615).rgb * 0.316216;
     acc += textureSample(src_tex, src_smp, uv + step * 3.230769).rgb * 0.070270;
     acc += textureSample(src_tex, src_smp, uv - step * 3.230769).rgb * 0.070270;
-    return vec4f(clamp(acc, vec3f(0.0), vec3f(1.0)), 1.0);
+    return vec4f(max(acc, vec3f(0.0)), 1.0);
 }

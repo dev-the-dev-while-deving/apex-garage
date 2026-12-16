@@ -21,6 +21,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; height: 100dvh; background: var(--bg); color: var(--text); font-family: var(--pixel); overflow: hidden; }
 canvas#view { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; touch-action: none; }
+canvas#sky-fx { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; pointer-events: none; }
 canvas#speed-fx { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; image-rendering: pixelated; pointer-events: none; }
 [hidden] { display: none !important; }
 button { font: inherit; color: inherit; }
@@ -71,6 +72,8 @@ h1, h2, p { margin: 0; }
 /* Controls */
 .btn { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; padding: 0 18px; background: transparent; color: var(--text); border: 3px solid var(--text); font-size: 17px; cursor: pointer; text-align: left; }
 a.btn { text-decoration: none; }
+/* Text links (Settings > Sound) in the accent colour: the browser's default blue was near-invisible on the dark panels. */
+a:not(.btn) { color: var(--accent); }
 .btn:hover:not(:disabled), .btn:focus-visible { background: rgba(232, 234, 240, 0.1); outline: none; }
 .btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 700; justify-content: center; }
@@ -93,6 +96,9 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .pad { padding: 28px; }
 .alt { background: var(--card); border-left: 4px solid var(--line); }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(760px, 100%); }
+/* The pause menu scrolls inside itself on short screens (a phone on its side): centred and taller than the screen,
+   its top (RESUME, PHOTO MODE) was cut off out of reach. */
+#pause .panel { max-height: 100%; overflow-y: auto; }
 .card { background: var(--card); border: 3px solid var(--line); padding: 18px; }
 .card.row { gap: 16px; align-items: flex-start; }
 .kv { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; font-size: 15px; }
@@ -140,7 +146,7 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .film-btn { font-size: 12px; padding: 10px 12px; letter-spacing: 0.1em; }
 .film-btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 body.cine .cine-title { top: auto; bottom: calc(var(--bar) + 5%); }
-body.cine .hud-tl, body.cine .hud-bl, body.cine .hud-br, body.cine #hud-tape, body.cine #hud-message { opacity: 0; transition: opacity 0.6s; }
+body.cine .hud-tl, body.cine .hud-bl, body.cine .hud-br, body.cine #hud-tape, body.cine #hud-player, body.cine #hud-message { opacity: 0; transition: opacity 0.6s; }
 body.cine .film-btn, body.cine #pause-btn { opacity: 0.35; }
 body.cine .film-btn:hover, body.cine #pause-btn:hover { opacity: 1; }
 /* Flow meter: a slim bar at the top middle; it glows as it fills, a call-out flashes under it for each near miss. */
@@ -653,6 +659,10 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 .night-map { width: 100%; height: auto; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); image-rendering: pixelated; }
 .dawn-ring { width: 200px; height: 200px; align-self: center; background: rgba(8, 10, 14, 0.6); border: 2px solid var(--line); }
 @media (max-width: 640px) { .hud-fork { font-size: 10px; gap: 6px; } }
+/* The hidden wonders: a pointer under the fork sign, and the explorer map (Tab). */
+.hud-wonder { position: absolute; left: 50%; top: calc(104px + var(--sat)); transform: translateX(-50%); padding: 6px 12px; font-size: 12px; color: #ffd27a; pointer-events: none; white-space: nowrap; }
+.explorer { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(600px, 94vw); max-height: 92vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; z-index: 7; }
+.explorer-map { width: 100%; height: auto; aspect-ratio: 1; background: rgba(8, 10, 14, 0.85); border: 2px solid var(--line); }
 
 /* The title screen is tonight's road waiting behind the menu: the menu sits on a shade, not a wall, and slides
    away over the moving picture when you DRIVE (title.ts). */
@@ -665,4 +675,79 @@ button.car-card:focus-visible { outline: 3px solid var(--accent); outline-offset
 @keyframes hud-arrive { 0%, 45% { opacity: 0; } 100% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   #title.leaving, #title.leaving .side, #hud.arriving > * { animation-duration: 0.01s; }
+}
+
+/* The first drives' controls guide (guide.ts): bottom centre, between the HUD corners; mid-screen over touch controls. */
+.guide { position: absolute; left: 50%; bottom: calc(24px + var(--sab)); transform: translateX(-50%); width: min(380px, 86vw); gap: 8px; pointer-events: none; transition: opacity 0.6s; }
+.guide.touch { bottom: auto; top: 46%; transform: translate(-50%, -50%); width: min(300px, 70vw); }
+.guide.out { opacity: 0; }
+.guide-rows { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: center; }
+.guide-rows .keycap { justify-self: end; white-space: nowrap; }
+.guide-goal { font-family: var(--sans); line-height: 1.4; color: var(--text); }
+body.cine .guide { opacity: 0; }
+@media (max-height: 520px) { .guide { gap: 4px; padding: 6px 10px; } .guide-rows { gap: 3px 10px; } .guide-goal { display: none; } }
+@media (prefers-reduced-motion: reduce) { .guide { transition: none; } }
+
+/* The music player on the drive screen (player.ts): source picker, song, controls and the songs coming up. */
+.player { pointer-events: auto; padding: 8px 10px; gap: 4px; width: 230px; }
+.player-pick { font: inherit; font-size: 10px; color: var(--accent); background: #0e1116; border: 2px solid var(--line-2); padding: 2px 4px; cursor: pointer; }
+.player-pick:focus-visible { border-color: var(--accent); outline: none; }
+.player-title { color: inherit; text-decoration: none; }
+.player-title[href]:hover { color: var(--accent); }
+.player .ic-pause, .player[data-state="play"] .ic-play { display: none; }
+.player[data-state="play"] .ic-pause { display: inline; }
+.player[data-state="stop"] .player-title { color: var(--muted); }
+.player.open [data-pl="list"] { border-color: var(--accent); color: var(--accent); }
+.player-queue { list-style: none; margin: 4px 0 0; padding: 0; max-height: 40vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.player-queue button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 4px 6px; background: transparent; border: 2px solid transparent; color: inherit; font: inherit; font-size: 10px; text-align: left; cursor: pointer; }
+.player-queue button span, .player-queue button small { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-queue button small { font-size: 9px; color: var(--muted); }
+.player-queue button:hover, .player-queue button:focus-visible { border-color: var(--accent); }
+.player-empty { font-size: 10px; color: var(--muted); padding: 4px 6px; }
+@media (max-width: 760px) { .player { width: 160px; } }
+.player-queue::before { content: 'UP NEXT · CLICK ONE TO PLAY IT'; font-size: 9px; color: var(--accent); padding: 2px 6px 4px; }
+
+/* ---------- Transitions between screens (main.ts's show, fadeShow/fadeHide and curtain) ----------
+   Every screen and panel fades in by itself when it appears (an animation starts when `hidden` comes off), and the
+   overlays fade out through `.out` before they are hidden. A change of world (new road, next night, back to the
+   title) goes through the black curtain. */
+@keyframes screen-in { from { opacity: 0; } }
+@keyframes screen-out { to { opacity: 0; } }
+@keyframes panel-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } }
+@keyframes panel-out { to { opacity: 0; transform: translateY(8px) scale(0.99); } }
+@keyframes centred-in { from { opacity: 0; transform: translate(-50%, -46%) scale(0.98); } }
+@keyframes centred-out { to { opacity: 0; transform: translate(-50%, -48%) scale(0.99); } }
+@keyframes dawn-in { 0% { opacity: 0; backdrop-filter: blur(0); } 100% { opacity: 1; } }
+@keyframes dawn-panel-in { 0%, 30% { opacity: 0; transform: translateY(40px); } 100% { opacity: 1; transform: none; } }
+#title:not(.leaving), #controls, #photo, #pause, #garage { animation: screen-in 0.26s ease-out both; }
+#pause > .panel, #garage > .panel { animation: panel-in 0.3s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+#title:not(.leaving) .side { animation: panel-in 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+#controls .page { animation: panel-in 0.3s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+/* Sunrise: the warm light comes up first, then the night's card rises into it. */
+#dawn { animation: dawn-in 1.2s ease-out both; }
+#dawn > .panel { animation: dawn-panel-in 1.4s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+#loading.out, #pause.out, #controls.out, #photo.out, #dawn.out, #garage.out,
+#pause.out > .panel, #dawn.out > .panel, #garage.out > .panel, #controls.out .page { pointer-events: none; animation: screen-out 0.22s ease-in both; }
+.explorer:not([hidden]), .album:not([hidden]) { animation: centred-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.explorer.out, .album.out { pointer-events: none; animation: centred-out 0.2s ease-in both; }
+.photo-card:not([hidden]) { animation: screen-in 0.3s ease-out both; }
+.photo-card:not([hidden]) img { animation: panel-in 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+/* HUD messages (chapters, records, roadside news) slide in and fade away instead of popping. */
+@keyframes msg-in { from { opacity: 0; transform: translate(-50%, -10px); } }
+@keyframes msg-out { to { opacity: 0; transform: translate(-50%, -6px); } }
+.hud-tm:not([hidden]) { animation: msg-in 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.hud-tm.again { animation: msg-in 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.hud-tm.out { animation: msg-out 0.22s ease-in both; }
+.hud-fork:not([hidden]), .hud-wonder:not([hidden]) { animation: msg-in 0.3s ease-out both; }
+/* The curtain over a change of world. */
+.curtain { position: fixed; inset: 0; z-index: 25; background: #05060a; opacity: 0; pointer-events: none; transition: opacity 0.38s ease-in-out; }
+.curtain.on { opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) {
+  #title, #title .side, #controls, #controls .page, #photo, #pause, #pause > .panel, #garage, #garage > .panel, #dawn, #dawn > .panel,
+  #loading, .explorer, .album, .photo-card, .photo-card img, .hud-tm, .hud-fork, .hud-wonder { animation: none !important; }
+  .curtain { transition: none; }
+}
+/* Phones on their side: the flow meter sits just above the speed box, clear of the music player at the top. */
+@media (max-height: 520px) {
+  .flow { top: auto; bottom: calc(96px + var(--sab)); flex-direction: column-reverse; }
 }

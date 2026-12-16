@@ -37,6 +37,15 @@ pub struct GroundHit {
     pub surface: Surface,
 }
 
+/// Open water over the ground (a river, a lake): where its surface is and how it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterHit {
+    /// Height of the water's surface, m.
+    pub level: f64,
+    /// The current, m/s (horizontal).
+    pub flow: DVec3,
+}
+
 /// A drivable surface, sampled by horizontal position.
 pub trait Ground: Send + Sync {
     fn sample(&self, x: f64, y: f64) -> GroundHit;
@@ -73,6 +82,11 @@ pub trait Ground: Send + Sync {
     /// Barriers: how far a point at height `z` is through one, m, and the horizontal unit direction back out.
     /// `None` where there is no barrier.
     fn wall(&self, _x: f64, _y: f64, _z: f64) -> Option<(f64, DVec3)> {
+        None
+    }
+
+    /// Open water standing over the ground at `(x, y)`, if any. None by default (no rivers or lakes).
+    fn water(&self, _x: f64, _y: f64) -> Option<WaterHit> {
         None
     }
 }
@@ -156,6 +170,16 @@ impl Surface {
     pub const KERB: Surface = Surface {
         grip: 0.95,
         rolling: 1.5,
+    };
+    /// A packed gravel road. Estimated: between loose gravel traps and asphalt, as rally stages on hard gravel.
+    pub const GRAVEL_ROAD: Surface = Surface {
+        grip: 0.75,
+        rolling: 2.5,
+    };
+    /// Stone setts. Estimated: a little less grip and a little more drag than asphalt.
+    pub const COBBLES: Surface = Surface {
+        grip: 0.88,
+        rolling: 1.6,
     };
 }
 
@@ -288,19 +312,29 @@ impl EndlessGround {
 impl Ground for EndlessGround {
     fn sample(&self, x: f64, y: f64) -> GroundHit {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());
-        let surface = match e.patch(x, y) {
-            apex_spec::Patch::Asphalt => Surface::ASPHALT,
+        let (patch, kind) = e.surface(x, y);
+        let surface = match patch {
+            apex_spec::Patch::Asphalt => match kind {
+                apex_spec::RoadKind::Gravel => Surface::GRAVEL_ROAD,
+                apex_spec::RoadKind::Cobbles => Surface::COBBLES,
+                _ => Surface::ASPHALT,
+            },
             apex_spec::Patch::Kerb => Surface::KERB,
             apex_spec::Patch::Grass
                 if matches!(
-                    e.biome(x),
-                    apex_spec::Biome::Desert | apex_spec::Biome::Canyon
+                    e.biome(x, y),
+                    apex_spec::Biome::Desert | apex_spec::Biome::Canyon | apex_spec::Biome::Dunes
                 ) =>
             {
                 Surface::SAND
             }
+            // Hard salt crust grips like a kerb; lava fields are loose cinder.
+            apex_spec::Patch::Grass if e.biome(x, y) == apex_spec::Biome::SaltFlat => Surface::KERB,
+            apex_spec::Patch::Grass if e.biome(x, y) == apex_spec::Biome::Volcanic => {
+                Surface::GRAVEL
+            }
             // The city's verges are paved.
-            apex_spec::Patch::Grass if e.biome(x) == apex_spec::Biome::City => Surface::KERB,
+            apex_spec::Patch::Grass if e.biome(x, y) == apex_spec::Biome::City => Surface::KERB,
             apex_spec::Patch::Grass | apex_spec::Patch::Gravel => Surface::GRASS,
         };
         let (height, n) = e.height_normal(x, y);
@@ -324,6 +358,17 @@ impl Ground for EndlessGround {
 
     fn max_on_road_grade(&self) -> Option<f64> {
         Some(apex_spec::endless::MAX_GRADE)
+    }
+
+    /// The rivers and lakes the renderer draws, with the current their waves run with.
+    fn water(&self, x: f64, y: f64) -> Option<WaterHit> {
+        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+        let level = e.water(x, y)?;
+        let [fx, fy] = e.water_flow(x, y);
+        Some(WaterHit {
+            level,
+            flow: DVec3::new(fx, fy, 0.0),
+        })
     }
 
     /// The city's buildings and the tunnels' walkways (the same ones the renderer draws).
@@ -383,7 +428,7 @@ mod tests {
         while s < 4800.0 {
             let p = e.at(s).unwrap();
             let left = [-p.dir[1], p.dir[0]];
-            if e.biome(p.pos[0]) == apex_spec::Biome::City {
+            if e.biome(p.pos[0], p.pos[1]) == apex_spec::Biome::City {
                 let (x, y) = (p.pos[0] + left[0] * 13.0, p.pos[1] + left[1] * 13.0);
                 if let Some((depth, n)) = g.wall(x, y, p.z + 0.5) {
                     assert!(depth > 0.0 && n.z == 0.0);

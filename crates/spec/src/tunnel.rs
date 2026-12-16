@@ -38,6 +38,10 @@ fn chance(b: Biome) -> f32 {
         Biome::City => 0.5,
         Biome::Forest => 0.5,
         Biome::Meadow | Biome::Desert => 0.0,
+        Biome::Volcanic | Biome::Tundra => 0.4,
+        Biome::Dunes | Biome::SaltFlat => 0.0,
+        Biome::Marsh => 0.0,
+        Biome::Vineyard => 0.3,
     }
 }
 
@@ -73,7 +77,7 @@ pub fn tunnels(e: &Endless, a: f64, b: f64) -> Vec<(f64, f64)> {
         let Some(p) = e.at(start) else {
             continue;
         };
-        let biome = e.biome(p.pos[0]);
+        let biome = e.biome(p.pos[0], p.pos[1]);
         if unit(h, 0) > chance(biome) {
             continue;
         }
@@ -81,6 +85,12 @@ pub fn tunnels(e: &Endless, a: f64, b: f64) -> Vec<(f64, f64)> {
             && ![0.25, 0.5, 0.75]
                 .iter()
                 .all(|t| under_hill(e, start + len * t))
+        {
+            continue;
+        }
+        // Never over a junction, where the other leg would run out through the wall.
+        if e.spurs()
+            .any(|sp| sp.1.s > start - 150.0 && sp.1.s < end + 700.0)
         {
             continue;
         }
@@ -139,7 +149,10 @@ mod tests {
             for &(a, b) in &t {
                 assert!(b - a <= MAX_LEN + 1.0);
                 let p = e.at(a).unwrap();
-                assert!(!matches!(e.biome(p.pos[0]), Biome::Meadow | Biome::Desert));
+                assert!(!matches!(
+                    e.biome(p.pos[0], p.pos[1]),
+                    Biome::Meadow | Biome::Desert
+                ));
                 let mut s = a;
                 while s < b {
                     assert!(!e.at(s).unwrap().hairpin, "hairpin in a tunnel at {s}");
