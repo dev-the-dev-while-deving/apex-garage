@@ -7,6 +7,7 @@
 
 pub mod city;
 pub mod endless;
+pub mod gore;
 mod model;
 pub mod puddles;
 mod terrain;

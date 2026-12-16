@@ -372,8 +372,21 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                 .chain(e.water_raw(cx, cy).map(|w| w.0))
                 .reduce(f64::max);
             if let Some(top) = top {
-                // Never over the road itself, which a bridge carries over (or, rarely, runs a little under) it.
-                if lo < top && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() {
+                // Never over a road (placement rule: water never lies on a road). Anywhere over the cell, the
+                // corners, edge middles and middle, a road within reach must stand clear above the water, as a
+                // bridge does; and the water is never drawn across the road's own strip.
+                let road_clear = || {
+                    let probe = |a: f32, b: f32| c[0] + (c[1] - c[0]) * a + (c[3] - c[0]) * b;
+                    [0.0f32, 0.5, 1.0].iter().all(|&a| {
+                        [0.0f32, 0.5, 1.0].iter().all(|&b| {
+                            let q = probe(a, b);
+                            // Probes are half a cell apart: reach far enough that no road slips between.
+                            e.road_near(q.x as f64, q.y as f64, EDGE + 0.75 * cell)
+                                .is_none_or(|(_, rz)| rz > top + 0.3)
+                        })
+                    })
+                };
+                if lo < top && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() && road_clear() {
                     let z = levels.map(|l| l.unwrap_or(top) as f32);
                     let flat = [0, 1, 2, 3].map(|k| Vec3::new(c[k].x, c[k].y, z[k]));
                     let [fx, fy] = e.water_flow(cx, cy).map(|v| v as f32);
@@ -470,6 +483,14 @@ fn cover(e: &Endless, k: u64, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut
                     let Some(z) = land(off) else { continue };
                     let at = base + left * side * (EDGE as f32 + off);
                     let shade = 0.8 + next() * 0.4;
+                    // Rule: nothing on a road (a hairpin's other leg, a junction's other leg).
+                    let reach = EDGE + 0.6;
+                    if [-0.5f32, 0.0, 0.5].iter().any(|&f| {
+                        let q = at + dir * (span * f);
+                        e.distance_to_road(q.x as f64, q.y as f64, reach).is_some()
+                    }) {
+                        continue;
+                    }
                     m.push_box(
                         Vec3::new(span - 0.6, 0.7, 1.1),
                         Quat::from_rotation_z(dir.y.atan2(dir.x)),
@@ -491,6 +512,12 @@ fn cover(e: &Endless, k: u64, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut
                 let Some(z) = land(off) else { continue };
                 let at = base + left * side * (EDGE as f32 + off) + dir * ((next() - 0.5) * span);
                 let h = tall * (0.6 + next() * 0.8);
+                // The shared lookups above are coarse: check this tuft itself keeps off every road.
+                if e.distance_to_road(at.x as f64, at.y as f64, EDGE + 0.2 + h as f64 * 0.4)
+                    .is_some()
+                {
+                    continue;
+                }
                 let flower = biome == Biome::Meadow && next() < 0.06;
                 let tip = if flower {
                     [[0.95, 0.92, 0.80], [0.95, 0.80, 0.25], [0.70, 0.50, 0.85]]
@@ -960,8 +987,18 @@ fn road_kind_code(kind: RoadKind) -> f32 {
 
 /// Parapet blocks on the drop-off side of mountain roads (ghats and passes), painted in alternating yellow and
 /// white as on Indian ghat roads. Only scenery: the physics does not know about them.
-pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut MeshData) {
+///
+/// `own` is the road these samples are on (as [`Endless::nearest`] numbers them): nothing is set down on another
+/// road's asphalt, as where the two legs of a junction still overlap.
+pub fn roadside(
+    e: &Endless,
+    own: usize,
+    pts: &[RoadPoint],
+    tunnels: &[(f64, f64)],
+    m: &mut MeshData,
+) {
     const OUT: f64 = EDGE + 0.9;
+    let free = |x: f64, y: f64| !crate::gore::on_other_road(e, own, x, y, -1.0);
     let cube = MeshData::unit_box();
     for (i, p) in pts.iter().enumerate().step_by(2) {
         // The city has pavements and the tunnels walls instead.
@@ -971,7 +1008,7 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
         let left = [-p.dir[1], p.dir[0]];
         // Over a river or lake the road is a bridge: a girder down each side and a parapet on top.
         if e.bridge(p) {
-            bridge_span(p, m);
+            bridge_span(p, &free, m);
             continue;
         }
         let mountain =
@@ -983,7 +1020,7 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
             // Round the outside of a hairpin too, as on real ghats.
             let outside_pin = p.hairpin && side * p.curvature < 0.0;
             if !mountain || (at(14.0) > p.z - 3.0 && !outside_pin) {
-                marker_post(e, p, side, m);
+                marker_post(e, p, side, &free, m);
                 continue;
             }
             let k = (p.s / STEP).round() as i64 + i as i64;
@@ -997,6 +1034,9 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
                 (p.pos[1] + left[1] * OUT * side) as f32,
                 p.z as f32 + 0.22,
             );
+            if !free(pos.x as f64, pos.y as f64) {
+                continue;
+            }
             let t = Mat4::from_scale_rotation_translation(
                 Vec3::new(1.1, 0.3, 0.45),
                 Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32),
@@ -1016,7 +1056,7 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
 }
 
 /// Two samples' worth of bridge at `p`: girders under the deck's edges and parapets along them.
-fn bridge_span(p: &RoadPoint, m: &mut MeshData) {
+fn bridge_span(p: &RoadPoint, free: &dyn Fn(f64, f64) -> bool, m: &mut MeshData) {
     let cube = MeshData::unit_box();
     let left = [-p.dir[1], p.dir[0]];
     let yaw = Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32);
@@ -1028,6 +1068,9 @@ fn bridge_span(p: &RoadPoint, m: &mut MeshData) {
             (p.pos[1] + left[1] * o) as f32,
             p.z as f32,
         );
+        if !free(at.x as f64, at.y as f64) {
+            continue;
+        }
         for (size, dz, col) in [
             ([len, 0.6, 1.6], -1.6, [0.35, 0.34, 0.33]),
             ([len, 0.35, 0.9], 0.0, [0.62, 0.60, 0.56]),
@@ -1069,7 +1112,13 @@ const POST_EVERY: f64 = 20.0;
 /// A white marker post with a reflector beside the road every [`POST_EVERY`] m, as on country roads. Posts
 /// passing at a steady rhythm are one of the clearest cues of speed: at 100 km/h about one and a half go by a
 /// second, at 200 km/h about three. Only scenery: the physics does not know about them.
-fn marker_post(e: &Endless, p: &RoadPoint, side: f64, m: &mut MeshData) {
+fn marker_post(
+    e: &Endless,
+    p: &RoadPoint,
+    side: f64,
+    free: &dyn Fn(f64, f64) -> bool,
+    m: &mut MeshData,
+) {
     let k = (p.s / STEP).round() as i64;
     if k.rem_euclid((POST_EVERY / STEP) as i64) != 0 {
         return;
@@ -1080,6 +1129,9 @@ fn marker_post(e: &Endless, p: &RoadPoint, side: f64, m: &mut MeshData) {
         p.pos[0] + left[0] * OUT * side,
         p.pos[1] + left[1] * OUT * side,
     );
+    if !free(x, y) {
+        return;
+    }
     let ground = e.land(x, y).min(p.z + 0.5).max(p.z - 1.5) as f32;
     let yaw = Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32);
     let cube = MeshData::unit_box();
@@ -1882,7 +1934,8 @@ fn build_chunk(road: &mut Endless, k: u64) -> Option<Built> {
     let mut b = Built::new(Job::Chunk(k), road.version());
     let (surface, mut mesh) = road_mesh(&pts);
     b.road = surface;
-    roadside(road, &pts, &tunnels, &mut mesh);
+    crate::gore::clip_paint(road, 0, &mut mesh);
+    roadside(road, 0, &pts, &tunnels, &mut mesh);
     crate::landmarks::landmarks(road, k, &pts, &mut mesh, &mut b.glow);
     crate::places::places(road, &pts, &tunnels, &mut mesh);
     cover(road, k, &pts, &tunnels, &mut mesh);
@@ -1914,11 +1967,22 @@ fn build_spur(road: &Endless, id: i64, k: u64) -> Option<Built> {
     for p in &mut pts {
         p.z -= 0.03;
     }
+    let own = 1 + road.spurs().position(|sp| sp.1.id == id)?;
     let mut b = Built::new(Job::Spur { id, k }, road.version());
-    let (surface, mut mesh) = road_mesh(&pts);
+    let (surface, mut paint) = road_mesh(&pts);
     b.road = surface;
-    roadside(road, &pts, &[], &mut mesh);
-    b.mesh = mesh;
+    crate::gore::clip_paint(road, own, &mut paint);
+    let mut mesh = MeshData::default();
+    roadside(road, own, &pts, &[], &mut mesh);
+    // The divider between this leg and the road's.
+    if let Some(g) = road.gores().find(|g| g.junction.id == id) {
+        let (s0, s1) = (pts[0].s, pts[pts.len() - 1].s);
+        let mut glow = MeshData::default();
+        crate::gore::draw(g, s0, s1, &mut paint, &mut mesh, &mut glow);
+        b.glow = glow;
+    }
+    paint.append(&mesh, Mat4::IDENTITY);
+    b.mesh = paint;
     Some(b)
 }
 
@@ -1977,6 +2041,59 @@ impl WorldBuilder {
     }
 }
 
+/// Builds a seed's world for `length` m as the game does, taking each junction's branch when `pick(id)` says so,
+/// and checks everything built against the placement rules (see [`crate::rules`]).
+pub fn scan_world(
+    seed: u64,
+    length: f64,
+    pick: impl Fn(i64) -> bool,
+) -> Vec<crate::rules::Violation> {
+    use crate::rules;
+    let mut road = Endless::new(seed);
+    road.set_auto(false);
+    let mut s = 0.0;
+    while s < length {
+        s += 100.0;
+        road.ensure(s + PLACES_AHEAD + 1.6 * VIEW);
+        if let Some(j) = road.junction() {
+            road.take(j.id, pick(j.id));
+        }
+    }
+    road.ensure_x(road.at(length).map_or(0.0, |p| p.pos[0]) + VIEW + TILE + 100.0);
+    let mut out = Vec::new();
+    let last = (length / STEP) as u64 / CHUNK as u64;
+    for k in 1..last {
+        if let Some(b) = build_chunk(&mut road, k) {
+            rules::check_built(&road, &b, &mut out);
+        }
+        rules::buildings_on_road(&road, k, &mut out);
+    }
+    let spurs: Vec<(i64, f64, f64)> = road
+        .spurs()
+        .map(|(l, j, _)| (j.id, j.s, l.end_s()))
+        .collect();
+    for (id, s0, s1) in spurs {
+        let (k0, k1) = (
+            (s0 / STEP) as u64 / CHUNK as u64,
+            (s1 / STEP) as u64 / CHUNK as u64,
+        );
+        for k in k0..=k1 {
+            if let Some(b) = build_spur(&road, id, k) {
+                rules::check_built(&road, &b, &mut out);
+            }
+        }
+    }
+    for (ix, iy) in rules::tiles_along(&road, 0.0, length, 40.0) {
+        for cell in [4, 16] {
+            let b = build_tile(&road, ix, iy, cell);
+            rules::check_built(&road, &b, &mut out);
+        }
+    }
+    rules::road_in_water(&road, &mut out);
+    rules::junctions_without_divider(&road, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2021,6 +2138,25 @@ mod tests {
             assert_eq!(Built::decode(&b.encode()), Some(b.clone()));
         }
         assert!(Built::decode(&[1, 2, 3]).is_none());
+    }
+
+    #[test]
+    fn placement_rules_hold_across_seeds() {
+        // Everything the world builder makes for a stretch of each seed, junctions taken both ways, checked
+        // against the placement rules: nothing on a road, no water on a road, buildings off the roads, a divider
+        // at every junction. Seed 3 had grass and a level crossing's rails standing on its roads, seed 1 a lake
+        // over its road; both have junctions early on. (`examples/rule_scan` scans many more, longer.)
+        for (seed, km) in [(1u64, 7.0), (3, 6.5)] {
+            for pick in [true, false] {
+                let v = scan_world(seed, km * 1000.0, |id| (id % 2 == 0) == pick);
+                assert!(
+                    v.is_empty(),
+                    "seed {seed}: {} rule breaks, first {:?}",
+                    v.len(),
+                    v.first()
+                );
+            }
+        }
     }
 
     #[test]

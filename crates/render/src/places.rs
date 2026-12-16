@@ -362,7 +362,12 @@ fn crossing(e: &Endless, p: &Place, m: &mut MeshData) {
         }
         for g in [-0.72f32, 0.72] {
             let r = at + along * g;
-            let (h, lift) = if on_road { (0.04, 0.0) } else { (0.14, 0.12) };
+            // On the road the rails lie flush with it where they are (it climbs or falls under them).
+            let (h, lift, z) = if on_road {
+                (0.04, 0.0, ground(r))
+            } else {
+                (0.14, 0.12, z)
+            };
             m.push_box(Vec3::new(1.25, 0.1, h), yaw, r.with_z(z + lift), rail);
         }
     }

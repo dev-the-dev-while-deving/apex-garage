@@ -395,13 +395,32 @@ pub fn wall(
     tunnels_near: &mut dyn FnMut(f64, TunnelVisitor<'_>),
     lots: &mut dyn FnMut(u64, LotVisitor<'_>),
 ) -> Option<(f64, [f64; 2])> {
-    let s = e.locate(x, y, 45.0)?;
-    wall_at(e, s, x, y, z, tunnels_near, lots)
+    let (line, p) = e.nearest(x, y, 45.0)?;
+    wall_at(e, line, p.s, x, y, z, tunnels_near, lots)
 }
 
-/// Like [`wall`], when the nearest road distance `s` has already been located.
+/// The deepest of two hits.
+fn deeper(a: Option<(f64, [f64; 2])>, b: Option<(f64, [f64; 2])>) -> Option<(f64, [f64; 2])> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if y.0 > x.0 { y } else { x }),
+        (x, None) => x,
+        (None, y) => y,
+    }
+}
+
+/// The islands between junctions' legs: how far into one's barriers a point at height `z` is, m, and the way out.
+pub fn gore_wall(e: &Endless, x: f64, y: f64, z: f64) -> Option<(f64, [f64; 2])> {
+    e.gores()
+        .fold(None, |best, g| deeper(best, g.wall(x, y, z)))
+}
+
+/// Like [`wall`], when the nearest road (`line`, as [`Endless::nearest`] numbers them) and the distance `s` along
+/// it have already been located. Tunnels and buildings stand only by the road being driven (its chunks); bridge
+/// parapets and junction islands by every road.
+#[allow(clippy::too_many_arguments)]
 pub fn wall_at(
     e: &Endless,
+    line: usize,
     s: f64,
     x: f64,
     y: f64,
@@ -409,11 +428,12 @@ pub fn wall_at(
     tunnels_near: &mut dyn FnMut(f64, TunnelVisitor<'_>),
     lots: &mut dyn FnMut(u64, LotVisitor<'_>),
 ) -> Option<(f64, [f64; 2])> {
-    let p = e.at(s)?;
+    let p = e.line_at(line, s)?;
     let left = [-p.dir[1], p.dir[0]];
     let d = (x - p.pos[0]) * left[0] + (y - p.pos[1]) * left[1];
-    let mut best: Option<(f64, [f64; 2])> = None;
-    if let Some((depth, side)) = crate::tunnel::wall_depth(d) {
+    let mut best: Option<(f64, [f64; 2])> = gore_wall(e, x, y, z);
+    let main = line == 0;
+    if let Some((depth, side)) = crate::tunnel::wall_depth(d).filter(|_| main) {
         let mut in_tunnel = false;
         tunnels_near(s, &mut |ts| {
             in_tunnel = inside(ts, s, 0.0);
@@ -433,7 +453,7 @@ pub fn wall_at(
             best = Some((depth, [-left[0] * side, -left[1] * side]));
         }
     }
-    if d.abs() > ROAD_WIDTH / 2.0 + PAVE {
+    if main && d.abs() > ROAD_WIDTH / 2.0 + PAVE {
         let k = (s / STEP) as u64 / CHUNK as u64;
         for kk in k.saturating_sub(1)..=k + 1 {
             lots(kk, &mut |chunk_lots| {
