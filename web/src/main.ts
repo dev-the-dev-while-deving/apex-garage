@@ -239,8 +239,10 @@ const S = {
   speed: 27, rpm: 28, gear: 29, lap: 30, lapTime: 31, best: 32, last: 33, simTime: 34, l100: 35, fuel: 36,
   top: 37, valid: 38, grip: 39, throttle: 43, brake: 44, abs: 45, tc: 46, redline: 47, road: 48, furthest: 49,
   pull: 50, texture: 51, latG: 52, longG: 53, bump: 54, slide: 56, surface: 60,
-  draft: 64, brakeTemp: 65, brakeBite: 66, books: 68, store: 80, front: 81,
+  draft: 64, brakeTemp: 65, brakeBite: 66, books: 68, store: 80, front: 81, wade: 82, drowned: 83,
 } as const;
+/// Whether the engine was drowned last frame, to say so once when it happens.
+let wasDrowned = false;
 /// The gear last frame, to hear each change (see drive-feel.ts's shiftOf).
 let lastGear = 0;
 
@@ -2478,6 +2480,10 @@ function loop(now: number) {
     }
     const driving = racing && !finished;
     const mps = Math.abs(state[S.speed]) / 3.6;
+    // Water over the intake starves the engine while it stays under (crates/sim vehicle.rs).
+    const drowned = state.length > S.drowned && state[S.drowned] > 0.5;
+    if (drowned && !wasDrowned && driving) flash('ENGINE DROWNED · WATER IN THE INTAKE', 3500);
+    wasDrowned = drowned;
     // Tyres and the grip limit, heard and seen (drive-feel.ts). Older states without the per-wheel slide skip it.
     const feel = state.length >= 64;
     const grip = state.subarray(S.grip, S.grip + 4), slide = state.subarray(S.slide, S.slide + 4), surf = state.subarray(S.surface, S.surface + 4);

@@ -469,7 +469,41 @@ fn main() {
         // Full HD, so a game pixel is the size the game draws it on a 1080p screen.
         let (ww, hh) = (1920u32, 1080u32);
         gpu.render(ww, hh, &shot(1.6), &style);
-        let (px, _) = gpu.render(ww, hh, &shot(0.0), &style);
+        // APEX_WAKE=1 on a water shot: something ploughs across the water at 7 m/s for two seconds first, so
+        // the still shows its wake (the wave square, see apex_render::waves).
+        let wake_at = looks.iter().find(|l| l.0 == name).map(|l| l.1);
+        let px = match wake_at {
+            Some(t) if std::env::var("APEX_WAKE").is_ok() => {
+                gpu.renderer.set_frame_dt(1.0 / 60.0);
+                // APEX_WAKE=0 runs the same frames on still water, for a before/after pair.
+                let push = if std::env::var("APEX_WAKE").as_deref() == Ok("0") {
+                    0.0
+                } else {
+                    2.5
+                };
+                let side = Vec3::new(-fwd.y, fwd.x, 0.0);
+                let mut last = Vec::new();
+                for k in 0..120 {
+                    let src = t - side * 7.0 + side * (k as f32 / 60.0 * 7.0);
+                    let mut sc = shot(0.0);
+                    sc.time_s = k as f32 / 60.0;
+                    sc.wave_centre = Some([t.x, t.y]);
+                    sc.wakes = [-0.8f32, 0.8]
+                        .map(|o| apex_render::waves::Wake {
+                            x: src.x + fwd.x * o,
+                            y: src.y + fwd.y * o,
+                            radius: 0.55,
+                            push,
+                        })
+                        .to_vec();
+                    let w = if k == 119 { ww } else { 320 };
+                    let h = if k == 119 { hh } else { 180 };
+                    last = gpu.render(w, h, &sc, &style).0;
+                }
+                last
+            }
+            _ => gpu.render(ww, hh, &shot(0.0), &style).0,
+        };
         let file = format!(
             "{name}-{cam}{}.png",
             if weather == Weather::Rain {

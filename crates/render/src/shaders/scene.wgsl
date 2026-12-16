@@ -27,11 +27,14 @@ struct Globals {
     street_col: array<vec4f, 64>, // rgb, w = reach, m
     liveries: array<Livery, 16>,
     hdr: vec4f,                  // x = emissive gain (1 without HDR), y = clock, s (wraps hourly), z = rain
+    wave: vec4f,                 // the wave square round the car: xy = corner (world m), z = size m, w = 1 when on
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_smp: sampler_comparison;
+@group(0) @binding(3) var wave_tex: texture_2d<f32>;
+@group(0) @binding(4) var wave_smp: sampler;
 
 struct VIn {
     @location(0) pos: vec3f,
@@ -391,6 +394,20 @@ fn water_surface(i: VOut) -> WaterOut {
     }
     // Far away the ripples average out: the surface flattens towards a mirror.
     slope *= mix(0.12, 1.0, fine);
+    // The wakes the car stirs up (waves.wgsl), faded out at the square's edge.
+    var stir = 0.0;
+    if (g.wave.w > 0.5) {
+        let uv = (p - g.wave.xy) / g.wave.z;
+        let inside = smoothstep(0.0, 0.08, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+        if (inside > 0.0) {
+            let texel = 1.0 / 128.0;
+            let w0 = textureSampleLevel(wave_tex, wave_smp, uv, 0.0).r;
+            let wx = textureSampleLevel(wave_tex, wave_smp, uv + vec2f(texel, 0.0), 0.0).r;
+            let wy = textureSampleLevel(wave_tex, wave_smp, uv + vec2f(0.0, texel), 0.0).r;
+            slope += vec2f(wx - w0, wy - w0) / (g.wave.z * texel) * inside;
+            stir = abs(w0) * inside;
+        }
+    }
     let n = normalize(vec3f(-slope, 1.0));
 
     let view_vec = g.camera_pos.xyz - i.world;
@@ -466,7 +483,9 @@ fn water_surface(i: VOut) -> WaterOut {
     let shore = 1.0 - smoothstep(0.0, 0.12 + 0.18 * lap, depth);
     let froth = vnoise2((p - flow * t) * vec2f(1.6, 1.6)) * 0.6 + vnoise2((p - flow * t * 1.2) * 4.0 + vec2f(3.0, 8.0)) * 0.4;
     let streaks = smoothstep(0.62, 0.8, froth) * smoothstep(1.0, 2.0, speed) * fine;
-    let foam = clamp(shore * smoothstep(0.3, 0.6, froth + 0.25) + streaks * 0.6, 0.0, 1.0);
+    // Churned water round the car's wake whitens too.
+    let churn = smoothstep(0.03, 0.12, stir) * smoothstep(0.25, 0.6, froth + 0.2);
+    let foam = clamp(shore * smoothstep(0.3, 0.6, froth + 0.25) + streaks * 0.6 + churn * 0.8, 0.0, 1.0);
     c = mix(c, vec3f(0.82, 0.86, 0.88) * light, foam * 0.85);
     // Rain rings catch the light a touch.
     c += water_sky(vec3f(0.0, 0.0, 1.0)) * ring * 0.08;

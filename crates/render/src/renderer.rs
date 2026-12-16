@@ -73,8 +73,10 @@ struct Globals {
     street_pos: [[f32; 4]; MAX_STREET_LIGHTS],
     street_col: [[f32; 4]; MAX_STREET_LIGHTS],
     liveries: [crate::livery::LiveryGpu; crate::livery::MAX_LIVERIES],
-    /// HDR: x = emissive gain (1 without HDR), yzw unused.
+    /// HDR: x = emissive gain (1 without HDR), y = clock, z = rain, w unused.
     hdr: [f32; 4],
+    /// The wave square round the car (see [`crate::waves::Waves::window`]).
+    wave: [f32; 4],
 }
 
 #[repr(C)]
@@ -442,6 +444,8 @@ pub struct Renderer {
     exposure_flip: usize,
     /// Seconds since the last frame, for the eye's adaptation (0 = snap straight to the scene, as for stills).
     frame_dt: f32,
+    /// Waves round the car on open water.
+    waves: crate::waves::Waves,
     /// Screen-space tracing quality: 0 off, 1 light, 2 full.
     trace_level: u32,
     /// How far past white lights go on the display (0 = an SDR display).
@@ -681,6 +685,8 @@ impl Renderer {
                 uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 depth_texture_entry(1),
                 comparison_sampler_entry(2),
+                texture_entry(3, true),
+                sampler_entry(4),
             ],
         });
         let bloom_extract_layout =
@@ -747,6 +753,7 @@ impl Renderer {
             }],
         });
         let globals = mk_uniform("globals", std::mem::size_of::<Globals>());
+        let waves = crate::waves::Waves::new(device, scene_format == HDR_FORMAT);
         let globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
             layout: &globals_layout,
@@ -762,6 +769,14 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(waves.view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&bloom_sampler),
                 },
             ],
         });
@@ -984,6 +999,7 @@ impl Renderer {
             shadow_bind,
             globals,
             globals_bind,
+            waves,
             extract_uniform,
             bloom_h_uniform,
             bloom_v_uniform,
@@ -1543,6 +1559,7 @@ impl Renderer {
                 atmo.rain,
                 0.0,
             ],
+            wave: self.waves.window(),
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -1883,6 +1900,15 @@ impl Renderer {
         }
 
         let targets = self.targets.as_ref().expect("targets");
+
+        // Waves round the car, stepped before the scene reads them.
+        self.waves.step(
+            queue,
+            &mut encoder,
+            scene.wave_centre,
+            &scene.wakes,
+            self.frame_dt,
+        );
 
         // Pass 1: 3D scene at low resolution.
         {

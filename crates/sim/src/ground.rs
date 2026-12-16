@@ -37,6 +37,15 @@ pub struct GroundHit {
     pub surface: Surface,
 }
 
+/// Open water over the ground (a river, a lake): where its surface is and how it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterHit {
+    /// Height of the water's surface, m.
+    pub level: f64,
+    /// The current, m/s (horizontal).
+    pub flow: DVec3,
+}
+
 /// A drivable surface, sampled by horizontal position.
 pub trait Ground: Send + Sync {
     fn sample(&self, x: f64, y: f64) -> GroundHit;
@@ -50,6 +59,11 @@ pub trait Ground: Send + Sync {
     /// Barriers: how far a point at height `z` is through one, m, and the horizontal unit direction back out.
     /// `None` where there is no barrier.
     fn wall(&self, _x: f64, _y: f64, _z: f64) -> Option<(f64, DVec3)> {
+        None
+    }
+
+    /// Open water standing over the ground at `(x, y)`, if any. None by default (no rivers or lakes).
+    fn water(&self, _x: f64, _y: f64) -> Option<WaterHit> {
         None
     }
 }
@@ -249,6 +263,17 @@ impl Ground for EndlessGround {
             normal: DVec3::new(n[0], n[1], n[2]),
             surface,
         }
+    }
+
+    /// The rivers and lakes the renderer draws, with the current their waves run with.
+    fn water(&self, x: f64, y: f64) -> Option<WaterHit> {
+        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+        let level = e.water(x, y)?;
+        let [fx, fy] = e.water_flow(x, y);
+        Some(WaterHit {
+            level,
+            flow: DVec3::new(fx, fy, 0.0),
+        })
     }
 
     /// The city's buildings and the tunnels' walkways (the same ones the renderer draws).

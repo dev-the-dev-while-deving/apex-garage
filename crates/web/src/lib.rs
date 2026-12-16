@@ -139,6 +139,10 @@ impl RemoteMotion {
 
 /// The renderer plus what it draws, independent of the browser so it can be tested natively.
 pub struct World {
+    /// Open water near the car: where it was last looked for, and whether any lay within reach (see `stir_water`).
+    water_near: (Vec3, bool),
+    /// What the car stirs up in the water this frame (see [`apex_render::waves`]).
+    wakes: Vec<apex_render::waves::Wake>,
     /// Draw the sun/moon shadow map (the frame-rate governor turns it off on slow devices before it coarsens
     /// the pixels).
     pub shadows: bool,
@@ -569,6 +573,8 @@ impl World {
             tv_spots: Vec::new(),
             tv_spot: None,
             camera_velocity: Vec3::ZERO,
+            water_near: (Vec3::splat(f32::MAX), false),
+            wakes: Vec::new(),
             cinema: None,
             film: (Film::OFF, false),
             cues: cinema::Cues::default(),
@@ -790,6 +796,59 @@ impl World {
         e.glow = (0.3 + 0.7 * self.atmosphere.lamps) * (1.0 + 0.7 * self.flow.level);
     }
 
+    /// Look for open water round the car (every 10 m driven: 9 probes out to 24 m) and, where the wheels plough
+    /// through it, stir up wakes for the wave square. Endless mode only.
+    fn stir_water(&mut self, tyres: &[TyreSource; 4], speed: f32) {
+        self.wakes.clear();
+        let Some(e) = self.endless.as_ref() else {
+            self.water_near.1 = false;
+            return;
+        };
+        let p = self.pose.position;
+        if (p - self.water_near.0).length_squared() > 100.0 {
+            let near = (-1..=1).any(|i| {
+                (-1..=1).any(|j| {
+                    let q = (p.x as f64 + i as f64 * 24.0, p.y as f64 + j as f64 * 24.0);
+                    e.road.water(q.0, q.1).is_some()
+                })
+            });
+            self.water_near = (p, near);
+        }
+        if !self.water_near.1 {
+            return;
+        }
+        let fwd = self.pose.rotation * Vec3::X;
+        for t in tyres {
+            let Some(level) = e.road.water(t.contact.x as f64, t.contact.y as f64) else {
+                continue;
+            };
+            let depth = (level as f32 - t.contact.z).clamp(0.0, 1.0);
+            if depth > 0.02 {
+                // A wheel pushes the water aside at about its speed through it, over its depth.
+                let push = (speed.abs() * depth * 0.6).min(3.0);
+                self.wakes.push(apex_render::waves::Wake {
+                    x: t.contact.x,
+                    y: t.contact.y,
+                    radius: 0.55,
+                    push,
+                });
+            }
+        }
+        // The nose shoves a bow wave once the water is up to the body.
+        let nose = p + fwd * (self.dims.cg_to_front + 0.3);
+        if let Some(level) = e.road.water(nose.x as f64, nose.y as f64) {
+            let depth = (level as f32 - (p.z - 0.15)).clamp(0.0, 1.0);
+            if depth > 0.05 {
+                self.wakes.push(apex_render::waves::Wake {
+                    x: nose.x,
+                    y: nose.y,
+                    radius: 1.1,
+                    push: (speed.abs() * depth * 0.8).min(4.0),
+                });
+            }
+        }
+    }
+
     pub fn update_particles(&mut self, dt: f32) {
         if self.showroom.is_some() || dt <= 0.0 {
             return;
@@ -812,6 +871,7 @@ impl World {
             };
         }
         self.particles.emit(0, &tyres, fwd * speed, wet, dt);
+        self.stir_water(&tyres, speed);
         let widths = [
             d.front_tyre_width,
             d.front_tyre_width,
@@ -1452,6 +1512,11 @@ impl World {
             // Far mountain ranges on the endless road's horizon (none on circuits).
             range: self.endless.as_ref().map_or([0.0; 4], |e| e.range()),
             sky_glow: self.endless.as_ref().map_or(0.0, |e| e.sky_glow()),
+            wave_centre: self
+                .water_near
+                .1
+                .then_some([self.pose.position.x, self.pose.position.y]),
+            wakes: self.wakes.clone(),
         }
     }
 }
