@@ -35,6 +35,15 @@ struct Post {
     exposure: vec4f,
     // x = 1 with an HDR scene (tone map on), y = tone-map knee.
     hdr: vec4f,
+    // God rays: x = sun (or moon) shaft strength (0 = off), y = taps towards the sun, z = how thick the air is for
+    // the lamps' light (0 = off), w = how many streetlights scatter.
+    shafts: vec4f,
+    // The streetlights nearest the camera (xyz, w = strength; rgb, w = reach) and the headlights (xyz, w = strength;
+    // direction, w = range), for light scattered in the air on its way to the eye.
+    haze_pos: array<vec4f, 16>,
+    haze_col: array<vec4f, 16>,
+    beam_pos: array<vec4f, 6>,
+    beam_dir: array<vec4f, 6>,
 };
 
 @group(0) @binding(0) var<uniform> p: Post;
@@ -435,10 +444,17 @@ fn traced_reflection(frag: vec2f, d: f32, n: vec3f, wobble: f32, reach: f32) -> 
     return vec4f(0.0);
 }
 
-// Is pixel `q` an unlit emissive (lamp, neon, brake light)? The scene marks them with a half-length normal.
+// Is pixel `q` an unlit emissive (lamp, neon, brake light)? The scene marks them with a 0.44-long normal.
 fn emissive_at(q: vec2i) -> bool {
     let raw = textureLoad(gbuf_tex, clamp_px(q), 0).rgb * 2.0 - 1.0;
-    return length(raw) < 0.72;
+    return length(raw) < 0.53;
+}
+
+// Is pixel `q` open water (river, lake)? The scene marks it with a 0.62-long normal.
+fn water_at(q: vec2i) -> bool {
+    let raw = textureLoad(gbuf_tex, clamp_px(q), 0).rgb * 2.0 - 1.0;
+    let l = length(raw);
+    return l > 0.53 && l < 0.72;
 }
 
 // Is pixel `q` matte ground (road, paving, land), which may mirror? The scene marks it with a 0.84-long normal.
@@ -609,6 +625,124 @@ fn flare(frag: vec2f) -> vec3f {
     return glow * edge * p.film.x;
 }
 
+// Whether direction `dir` meets one of the far ranges before the sky (only tested low over the horizon).
+fn behind_range(dir: vec3f) -> bool {
+    if (p.range.x <= 0.0 || dir.z > p.range.x * 1.8 + 0.02 || dir.z < -0.05) {
+        return false;
+    }
+    let a = atan2(dir.y, dir.x);
+    for (var k = 0; k < 3; k++) {
+        if (dir.z < ridge(k, a)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// God rays from the sun or moon: march from this pixel towards the sun's place on screen and count how much of the
+// way is open sky. Trees, buildings and ridges in front of a low sun cut the glow into shafts (and dark gaps).
+fn sun_shafts(frag: vec2f, pc: vec2i) -> vec3f {
+    if (p.shafts.x <= 0.0 || p.sun_px.w < 0.5) {
+        return vec3f(0.0);
+    }
+    let size = vec2f(p.info.y, p.info.z);
+    let sun = p.sun_px.xy;
+    // Still there with the sun just off the edge of the screen, gone well past it.
+    let off = max(max(-sun.x, sun.x - size.x) / size.x, max(-sun.y, sun.y - size.y) / size.y);
+    let on_screen = 1.0 - smoothstep(0.0, 0.5, off);
+    // Rays reach about a screen's height from the sun.
+    let to_sun = sun - frag;
+    let reach = 1.0 - smoothstep(0.0, size.y * 1.1, length(to_sun));
+    if (on_screen <= 0.0 || reach <= 0.0) {
+        return vec3f(0.0);
+    }
+    let taps = i32(p.shafts.y);
+    let step = to_sun * (0.9 / f32(taps));
+    // Each pixel starts a little further along than its neighbour: the dither turns the steps into fine grain.
+    var at = frag + step * bayer(pc, 4.0);
+    var open = 0.0;
+    var total = 0.0;
+    var w = 1.0;
+    let far = p.outline.z * 0.999;
+    for (var i = 0; i < taps; i++) {
+        let q = vec2i(at);
+        let inside = all(q >= vec2i(0)) && all(q < vec2i(size));
+        // Open sky (off the screen counts as sky) lets through light as bright as the sky is there: a tight glow
+        // round the disc, so the rays come from the sun and the gaps between branches show as streaks.
+        if (!inside || depth_at(q) >= far) {
+            let dir = ray_dir(at);
+            let k = max(dot(dir, p.sun_dir.xyz), 0.0);
+            // The far mountain ranges are painted into the sky: a sun setting behind them is cut by their ridges.
+            if (k > 0.3 && !behind_range(dir)) {
+                open += w * (pow(k, 40.0) + 0.15 * pow(k, 8.0));
+            }
+        }
+        total += w;
+        w *= 0.95;
+        at += step;
+    }
+    let lit = open / max(total, 1e-4);
+    // Over open sky the rays only show faintly (the sky's own halo is there already).
+    // The air between the camera and a near tree holds little light; far hillsides sit behind plenty of it.
+    let d = depth_at(pc);
+    let air = select(0.2 + 0.8 * smoothstep(8.0, 220.0, d), 0.55, d >= far);
+    return p.sun_color.rgb * lit * air * reach * on_screen * p.shafts.x * 1.3;
+}
+
+// Light scattered in the air between the camera and what the pixel shows (`dist` m away): cones of light under
+// the streetlights and the beams of the headlights, thick in rain, faint on a clear night.
+fn lamp_haze(frag: vec2f, pc: vec2i, dist: f32) -> vec3f {
+    let o = p.camera_pos.xyz;
+    let v = ray_dir(frag);
+    var sum = vec3f(0.0);
+    // Streetlights: the light along the whole ray from a point source has a closed form,
+    // the integral of 1 / distance^2 = (atan((D - b) / h) - atan(-b / h)) / h.
+    let count = i32(p.shafts.w);
+    for (var i = 0; i < count; i++) {
+        let sp = p.haze_pos[i];
+        if (sp.w <= 0.0) {
+            break;
+        }
+        let sc = p.haze_col[i];
+        let l = sp.xyz - o;
+        let b = dot(l, v);
+        let h2 = dot(l, l) - b * b;
+        if (h2 > sc.w * sc.w) {
+            continue;
+        }
+        let h = sqrt(max(h2, 0.36));
+        let glow = (atan((dist - b) / h) - atan(-b / h)) / h;
+        // Where the ray passes the lamp: below its head (inside the cone the lamp throws down) is brightest.
+        let q = o + v * clamp(b, 0.0, dist) - sp.xyz;
+        let down = -q.z / max(length(q), 1e-3);
+        let cone = 0.2 + 0.8 * smoothstep(0.35, 0.8, down);
+        let fade = 1.0 - smoothstep(sc.w * 0.4, sc.w, sqrt(h2));
+        sum += sc.rgb * (sp.w * glow * cone * fade);
+    }
+    // Headlights: a short march along the ray through each beam.
+    let beam_len = min(dist, 60.0);
+    let steps = 6;
+    let dt = beam_len / f32(steps);
+    var t = dt * bayer(pc, 4.0);
+    for (var k = 0; k < steps; k++) {
+        let x = o + v * t;
+        for (var li = 0; li < 6; li++) {
+            let lp = p.beam_pos[li];
+            if (lp.w <= 0.0) {
+                continue;
+            }
+            let ld = p.beam_dir[li];
+            let to = x - lp.xyz;
+            let d = max(length(to), 0.3);
+            let cone = smoothstep(0.84, 0.97, dot(to / d, ld.xyz));
+            let fall = clamp(1.0 - d / max(ld.w, 1.0), 0.0, 1.0);
+            sum += vec3f(1.0, 0.93, 0.76) * (cone * fall * fall * lp.w * dt / (1.0 + d * 0.08)) * 0.12;
+        }
+        t += dt;
+    }
+    return sum * p.shafts.z;
+}
+
 @fragment
 fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let pc = vec2i(frag.xy);
@@ -627,6 +761,15 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         c = c * (1.0 - 0.45 * o.a * near) + o.rgb * 0.9 * near;
     }
 
+    // God rays: shafts from a low sun or the moon, and lamp light hanging in the wet or misty air.
+    if (p.shafts.x > 0.0) {
+        c += sun_shafts(frag.xy, pc);
+    }
+    if (p.shafts.z > 0.0) {
+        let dist = select(length(world_at(frag.xy, dc_raw) - p.camera_pos.xyz), 150.0, is_sky);
+        c += lamp_haze(frag.xy, pc, dist);
+    }
+
     // Outlines: silhouettes from view-space inverse-depth kinks (mathematically flat on grazing
     // asphalt) and distance-attenuated normal creases, tinted toward deep cool-indigo ink.
     let thickness = i32(p.outline.x);
@@ -636,6 +779,9 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         let ic = 1.0 / dc;
         let crease_fade = 1.0 - smoothstep(22.0, 90.0, dc);
         var edge = 0.0;
+        // Convex creases (a box's corner, a ledge's lip) get a light line instead of ink, as a pixel artist
+        // draws them: simple shapes read as made things, not blocks.
+        var rim = 0.0;
         for (var t = 1; t <= thickness; t++) {
             var offs = array<vec2i, 2>(vec2i(t, 0), vec2i(0, t));
             for (var k = 0; k < 2; k++) {
@@ -647,7 +793,12 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                     edge = 1.0;
                 }
                 if (t == 1 && crease_fade > 0.01 && dot(nc, normal_at(pc + o)) < 0.42 && abs(da - dc) < dc * 0.08) {
-                    edge = max(edge, 0.56 * crease_fade);
+                    // Nearer than the two neighbours' average (inverse depth above it): the edge bulges out.
+                    if (1.0 / da + 1.0 / db - 2.0 * ic < -0.004 * ic && !emissive_at(pc)) {
+                        rim = max(rim, crease_fade);
+                    } else {
+                        edge = max(edge, 0.56 * crease_fade);
+                    }
                 }
             }
         }
@@ -657,6 +808,10 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         let ink_tint = mix(vec3f(0.08, 0.11, 0.22), p.sky_top.rgb * 0.26, 0.40);
         let ink = min(c * 0.24, c * 0.15 + ink_tint * 0.34);
         c = mix(c, ink, edge * p.outline.y);
+        // The light line: brighter where the edge faces the sky (moonlight, streetlight from above).
+        let up = clamp(nc.z * 0.5 + 0.6, 0.3, 1.0);
+        let glint = c * 0.55 + vec3f(0.035, 0.04, 0.055) + p.sky_top.rgb * 0.06;
+        c += glint * rim * (1.0 - edge) * fog_fade * up * 0.8;
     }
 
     // Subtle additive emissive bloom (brake lights, headlights, sun disc & clearcoat glints),
@@ -685,6 +840,19 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
             let dry = c + max(hit.rgb - max(c, vec3f(0.6)), vec3f(0.0)) * shine;
             let wet_c = c * (1.0 - 0.5 * shine) + hit.rgb * shine;
             c = mix(dry, wet_c, wet);
+        }
+    }
+
+    // Traced reflections in water: a true mirror (banks, trees, bridges, lamps), broken up by the waves, which
+    // already bend the normal. Fresnel for water, so it mirrors most at a low angle; the scene shaded the sky.
+    if (p.trace.x > 0.0 && !is_sky && water_at(pc)) {
+        let n = normal_at(pc);
+        let hit = traced_reflection(frag.xy, dc_raw, n, 0.0, 500.0);
+        if (hit.a > 0.0) {
+            let ndv = max(dot(-ray_dir(frag.xy), n), 0.0);
+            let fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+            // Swap the scene's sky guess for what the ray found, in proportion to how much water mirrors here.
+            c = mix(c, hit.rgb, min(hit.a, 0.95) * fres);
         }
     }
 

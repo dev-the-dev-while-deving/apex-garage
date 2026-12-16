@@ -352,6 +352,31 @@ impl RoadKind {
 
 /// How long a stretch of one kind of road runs, m (it also changes where the land does).
 const KIND_STRETCH: f64 = 1800.0;
+/// Side of the grid weather forms on, m: one storm or mist bank at most per cell.
+const WEATHER_CELL: f64 = 4000.0;
+/// Time for a soaked road to dry to a third of its water, s.
+const ROAD_DRIES: f64 = 100.0;
+/// Chances of a storm and of a mist bank forming over each land (in [`Biome`] order): the ghats' monsoon and the
+/// city's wet streets, mist on the wetlands and passes, nothing but clear air over the sand and salt. Chosen for
+/// the look (about as often as the old per-stretch weather), not measured.
+const WEATHER_ODDS: [(f64, f64); 14] = [
+    (0.25, 0.12),
+    (0.35, 0.35),
+    (0.0, 0.0),
+    (0.25, 0.35),
+    (0.8, 0.2),
+    (0.12, 0.6),
+    (0.0, 0.0),
+    (0.8, 0.12),
+    (0.0, 0.1),
+    (0.0, 0.0),
+    (0.12, 0.5),
+    (0.12, 0.4),
+    (0.35, 0.65),
+    (0.25, 0.0),
+];
+/// How far each side of the change from one kind of road to the next the two kinds mix, m.
+const KIND_BLEND: f64 = 60.0;
 
 /// A point on the generated road.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -372,6 +397,27 @@ pub struct RoadPoint {
     pub bridge: f64,
     /// What kind of road it is here.
     pub kind: RoadKind,
+    /// Near the change to another kind of road: that kind, and how much of it shows here (0 to 0.5, half at the
+    /// change itself), in patches that grow as the change nears (see [`RoadPoint::kind_at`]).
+    pub fade: RoadKind,
+    pub mix: f64,
+}
+
+impl RoadPoint {
+    /// The kind of road `s` m along it, `across` of the way from its right edge (0) to its left (1): where two
+    /// kinds meet, patches of the next spread over the last (gravel spilling across asphalt, setts starting in
+    /// islands), so the change is gradual for the eye and for the tyres alike.
+    pub fn kind_at(&self, s: f64, across: f64) -> RoadKind {
+        if self.mix <= 0.0 {
+            return self.kind;
+        }
+        let n = 0.5 + 0.5 * noise2(0xB1E0_5EED, s / 2.5, across * ROAD_WIDTH / 1.2);
+        if n < self.mix {
+            self.fade
+        } else {
+            self.kind
+        }
+    }
 }
 
 /// A hidden wonder of the world, one to find in most regions: off the road, seen from afar by its beacon, found by
@@ -949,13 +995,16 @@ impl Line {
         let (dx, dy) = (q.pos[0] - p.pos[0], q.pos[1] - p.pos[1]);
         let len2 = (dx * dx + dy * dy).max(1e-12);
         let t = (((x - p.pos[0]) * dx + (y - p.pos[1]) * dy) / len2).clamp(0.0, 1.0);
+        // Where across the road, as the road mesh counts it: 0 at the right edge, 1 at the left.
+        let off = (x - p.pos[0]) * -p.dir[1] + (y - p.pos[1]) * p.dir[0];
+        let across = 0.5 + off / ROAD_WIDTH;
         Near {
             d: (x - p.pos[0] - t * dx).hypot(y - p.pos[1] - t * dy),
             s: p.s + t * STEP,
             z: p.z + (q.z - p.z) * t,
             kerb: p.kerb,
             bridge: p.bridge + (q.bridge - p.bridge) * t,
-            kind: p.kind,
+            kind: p.kind_at(p.s + t * STEP, across),
             line,
         }
     }
@@ -1589,6 +1638,9 @@ impl Endless {
         };
         let dir = [heading.cos(), heading.sin()];
         let curvature = wrap(heading - g.prev_heading) / STEP;
+        let s = h.k as f64 * STEP;
+        let kind = self.road_kind(s, h.x, h.y, hairpin);
+        let (fade, mix) = self.kind_fade(s, h.x, h.y, hairpin, kind);
         let point = RoadPoint {
             pos: [h.x, h.y],
             dir,
@@ -1600,7 +1652,9 @@ impl Endless {
             bridge: self
                 .water_raw(h.x, h.y)
                 .map_or(0.0, |(level, wet)| bridge_weight(level, wet, h.z)),
-            kind: self.road_kind(h.k as f64 * STEP, h.x, h.y, hairpin),
+            kind,
+            fade,
+            mix,
         };
         if let Some(last) = line.pts.back_mut() {
             // Kerbs where either end of a segment is tight (as on circuits).
@@ -1945,6 +1999,94 @@ fn weights_of(k: &Kinds, n: usize) -> ([(Biome, f64); 12], usize) {
 
 impl Endless {
     /// The main biome at `(x, y)`.
+    /// The weather at `(x, y)` `t` seconds into a run: how hard it rains and how thick the mist is, each 0 to 1.
+    /// Weather is made of places, not one state for the whole world: storms and mist banks a kilometre or two
+    /// across, dealt over the land by what suits it (monsoon on the ghats and in the city, none over the sand),
+    /// all drifting on one wind, so a storm can be driven into, through and out of, or seen coming.
+    pub fn weather_at(&self, x: f64, y: f64, t: f64) -> (f64, f64) {
+        let (wx, wy) = self.wind();
+        // Where the air over (x, y) now was at the start: storms are fixed in the moving air.
+        let (ax, ay) = (x - wx * t, y - wy * t);
+        let (ci, cj) = (
+            (ax / WEATHER_CELL).floor() as i64,
+            (ay / WEATHER_CELL).floor() as i64,
+        );
+        let (mut rain, mut fog) = (0.0f64, 0.0f64);
+        for j in cj - 1..=cj + 1 {
+            for i in ci - 1..=ci + 1 {
+                let h = hash(self.seed ^ 0x57_0A11, i, j);
+                let u = |k: u32| ((h >> (k * 10)) & 1023) as f64 / 1023.0;
+                let (sx, sy) = (
+                    (i as f64 + 0.2 + 0.6 * u(0)) * WEATHER_CELL,
+                    (j as f64 + 0.2 + 0.6 * u(1)) * WEATHER_CELL,
+                );
+                // What the cell holds follows the land under where it formed.
+                let b = self.biome(sx, sy) as usize;
+                let (wet, misty) = WEATHER_ODDS[b.min(WEATHER_ODDS.len() - 1)];
+                let roll = u(2);
+                let kind = if roll < wet {
+                    0
+                } else if roll < wet + misty {
+                    1
+                } else {
+                    continue;
+                };
+                let radius = 700.0 + 900.0 * u(3);
+                let d = (ax - sx).hypot(ay - sy) / radius;
+                if d >= 1.0 {
+                    continue;
+                }
+                // A soft edge, the heart of the storm hardest.
+                let v = (0.55 + 0.45 * u(4)) * smooth((1.0 - d) / 0.45);
+                if kind == 0 {
+                    rain = rain.max(v);
+                } else {
+                    fog = fog.max(v);
+                }
+            }
+        }
+        (rain, fog)
+    }
+
+    /// The wind the weather drifts on, m/s: one per world, 5 to 12 m/s.
+    pub fn wind(&self) -> (f64, f64) {
+        let h = hash(self.seed ^ 0x3D1A, 0, 0);
+        let a = (h & 0xFFFF) as f64 / 65536.0 * std::f64::consts::TAU;
+        let v = 5.0 + 7.0 * ((h >> 16) & 0xFFFF) as f64 / 65536.0;
+        (v * a.cos(), v * a.sin())
+    }
+
+    /// How wet the road is at `(x, y)` `t` s into a run, 0 to 1: it soaks within seconds under rain and dries
+    /// over a few minutes once the rain has passed, so a road a storm has crossed shines for a while after.
+    pub fn wet_at(&self, x: f64, y: f64, t: f64) -> f64 {
+        (0..10)
+            .map(|k| {
+                let ago = k as f64 * 20.0;
+                if t >= ago {
+                    self.weather_at(x, y, t - ago).0 * (-ago / ROAD_DRIES).exp()
+                } else {
+                    0.0
+                }
+            })
+            .fold(0.0, f64::max)
+            .min(1.0)
+    }
+
+    /// One biome at `(x, y)`, dealt by the weights of [`Endless::biomes`] with `r` in [0, 1): near a border each
+    /// land comes up as often as it is there, so what grows or stands on the land can blend as the ground does.
+    pub fn biome_pick(&self, x: f64, y: f64, r: f64) -> Biome {
+        let (bs, n) = self.biomes_inline(x, y);
+        let all = &bs[..n];
+        let mut left = r;
+        for &(b, w) in all {
+            if left < w {
+                return b;
+            }
+            left -= w;
+        }
+        all.last().map_or(Biome::Meadow, |b| b.0)
+    }
+
     pub fn biome(&self, x: f64, y: f64) -> Biome {
         let (bs, n) = self.biomes_inline(x, y);
         bs[..n]
@@ -1980,6 +2122,12 @@ impl Endless {
         let (biomes, n, ridge) = self.spot(x, y);
         let land = self.land_dry_at(x, y, &biomes[..n], ridge);
         self.carve(x, y, &biomes[..n], land).0
+    }
+
+    /// The land at `(x, y)` before rivers and lakes are cut in, m.
+    fn land_dry(&self, x: f64, y: f64) -> f64 {
+        let (biomes, n, ridge) = self.spot(x, y);
+        self.land_dry_at(x, y, &biomes[..n], ridge)
     }
 
     /// The land at `(x, y)` before rivers and lakes are cut in, given already-computed `biomes` and `ridge`, m.
@@ -2149,6 +2297,51 @@ impl Endless {
         level.map(|l| (l, wet))
     }
 
+    /// How the water at `(x, y)` moves, m/s east and north: rivers run along their channel towards lower land,
+    /// fastest mid-stream (about 2 m/s) and slow at the banks; lakes and marsh pools lie still.
+    /// The channel runs along a contour of the river noise, so its direction is that field's gradient turned a
+    /// quarter, and the land a little way along each side says which way is down.
+    pub fn water_flow(&self, x: f64, y: f64) -> [f64; 2] {
+        let Some((_, wet)) = self.water_raw(x, y) else {
+            return [0.0; 2];
+        };
+        let river = |x: f64, y: f64| {
+            noise2(self.seed ^ 0x21E5, x / RIVER_WAVE, y / RIVER_WAVE)
+                + 0.35
+                    * noise2(
+                        self.seed ^ 0x21E6,
+                        x / (RIVER_WAVE * 0.3),
+                        y / (RIVER_WAVE * 0.3),
+                    )
+        };
+        let n = river(x, y);
+        let t = 1.0 - n.abs() / RIVER_WIDTH;
+        if t <= 0.0
+            || self
+                .lake_near(x, y)
+                .is_some_and(|l| (x - l.0).hypot(y - l.1) < l.2)
+        {
+            return [0.0; 2];
+        }
+        let h = 2.0;
+        let (gx, gy) = (
+            river(x + h, y) - river(x - h, y),
+            river(x, y + h) - river(x, y - h),
+        );
+        let g = gx.hypot(gy);
+        if g < 1e-12 {
+            return [0.0; 2];
+        }
+        let (mut dx, mut dy) = (-gy / g, gx / g);
+        let ahead = self.land_dry(x + dx * 40.0, y + dy * 40.0);
+        let behind = self.land_dry(x - dx * 40.0, y - dy * 40.0);
+        if ahead > behind {
+            (dx, dy) = (-dx, -dy);
+        }
+        let speed = (0.25 + 1.8 * smooth(t * 1.3)) * wet.clamp(0.3, 1.0);
+        [dx * speed, dy * speed]
+    }
+
     /// Whether the road at `p` crosses water on a bridge (the same test the renderer and the parapets use).
     pub fn bridge(&self, p: &RoadPoint) -> bool {
         p.bridge > 0.0
@@ -2207,6 +2400,25 @@ impl Endless {
             r -= o as u64;
         }
         RoadKind::Asphalt
+    }
+
+    /// The kind of road a point `s` m along shades into, and how much (see [`RoadPoint::mix`]).
+    fn kind_fade(&self, s: f64, x: f64, y: f64, hairpin: bool, kind: RoadKind) -> (RoadKind, f64) {
+        let into = s.rem_euclid(KIND_STRETCH);
+        let (other, dist) = if KIND_STRETCH - into < KIND_BLEND {
+            (
+                self.road_kind(s + KIND_BLEND, x, y, hairpin),
+                KIND_STRETCH - into,
+            )
+        } else if into < KIND_BLEND {
+            (self.road_kind(s - KIND_BLEND, x, y, hairpin), into)
+        } else {
+            return (kind, 0.0);
+        };
+        if other == kind {
+            return (kind, 0.0);
+        }
+        (other, 0.5 * (1.0 - dist / KIND_BLEND))
     }
 
     /// What is under `(x, y)`, and on the road, what kind of road it is.
@@ -2732,6 +2944,83 @@ mod tests {
             assert!(agree * 100 > pts.len() * 99, "{agree} of {}", pts.len());
         }
         assert_eq!(seen.len(), RoadKind::ALL.len(), "kinds seen: {seen:?}");
+    }
+
+    #[test]
+    fn weather_is_places_that_drift_and_leave_the_road_wet() {
+        let e = Endless::new(11);
+        let (wx, wy) = e.wind();
+        assert!((5.0..=12.0).contains(&wx.hypot(wy)));
+        // Somewhere in 20 km square, at the start, it rains, and over most of it it doesn't.
+        let spots: Vec<(f64, f64)> = (0..1600)
+            .map(|i| ((i % 40) as f64 * 500.0, (i / 40) as f64 * 500.0))
+            .collect();
+        let rain: Vec<f64> = spots
+            .iter()
+            .map(|p| e.weather_at(p.0, p.1, 0.0).0)
+            .collect();
+        let (wet, dry) = (
+            rain.iter().filter(|r| **r > 0.3).count(),
+            rain.iter().filter(|r| **r == 0.0).count(),
+        );
+        assert!(wet > 20 && dry > 800, "{wet} wet, {dry} dry spots");
+        // A storm moves with the wind: where it rains now, the same rain is downwind later.
+        let (i, _) = rain
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        let (x, y) = spots[i];
+        let later = e.weather_at(x + wx * 120.0, y + wy * 120.0, 120.0).0;
+        assert!((later - rain[i]).abs() < 1e-9);
+        // The road stays wet for a while after the storm has gone, then dries.
+        let t_gone = (0..400)
+            .map(|k| k as f64 * 5.0)
+            .find(|&t| e.weather_at(x, y, t).0 == 0.0)
+            .expect("the storm never leaves");
+        let wet_after = e.wet_at(x, y, t_gone + 20.0);
+        assert!(wet_after > 0.3 * rain[i], "{wet_after}");
+        assert!(
+            e.wet_at(x, y, t_gone + 900.0) < 0.05 || e.weather_at(x, y, t_gone + 900.0).0 > 0.0
+        );
+    }
+
+    #[test]
+    fn one_kind_of_road_shades_into_the_next_over_a_few_dozen_metres() {
+        let mut e = Endless::new(2);
+        e.ensure(40_000.0);
+        let pts: Vec<RoadPoint> = e.road().iter().copied().collect();
+        let mut changes = 0;
+        let mut mixed = 0.0;
+        for w in pts.windows(2) {
+            // Changes at the end of a stretch (not the odd one where the land itself changes mid-stretch).
+            if w[0].kind == w[1].kind || w[1].s.rem_euclid(KIND_STRETCH) > 2.0 * STEP {
+                continue;
+            }
+            changes += 1;
+            // Share of the next kind across the road, from 40 m before the change to 40 m after.
+            let share = |s: f64, want: RoadKind| {
+                let p = e.at(s).unwrap();
+                (0..40)
+                    .filter(|i| p.kind_at(s, (*i as f64 + 0.5) / 40.0) == want)
+                    .count() as f64
+                    / 40.0
+            };
+            let (next, at) = (w[1].kind, w[1].s);
+            assert_eq!(share(at - 70.0, next), 0.0, "next kind already at -70 m");
+            mixed += (1..28)
+                .map(|i| share(at - 2.0 * i as f64, next))
+                .sum::<f64>()
+                / 27.0;
+            assert_eq!(share(at + 70.0, next), 1.0, "old kind still at +70 m");
+        }
+        assert!(changes >= 3, "only {changes} changes of road kind");
+        // Patches of the next kind cover about a quarter of the last 54 m before the change.
+        let mixed = mixed / changes as f64;
+        assert!(
+            mixed > 0.08 && mixed < 0.45,
+            "share of the next kind before the change: {mixed}"
+        );
     }
 
     #[test]
