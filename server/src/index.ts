@@ -32,7 +32,7 @@ import { MAX_SAVE } from './objects';
 import { dayOf, dayOpen, decodeInputs, weekOf, weekOpen, friendCode, validCode, cleanCodes, KEEP_WEEKS } from './daily';
 import { lookOf, type Look } from './look';
 import { checkPose, type RefPos } from './relay';
-import { resolveJoinVehicle, ratedField, type ResolvedVehicle } from './join';
+import { resolveJoinVehicle, ratedField, validatePreJoin, type ResolvedVehicle } from './join';
 
 export { Account, Hub, Limits, Daily } from './objects';
 
@@ -58,10 +58,14 @@ const RESULTS_MS = 15_000;
 const MAX_MESSAGE = 256 * 1024;
 /// Ghost uploads can hold up to GHOST_MAX_SAMPLES (12,000 samples ≈ 840 KB JSON); cap at 1 MiB.
 const MAX_GHOST_MESSAGE = 1024 * 1024;
+/// Most players in one room (matches `MAX_PLAYERS` in `crates/online/src/lib.rs`).
+const MAX_PLAYERS = 8;
 /// Open connections one room accepts (8 players, and a few joining or watching).
 const MAX_SOCKETS = 12;
 /// A connection that hasn't joined by then is closed.
 const JOIN_WITHIN_MS = 15_000;
+/// Maximum failed pre-join attempts allowed on a single socket before closing it.
+const MAX_JOIN_ATTEMPTS = 3;
 /// Connections to rooms one address may open, per ten minutes.
 const CONNECTS_PER_10_MIN = 120;
 /// Largest shared build, characters (its part files are most of it).
@@ -395,6 +399,8 @@ export class Room extends DurableObject<Env> {
   private sockets = 0;
   /// Ids of sockets currently open (so a disconnect during async `identify()` cannot add a zombie player).
   private openSockets = new Set<number>();
+  /// Failed pre-join attempts per socket id (cleared on join or socket close/error).
+  private joinAttempts = new Map<number, number>();
   /// When the host last changed the settings (each change rebuilds the referee, so it is rate limited).
   private lastSetup = 0;
   /// The referee's latest copy of each car (from the last snapshot), to check the poses players send.
@@ -405,7 +411,7 @@ export class Room extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     server.accept();
-    if (this.sockets >= MAX_SOCKETS) {
+    if (this.sockets >= MAX_SOCKETS || this.players.length >= MAX_PLAYERS) {
       send(server, { t: 'err', msg: 'the room is full' });
       server.close(1013, 'room full');
       return new Response(null, { status: 101, webSocket: client });
@@ -439,6 +445,7 @@ export class Room extends DurableObject<Env> {
       closed = true;
       clearTimeout(joinBy);
       this.openSockets.delete(id);
+      this.joinAttempts.delete(id);
       this.sockets--;
       this.leave(id);
     };
@@ -447,26 +454,63 @@ export class Room extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  private failJoin(
+    id: number,
+    ws: WebSocket,
+    err: unknown,
+    closeImmediately = false,
+    closeCode = 1008,
+    closeReason = 'too many failed join attempts',
+  ) {
+    if (!this.openSockets.has(id)) return;
+    send(ws, { t: 'err', msg: err instanceof Error ? err.message : String(err) });
+    const attempts = (this.joinAttempts.get(id) ?? 0) + 1;
+    this.joinAttempts.set(id, attempts);
+    if (closeImmediately || attempts >= MAX_JOIN_ATTEMPTS) {
+      try { ws.close(closeCode, closeReason); } catch { /* closed */ }
+    }
+  }
+
   private onMessage(id: number, ws: WebSocket, m: any) {
+    if (!m || typeof m !== 'object') return;
     const p = this.players.find((q) => q.id === id);
     if (!p) {
       if (m.t === 'join' && !this.joining.has(id)) {
+        if (this.players.length >= MAX_PLAYERS) {
+          this.failJoin(id, ws, 'the room is full (8 players)', true, 1013, 'room full');
+          return;
+        }
+        if ((this.joinAttempts.get(id) ?? 0) >= MAX_JOIN_ATTEMPTS) {
+          try { ws.close(1008, 'too many failed join attempts'); } catch { /* closed */ }
+          return;
+        }
+        const preErr = validatePreJoin(m, this.players.length === 0);
+        if (preErr) {
+          this.failJoin(id, ws, preErr);
+          return;
+        }
         this.joining.add(id);
         let resolved: ResolvedVehicle;
         try {
           resolved = resolveJoinVehicle(m, rebuild_vehicle, vehicle_class);
         } catch (err) {
           this.joining.delete(id);
-          throw err;
+          this.failJoin(id, ws, err);
+          return;
         }
         // Derive `custom` strictly on the server: only verified stock/catalogue builds run identify() and race rated.
         void (resolved.custom ? Promise.resolve('') : this.identify(m))
           .then((pid) => {
             if (!this.openSockets.has(id)) return;
             this.join(id, ws, m, pid, resolved);
+            this.joinAttempts.delete(id);
           })
           .catch((err) => {
-            if (this.openSockets.has(id)) send(ws, { t: 'err', msg: err instanceof Error ? err.message : String(err) });
+            if (this.players.length >= MAX_PLAYERS) {
+              this.failJoin(id, ws, err, true, 1013, 'room full');
+            } else {
+              this.failJoin(id, ws, err);
+            }
           })
           .finally(() => this.joining.delete(id));
       }
@@ -526,7 +570,7 @@ export class Room extends DurableObject<Env> {
 
   private join(id: number, ws: WebSocket, m: any, claimed: string, resolved: ResolvedVehicle) {
     if (!this.openSockets.has(id)) return;
-    if (this.players.length >= 8) throw new Error('the room is full (8 players)');
+    if (this.players.length >= MAX_PLAYERS) throw new Error('the room is full (8 players)');
     const pid = !resolved.custom && claimed && !this.players.some((q) => q.pid === claimed) ? claimed : '';
     const p: Player = {
       id, ws, pid, rating: START_RATING, name: clean(m.name), car: '', build: label(resolved.buildLabel, 'stock'),

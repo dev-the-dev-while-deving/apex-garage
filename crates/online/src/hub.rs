@@ -2,8 +2,50 @@
 //! built-in parts it names and the part files it carries, through the same validator and physics as the game,
 //! and its class and drive-cycle efficiency are measured here. Nothing the browser says about the build (its class, its figures) is trusted.
 
+use std::sync::OnceLock;
+
 use apex_web_sim::{garage, STOCK_CARS};
 use serde_json::{json, Value};
+
+struct StockClassEntry {
+    vehicle: apex_spec::Vehicle,
+    class: OnceLock<Value>,
+}
+
+fn stock_class_entries() -> &'static [StockClassEntry] {
+    static ENTRIES: OnceLock<Vec<StockClassEntry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        STOCK_CARS
+            .iter()
+            .filter_map(|t| {
+                apex_spec::parse_vehicle(t)
+                    .ok()
+                    .map(|vehicle| StockClassEntry {
+                        vehicle,
+                        class: OnceLock::new(),
+                    })
+            })
+            .collect()
+    })
+}
+
+/// Memoized `garage::class_of` for unmodified built-in stock vehicles.
+/// Matches exact `Vehicle` equality so modified cars sharing a stock `id` are never served from cache.
+fn cached_stock_class(car: &apex_spec::Vehicle) -> Option<Result<Value, String>> {
+    let entry = stock_class_entries()
+        .iter()
+        .find(|e| e.vehicle.id == car.id && e.vehicle == *car)?;
+    if let Some(v) = entry.class.get() {
+        return Some(Ok(v.clone()));
+    }
+    match garage::class_of(&entry.vehicle) {
+        Ok(v) => {
+            let _ = entry.class.set(v.clone());
+            Some(Ok(v))
+        }
+        Err(e) => Some(Err(e.to_string())),
+    }
+}
 
 /// Slots in the order parts are fitted (matches the garage's slot order).
 const SLOT_ORDER: &[&str] = &[
@@ -139,7 +181,14 @@ fn reconstruct_build(payload: &Value) -> Result<RebuiltBuild, String> {
         texts.push(text.to_string());
     }
     let vehicle = garage::build_vehicle(base, &format!("[{}]", texts.join(",")))?;
-    let class = garage::class_of(&vehicle).map_err(|e| e.to_string())?;
+    let class = if texts.is_empty() {
+        match cached_stock_class(&vehicle) {
+            Some(res) => res?,
+            None => garage::class_of(&vehicle).map_err(|e| e.to_string())?,
+        }
+    } else {
+        garage::class_of(&vehicle).map_err(|e| e.to_string())?
+    };
     let custom = carried.is_some_and(|p| !p.is_empty());
     Ok(RebuiltBuild {
         car_id: car_id.to_string(),
@@ -195,6 +244,9 @@ pub fn vehicle_class(vehicle: &str) -> Result<Value, String> {
         .collect();
     if !errors.is_empty() {
         return Err(format!("this car has problems: {}", errors.join("; ")));
+    }
+    if let Some(res) = cached_stock_class(&car) {
+        return res;
     }
     garage::class_of(&car).map_err(|e| e.to_string())
 }

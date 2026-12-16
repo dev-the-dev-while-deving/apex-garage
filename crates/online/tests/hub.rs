@@ -214,3 +214,39 @@ fn rebuild_vehicle_marks_carried_parts_custom_and_enforces_limits() {
     }))
     .is_err());
 }
+
+#[test]
+fn stock_vehicle_class_is_cached_and_modified_vehicles_bypass_cache() {
+    let first = vehicle_class(apex_web_sim::MX5).unwrap();
+    let rebuilt = rebuild_vehicle(&json!({ "car": MX5, "build": {} })).unwrap();
+    assert_eq!(rebuilt["pi"], first["pi"]);
+    assert_eq!(rebuilt["class"], first["class"]);
+
+    // Repeated calls on an unmodified built-in stock car hit the cache instead of re-simulating.
+    let start = std::time::Instant::now();
+    for _ in 0..50 {
+        let again = vehicle_class(apex_web_sim::MX5).unwrap();
+        assert_eq!(again, first);
+    }
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(500),
+        "50 cached stock vehicle_class calls took {:?}",
+        start.elapsed()
+    );
+
+    // A modified vehicle that keeps the stock car's id must NOT hit the stock cache.
+    let mut mx5: serde_json::Value = serde_json::from_str(apex_web_sim::MX5).unwrap();
+    let mut mutated = false;
+    for comp in mx5["components"].as_array_mut().unwrap() {
+        if comp.get("type").and_then(|t| t.as_str()) == Some("body") {
+            comp["mass_kg"]["v"] = json!(500.0);
+            mutated = true;
+        }
+    }
+    assert!(mutated, "expected MX5 body component");
+    let lighter = vehicle_class(&mx5.to_string()).unwrap();
+    assert!(
+        lighter["pi"].as_u64() > first["pi"].as_u64(),
+        "modified car should not return cached stock PI: lighter={lighter}, stock={first}"
+    );
+}
