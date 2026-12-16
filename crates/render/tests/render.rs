@@ -354,3 +354,111 @@ fn the_film_look_grades_and_blurs_but_off_is_the_plain_picture() {
     let warmth = |px: &[u8]| px.chunks(4).map(|p| p[0] as f64 - p[2] as f64).sum::<f64>();
     assert!(warmth(&graded) > warmth(&plain) + (w * h) as f64 * 2.0);
 }
+
+/// Night Run renders a wet tarmac road with streetlights and a lit vertical wall: both shaders compile
+/// cleanly, nearby streetlights still cast specular glints on wet asphalt (including beyond diffuse reach
+/// up to 2.5x reach), and `wet_mirror` reflects the vertical wall onto the grey road.
+#[test]
+fn nightrun_wet_road_preserves_streetlight_specular_and_puddle_reflections() {
+    let Some(mut gpu) = Headless::new() else {
+        eprintln!("no GPU adapter: skipping");
+        return;
+    };
+    let base = StyleDials::preset("nightrun").unwrap();
+    let (style, wet_atmo) = atmosphere::apply(&base, &Conditions::new(None, Weather::Rain));
+    assert!(wet_atmo.wet > 0.5 && wet_atmo.night > 0.5);
+    let mut dry_atmo = wet_atmo;
+    dry_atmo.wet = 0.0;
+    dry_atmo.rain = 0.0;
+
+    let box_mesh = gpu.renderer.box_mesh();
+    let items = vec![
+        // Flat grey wet tarmac road (top surface at z = 0).
+        DrawItem {
+            mesh: box_mesh,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(120.0, 24.0, 0.2),
+                Quat::IDENTITY,
+                Vec3::new(50.0, 0.0, -0.1),
+            ),
+            color: [0.18, 0.18, 0.18, 1.0],
+        },
+        // Bright cyan vertical wall at x = 20 m so `wet_mirror` reflects it onto the road below.
+        DrawItem {
+            mesh: box_mesh,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(0.4, 14.0, 5.0),
+                Quat::IDENTITY,
+                Vec3::new(20.0, 0.0, 2.5),
+            ),
+            color: [0.25, 0.95, 0.95, 0.0],
+        },
+    ];
+    let camera = Camera {
+        eye: Vec3::new(0.0, 0.0, 1.8),
+        target: Vec3::new(20.0, 0.0, 1.1),
+        ..Default::default()
+    };
+
+    let lights = vec![
+        // Mirror point on z = 0 is at x ~= 5.5 m (d ~= 19.4 m): beyond diffuse reach (10 m) but
+        // within specular reach (10 * 2.5 = 25 m), directly exercising the culled specular loop.
+        StreetLight {
+            position: [24.0, 0.0, 6.0, 1.0],
+            color: [1.0, 0.66, 0.3, 10.0],
+        },
+        // Closer sodium lamp for strong specular glint on the wet foreground tarmac.
+        StreetLight {
+            position: [15.0, 0.0, 5.5, 1.0],
+            color: [1.0, 0.66, 0.3, 16.0],
+        },
+        // Far lamp outside specular reach to exercise distance culling.
+        StreetLight {
+            position: [200.0, 0.0, 8.0, 1.0],
+            color: [1.0, 0.66, 0.3, 16.0],
+        },
+    ];
+
+    let (w, h) = (320, 180);
+    let mut scene = Scene {
+        camera,
+        items,
+        atmosphere: wet_atmo,
+        street_lights: lights,
+        shadows: false,
+        ..Default::default()
+    };
+    let (wet_with_lights, _) = gpu.render(w, h, &scene, &style);
+
+    scene.street_lights.clear();
+    let (wet_no_lights, _) = gpu.render(w, h, &scene, &style);
+
+    scene.atmosphere = dry_atmo;
+    let (dry_no_lights, _) = gpu.render(w, h, &scene, &style);
+
+    // Inspect the lower half of the frame (the road surface).
+    let road_start = ((h / 2) * w * 4) as usize;
+    let warm_glint_pixels = wet_with_lights[road_start..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(wet_no_lights[road_start..].as_chunks::<4>().0.iter())
+        .filter(|(lit, unlit)| lit[0] as i32 - unlit[0] as i32 > 16)
+        .count();
+    assert!(
+        warm_glint_pixels > 40,
+        "expected streetlight specular highlights on wet road, only {warm_glint_pixels} road pixels brightened"
+    );
+
+    let mirror_pixels = wet_no_lights[road_start..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dry_no_lights[road_start..].as_chunks::<4>().0.iter())
+        .filter(|(wet, dry)| (wet[1] as i32 - dry[1] as i32) + (wet[2] as i32 - dry[2] as i32) > 24)
+        .count();
+    assert!(
+        mirror_pixels > 40,
+        "expected wet_mirror puddle reflections on grey road, only {mirror_pixels} road pixels reflected"
+    );
+}
