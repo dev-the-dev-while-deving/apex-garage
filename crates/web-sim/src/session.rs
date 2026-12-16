@@ -146,7 +146,35 @@ impl Session {
         if line.is_empty() {
             return Err("track has no centreline".into());
         }
-        let mut world = World::new(Box::new(TrackGround::new(track)), Environment::default());
+        let terrain = Arc::new(apex_spec::Terrain::new(track));
+        Self::from_parts(spec, track, line, terrain, mode)
+    }
+
+    /// Like [`Session::new`], reusing a pre-built shared [`apex_spec::Terrain`] across sessions.
+    pub fn with_terrain(
+        spec: Vehicle,
+        track: &Track,
+        terrain: Arc<apex_spec::Terrain>,
+        mode: Mode,
+    ) -> Result<Self, String> {
+        let line = track.centreline(2.0);
+        if line.is_empty() {
+            return Err("track has no centreline".into());
+        }
+        Self::from_parts(spec, track, line, terrain, mode)
+    }
+
+    fn from_parts(
+        spec: Vehicle,
+        track: &Track,
+        line: Vec<CentrePoint>,
+        terrain: Arc<apex_spec::Terrain>,
+        mode: Mode,
+    ) -> Result<Self, String> {
+        let mut world = World::new(
+            Box::new(TrackGround::from_terrain(terrain)),
+            Environment::default(),
+        );
         // Start a car length behind the line, so the first crossing starts lap 1.
         let s = line[0];
         let (x, y) = (s.pos[0] - s.dir[0] * 6.0, s.pos[1] - s.dir[1] * 6.0);

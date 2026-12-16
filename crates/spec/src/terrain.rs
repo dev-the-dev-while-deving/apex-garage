@@ -64,7 +64,100 @@ struct Seg {
     bridge: bool,
 }
 
-/// A track's ground, with spatial grids for fast lookups.
+/// Leaf capacity for the 2D segment BVH.
+const BVH_LEAF_SIZE: usize = 8;
+
+/// A node in the flat pre-order 2D bounding-volume hierarchy over centreline segments.
+///
+/// Leaves have `count > 0` and reference `order[first..first + count]`.
+/// Internal nodes have `count == 0`, with left child at `idx + 1` and right child at `first`.
+#[derive(Clone, Copy, Debug)]
+struct BvhNode {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    first: u32,
+    count: u32,
+}
+
+#[derive(Default)]
+struct SegBvh {
+    nodes: Vec<BvhNode>,
+    order: Vec<u32>,
+}
+
+impl SegBvh {
+    fn build(segs: &[Seg]) -> Self {
+        if segs.is_empty() {
+            return Self::default();
+        }
+        let mut order: Vec<u32> = (0..segs.len() as u32).collect();
+        let mut nodes = Vec::with_capacity((segs.len() / BVH_LEAF_SIZE).max(1) * 2);
+        build_bvh_node(segs, &mut order, &mut nodes, 0, segs.len());
+        Self { nodes, order }
+    }
+}
+
+fn build_bvh_node(
+    segs: &[Seg],
+    order: &mut [u32],
+    nodes: &mut Vec<BvhNode>,
+    start: usize,
+    end: usize,
+) -> usize {
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &i in &order[start..end] {
+        let s = segs[i as usize];
+        min_x = min_x.min(s.a[0]).min(s.b[0]);
+        min_y = min_y.min(s.a[1]).min(s.b[1]);
+        max_x = max_x.max(s.a[0]).max(s.b[0]);
+        max_y = max_y.max(s.a[1]).max(s.b[1]);
+    }
+    let count = end - start;
+    if count <= BVH_LEAF_SIZE {
+        let idx = nodes.len();
+        nodes.push(BvhNode {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            first: start as u32,
+            count: count as u32,
+        });
+        return idx;
+    }
+    let axis = usize::from((max_y - min_y) > (max_x - min_x));
+    let mid = count / 2;
+    order[start..end].select_nth_unstable_by(mid, |&a, &b| {
+        let sa = segs[a as usize];
+        let sb = segs[b as usize];
+        (sa.a[axis] + sa.b[axis]).total_cmp(&(sb.a[axis] + sb.b[axis]))
+    });
+    let idx = nodes.len();
+    nodes.push(BvhNode {
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+        first: 0,
+        count: 0,
+    });
+    build_bvh_node(segs, order, nodes, start, start + mid);
+    let right = build_bvh_node(segs, order, nodes, start + mid, end);
+    nodes[idx].first = right as u32;
+    idx
+}
+
+#[inline]
+fn bbox_dist2(n: &BvhNode, x: f64, y: f64) -> f64 {
+    let dx = (n.min_x - x).max(0.0).max(x - n.max_x);
+    let dy = (n.min_y - y).max(0.0).max(y - n.max_y);
+    dx * dx + dy * dy
+}
+
+/// A track's ground, with spatial indices for fast lookups.
 pub struct Terrain {
     segs: Vec<Seg>,
     half_width: f64,
@@ -79,8 +172,10 @@ pub struct Terrain {
     near: HashMap<(i64, i64), Vec<u32>>,
     /// Segments whose hill slope reaches the cell (only for hilly tracks).
     wide: HashMap<(i64, i64), Vec<u32>>,
-    /// Segments whose barriers reach the cell (only when there are barriers).
-    reach: HashMap<(i64, i64), Vec<u32>>,
+    /// Compact 2D BVH over all segments for barrier and gravel lookups (only populated when walled).
+    reach: SegBvh,
+    /// Maximum query distance for barrier and gravel lookups, m.
+    reach_radius: f64,
     walled: bool,
 }
 
@@ -144,7 +239,8 @@ impl Terrain {
             cell,
             near,
             wide,
-            reach: HashMap::new(),
+            reach: SegBvh::default(),
+            reach_radius: 0.0,
             walled: false,
         };
         t.find_crossings();
@@ -213,7 +309,8 @@ impl Terrain {
             }
         }
         self.walled = true;
-        self.reach = grid(&self.segs, self.cell, wide + 2.0);
+        self.reach_radius = wide + WALL_DEPTH + 1.0;
+        self.reach = SegBvh::build(&self.segs);
         // Where the track crosses itself, both stretches run between close walls.
         for seg in self.segs.iter_mut().filter(|s| s.bridge) {
             seg.wall = [self.edge + 0.3; 2];
@@ -229,7 +326,7 @@ impl Terrain {
                 let mut t = self.edge + 0.5;
                 while t < s.wall[side] {
                     let q = [m[0] + left[0] * sign * t, m[1] + left[1] * sign * t];
-                    if let Some(j) = self.nearest_in(&self.reach, q[0], q[1], Some(z + 0.5)) {
+                    if let Some(j) = self.nearest_in_bvh(q[0], q[1], Some(z + 0.5), t + 1e-6) {
                         if self.separate(i as u32, j) {
                             self.segs[i].wall[side] = (t - 1.0).max(self.edge + 0.3);
                             break;
@@ -293,6 +390,78 @@ impl Terrain {
         best.or(any).map(|(_, i)| i)
     }
 
+    /// The nearest segment to `(x, y)` within `max_dist`, using the compact 2D BVH. Preserves height-aware
+    /// bridge filtering (`ABOVE`/`BELOW`) and `best.or(any)` fallback semantics.
+    fn nearest_in_bvh(&self, x: f64, y: f64, z: Option<f64>, max_dist: f64) -> Option<u32> {
+        if self.reach.nodes.is_empty() || !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let max_d2 = max_dist * max_dist;
+        let root_d2 = bbox_dist2(&self.reach.nodes[0], x, y);
+        if root_d2 > max_d2 {
+            return None;
+        }
+        let mut stack = [(0u32, 0.0f64); 64];
+        let mut sp = 1usize;
+        stack[0] = (0, root_d2);
+        let mut best: Option<(f64, u32)> = None;
+        let mut any: Option<(f64, u32)> = None;
+        while sp > 0 {
+            sp -= 1;
+            let (idx, d2) = stack[sp];
+            let limit = best.map_or(max_dist, |(bd, _)| bd);
+            if d2 > limit * limit {
+                continue;
+            }
+            let node = self.reach.nodes[idx as usize];
+            if node.count > 0 {
+                let start = node.first as usize;
+                let end = start + node.count as usize;
+                for &i in &self.reach.order[start..end] {
+                    let (d, _, rz) = self.project(i, x, y);
+                    if d > max_dist {
+                        continue;
+                    }
+                    if any.is_none_or(|(bd, _)| d < bd) {
+                        any = Some((d, i));
+                    }
+                    let fits = !self.segs[i as usize].bridge
+                        || z.is_none_or(|z| rz <= z + ABOVE && rz >= z - BELOW);
+                    if fits && best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, i));
+                    }
+                }
+            } else {
+                let left = idx + 1;
+                let right = node.first;
+                let dl = bbox_dist2(&self.reach.nodes[left as usize], x, y);
+                let dr = bbox_dist2(&self.reach.nodes[right as usize], x, y);
+                let limit2 = limit * limit;
+                // Push farther child first so the closer child is visited first.
+                if dl <= dr {
+                    if dr <= limit2 {
+                        stack[sp] = (right, dr);
+                        sp += 1;
+                    }
+                    if dl <= limit2 {
+                        stack[sp] = (left, dl);
+                        sp += 1;
+                    }
+                } else {
+                    if dl <= limit2 {
+                        stack[sp] = (left, dl);
+                        sp += 1;
+                    }
+                    if dr <= limit2 {
+                        stack[sp] = (right, dr);
+                        sp += 1;
+                    }
+                }
+            }
+        }
+        best.or(any).map(|(_, i)| i)
+    }
+
     /// Whether the track has barriers.
     pub fn has_walls(&self) -> bool {
         self.walled
@@ -312,7 +481,7 @@ impl Terrain {
         if !self.walled {
             return None;
         }
-        let i = self.nearest_in(&self.reach, x, y, Some(z))?;
+        let i = self.nearest_in_bvh(x, y, Some(z), self.reach_radius)?;
         let s = self.segs[i as usize];
         let (dx, dy) = (s.b[0] - s.a[0], s.b[1] - s.a[1]);
         let len2 = (dx * dx + dy * dy).max(1e-12);
@@ -400,7 +569,7 @@ impl Terrain {
         }
         if self.walled {
             let zz = z.unwrap_or(f64::INFINITY);
-            if let Some(i) = self.nearest_in(&self.reach, x, y, z) {
+            if let Some(i) = self.nearest_in_bvh(x, y, z, self.reach_radius) {
                 let s = self.segs[i as usize];
                 let (d, _, rz) = self.project(i, x, y);
                 let side = if (x - s.a[0]) * -(s.b[1] - s.a[1]) + (y - s.a[1]) * (s.b[0] - s.a[0])
@@ -531,4 +700,71 @@ fn left_of(s: &Seg) -> [f64; 2] {
 
 fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Track, TRACK_FORMAT};
+
+    fn serpentine_track(pairs: usize, len: f64, spacing: f64) -> Track {
+        let mut pts = Vec::new();
+        let r = spacing * 0.5;
+        let segs = (len / 30.0).round().max(1.0) as usize;
+        for k in 0..pairs {
+            let y0 = (2 * k) as f64 * spacing;
+            let y1 = (2 * k + 1) as f64 * spacing;
+            for j in 0..=segs {
+                pts.push([len * (j as f64 / segs as f64), y0]);
+            }
+            pts.push([len + r, y0 + r]);
+            for j in (0..=segs).rev() {
+                pts.push([len * (j as f64 / segs as f64), y1]);
+            }
+            if k + 1 < pairs {
+                pts.push([-r, y1 + r]);
+            }
+        }
+        let x_ret = -spacing * 3.0;
+        let y_top = (2 * pairs - 1) as f64 * spacing;
+        pts.push([x_ret, y_top]);
+        let ret_segs = (y_top / 30.0).round().max(1.0) as usize;
+        for j in (1..ret_segs).rev() {
+            pts.push([x_ret, y_top * (j as f64 / ret_segs as f64)]);
+        }
+        pts.push([x_ret, 0.0]);
+        let json = serde_json::json!({
+            "format": TRACK_FORMAT,
+            "id": "serpentine",
+            "name": "Serpentine",
+            "width_m": 4.0,
+            "kerb_width_m": 0.0,
+            "runoff_m": 60.0,
+            "control_points": pts,
+        })
+        .to_string();
+        crate::parse_track(&json).unwrap()
+    }
+
+    #[test]
+    fn dense_serpentine_wall_build_is_fast_and_bounded() {
+        let track = serpentine_track(55, 240.0, 8.0);
+        assert!(track.problems().is_empty(), "{:?}", track.problems());
+        assert!(track.length() > 25_000.0, "length {}", track.length());
+
+        let t0 = std::time::Instant::now();
+        let terrain = Terrain::new(&track);
+        let elapsed = t0.elapsed();
+
+        assert!(terrain.has_walls());
+        assert_eq!(terrain.reach.order.len(), terrain.segs.len());
+        assert!(
+            elapsed.as_millis() < 2_000,
+            "Terrain::new on dense serpentine took {} ms",
+            elapsed.as_millis()
+        );
+        // Interior lane midpoints are clear of walls; halfway between lanes (4 m) is near a wall.
+        let p = &track.centreline(2.0)[60];
+        assert!(terrain.wall(p.pos[0], p.pos[1], 0.5).is_none());
+    }
 }

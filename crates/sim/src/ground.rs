@@ -144,7 +144,7 @@ impl Surface {
 /// Ground laid out from a track file: asphalt on the track, kerbs on the outside of corners, grass elsewhere,
 /// and the track's hills (see [`apex_spec::Terrain`]).
 pub struct TrackGround {
-    terrain: apex_spec::Terrain,
+    terrain: std::sync::Arc<apex_spec::Terrain>,
 }
 
 /// Corners tighter than this radius (m) get kerbs.
@@ -152,9 +152,11 @@ pub const KERB_RADIUS: f64 = apex_spec::KERB_RADIUS;
 
 impl TrackGround {
     pub fn new(track: &apex_spec::Track) -> Self {
-        Self {
-            terrain: apex_spec::Terrain::new(track),
-        }
+        Self::from_terrain(std::sync::Arc::new(apex_spec::Terrain::new(track)))
+    }
+
+    pub fn from_terrain(terrain: std::sync::Arc<apex_spec::Terrain>) -> Self {
+        Self { terrain }
     }
 
     pub fn terrain(&self) -> &apex_spec::Terrain {
