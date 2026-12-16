@@ -22,13 +22,17 @@ fn srgb_to_linear(c: vec3f) -> vec3f {
     return select(hi, lo, c <= vec3f(0.04045));
 }
 
+fn safe_cbrt(v: f32) -> f32 {
+    return select(0.0, pow(max(v, 1e-12), 1.0 / 3.0), v > 0.0);
+}
+
 fn linear_rgb_to_oklab(c: vec3f) -> vec3f {
     let l_ = 0.41222146 * c.r + 0.53633255 * c.g + 0.051445995 * c.b;
     let m_ = 0.2119035 * c.r + 0.6806995 * c.g + 0.10739696 * c.b;
     let s_ = 0.08830246 * c.r + 0.28171885 * c.g + 0.6299787 * c.b;
-    let l = pow(max(l_, 0.0), 1.0 / 3.0);
-    let m = pow(max(m_, 0.0), 1.0 / 3.0);
-    let s = pow(max(s_, 0.0), 1.0 / 3.0);
+    let l = safe_cbrt(l_);
+    let m = safe_cbrt(m_);
+    let s = safe_cbrt(s_);
     return vec3f(
         0.21045426 * l + 0.7936178 * m - 0.004072047 * s,
         1.9779985 * l - 2.4285922 * m + 0.4505937 * s,

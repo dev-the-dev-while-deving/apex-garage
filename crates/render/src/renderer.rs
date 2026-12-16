@@ -2323,11 +2323,15 @@ mod cull_tests {
             },
         );
         let synthetic_128: Vec<String> = (0..MAX_PALETTE)
-            .map(|i| {
-                let r = ((i * 53 + 17) % 256) as u8;
-                let g = ((i * 97 + 43) % 256) as u8;
-                let b = ((i * 193 + 89) % 256) as u8;
-                format!("#{r:02x}{g:02x}{b:02x}")
+            .map(|i| match i {
+                0 => "#ffffff".to_string(),
+                1 => "#000000".to_string(),
+                _ => {
+                    let r = ((i * 53 + 17) % 256) as u8;
+                    let g = ((i * 97 + 43) % 256) as u8;
+                    let b = ((i * 193 + 89) % 256) as u8;
+                    format!("#{r:02x}{g:02x}{b:02x}")
+                }
             })
             .collect();
 
