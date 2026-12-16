@@ -38,3 +38,13 @@ export function worldFromUrl(search: string): number | null {
 export function worldLink(origin: string, path: string, seed: number): string {
   return `${origin}${path}?world=${worldCode(seed)}`;
 }
+
+/// The day's shared road: the same world for everyone on a given UTC day, so a night can be compared.
+export function dailySeed(date: Date): number {
+  const day = date.getUTCFullYear() * 10000 + (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
+  // A 32-bit mix of the day number, so neighbouring days give unrelated worlds.
+  let h = (day ^ 0x5bd1e995) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}

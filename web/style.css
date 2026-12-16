@@ -72,6 +72,8 @@ h1, h2, p { margin: 0; }
 /* Controls */
 .btn { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; padding: 0 18px; background: transparent; color: var(--text); border: 3px solid var(--text); font-size: 17px; cursor: pointer; text-align: left; }
 a.btn { text-decoration: none; }
+/* Text links (Settings > Sound) in the accent colour: the browser's default blue was near-invisible on the dark panels. */
+a:not(.btn) { color: var(--accent); }
 .btn:hover:not(:disabled), .btn:focus-visible { background: rgba(232, 234, 240, 0.1); outline: none; }
 .btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 700; justify-content: center; }
@@ -94,6 +96,9 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .pad { padding: 28px; }
 .alt { background: var(--card); border-left: 4px solid var(--line); }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(760px, 100%); }
+/* The pause menu scrolls inside itself on short screens (a phone on its side): centred and taller than the screen,
+   its top (RESUME, PHOTO MODE) was cut off out of reach. */
+#pause .panel { max-height: 100%; overflow-y: auto; }
 .card { background: var(--card); border: 3px solid var(--line); padding: 18px; }
 .card.row { gap: 16px; align-items: flex-start; }
 .kv { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; font-size: 15px; }
@@ -701,3 +706,48 @@ body.cine .guide { opacity: 0; }
 .player-empty { font-size: 10px; color: var(--muted); padding: 4px 6px; }
 @media (max-width: 760px) { .player { width: 160px; } }
 .player-queue::before { content: 'UP NEXT · CLICK ONE TO PLAY IT'; font-size: 9px; color: var(--accent); padding: 2px 6px 4px; }
+
+/* ---------- Transitions between screens (main.ts's show, fadeShow/fadeHide and curtain) ----------
+   Every screen and panel fades in by itself when it appears (an animation starts when `hidden` comes off), and the
+   overlays fade out through `.out` before they are hidden. A change of world (new road, next night, back to the
+   title) goes through the black curtain. */
+@keyframes screen-in { from { opacity: 0; } }
+@keyframes screen-out { to { opacity: 0; } }
+@keyframes panel-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } }
+@keyframes panel-out { to { opacity: 0; transform: translateY(8px) scale(0.99); } }
+@keyframes centred-in { from { opacity: 0; transform: translate(-50%, -46%) scale(0.98); } }
+@keyframes centred-out { to { opacity: 0; transform: translate(-50%, -48%) scale(0.99); } }
+@keyframes dawn-in { 0% { opacity: 0; backdrop-filter: blur(0); } 100% { opacity: 1; } }
+@keyframes dawn-panel-in { 0%, 30% { opacity: 0; transform: translateY(40px); } 100% { opacity: 1; transform: none; } }
+#title:not(.leaving), #controls, #photo, #pause, #garage { animation: screen-in 0.26s ease-out both; }
+#pause > .panel, #garage > .panel { animation: panel-in 0.3s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+#title:not(.leaving) .side { animation: panel-in 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+#controls .page { animation: panel-in 0.3s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+/* Sunrise: the warm light comes up first, then the night's card rises into it. */
+#dawn { animation: dawn-in 1.2s ease-out both; }
+#dawn > .panel { animation: dawn-panel-in 1.4s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+#loading.out, #pause.out, #controls.out, #photo.out, #dawn.out, #garage.out,
+#pause.out > .panel, #dawn.out > .panel, #garage.out > .panel, #controls.out .page { pointer-events: none; animation: screen-out 0.22s ease-in both; }
+.explorer:not([hidden]), .album:not([hidden]) { animation: centred-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.explorer.out, .album.out { pointer-events: none; animation: centred-out 0.2s ease-in both; }
+.photo-card:not([hidden]) { animation: screen-in 0.3s ease-out both; }
+.photo-card:not([hidden]) img { animation: panel-in 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+/* HUD messages (chapters, records, roadside news) slide in and fade away instead of popping. */
+@keyframes msg-in { from { opacity: 0; transform: translate(-50%, -10px); } }
+@keyframes msg-out { to { opacity: 0; transform: translate(-50%, -6px); } }
+.hud-tm:not([hidden]) { animation: msg-in 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.hud-tm.again { animation: msg-in 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.hud-tm.out { animation: msg-out 0.22s ease-in both; }
+.hud-fork:not([hidden]), .hud-wonder:not([hidden]) { animation: msg-in 0.3s ease-out both; }
+/* The curtain over a change of world. */
+.curtain { position: fixed; inset: 0; z-index: 25; background: #05060a; opacity: 0; pointer-events: none; transition: opacity 0.38s ease-in-out; }
+.curtain.on { opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) {
+  #title, #title .side, #controls, #controls .page, #photo, #pause, #pause > .panel, #garage, #garage > .panel, #dawn, #dawn > .panel,
+  #loading, .explorer, .album, .photo-card, .photo-card img, .hud-tm, .hud-fork, .hud-wonder { animation: none !important; }
+  .curtain { transition: none; }
+}
+/* Phones on their side: the flow meter sits just above the speed box, clear of the music player at the top. */
+@media (max-height: 520px) {
+  .flow { top: auto; bottom: calc(96px + var(--sab)); flex-direction: column-reverse; }
+}
