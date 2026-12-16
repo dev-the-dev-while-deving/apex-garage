@@ -24,8 +24,9 @@ const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
 const CHUNK: usize = apex_spec::city::CHUNK;
 
-/// The night sky held in still water.
-const WATER: [f32; 3] = [0.045, 0.075, 0.13];
+/// Marks a vertex as water for the scene shader (the red channel, offset by the depth there; see
+/// `water_surface` in scene.wgsl). Far below any colour.
+pub const WATER_CODE: f32 = -10.0;
 const LINE: [f32; 3] = [0.92, 0.92, 0.9];
 const KERB_RED: [f32; 3] = [0.82, 0.18, 0.15];
 
@@ -356,19 +357,29 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                 }
             }
             m.quad_smooth(c, ids.map(|g| normal[g]), cols);
-            // Rivers and lakes: a flat sheet at the water's surface over every cell that dips below it, unlit so
-            // it holds the sky's glow at night, with a ripple of moonlight.
-            if let Some((level, _)) = e.water_raw(cx, cy) {
+            // Rivers and lakes: a sheet at the water's surface over every cell that dips below it, shaded as
+            // water per pixel (see `water_surface` in scene.wgsl). The surface is taken at each corner, so
+            // neighbouring cells share it and a river that falls with the land runs on as one sheet instead of
+            // stepping down cell by cell (the steps showed the bank through them); a dry corner takes the
+            // cell's highest water, which the bank there hides. Each corner carries a code instead of a colour:
+            // red is WATER_CODE plus the depth there (negative where the bank stands above the water, so the
+            // shoreline falls inside the cell), green and blue the current, m/s.
+            let levels = c.map(|v| e.water_raw(v.x as f64, v.y as f64).map(|w| w.0));
+            let top = levels
+                .iter()
+                .flatten()
+                .copied()
+                .chain(e.water_raw(cx, cy).map(|w| w.0))
+                .reduce(f64::max);
+            if let Some(top) = top {
                 // Never over the road itself, which a bridge carries over (or, rarely, runs a little under) it.
-                if lo < level && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() {
-                    let z = level as f32;
-                    let flat = c.map(|v| Vec3::new(v.x, v.y, z));
-                    let r = apex_spec::endless::noise2(e.seed() ^ 0x3A7E, cx / 9.0, cy / 23.0);
-                    let shine = (0.5 + 0.5 * r).powi(3) as f32 * 0.10;
-                    glow.quad(
-                        flat,
-                        [WATER[0] + shine, WATER[1] + shine, WATER[2] + shine * 1.3],
-                    );
+                if lo < top && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() {
+                    let z = levels.map(|l| l.unwrap_or(top) as f32);
+                    let flat = [0, 1, 2, 3].map(|k| Vec3::new(c[k].x, c[k].y, z[k]));
+                    let [fx, fy] = e.water_flow(cx, cy).map(|v| v as f32);
+                    let code = [0, 1, 2, 3]
+                        .map(|k| [WATER_CODE + (z[k] - c[k].z).clamp(-4.0, 4.0), fx, fy]);
+                    glow.quad_colored(flat, code);
                 }
             }
         }

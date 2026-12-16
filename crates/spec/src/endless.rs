@@ -2260,6 +2260,51 @@ impl Endless {
         level.map(|l| (l, wet))
     }
 
+    /// How the water at `(x, y)` moves, m/s east and north: rivers run along their channel towards lower land,
+    /// fastest mid-stream (about 2 m/s) and slow at the banks; lakes and marsh pools lie still.
+    /// The channel runs along a contour of the river noise, so its direction is that field's gradient turned a
+    /// quarter, and the land a little way along each side says which way is down.
+    pub fn water_flow(&self, x: f64, y: f64) -> [f64; 2] {
+        let Some((_, wet)) = self.water_raw(x, y) else {
+            return [0.0; 2];
+        };
+        let river = |x: f64, y: f64| {
+            noise2(self.seed ^ 0x21E5, x / RIVER_WAVE, y / RIVER_WAVE)
+                + 0.35
+                    * noise2(
+                        self.seed ^ 0x21E6,
+                        x / (RIVER_WAVE * 0.3),
+                        y / (RIVER_WAVE * 0.3),
+                    )
+        };
+        let n = river(x, y);
+        let t = 1.0 - n.abs() / RIVER_WIDTH;
+        if t <= 0.0
+            || self
+                .lake_near(x, y)
+                .is_some_and(|l| (x - l.0).hypot(y - l.1) < l.2)
+        {
+            return [0.0; 2];
+        }
+        let h = 2.0;
+        let (gx, gy) = (
+            river(x + h, y) - river(x - h, y),
+            river(x, y + h) - river(x, y - h),
+        );
+        let g = gx.hypot(gy);
+        if g < 1e-12 {
+            return [0.0; 2];
+        }
+        let (mut dx, mut dy) = (-gy / g, gx / g);
+        let ahead = self.land_dry(x + dx * 40.0, y + dy * 40.0);
+        let behind = self.land_dry(x - dx * 40.0, y - dy * 40.0);
+        if ahead > behind {
+            (dx, dy) = (-dx, -dy);
+        }
+        let speed = (0.25 + 1.8 * smooth(t * 1.3)) * wet.clamp(0.3, 1.0);
+        [dx * speed, dy * speed]
+    }
+
     /// Whether the road at `p` crosses water on a bridge (the same test the renderer and the parapets use).
     pub fn bridge(&self, p: &RoadPoint) -> bool {
         p.bridge > 0.0

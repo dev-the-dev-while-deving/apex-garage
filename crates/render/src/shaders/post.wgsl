@@ -444,10 +444,17 @@ fn traced_reflection(frag: vec2f, d: f32, n: vec3f, wobble: f32, reach: f32) -> 
     return vec4f(0.0);
 }
 
-// Is pixel `q` an unlit emissive (lamp, neon, brake light)? The scene marks them with a half-length normal.
+// Is pixel `q` an unlit emissive (lamp, neon, brake light)? The scene marks them with a 0.44-long normal.
 fn emissive_at(q: vec2i) -> bool {
     let raw = textureLoad(gbuf_tex, clamp_px(q), 0).rgb * 2.0 - 1.0;
-    return length(raw) < 0.72;
+    return length(raw) < 0.53;
+}
+
+// Is pixel `q` open water (river, lake)? The scene marks it with a 0.62-long normal.
+fn water_at(q: vec2i) -> bool {
+    let raw = textureLoad(gbuf_tex, clamp_px(q), 0).rgb * 2.0 - 1.0;
+    let l = length(raw);
+    return l > 0.53 && l < 0.72;
 }
 
 // Is pixel `q` matte ground (road, paving, land), which may mirror? The scene marks it with a 0.84-long normal.
@@ -833,6 +840,19 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
             let dry = c + max(hit.rgb - max(c, vec3f(0.6)), vec3f(0.0)) * shine;
             let wet_c = c * (1.0 - 0.5 * shine) + hit.rgb * shine;
             c = mix(dry, wet_c, wet);
+        }
+    }
+
+    // Traced reflections in water: a true mirror (banks, trees, bridges, lamps), broken up by the waves, which
+    // already bend the normal. Fresnel for water, so it mirrors most at a low angle; the scene shaded the sky.
+    if (p.trace.x > 0.0 && !is_sky && water_at(pc)) {
+        let n = normal_at(pc);
+        let hit = traced_reflection(frag.xy, dc_raw, n, 0.0, 500.0);
+        if (hit.a > 0.0) {
+            let ndv = max(dot(-ray_dir(frag.xy), n), 0.0);
+            let fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+            // Swap the scene's sky guess for what the ray found, in proportion to how much water mirrors here.
+            c = mix(c, hit.rgb, min(hit.a, 0.95) * fres);
         }
     }
 

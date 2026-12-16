@@ -266,6 +266,42 @@ fn main() {
             s += 20.0;
         }
     }
+    // `rivers` as the fifth argument: running rivers and still lakes seen from their banks near the road.
+    if args.get(4).map(String::as_str) == Some("rivers") {
+        spots.clear();
+        world.road.ensure(60_000.0);
+        let (mut rivers, mut lakes) = (0, 0);
+        let mut s = 300.0;
+        'scan: while s < 58_000.0 && (rivers < 3 || lakes < 2) {
+            let p = world.road.at(s).unwrap();
+            let left = [-p.dir[1], p.dir[0]];
+            for o in [40.0, -40.0, 70.0, -70.0, 110.0, -110.0] {
+                let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
+                let Some(level) = world.road.water(x, y) else {
+                    continue;
+                };
+                let [fx, fy] = world.road.water_flow(x, y);
+                let running = fx.hypot(fy) > 0.8;
+                let name: &'static str = match (running, rivers < 3, lakes < 2) {
+                    (true, true, _) => {
+                        rivers += 1;
+                        Box::leak(format!("river-{rivers}").into_boxed_str())
+                    }
+                    (false, _, true) => {
+                        lakes += 1;
+                        Box::leak(format!("lake-{lakes}").into_boxed_str())
+                    }
+                    _ => continue,
+                };
+                eprintln!("{name} at {s}, {o} m across");
+                spots.push((name, s));
+                looks.push((name, Vec3::new(x as f32, y as f32, level as f32)));
+                s += 2500.0;
+                continue 'scan;
+            }
+            s += 25.0;
+        }
+    }
     // `wonder` as the fifth argument: the first few wonders the road passes near.
     if args.get(4).map(String::as_str) == Some("wonder") {
         spots.clear();
@@ -361,9 +397,22 @@ fn main() {
                 _ if look.is_some() => {
                     let t = look.unwrap();
                     let to = (t - at).normalize();
+                    // Water from its bank: low, most of the way across, looking over it.
+                    let bank = name.starts_with("river") || name.starts_with("lake");
                     Camera {
-                        eye: at - to * 25.0 + Vec3::Z * 12.0,
-                        target: t,
+                        eye: if bank {
+                            let flat = Vec3::new(t.x - at.x, t.y - at.y, 0.0);
+                            let e = at + flat * 0.6;
+                            let ground = world.road.height(e.x as f64, e.y as f64) as f32;
+                            Vec3::new(e.x, e.y, (ground + 2.0).max(t.z + 2.5))
+                        } else {
+                            at - to * 25.0 + Vec3::Z * 12.0
+                        },
+                        target: if bank {
+                            t + Vec3::new(t.x - at.x, t.y - at.y, 0.0) * 0.5
+                        } else {
+                            t
+                        },
                         ..Camera::chase(at, fwd, 7.5, 2.4)
                     }
                 }
@@ -380,6 +429,12 @@ fn main() {
                 "low" => Camera {
                     eye: at + fwd * 6.0 + left * 3.0 + Vec3::Z * 0.6,
                     target: at - fwd * 4.0 + Vec3::Z * 1.0,
+                    ..Camera::chase(at, fwd, 7.5, 2.4)
+                },
+                // Off the side of the road, down at the water: for bridges and lakesides.
+                "river" => Camera {
+                    eye: at + Vec3::Z * 2.0,
+                    target: at + left * 55.0 + fwd * 8.0 - Vec3::Z * 3.0,
                     ..Camera::chase(at, fwd, 7.5, 2.4)
                 },
                 "high" => Camera {
