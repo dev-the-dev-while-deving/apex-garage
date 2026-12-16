@@ -164,6 +164,12 @@ impl World {
         self.vehicles[id.0].place_at(self.ground.as_ref(), &self.env, x, y, z, heading);
     }
 
+    /// Let a just-placed vehicle settle onto its springs where it stands, then leave it at rest (see
+    /// [`Vehicle::settle`]). Its energy books start again from the settled car.
+    pub fn settle_vehicle(&mut self, id: VehicleId) {
+        self.vehicles[id.0].settle(self.ground.as_ref(), &self.env, 1.5);
+    }
+
     pub fn vehicle(&self, id: VehicleId) -> &Vehicle {
         &self.vehicles[id.0]
     }

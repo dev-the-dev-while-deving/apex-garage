@@ -271,6 +271,22 @@ impl Ground for EndlessGround {
         }
     }
 
+    /// Under a bridge, the land beneath it (see [`apex_spec::Endless::height_normal_at`]).
+    fn sample_at(&self, x: f64, y: f64, z: f64) -> GroundHit {
+        let mut hit = self.sample(x, y);
+        // Only something well below the surface here can be under a bridge (rare: the usual sample stands).
+        if hit.height > z + apex_spec::endless::UNDER_DECK {
+            let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+            let (height, n) = e.height_normal_at(x, y, z);
+            if height < hit.height - apex_spec::endless::UNDER_DECK {
+                hit.height = height;
+                hit.normal = DVec3::new(n[0], n[1], n[2]);
+                hit.surface = Surface::GRASS;
+            }
+        }
+        hit
+    }
+
     /// The rivers and lakes the renderer draws, with the current their waves run with.
     fn water(&self, x: f64, y: f64) -> Option<WaterHit> {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());

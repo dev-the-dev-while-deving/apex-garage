@@ -132,8 +132,8 @@ impl Vehicle {
 
     /// Put the vehicle at rest on the ground at `(x, y)`, facing `heading` radians from the x axis.
     pub fn place(&mut self, ground: &dyn Ground, env: &Environment, x: f64, y: f64, heading: f64) {
-        let h = ground.sample(x, y).height;
-        self.place_on(env, x, y, h, heading);
+        let hit = ground.sample(x, y);
+        self.place_on(env, x, y, hit.height, hit.normal, heading);
     }
 
     /// [`Vehicle::place`] on the ground at height `h`: where one road crosses another, the one it is placed on.
@@ -146,13 +146,23 @@ impl Vehicle {
         z: f64,
         heading: f64,
     ) {
-        let h = ground.sample_at(x, y, z + 0.5).height;
-        self.place_on(env, x, y, h, heading);
+        let hit = ground.sample_at(x, y, z + 0.5);
+        self.place_on(env, x, y, hit.height, hit.normal, heading);
     }
 
-    fn place_on(&mut self, env: &Environment, x: f64, y: f64, h: f64, heading: f64) {
-        self.body.pos = DVec3::new(x, y, h + self.params.cg_height);
-        self.body.rot = DQuat::from_rotation_z(heading);
+    /// Put the car at rest on ground of height `h` and surface normal `n` at `(x, y)`: square to the ground (on a
+    /// grade or a banked road it leans with it, so all four tyres touch at once), facing `heading`.
+    fn place_on(&mut self, env: &Environment, x: f64, y: f64, h: f64, n: DVec3, heading: f64) {
+        let n = if n.is_finite() && n.z > 0.5 {
+            n.normalize()
+        } else {
+            DVec3::Z
+        };
+        let flat = DVec3::new(heading.cos(), heading.sin(), 0.0);
+        let fwd = (flat - n * flat.dot(n)).normalize();
+        let rot = DQuat::from_mat3(&glam::DMat3::from_cols(fwd, n.cross(fwd), n));
+        self.body.pos = DVec3::new(x, y, h) + n * self.params.cg_height;
+        self.body.rot = rot.normalize();
         self.body.vel = DVec3::ZERO;
         self.body.ang_vel = DVec3::ZERO;
         for (w, c) in self.wheels.iter_mut().zip(&self.params.corners) {
@@ -165,6 +175,64 @@ impl Vehicle {
                 ..Default::default()
             };
         }
+        self.powertrain = PowertrainState::new(self.params.engine.idle_rpm);
+        self.powertrain.store_j = self
+            .params
+            .engine
+            .hybrid
+            .as_ref()
+            .map_or(0.0, |h| h.store_j);
+        self.steer_angle = 0.0;
+        self.tc_scale = 1.0;
+        self.pending_shift = 0;
+        self.water = WaterCache::default();
+        self.water_depth = 0.0;
+        self.drowned = false;
+        self.reset_energy(env);
+    }
+
+    /// Let a just-placed car sink onto its springs where it stands, brakes on, then leave it completely still.
+    /// Placing alone sets each spring to its static length on level ground, which a real car's weight, its
+    /// downforce-stiff springs and a sloped road all disagree with: dropped like that it hops, rocks and (on a
+    /// steep grade) can tip over. About `secs` of physics runs here with the car held in place, so the first
+    /// frame the player sees is the settled car.
+    pub fn settle(&mut self, ground: &dyn Ground, env: &Environment, secs: f64) {
+        const DT: f64 = 0.001;
+        let (x, y) = (self.body.pos.x, self.body.pos.y);
+        let controls = self.controls;
+        self.controls = Controls {
+            brake: 1.0,
+            handbrake: 1.0,
+            ..Default::default()
+        };
+        let steps = (secs / DT).round() as usize;
+        for i in 0..steps {
+            self.substep(DT, ground, env);
+            // Only up and down and tipping onto the springs: held where it was put, and calmed as it goes.
+            self.body.pos.x = x;
+            self.body.pos.y = y;
+            self.body.vel.x = 0.0;
+            self.body.vel.y = 0.0;
+            let calm = if i * 2 < steps { 0.995 } else { 0.98 };
+            self.body.vel.z *= calm;
+            self.body.ang_vel *= calm;
+            if !(self.body.pos.is_finite() && self.body.rot.is_finite()) {
+                break;
+            }
+        }
+        self.body.vel = DVec3::ZERO;
+        self.body.ang_vel = DVec3::ZERO;
+        for w in &mut self.wheels {
+            w.omega = 0.0;
+            w.compression_rate = 0.0;
+            w.slip_ratio = 0.0;
+            w.wheel_slip = 0.0;
+            w.slip_angle = 0.0;
+            w.fx = 0.0;
+            w.fy = 0.0;
+            w.deflection = Default::default();
+        }
+        self.controls = controls;
         self.powertrain = PowertrainState::new(self.params.engine.idle_rpm);
         self.powertrain.store_j = self
             .params
@@ -1153,10 +1221,13 @@ fn water_body(body: &mut RigidBody, p: &VehicleParams, water: &WaterCache, dt: f
         let rel = v - hit.flow;
         let (vx, vy, vz) = (rel.dot(fwd), rel.dot(side), rel.z);
         let q = 0.5 * WATER_DENSITY * WATER_CD;
-        let drag = -q
-            * (fwd * (sub * w * vx.abs() * vx)
-                + side * (sub * l * vy.abs() * vy)
-                + DVec3::Z * (area * vz.abs() * vz));
+        // Drag can stop this quarter's motion through the water within a step but never reverse it: explicit
+        // quadratic drag that overshoots grows each step (a car knocked hard in deep water used to be thrown out
+        // at hundreds of m/s).
+        let most = 0.25 * p.mass / dt;
+        let stop = |k: f64, v: f64| (q * k * v.abs() * v).clamp(-most * v.abs(), most * v.abs());
+        let drag =
+            -(fwd * stop(sub * w, vx) + side * stop(sub * l, vy) + DVec3::Z * stop(area, vz));
         let lift = DVec3::Z * (WATER_DENSITY * 9.81 * area * sub * HULL_SHARE);
         let f = drag + lift;
         body.apply_force_at(f, at);
