@@ -2,7 +2,7 @@
 // Messages in: start (mode, optional vehicle JSON, and an endless road's seed), controls, wetness, pause, reset, fork,
 // traffic, stop, and garage requests (the stock car files; the dawn garage's setup sheet, builds and figures).
 // Messages out: ready, state (with the endless road's traffic), error, and garage answers (same id as the request).
-import init, { SimCore, stock_cars_json, upgrades_json, build_vehicle_json, performance_json } from './pkg/apex_web_sim.js';
+import init, { SimCore, stock_cars_json, upgrades_json, build_vehicle_json, strip_performance_json } from './pkg/apex_web_sim.js';
 
 type In =
   | { type: 'start'; mode: string; vehicle?: string; endless?: number; wetness?: number; traffic?: number }
@@ -21,7 +21,7 @@ function garage(op: string, a = '', b = ''): string {
   // before/after figures.
   if (op === 'upgrades') return upgrades_json(a);
   if (op === 'build') return build_vehicle_json(a, b);
-  if (op === 'perf') return performance_json(a);
+  if (op === 'perf') return strip_performance_json(a);
   throw new Error(`unknown garage call ${op}`);
 }
 
@@ -44,7 +44,8 @@ function postState(now: number) {
   const state = core.state();
   if (inEndless) {
     const traffic = new Float32Array(core.traffic_state());
-    ctx.postMessage({ type: 'state', state, traffic }, [state.buffer, traffic.buffer]);
+    const news = core.take_news();
+    ctx.postMessage({ type: 'state', state, traffic, news }, [state.buffer, traffic.buffer]);
   } else {
     ctx.postMessage({ type: 'state', state }, [state.buffer]);
   }
@@ -70,6 +71,9 @@ async function ensureReady(): Promise<void> {
   }
   await ready;
 }
+
+// Start fetching and compiling the physics WASM as soon as the worker loads.
+void ensureReady().catch(() => {});
 
 ctx.onmessage = async (e: MessageEvent<In>) => {
   const m = e.data;

@@ -24,6 +24,7 @@ import { dailySeed, worldCode, worldFromUrl, worldLink } from './world-code.ts';
 import { drawRunCard } from './run-card.ts';
 import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
+import { GaragePerfCache, isPerfCancelled } from './garage-perf.ts';
 import { worldStart, worldPump, worldStats } from './world-build.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
@@ -35,12 +36,17 @@ import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
+import { runBoot } from './boot.ts';
 import { readWonders, landAreas, nearestUnfound, markFound, parseFound, arrowTo, hint, wonderKey, FOUND_M, HINT_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
 // Initialize Vercel Web Analytics
 inject();
 watchNetwork();
+
+// Activate the preloaded Google Fonts stylesheet without render-blocking HTML parse or violating CSP.
+const fontsLink = document.getElementById('fonts-css') as HTMLLinkElement | null;
+if (fontsLink && fontsLink.rel !== 'stylesheet') fontsLink.rel = 'stylesheet';
 
 // ---------- Small helpers ----------
 
@@ -448,38 +454,66 @@ canvas.addEventListener('webglcontextrestored', () => {
   })();
 });
 
+let workerError: Error | null = null;
+
+function clearPendingCarRequests(err: Error) {
+  garagePerf.cancelPending();
+  for (const w of carWaiting.values()) w.fail(err);
+  carWaiting.clear();
+}
+
+function startWorkers() {
+  workerError = null;
+  worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = onWorker;
+  worker.onerror = (e) => {
+    const err = new Error(`the physics worker stopped: ${e.message || 'unknown error'}`);
+    workerError = err;
+    clearPendingCarRequests(err);
+    fail(err.message);
+  };
+  soundWorker = new Worker(new URL('./sound-worker.js', import.meta.url), { type: 'module' });
+  soundWorker.onmessage = (e) => {
+    if (e.data.error) console.warn('engine sound bake failed:', e.data.error);
+    else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
+  };
+  soundWorker.onerror = (e) => {
+    console.warn('sound worker failed:', e.message || e);
+    bakedFor = null;
+  };
+}
+
 async function boot() {
   const text = $('loading-text');
+  let failed = false;
   try {
-    await init();
-    updateViewSize();
-    text.textContent = 'Starting the graphics…';
-    try {
-      game = await Game.create(canvas);
-    } catch (e) {
-      throw new StartError('graphics', e);
-    }
-    configureRenderer(game);
-    $('backend-tag').textContent = `V1.0 · ${game.backend()} · ${game.hdr()}`;
-    worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = onWorker;
-    worker.onerror = (e) => {
-      const err = new Error(`the physics worker stopped: ${e.message || 'unknown error'}`);
-      for (const w of carWaiting.values()) w.fail(err);
-      carWaiting.clear();
-      fail(err.message);
-    };
-    soundWorker = new Worker(new URL('./sound-worker.js', import.meta.url), { type: 'module' });
-    soundWorker.onmessage = (e) => {
-      if (e.data.error) console.warn('engine sound bake failed:', e.data.error);
-      else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
-    };
-    soundWorker.onerror = (e) => {
-      console.warn('sound worker failed:', e.message || e);
-      bakedFor = null;
-    };
-    text.textContent = 'Building tonight\'s road…';
-    await loadCar();
+    await runBoot({
+      initRenderer: async () => {
+        await init();
+        updateViewSize();
+        if (!failed && !workerError) text.textContent = 'Starting the graphics…';
+        let g: Game;
+        try {
+          g = await Game.create(canvas);
+        } catch (e) {
+          throw new StartError('graphics', e);
+        }
+        game = g;
+        configureRenderer(g);
+        $('backend-tag').textContent = `V1.0 · ${g.backend()} · ${g.hdr()}`;
+        if (!failed && !workerError) text.textContent = 'Building tonight\'s road…';
+        return g;
+      },
+      startWorkers,
+      loadCar,
+      applyVehicle: (g, v) => {
+        g.set_vehicle(v);
+      },
+      clearPending: (err) => {
+        failed = true;
+        clearPendingCarRequests(err);
+      },
+    });
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
     show('title');
@@ -536,23 +570,30 @@ function workerCall(op: string, a = '', b = ''): Promise<string> {
 }
 
 /// The one car in the game for now: the F1 car (Dev, 2026-12-11). The player's own designed car replaces it later.
-async function loadCar() {
+async function loadCar(): Promise<string> {
   try {
     const cars = JSON.parse(await workerCall('cars')) as { id: string; name?: string }[];
     const f1 = cars.find((c) => c.id.startsWith('f1'));
     if (!f1) throw new Error('no F1 car in the stock cars');
-    baseVehicle = JSON.stringify(f1);
+    const nextBase = JSON.stringify(f1);
+    if (nextBase !== baseVehicle) {
+      baseVehicle = nextBase;
+      garagePerf.clear();
+    }
     vehicle = baseVehicle;
     try {
       setupFiles = JSON.parse(await workerCall('upgrades', f1.id)) as Record<string, unknown>[];
       vehicle = await buildSetup(drivenSetup);
     } catch (e) {
+      if (workerError) throw workerError;
       console.warn('could not load the setup sheet:', e);
     }
     $('car-name').textContent = 'F1 CAR';
-    game?.set_vehicle(vehicle);
+    return vehicle;
   } catch (e) {
+    if (workerError) throw workerError;
     console.warn('could not load the F1 car, driving the standard car:', e);
+    return '';
   }
 }
 
@@ -568,6 +609,8 @@ function onWorker(e: MessageEvent) {
   if (m.type === 'state') {
     state = m.state as Float32Array;
     if (m.traffic) { lastTraffic = m.traffic as Float32Array; game?.set_traffic(lastTraffic); }
+    // Cows, rockfall or a train just set up on the road ahead.
+    if (m.news && endlessSeed !== null) flash(m.news as string, 3500);
   } else if (m.type === 'garage') {
     const w = carWaiting.get(m.id);
     carWaiting.delete(m.id);
@@ -1548,7 +1591,7 @@ let setupFiles: Record<string, unknown>[] = [];
 let drivenSetup: Setup = readSetup(loadObject<object>('apex.setup', {}));
 let garageSetup: Setup = {};
 let garageSeq = 0;
-let drivenPerf: Record<string, number> | null = null;
+const garagePerf = new GaragePerfCache();
 
 /// The car built from the base file and a setup's upgrade files.
 async function buildSetup(setup: Setup): Promise<string> {
@@ -1564,7 +1607,6 @@ async function buildSetup(setup: Setup): Promise<string> {
 
 function openGarage() {
   garageSetup = { ...drivenSetup };
-  drivenPerf = null;
   renderGarage();
   show('garage');
 }
@@ -1595,7 +1637,11 @@ function renderGarage() {
       b.setAttribute('role', 'radio');
       b.setAttribute('aria-checked', String(o.id === chosen));
       b.textContent = o.name.toUpperCase();
-      b.onclick = () => { garageSetup = pick(drivenSetup, g.group, o.id); renderGarage(); };
+      b.onclick = () => {
+        if (o.id === chosen) return;
+        garageSetup = pick(drivenSetup, g.group, o.id);
+        renderGarage();
+      };
       chips.append(b);
     }
     const desc = document.createElement('p');
@@ -1611,23 +1657,26 @@ function renderGarage() {
 /// The before/after figures for the change being tried (the physics drives both cars on a test strip).
 async function testStrip(changed: string[]) {
   const seq = ++garageSeq;
+  garagePerf.cancelPending();
   const out = $('garage-figures');
   txt('garage-test-title', changed.length ? `TEST STRIP · ${optionName(changed[0], garageSetup[changed[0]] ?? '').toUpperCase() || 'BACK TO STANDARD'}` : 'TEST STRIP · THE CAR AS YOU DROVE IT');
   out.textContent = 'TESTING...';
   try {
-    const sheet = async (setup: Setup) => {
+    const baseKey = baseVehicle || vehicle;
+    const sheet = (setup: Setup) => garagePerf.get(baseKey, setup, async () => {
       const car = await buildSetup(setup);
       return { ...(JSON.parse(await workerCall('perf', car)) as Record<string, number>), downforce_250_kg: downforceKg(car) };
-    };
-    if (!drivenPerf) drivenPerf = await sheet(drivenSetup);
-    const after = changed.length ? await sheet(garageSetup) : drivenPerf;
+    });
+    const before = await sheet(drivenSetup);
+    if (seq !== garageSeq) return;
+    const after = changed.length ? await sheet(garageSetup) : before;
     if (seq !== garageSeq) return;
     out.replaceChildren();
     const head = document.createElement('div');
     head.className = 'garage-fig label';
     head.append(...['', 'LAST NIGHT', changed.length ? 'WITH THE CHANGE' : ''].map((t) => Object.assign(document.createElement('span'), { textContent: t })));
     out.append(head);
-    for (const f of figures(drivenPerf, after)) {
+    for (const f of figures(before, after)) {
       const row = document.createElement('div');
       row.className = 'garage-fig';
       const a = Object.assign(document.createElement('span'), { textContent: changed.length ? f.after : '' });
@@ -1636,11 +1685,13 @@ async function testStrip(changed: string[]) {
       out.append(row);
     }
   } catch (e) {
-    if (seq === garageSeq) out.textContent = `The test strip failed: ${e instanceof Error ? e.message : String(e)}`;
+    if (seq === garageSeq && !isPerfCancelled(e)) out.textContent = `The test strip failed: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 
 async function driveFromGarage() {
+  garageSeq += 1;
+  garagePerf.cancelPending();
   const changed = changes(drivenSetup, garageSetup);
   saveValue('apex.setup.change', changed.length ? optionName(changed[0], garageSetup[changed[0]] ?? '') || 'Back to standard' : '');
   drivenSetup = { ...garageSetup };
@@ -1650,8 +1701,16 @@ async function driveFromGarage() {
   startEndless();
 }
 
-$('garage-drive').onclick = () => curtain(driveFromGarage);
-$('garage-back').onclick = () => show('dawn');
+$('garage-drive').onclick = () => {
+  garageSeq += 1;
+  garagePerf.cancelPending();
+  curtain(driveFromGarage);
+};
+$('garage-back').onclick = () => {
+  garageSeq += 1;
+  garagePerf.cancelPending();
+  show('dawn');
+};
 
 /// Sunrise: stop the night, add it up, and show the dawn card (dawn.ts).
 function showDawn(s: Float32Array) {
