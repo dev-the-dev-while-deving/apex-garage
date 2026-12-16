@@ -284,6 +284,7 @@ function show(name: string) {
   const prev = screen;
   if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
+  if (name === 'controls') void ensureOwnMusicLoaded();
   updateMenuAudio();
   for (const id of screens) {
     const on = id === name || ((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
@@ -443,6 +444,7 @@ async function boot() {
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
     show('title');
+    if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
     requestAnimationFrame(loop);
     text.textContent = '';
   } catch (e) {
@@ -872,7 +874,15 @@ function startEndless() {
   driveMusic.attach(menuAudio.context);
   if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
   if (radioOn()) { radio.attach(menuAudio.context); void radio.start(settings.radio); }
-  else if (ownMusicOn()) ownMusic.start(endlessSeed);
+  else if (settings.sound && !settings.beside) {
+    const seed = endlessSeed;
+    void ensureOwnMusicLoaded().then(() => {
+      if (racing && endlessSeed === seed && !radioOn() && ownMusicOn()) {
+        ownMusic.start(seed);
+        refreshPlayer();
+      }
+    });
+  }
   $('hud-player').hidden = MUSIC;
   refreshPlayer();
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
@@ -2007,6 +2017,11 @@ $<HTMLInputElement>('set-volume').oninput = (e) => {
 };
 // ---------- Your own music (own-music.ts) ----------
 
+let ownMusicLoaded: Promise<void> | null = null;
+function ensureOwnMusicLoaded(): Promise<void> {
+  if (!ownMusicLoaded) ownMusicLoaded = ownMusic.load().then(() => { showOwnCount(); refreshPlayer(); });
+  return ownMusicLoaded;
+}
 function showOwnCount() {
   const n = ownMusic.tracks.length;
   txt('own-count', n ? `${n} SONG${n > 1 ? 'S' : ''}` : 'NO SONGS');
@@ -2019,6 +2034,7 @@ $<HTMLInputElement>('own-files').onchange = async (e) => {
   const input = e.target as HTMLInputElement;
   if (!input.files?.length) return;
   try {
+    await ensureOwnMusicLoaded();
     const n = await ownMusic.add(input.files);
     if (!n) flash('NO MUSIC FILES IN THAT PICK', 2500);
   } catch (err) {
@@ -2029,6 +2045,7 @@ $<HTMLInputElement>('own-files').onchange = async (e) => {
   showOwnCount();
 };
 $('own-clear').onclick = async () => {
+  await ensureOwnMusicLoaded();
   await ownMusic.clear();
   showOwnCount();
 };
@@ -2042,6 +2059,7 @@ $<HTMLInputElement>('set-beside').onchange = (e) => {
   settings.beside = (e.target as HTMLInputElement).checked;
   saveSettings();
   syncSettings();
+  if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
 };
 ownMusic.onSong = () => refreshPlayer();
 
@@ -2132,7 +2150,6 @@ radio.onSong = (t) => {
   link.href = t.link;
   refreshPlayer();
 };
-
 // ---------- The music player on the drive screen (player.ts) ----------
 
 function tuneIn(id: string) {
@@ -2150,10 +2167,21 @@ function musicNext() {
 /// Music on or off (N).
 function musicToggle() {
   if (radioOn() || radio.playing) { ownMusic.stop(); radio.attach(menuAudio.context); radio.toggle(settings.radio); }
-  else if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(endlessSeed ?? 1);
-  else {
+  else if (ownMusic.playing) ownMusic.stop();
+  else if (settings.beside || !settings.sound) {
     flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A STATION IN THE PLAYER (TOP RIGHT)', 2500);
     player.toggleList(false);
+  } else {
+    const seed = endlessSeed;
+    void ensureOwnMusicLoaded().then(() => {
+      if (!racing || endlessSeed !== seed || radioOn() || radio.playing) return;
+      if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(seed ?? 1);
+      else {
+        flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A STATION IN THE PLAYER (TOP RIGHT)', 2500);
+        player.toggleList(false);
+      }
+      refreshPlayer();
+    });
   }
   refreshPlayer();
 }
@@ -2229,7 +2257,6 @@ function refreshPlayer() {
 }
 // The play state can change on its own (a song ends, a station fails), so check once a second.
 window.setInterval(refreshPlayer, 1000);
-void ownMusic.load().then(showOwnCount);
 
 // Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
 $('set-sound').addEventListener('change', () => {
@@ -2240,6 +2267,7 @@ for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', '
     settings[key] = (e.target as HTMLInputElement).checked;
     saveSettings();
     syncSettings();
+    if (key === 'sound' && settings.sound && !settings.beside) void ensureOwnMusicLoaded();
   };
 }
 for (const b of all('[data-tsteer]')) b.onclick = async () => {
