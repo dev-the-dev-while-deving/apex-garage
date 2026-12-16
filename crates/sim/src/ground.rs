@@ -66,6 +66,12 @@ pub trait Ground: Send + Sync {
     fn water(&self, _x: f64, _y: f64) -> Option<WaterHit> {
         None
     }
+
+    /// How much rain water stands at `(x, y)` against the road's average (1): more in puddles, less on the crown
+    /// between them. The renderer paints the same puddles (see [`apex_spec::puddles`]).
+    fn pool(&self, x: f64, y: f64) -> f64 {
+        apex_spec::puddles::pool(x, y)
+    }
 }
 
 /// An infinite flat plane.
