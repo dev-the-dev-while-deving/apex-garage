@@ -123,18 +123,6 @@
     <span class="fork-side" id="fork-left"></span><span class="fork-mid" id="fork-dist"></span><span class="fork-side" id="fork-right"></span>
   </div>
   <div class="hud-wonder box" id="hud-wonder" role="status" hidden></div>
-  <div class="explorer box" id="explorer" hidden aria-label="Explorer map">
-    <span class="h2">MAP <span class="small" id="map-count"></span></span>
-    <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The lands around you, your route and the wonders"></canvas>
-    <span class="small">? marks a wonder not yet found: follow its beacon and pick the road that leads there.</span>
-    <button class="btn" id="explorer-close">CLOSE</button>
-  </div>
-  <div class="album box" id="album" hidden aria-label="Postcard album">
-    <span class="h2">POSTCARDS <span class="small" id="album-count"></span></span>
-    <span class="small">Stop at chai stalls, dhabas, viewpoints and villages, and reach every region. Stamps stay in this browser.</span>
-    <div class="album-grid" id="album-grid"></div>
-    <button class="btn" id="album-close">CLOSE</button>
-  </div>
   <p class="fps" id="fps" hidden></p>
   <div class="touch" id="touch" hidden>
     <div class="t-steer" data-mode="slide" aria-label="Steering: slide your thumb left or right">
@@ -152,8 +140,22 @@
   </div>
 </section>
 
+<dialog class="explorer box" id="explorer" aria-labelledby="explorer-title">
+  <h2 class="h2" id="explorer-title">MAP <span class="small" id="map-count"></span></h2>
+  <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The lands around you, your route and the wonders"></canvas>
+  <span class="small">? marks a wonder not yet found: follow its beacon and pick the road that leads there. Esc closes.</span>
+  <button class="btn" id="explorer-close">CLOSE</button>
+</dialog>
+
+<dialog class="album box" id="album" aria-labelledby="album-title">
+  <h2 class="h2" id="album-title">POSTCARDS <span class="small" id="album-count"></span></h2>
+  <span class="small">Stop at chai stalls, dhabas, viewpoints and villages, and reach every region. Stamps stay in this browser.</span>
+  <div class="album-grid" id="album-grid"></div>
+  <button class="btn" id="album-close">CLOSE</button>
+</dialog>
+
 <!-- 5. Pause -->
-<section id="pause" class="screen center dim-bg" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
+<dialog id="pause" class="screen center dim-bg" aria-labelledby="pause-title">
   <div class="panel two-col">
     <nav class="stack-10 pad" aria-label="Pause menu">
       <h1 class="h1" id="pause-title">PAUSED</h1>
@@ -181,10 +183,10 @@
       <p class="body muted-text push">Esc or Start resumes. The physics stops while paused.</p>
     </div>
   </div>
-</section>
+</dialog>
 
 <!-- Dawn: the night added up, and one engineer's lesson to take into the day -->
-<section id="dawn" class="screen center dawn-bg" role="dialog" aria-modal="true" aria-labelledby="dawn-title" hidden>
+<dialog id="dawn" class="screen center dawn-bg" aria-labelledby="dawn-title">
   <div class="panel dawn-panel stack-14 pad">
     <div class="stack-4">
       <span class="label accent" id="dawn-night">NIGHT 1 · 06:30</span>
@@ -237,10 +239,10 @@
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
     </div>
   </div>
-</section>
+</dialog>
 
 <!-- The dawn garage: the F1 car's setup sheet, one change a night, with before/after figures -->
-<section id="garage" class="screen center dawn-bg" role="dialog" aria-modal="true" aria-labelledby="garage-title" hidden>
+<dialog id="garage" class="screen center dawn-bg" aria-labelledby="garage-title">
   <div class="panel garage-panel stack-14 pad">
     <div class="stack-4">
       <span class="label accent">DAWN GARAGE</span>
@@ -257,7 +259,7 @@
       <button class="btn" id="garage-back">BACK</button>
     </div>
   </div>
-</section>
+</dialog>
 
 <!-- Photo mode: the road frozen, a free camera round the car, and a share card -->
 <section id="photo" class="screen overlay photo" aria-label="Photo mode" hidden>
@@ -266,14 +268,14 @@
     <button class="btn primary" id="photo-take">TAKE PHOTO</button>
     <button class="btn" id="photo-back">BACK</button>
   </div>
-  <div class="photo-card" id="photo-card" role="dialog" aria-label="Your photo" hidden>
+  <dialog class="photo-card" id="photo-card" aria-label="Your photo">
     <img id="photo-img" alt="Your photo as a share card">
     <div class="photo-card-actions">
       <a class="btn primary" id="photo-save" download="night-run.png">SAVE</a>
       <button class="btn" id="photo-share" hidden>SHARE</button>
       <button class="btn" id="photo-close">CLOSE</button>
     </div>
-  </div>
+  </dialog>
 </section>
 
 <!-- 9. Controls and settings -->
