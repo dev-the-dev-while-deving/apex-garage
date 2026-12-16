@@ -43,6 +43,10 @@ pub struct EngineParams {
     pub spool_s: f64,
     /// Motor-generator and energy store on the crank, if fitted. The torque curve includes its share.
     pub hybrid: Option<HybridParams>,
+    /// Cached unscaled peak torque from `torque_curve`, Nm.
+    pub peak_curve_torque: f64,
+    /// Cached engine speed at peak torque from `torque_curve`, rpm.
+    pub peak_torque_rpm: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +72,16 @@ impl EngineParams {
     /// while ensuring sampling loops always terminate quickly.
     pub const MAX_SAMPLE_RPM: f64 = 50_000.0;
 
+    /// Computes `(peak_curve_torque, peak_torque_rpm)` from a torque curve slice.
+    pub fn compute_curve_peaks(torque_curve: &[[f64; 2]]) -> (f64, f64) {
+        let peak_torque_rpm =
+            torque_curve
+                .iter()
+                .fold([0.0, 0.0], |a, p| if p[1] > a[1] { *p } else { a })[0];
+        let peak_curve_torque = torque_curve.iter().map(|p| p[1]).fold(0.0, f64::max);
+        (peak_curve_torque, peak_torque_rpm)
+    }
+
     pub fn full_torque(&self, rpm: f64) -> f64 {
         self.torque_scale * self.curve_torque(rpm)
     }
@@ -77,27 +91,26 @@ impl EngineParams {
         if p.is_empty() {
             return 0.0;
         }
-        if rpm <= p[0][0] {
+        if p.len() == 1 || rpm <= p[0][0] {
             return p[0][1];
         }
-        for w in p.windows(2) {
-            if rpm <= w[1][0] {
-                let t = (rpm - w[0][0]) / (w[1][0] - w[0][0]);
-                return w[0][1] + t * (w[1][1] - w[0][1]);
-            }
+        let idx = p.partition_point(|pt| pt[0] < rpm);
+        if idx == 0 || idx >= p.len() {
+            return p[p.len() - 1][1];
         }
-        p[p.len() - 1][1]
+        let w0 = p[idx - 1];
+        let w1 = p[idx];
+        let t = (rpm - w0[0]) / (w1[0] - w0[0]);
+        w0[1] + t * (w1[1] - w0[1])
     }
 
     /// Engine speed at peak torque.
     pub fn peak_torque_rpm(&self) -> f64 {
-        self.torque_curve
-            .iter()
-            .fold([0.0, 0.0], |a, p| if p[1] > a[1] { *p } else { a })[0]
+        self.peak_torque_rpm
     }
 
     pub fn peak_torque(&self) -> f64 {
-        self.torque_scale * self.torque_curve.iter().map(|p| p[1]).fold(0.0, f64::max)
+        self.torque_scale * self.peak_curve_torque
     }
 
     /// Peak full-throttle crank power sampled every 50 rpm from idle to redline: `(watts, rpm)`.
@@ -334,29 +347,34 @@ macro_rules! get {
 
 impl VehicleParams {
     pub fn from_spec(v: &Vehicle) -> Result<Self, ParamsError> {
-        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, displacement_l, layout, boost_share, spool_s, hybrid, .. } => EngineParams {
-            hybrid: hybrid.as_ref().map(|h| HybridParams {
-                motor_w: h.motor_kw.v * 1.0e3,
-                store_j: h.store_mj.v * 1.0e6,
-                efficiency: h.efficiency.v,
-                exhaust_w: h.exhaust_recovery_kw.as_ref().map_or(0.0, |q| q.v * 1.0e3),
-            }),
-            boost_share: boost_share.as_ref().map_or(0.0, |q| q.v),
-            spool_s: spool_s.as_ref().map_or(0.0, |q| q.v),
-            displacement_l: displacement_l.as_ref().map(|d| {
-                let rotary = matches!(layout.as_ref().map(|l| l.v), Some(apex_spec::EngineLayout::Rotary));
-                if rotary { 2.0 * d.v } else { d.v }
-            }),
-            torque_curve: torque_curve.points.clone(),
-            idle_rpm: idle_rpm.v,
-            redline_rpm: redline_rpm.v,
-            inertia: inertia_kgm2.v,
-            peak_efficiency: peak_efficiency.v,
-            fuel_energy_j_per_kg: fuel_energy_mj_per_kg.v * 1.0e6,
-            torque_scale: match v.component("exhaust") {
-                Some(Component::Exhaust { torque_scale, .. }) => torque_scale.v,
-                _ => 1.0,
-            },
+        let engine = get!(v, "engine", Component::Engine { torque_curve, idle_rpm, redline_rpm, inertia_kgm2, peak_efficiency, fuel_energy_mj_per_kg, displacement_l, layout, boost_share, spool_s, hybrid, .. } => {
+            let (peak_curve_torque, peak_torque_rpm) = EngineParams::compute_curve_peaks(&torque_curve.points);
+            EngineParams {
+                hybrid: hybrid.as_ref().map(|h| HybridParams {
+                    motor_w: h.motor_kw.v * 1.0e3,
+                    store_j: h.store_mj.v * 1.0e6,
+                    efficiency: h.efficiency.v,
+                    exhaust_w: h.exhaust_recovery_kw.as_ref().map_or(0.0, |q| q.v * 1.0e3),
+                }),
+                boost_share: boost_share.as_ref().map_or(0.0, |q| q.v),
+                spool_s: spool_s.as_ref().map_or(0.0, |q| q.v),
+                displacement_l: displacement_l.as_ref().map(|d| {
+                    let rotary = matches!(layout.as_ref().map(|l| l.v), Some(apex_spec::EngineLayout::Rotary));
+                    if rotary { 2.0 * d.v } else { d.v }
+                }),
+                torque_curve: torque_curve.points.clone(),
+                idle_rpm: idle_rpm.v,
+                redline_rpm: redline_rpm.v,
+                inertia: inertia_kgm2.v,
+                peak_efficiency: peak_efficiency.v,
+                fuel_energy_j_per_kg: fuel_energy_mj_per_kg.v * 1.0e6,
+                torque_scale: match v.component("exhaust") {
+                    Some(Component::Exhaust { torque_scale, .. }) => torque_scale.v,
+                    _ => 1.0,
+                },
+                peak_curve_torque,
+                peak_torque_rpm,
+            }
         });
         let (gear_ratios, reverse_ratio, efficiency, shift_time) = get!(v, "transmission", Component::Transmission { gear_ratios, reverse_ratio, efficiency, shift_time_s } =>
             (gear_ratios.v.clone(), reverse_ratio.v, efficiency.v, shift_time_s.v));
@@ -537,8 +555,10 @@ mod tests {
     use super::EngineParams;
 
     fn sample_engine(idle_rpm: f64, redline_rpm: f64) -> EngineParams {
+        let torque_curve = vec![[1000.0, 150.0], [4500.0, 200.0], [7500.0, 170.0]];
+        let (peak_curve_torque, peak_torque_rpm) = EngineParams::compute_curve_peaks(&torque_curve);
         EngineParams {
-            torque_curve: vec![[1000.0, 150.0], [4500.0, 200.0], [7500.0, 170.0]],
+            torque_curve,
             idle_rpm,
             redline_rpm,
             inertia: 0.15,
@@ -549,6 +569,8 @@ mod tests {
             boost_share: 0.0,
             spool_s: 0.0,
             hybrid: None,
+            peak_curve_torque,
+            peak_torque_rpm,
         }
     }
 
@@ -573,5 +595,128 @@ mod tests {
         assert_eq!(sample_engine(-500.0, -100.0).peak_power(), (0.0, 0.0));
         let neg_idle = sample_engine(-500.0, 7500.0).peak_power();
         assert!(neg_idle.0.is_finite() && neg_idle.0 > 0.0);
+    }
+
+    fn linear_curve_torque(p: &[[f64; 2]], rpm: f64) -> f64 {
+        if p.is_empty() {
+            return 0.0;
+        }
+        if rpm <= p[0][0] {
+            return p[0][1];
+        }
+        for w in p.windows(2) {
+            if rpm <= w[1][0] {
+                let t = (rpm - w[0][0]) / (w[1][0] - w[0][0]);
+                return w[0][1] + t * (w[1][1] - w[0][1]);
+            }
+        }
+        p[p.len() - 1][1]
+    }
+
+    #[test]
+    fn curve_torque_and_peaks_handle_edge_cases() {
+        // Empty curve
+        let mut e = sample_engine(800.0, 7500.0);
+        e.torque_curve = vec![];
+        let (pt, pr) = EngineParams::compute_curve_peaks(&e.torque_curve);
+        e.peak_curve_torque = pt;
+        e.peak_torque_rpm = pr;
+        assert_eq!(e.full_torque(3000.0), 0.0);
+        assert_eq!(e.peak_torque(), 0.0);
+        assert_eq!(e.peak_torque_rpm(), 0.0);
+
+        // Single-point curve
+        e.torque_curve = vec![[3000.0, 180.0]];
+        let (pt, pr) = EngineParams::compute_curve_peaks(&e.torque_curve);
+        e.peak_curve_torque = pt;
+        e.peak_torque_rpm = pr;
+        e.torque_scale = 1.05;
+        assert_eq!(e.full_torque(500.0), 1.05 * 180.0);
+        assert_eq!(e.full_torque(3000.0), 1.05 * 180.0);
+        assert_eq!(e.full_torque(8000.0), 1.05 * 180.0);
+        assert_eq!(e.full_torque(f64::NAN), 1.05 * 180.0);
+        assert_eq!(e.peak_torque(), 1.05 * 180.0);
+        assert_eq!(e.peak_torque_rpm(), 3000.0);
+
+        // Multi-point curve boundary and NaN behavior matches linear reference bit-for-bit.
+        let mut m = sample_engine(800.0, 7500.0);
+        m.torque_scale = 1.03;
+        for rpm in [
+            -100.0,
+            0.0,
+            999.9,
+            1000.0,
+            1000.1,
+            2750.0,
+            4500.0,
+            6000.0,
+            7500.0,
+            9000.0,
+            f64::NAN,
+        ] {
+            let expected = m.torque_scale * linear_curve_torque(&m.torque_curve, rpm);
+            assert_eq!(
+                m.full_torque(rpm).to_bits(),
+                expected.to_bits(),
+                "mismatch at rpm={rpm}"
+            );
+        }
+        assert_eq!(m.peak_torque().to_bits(), (1.03 * 200.0_f64).to_bits());
+        assert_eq!(m.peak_torque_rpm().to_bits(), 4500.0_f64.to_bits());
+    }
+
+    #[test]
+    fn stock_vehicles_match_linear_curve_and_peak_scans() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vehicles");
+        let mut count = 0usize;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let v = apex_spec::parse_vehicle(&text).unwrap();
+            let p = super::VehicleParams::from_spec(&v).unwrap();
+            let e = &p.engine;
+
+            let expected_peak_rpm =
+                e.torque_curve
+                    .iter()
+                    .fold([0.0, 0.0], |a, pt| if pt[1] > a[1] { *pt } else { a })[0];
+            let expected_peak_torque =
+                e.torque_scale * e.torque_curve.iter().map(|pt| pt[1]).fold(0.0, f64::max);
+            assert_eq!(
+                e.peak_torque_rpm().to_bits(),
+                expected_peak_rpm.to_bits(),
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                e.peak_torque().to_bits(),
+                expected_peak_torque.to_bits(),
+                "{}",
+                path.display()
+            );
+
+            // Sample below first point, at every knot, midpoints, above last point, and across idle..redline.
+            let mut rpms = vec![0.0, e.idle_rpm - 200.0, e.redline_rpm + 500.0, f64::NAN];
+            for pt in &e.torque_curve {
+                rpms.push(pt[0]);
+            }
+            for w in e.torque_curve.windows(2) {
+                rpms.push(0.5 * (w[0][0] + w[1][0]));
+            }
+            for rpm in rpms {
+                let expected = e.torque_scale * linear_curve_torque(&e.torque_curve, rpm);
+                assert_eq!(
+                    e.full_torque(rpm).to_bits(),
+                    expected.to_bits(),
+                    "{} at rpm={rpm}",
+                    path.display()
+                );
+            }
+            count += 1;
+        }
+        assert!(count > 0, "expected stock vehicles in vehicles/");
     }
 }

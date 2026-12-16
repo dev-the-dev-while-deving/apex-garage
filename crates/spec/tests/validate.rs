@@ -269,3 +269,89 @@ fn the_part_kit_schema_is_up_to_date() {
         "regenerate with: cargo run -p apex-spec --example part_schema > kit/part.schema.json"
     );
 }
+
+#[test]
+fn torque_curve_point_count_is_bounded_for_vehicles_and_parts() {
+    let make_points = |n: usize| -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|i| {
+                let rpm = 800.0 + (i as f64) * (6700.0 / (n.saturating_sub(1).max(1) as f64));
+                [rpm, 200.0]
+            })
+            .collect()
+    };
+
+    // At the exact limit (256 points), both vehicle and part validate cleanly.
+    let ok_v = with_field(
+        "engine",
+        "torque_curve",
+        serde_json::json!({"points": make_points(MAX_TORQUE_CURVE_POINTS), "est": "dense curve"}),
+    );
+    let r = validate_vehicle(&ok_v);
+    assert!(r.is_ok(), "{:#?}", r.issues);
+
+    let engine_comp = ok_v.component("engine").unwrap().clone();
+    let ok_part = Part {
+        relative_to: None,
+        format: apex_spec::PART_FORMAT.into(),
+        id: "dense-engine".into(),
+        name: "Dense engine".into(),
+        description: String::new(),
+        component: engine_comp,
+        sources: ok_v.sources.clone(),
+    };
+    let r = validate_part(&ok_part);
+    assert!(r.is_ok(), "{:#?}", r.issues);
+
+    // Above the limit (257 points), both vehicle and part fail validation on torque_curve.
+    let bad_v = with_field(
+        "engine",
+        "torque_curve",
+        serde_json::json!({"points": make_points(MAX_TORQUE_CURVE_POINTS + 1), "est": "too dense"}),
+    );
+    assert!(has_error(
+        &validate_vehicle(&bad_v),
+        "components[engine].torque_curve"
+    ));
+
+    let bad_part = Part {
+        component: bad_v.component("engine").unwrap().clone(),
+        ..ok_part
+    };
+    assert!(has_error(
+        &validate_part(&bad_part),
+        "component[engine].torque_curve"
+    ));
+}
+
+#[test]
+fn gear_count_warns_above_12_and_errors_above_max_gears() {
+    let make_gears = |n: usize| -> Vec<f64> {
+        (0..n)
+            .map(|i| 5.0 - (i as f64) * (4.0 / (n as f64)))
+            .collect()
+    };
+
+    // 13..=MAX_GEARS emits a warning but still passes validation.
+    let warn_v = with_field(
+        "transmission",
+        "gear_ratios",
+        serde_json::json!({"v": make_gears(MAX_GEARS), "est": "many gears"}),
+    );
+    let r = validate_vehicle(&warn_v);
+    assert!(r.is_ok(), "{:#?}", r.issues);
+    assert!(r
+        .warnings()
+        .any(|i| i.path == "components[transmission].gear_ratios"));
+
+    // Above MAX_GEARS emits an error.
+    let bad_v = with_field(
+        "transmission",
+        "gear_ratios",
+        serde_json::json!({"v": make_gears(MAX_GEARS + 1), "est": "too many gears"}),
+    );
+    assert!(has_error(
+        &validate_vehicle(&bad_v),
+        "components[transmission].gear_ratios"
+    ));
+}
