@@ -9,9 +9,13 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["detailed-bodies"]
+detailed-bodies = ["apex-render/detailed-bodies"]
+
 [dependencies]
-apex-spec.workspace = true
-apex-render.workspace = true
+apex-spec = { workspace = true, default-features = false }
+apex-render = { workspace = true, default-features = false }
 serde_json.workspace = true
 glam = "0.30"
 # WebGPU where the browser has it, WebGL2 everywhere else.

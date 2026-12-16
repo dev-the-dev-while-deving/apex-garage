@@ -379,6 +379,11 @@ pub fn knot_pillars(mid: &RoadPoint) -> Vec<Lot> {
     out
 }
 
+/// Callback receiving the `(start, end)` tunnel ranges near a road distance `s`.
+pub type TunnelVisitor<'a> = &'a mut dyn FnMut(&[(f64, f64)]);
+/// Callback receiving the city [`Lot`]s for a road chunk.
+pub type LotVisitor<'a> = &'a mut dyn FnMut(&[Lot]);
+
 /// What a car meets at `(x, y)` and height `z` beside the endless road: a tunnel's walkway and wall, or a city
 /// building. How far through it the point is, m, and the horizontal unit direction back out. `lots` gives the
 /// buildings of a chunk (callers cache it: working them out is far slower than this test).
@@ -387,16 +392,33 @@ pub fn wall(
     x: f64,
     y: f64,
     z: f64,
-    tunnels_near: &dyn Fn(f64) -> Vec<(f64, f64)>,
-    lots: &mut dyn FnMut(u64) -> Vec<Lot>,
+    tunnels_near: &mut dyn FnMut(f64, TunnelVisitor<'_>),
+    lots: &mut dyn FnMut(u64, LotVisitor<'_>),
 ) -> Option<(f64, [f64; 2])> {
     let s = e.locate(x, y, 45.0)?;
+    wall_at(e, s, x, y, z, tunnels_near, lots)
+}
+
+/// Like [`wall`], when the nearest road distance `s` has already been located.
+pub fn wall_at(
+    e: &Endless,
+    s: f64,
+    x: f64,
+    y: f64,
+    z: f64,
+    tunnels_near: &mut dyn FnMut(f64, TunnelVisitor<'_>),
+    lots: &mut dyn FnMut(u64, LotVisitor<'_>),
+) -> Option<(f64, [f64; 2])> {
     let p = e.at(s)?;
     let left = [-p.dir[1], p.dir[0]];
     let d = (x - p.pos[0]) * left[0] + (y - p.pos[1]) * left[1];
     let mut best: Option<(f64, [f64; 2])> = None;
-    if inside(&tunnels_near(s), s, 0.0) {
-        if let Some((depth, side)) = crate::tunnel::wall_depth(d) {
+    if let Some((depth, side)) = crate::tunnel::wall_depth(d) {
+        let mut in_tunnel = false;
+        tunnels_near(s, &mut |ts| {
+            in_tunnel = inside(ts, s, 0.0);
+        });
+        if in_tunnel {
             best = Some((depth, [-left[0] * side, -left[1] * side]));
         }
     }
@@ -414,13 +436,15 @@ pub fn wall(
     if d.abs() > ROAD_WIDTH / 2.0 + PAVE {
         let k = (s / STEP) as u64 / CHUNK as u64;
         for kk in k.saturating_sub(1)..=k + 1 {
-            for l in lots(kk) {
-                if let Some((depth, n)) = l.inside(x, y, z) {
-                    if best.is_none_or(|(b, _)| depth > b) {
-                        best = Some((depth, n));
+            lots(kk, &mut |chunk_lots| {
+                for l in chunk_lots {
+                    if let Some((depth, n)) = l.inside(x, y, z) {
+                        if best.is_none_or(|(b, _)| depth > b) {
+                            best = Some((depth, n));
+                        }
                     }
                 }
-            }
+            });
         }
     }
     best
@@ -460,15 +484,13 @@ mod tests {
         let mut e = Endless::new(2024);
         e.ensure(12_000.0);
         let mut cache = std::collections::HashMap::new();
-        let mut lots = |k: u64| {
-            cache
-                .entry(k)
-                .or_insert_with(|| {
-                    chunk_points(&e, k).map_or(Vec::new(), |p| endless_lots(&e, k, &p))
-                })
-                .clone()
+        let mut lots = |k: u64, f: LotVisitor<'_>| {
+            let entry = cache.entry(k).or_insert_with(|| {
+                chunk_points(&e, k).map_or(Vec::new(), |p| endless_lots(&e, k, &p))
+            });
+            f(entry);
         };
-        let none = |_: f64| Vec::new();
+        let mut none = |_: f64, f: TunnelVisitor<'_>| f(&[]);
         // Seed 2024's first city is about 3.2 km in: walk its kerbs 13 m out and find buildings most of the way.
         let (mut city, mut hit) = (0, 0);
         let mut s = 2400.0;
@@ -479,13 +501,13 @@ mod tests {
                 city += 1;
                 let left = [-p.dir[1], p.dir[0]];
                 let q = [p.pos[0] + left[0] * 13.0, p.pos[1] + left[1] * 13.0];
-                if let Some((_, n)) = wall(&e, q[0], q[1], p.z + 0.5, &none, &mut lots) {
+                if let Some((_, n)) = wall(&e, q[0], q[1], p.z + 0.5, &mut none, &mut lots) {
                     hit += 1;
                     // The way out never points away from the road (it is sideways near a building's corner).
                     assert!(n[0] * left[0] + n[1] * left[1] < 0.1, "{n:?}");
                 }
                 // The road itself is always clear.
-                assert!(wall(&e, p.pos[0], p.pos[1], p.z + 0.5, &none, &mut lots).is_none());
+                assert!(wall(&e, p.pos[0], p.pos[1], p.z + 0.5, &mut none, &mut lots).is_none());
             }
             s += 20.0;
         }
@@ -500,7 +522,7 @@ mod tests {
         if e.biome(p.pos[0], p.pos[1]) != Biome::City {
             let left = [-p.dir[1], p.dir[0]];
             let q = [p.pos[0] + left[0] * 12.0, p.pos[1] + left[1] * 12.0];
-            assert!(wall(&e, q[0], q[1], p.z, &none, &mut lots).is_none());
+            assert!(wall(&e, q[0], q[1], p.z, &mut none, &mut lots).is_none());
         }
     }
 
@@ -513,16 +535,16 @@ mod tests {
             .iter()
             .find(|p| p.bridge > 0.5)
             .expect("a bridge in 40 km");
-        let none = |_: f64| Vec::new();
-        let mut lots = |_: u64| Vec::new();
+        let mut none = |_: f64, f: TunnelVisitor<'_>| f(&[]);
+        let mut lots = |_: u64, f: LotVisitor<'_>| f(&[]);
         let left = [-p.dir[1], p.dir[0]];
         for side in [-1.0, 1.0] {
             let o = (crate::endless::EDGE + 0.6) * side;
             let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
-            let (depth, n) = wall(&e, x, y, p.z + 0.4, &none, &mut lots).expect("parapet");
+            let (depth, n) = wall(&e, x, y, p.z + 0.4, &mut none, &mut lots).expect("parapet");
             assert!(depth > 0.3 && (n[0] * left[0] + n[1] * left[1]) * side < -0.99);
         }
-        assert!(wall(&e, p.pos[0], p.pos[1], p.z + 0.4, &none, &mut lots).is_none());
+        assert!(wall(&e, p.pos[0], p.pos[1], p.z + 0.4, &mut none, &mut lots).is_none());
     }
 
     #[test]
@@ -531,23 +553,26 @@ mod tests {
         e.ensure(40_000.0);
         let t = tunnels(&e, 0.0, 39_000.0);
         let (a, b) = t[0];
-        let near = |s: f64| tunnels(&e, s - 10.0, s + 10.0);
-        let mut no_lots = |_: u64| Vec::new();
+        let mut near = |s: f64, f: TunnelVisitor<'_>| {
+            let ts = tunnels(&e, s - 10.0, s + 10.0);
+            f(&ts);
+        };
+        let mut no_lots = |_: u64, f: LotVisitor<'_>| f(&[]);
         let p = e.at((a + b) * 0.5).unwrap();
         let left = [-p.dir[1], p.dir[0]];
         let at = |d: f64| [p.pos[0] + left[0] * d, p.pos[1] + left[1] * d];
         let q = at(-5.0);
-        let (depth, n) = wall(&e, q[0], q[1], p.z, &near, &mut no_lots).unwrap();
+        let (depth, n) = wall(&e, q[0], q[1], p.z, &mut near, &mut no_lots).unwrap();
         assert!((depth - 0.5).abs() < 0.05, "{depth}");
         assert!(
             n[0] * left[0] + n[1] * left[1] > 0.9,
             "pushed back left, onto the road"
         );
         let q = at(3.0);
-        assert!(wall(&e, q[0], q[1], p.z, &near, &mut no_lots).is_none());
+        assert!(wall(&e, q[0], q[1], p.z, &mut near, &mut no_lots).is_none());
         // Outside the tunnel the verge is open.
         let p = e.at(a - 60.0).unwrap();
         let q = [p.pos[0] - p.dir[1] * 5.5, p.pos[1] + p.dir[0] * 5.5];
-        assert!(wall(&e, q[0], q[1], p.z, &near, &mut no_lots).is_none());
+        assert!(wall(&e, q[0], q[1], p.z, &mut near, &mut no_lots).is_none());
     }
 }

@@ -10,6 +10,7 @@
 //! - V8 GT: "Mercedes-AMG GT S in Sochi, left side.jpg"
 //! - V10: "White Lexus LFA side.jpg"
 
+#[cfg(feature = "detailed-bodies")]
 use glam::Vec3;
 
 use crate::mesh::MeshData;
@@ -27,6 +28,7 @@ pub enum Detailed {
 
 impl Detailed {
     /// The detailed body for a stock vehicle id, if there is one.
+    #[cfg(feature = "detailed-bodies")]
     pub fn for_vehicle(id: &str) -> Option<Self> {
         Some(match id {
             "mazda-mx5-nd2-sport-6mt" => Self::Roadster,
@@ -37,6 +39,12 @@ impl Detailed {
             "v10-supercar-lfa" => Self::V10,
             _ => return None,
         })
+    }
+
+    /// The detailed body for a stock vehicle id, if there is one.
+    #[cfg(not(feature = "detailed-bodies"))]
+    pub fn for_vehicle(_id: &str) -> Option<Self> {
+        None
     }
 
     /// The car's wheels, after its standard rims (sizes from the published tyre sizes).
@@ -140,6 +148,7 @@ impl Detailed {
 }
 
 /// Colours. Paint is white so the car's paint colour tints it; lamps glow.
+#[cfg(feature = "detailed-bodies")]
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Col {
     Paint,
@@ -158,6 +167,7 @@ enum Col {
     Caliper,
 }
 
+#[cfg(feature = "detailed-bodies")]
 impl Col {
     fn rgb(self) -> [f32; 3] {
         match self {
@@ -181,6 +191,7 @@ impl Col {
     }
 }
 
+#[cfg(feature = "detailed-bodies")]
 use Col::*;
 
 /// The meshes a detailed body is drawn with: painted (white, tinted by the paint), trim in its own
@@ -324,6 +335,7 @@ pub struct Placement {
 }
 
 /// A body modelled in Blender (tools/blender), as published dimensions and the exported mesh.
+#[cfg(feature = "detailed-bodies")]
 struct Model {
     bytes: &'static [u8],
     length: f32,
@@ -331,6 +343,7 @@ struct Model {
     height: f32,
 }
 
+#[cfg(feature = "detailed-bodies")]
 fn modelled(which: Detailed) -> Model {
     let (bytes, length, width, height): (&'static [u8], f32, f32, f32) = match which {
         Detailed::Roadster => (include_bytes!("../assets/mx5.mesh"), 3.915, 1.735, 1.23),
@@ -349,12 +362,14 @@ fn modelled(which: Detailed) -> Model {
 }
 
 /// Material classes in the order tools/blender writes them.
+#[cfg(feature = "detailed-bodies")]
 const MODEL_CLASSES: [Col; 14] = [
     Paint, Glass, Soft, Dark, Grille, Chrome, Plate, Under, Head, Tail, Red, Carbon, Satin, Caliper,
 ];
 
 /// Read a modelled body: smooth normals across curves, sharp across creases, one mesh per draw group.
 /// Bytes per vertex: three i16 millimetres, three i8 normal components, one class byte.
+#[cfg(feature = "detailed-bodies")]
 const STRIDE: usize = 10;
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -382,6 +397,7 @@ pub(crate) fn sill_arch_ao(
     (sill_ao * under_ao * arch_ao).clamp(min_ao, 1.0)
 }
 
+#[cfg(feature = "detailed-bodies")]
 fn from_model(m: Model, at: &Placement) -> BodyMeshes {
     let b = m.bytes;
     let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -472,6 +488,7 @@ pub fn piece_drawn(kit: &[(&str, &[u8])], fitted: u64, i: usize) -> bool {
 
 /// Build a detailed body with its kit: the stock pieces, and the upgrade pieces in `fitted` (bits over
 /// [`kit_pieces`]).
+#[cfg(feature = "detailed-bodies")]
 pub fn build(which: Detailed, at: &Placement, fitted: u64) -> BodyMeshes {
     let m = modelled(which);
     let (length, width, height) = (m.length, m.width, m.height);
@@ -497,7 +514,13 @@ pub fn build(which: Detailed, at: &Placement, fitted: u64) -> BodyMeshes {
     out
 }
 
-#[cfg(test)]
+/// Build a detailed body with its kit: returns empty meshes when `detailed-bodies` is disabled.
+#[cfg(not(feature = "detailed-bodies"))]
+pub fn build(_which: Detailed, _at: &Placement, _fitted: u64) -> BodyMeshes {
+    BodyMeshes::default()
+}
+
+#[cfg(all(test, feature = "detailed-bodies"))]
 mod tests {
     use super::*;
 
@@ -566,7 +589,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "detailed-bodies"))]
 mod model_tests {
     use super::*;
 

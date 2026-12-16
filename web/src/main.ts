@@ -13,7 +13,7 @@ import { Governor, pixelStep, effectsFor, shadowsAt, type Quality } from './qual
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
-import { parseFlow, nearMissLabel } from './flow-hud.ts';
+import { parseFlow, FlowHud } from './flow-hud.ts';
 import { dawnCard, booksFromState, readMemory } from './dawn.ts';
 import { chaseOrbit, glide, GLIDE_S, headingOf, titleOrbit, type Orbit } from './title.ts';
 import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './lessons.ts';
@@ -34,7 +34,7 @@ import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
-import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
+import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
 import { readWonders, landAreas, nearestUnfound, markFound, parseFound, arrowTo, hint, wonderKey, FOUND_M, HINT_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
@@ -127,15 +127,54 @@ interface Settings {
   lists: { id: string; name: string }[];
 }
 
-/// HUD text as last written, so a frame only touches the page where something changed: rewriting the same text
-/// every frame still makes the browser restyle the HUD, which shows on slow laptops.
+/// HUD text, element lookup, hidden and class caches so a frame only touches the page where something changed:
+/// rewriting identical text, attributes or classes each frame triggers browser restyles on slow laptops.
 const hudText = new Map<string, string>();
+const hudEls = new Map<string, HTMLElement>();
+const hudHidden = new WeakMap<HTMLElement, boolean>();
+const hudClass = new WeakMap<HTMLElement, string>();
 function txt(id: string, value: string) {
   if (hudText.get(id) === value) return;
   hudText.set(id, value);
-  $(id).textContent = value;
+  let el = hudEls.get(id);
+  if (!el) {
+    el = $(id);
+    hudEls.set(id, el);
+  }
+  el.textContent = value;
+}
+function setHidden(el: HTMLElement, hidden: boolean) {
+  if (hudHidden.get(el) === hidden) return;
+  hudHidden.set(el, hidden);
+  el.hidden = hidden;
+}
+function setClass(el: HTMLElement, cls: string) {
+  if (hudClass.get(el) === cls) return;
+  hudClass.set(el, cls);
+  el.className = cls;
 }
 let rpmLit = -1;
+
+// Cached driving HUD nodes (resolved once at module init to avoid per-frame DOM queries).
+const hudFlowEl = $('hud-flow');
+const flowHud = new FlowHud({
+  root: hudFlowEl,
+  bar: hudFlowEl.querySelector<HTMLElement>('.flow-bar')!,
+  fill: $('flow-fill'),
+  call: $('flow-call'),
+});
+const hudDeltaEl = $('hud-delta');
+const hudAssistsEl = $('hud-assists');
+const asAbsEl = $('as-abs');
+const asTcEl = $('as-tc');
+const asEscEl = $('as-esc');
+const hudMessageEl = $('hud-message');
+const hudDraftEl = $('hud-draft');
+const hudErsEl = $('hud-ers');
+const hudBrakesEl = $('hud-brakes');
+const hudForkEl = $('hud-fork');
+const forkLeftEl = $('fork-left');
+const forkRightEl = $('fork-right');
 
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
@@ -284,6 +323,7 @@ function show(name: string) {
   const prev = screen;
   if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
+  if (name === 'controls') void ensureOwnMusicLoaded();
   updateMenuAudio();
   for (const id of screens) {
     const on = id === name || ((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
@@ -443,6 +483,7 @@ async function boot() {
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
     show('title');
+    if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
     requestAnimationFrame(loop);
     text.textContent = '';
   } catch (e) {
@@ -619,8 +660,10 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => { keys.clear(); touch.release(); });
 // Leaving the tab or app mid-drive pauses, so the car isn't left driving itself.
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') endlessBestSaver.flush();
   if (document.hidden && isDriving()) togglePause();
 });
+window.addEventListener('pagehide', () => endlessBestSaver.flush());
 
 const touch = new TouchControls($('touch'));
 touch.setMode(settings.touchSteer);
@@ -743,6 +786,7 @@ function pollPadMenus() {
 let endlessSeed: number | null = null;
 /// Furthest anyone has driven on an endless road in this browser, m.
 let endlessBest = loadNumber('apex.endless.best', 0);
+const endlessBestSaver = createDeferredSaver<number>('apex.endless.best');
 let endlessRecordShown = false;
 /// The biome the car was last in (index into the generator's biome list), to announce a new one.
 let endlessBiome = 0;
@@ -869,7 +913,15 @@ function startEndless() {
   driveMusic.attach(menuAudio.context);
   if (MUSIC) tapeDeck.start(endlessSeed, 0, settings.sound);
   if (radioOn()) { radio.attach(menuAudio.context); void radio.start(settings.radio); }
-  else if (ownMusicOn()) ownMusic.start(endlessSeed);
+  else if (settings.sound && !settings.beside) {
+    const seed = endlessSeed;
+    void ensureOwnMusicLoaded().then(() => {
+      if (racing && endlessSeed === seed && !radioOn() && ownMusicOn()) {
+        ownMusic.start(seed);
+        refreshPlayer();
+      }
+    });
+  }
   $('hud-player').hidden = MUSIC;
   refreshPlayer();
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
@@ -930,7 +982,7 @@ function leaveEndless() {
   $('film-btn').setAttribute('aria-pressed', 'false');
   game?.clear_endless();
   worldStart(null);
-  $('hud-flow').hidden = true;
+  flowHud.hide();
   applyConditions();
 }
 
@@ -942,9 +994,6 @@ let dawnNumbers = { km: 0, kmh: 0 };
 /// Whether tonight is the day's shared road (TONIGHT'S ROAD on the title screen).
 let dailyRun = false;
 
-/// When the flow call-out should fade, ms (performance.now).
-let flowCallUntil = 0;
-
 /// The flow meter: fill the bar and call out each near miss.
 function updateFlowHud() {
   const g = game;
@@ -952,28 +1001,7 @@ function updateFlowHud() {
   const f = parseFlow(g.flow_state());
   nightNear += f.events.filter((e) => e.kind === 'near').length;
   nightBestStreak = Math.max(nightBestStreak, f.best);
-  const el = $('hud-flow');
-  el.hidden = false;
-  const pct = Math.round(f.level * 100);
-  $('flow-fill').style.width = `${pct}%`;
-  el.querySelector('.flow-bar')!.setAttribute('aria-valuenow', String(pct));
-  el.classList.toggle('hot', f.level > 0.66);
-  el.classList.toggle('draft', f.drafting);
-  const call = $('flow-call');
-  const now = performance.now();
-  const last = f.events[f.events.length - 1];
-  if (last) {
-    call.textContent = last.kind === 'crash' ? 'FLOW LOST' : nearMissLabel(last.close, last.oncoming, f.streak);
-    call.classList.toggle('crash', last.kind === 'crash');
-    call.classList.add('show');
-    flowCallUntil = now + 1100;
-  } else if (f.drafting && now > flowCallUntil) {
-    call.textContent = 'SLIPSTREAM';
-    call.classList.remove('crash');
-    call.classList.add('show');
-    flowCallUntil = now + 200;
-  }
-  if (now > flowCallUntil) call.classList.remove('show');
+  flowHud.update(f, performance.now());
 }
 
 function updateEndlessHud(s: Float32Array) {
@@ -985,7 +1013,7 @@ function updateEndlessHud(s: Float32Array) {
   if (furthest > endlessBest) {
     endlessBest = furthest;
     if (!endlessRecordShown) { endlessRecordShown = true; flash('NEW RECORD! KEEP GOING', 2500); }
-    if (++hudTick % 60 === 0) saveValue('apex.endless.best', endlessBest);
+    endlessBestSaver.markDirty(endlessBest);
   }
   txt('hud-best', `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`);
   const biome = game?.endless_biome() ?? -1;
@@ -1052,6 +1080,8 @@ let route: MapPoint[] = [];
 let taken: Taken[] = [];
 let nextFork: Fork | null = null;
 let forkDecided = -1;
+let shownForkId = -1;
+let forkRightOn: boolean | null = null;
 
 function resetForks() {
   showExplorer(false);
@@ -1064,7 +1094,9 @@ function resetForks() {
   momentStretch = -1;
   nextFork = null;
   forkDecided = -1;
-  $('hud-fork').hidden = true;
+  shownForkId = -1;
+  forkRightOn = null;
+  setHidden(hudForkEl, true);
 }
 
 function updateForks(s: Float32Array) {
@@ -1073,9 +1105,8 @@ function updateForks(s: Float32Array) {
   record(route, { x: car[0], y: car[1], biome: Math.max(0, endlessBiome) });
   nextFork = readFork(game.endless_fork());
   const f = nextFork;
-  const box = $('hud-fork');
   if (!f || f.id === forkDecided) {
-    box.hidden = true;
+    setHidden(hudForkEl, true);
     return;
   }
   // Once the car is clearly on one leg, that leg is the road on.
@@ -1086,27 +1117,31 @@ function updateForks(s: Float32Array) {
   }
   const ahead = f.s - s[S.road];
   if (ahead > ANNOUNCE_M) {
-    box.hidden = true;
+    setHidden(hudForkEl, true);
     return;
   }
-  box.hidden = false;
-  const left = $('fork-left');
-  const right = $('fork-right');
-  left.textContent = `◀ ${Game.biome_name(f.left).toUpperCase()}`;
-  right.textContent = `${Game.biome_name(f.right).toUpperCase()} ▶`;
-  left.style.color = REGION_COLOURS[f.left] ?? '';
-  right.style.color = REGION_COLOURS[f.right] ?? '';
+  setHidden(hudForkEl, false);
+  if (f.id !== shownForkId) {
+    shownForkId = f.id;
+    txt('fork-left', `◀ ${Game.biome_name(f.left).toUpperCase()}`);
+    txt('fork-right', `${Game.biome_name(f.right).toUpperCase()} ▶`);
+    forkLeftEl.style.color = REGION_COLOURS[f.left] ?? '';
+    forkRightEl.style.color = REGION_COLOURS[f.right] ?? '';
+  }
   const offset = lateral(car, game.endless_aim(car[0], car[1], 0), game.endless_aim(car[0], car[1], 8));
   const right_ = takesRight(offset);
-  left.classList.toggle('on', !right_);
-  right.classList.toggle('on', right_);
+  if (right_ !== forkRightOn) {
+    forkRightOn = right_;
+    forkLeftEl.classList.toggle('on', !right_);
+    forkRightEl.classList.toggle('on', right_);
+  }
   txt('fork-dist', forkSign(Math.max(0, ahead)));
 }
 
 /// Take junction `f` by leg (`right` for the right-hand one), for the physics and the drawing alike.
 function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
   forkDecided = f.id;
-  $('hud-fork').hidden = true;
+  setHidden(hudForkEl, true);
   const ok = game?.choose_fork(f.id, right) ?? false;
   worker?.postMessage({ type: 'fork', cell: f.id, right });
   const biome = right ? f.right : f.left;
@@ -1377,7 +1412,7 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
   const fuel = roadside.fuel;
   const ahead = roadside.ahead(road, Kind.Fuel);
   txt('hud-delta', `FUEL ${fuel.toFixed(1)} L${ahead !== null && fuel < TANK_L * 0.6 ? ` · STATION ${(ahead / 1000).toFixed(1)} KM` : ''}${roadside.checkpoints > 0 ? ` · CP ${roadside.checkpoints}` : ''}`);
-  $('hud-delta').className = fuel < LOW_L ? 'warn small' : 'good small';
+  setClass(hudDeltaEl, fuel < LOW_L ? 'warn small' : 'good small');
   // Stopped at a stall, viewpoint or village: the camera swings slowly round the car and the view.
   if (roadside.panning && !cinema.on) {
     game.set_camera_rig(4, 0, 2.2 + roadside.panT * 0.16, 0.18, 13);
@@ -1481,10 +1516,11 @@ const assists = (): Assists => modeAssists(mode);
 
 function showAssistChips() {
   const a = assists();
-  $('hud-assists').hidden = !(a.abs || a.traction_control || a.stability_control);
-  $('as-abs').hidden = !a.abs;
-  $('as-tc').hidden = !a.traction_control;
-  $('as-esc').hidden = !a.stability_control;
+  setHidden(hudAssistsEl, !(a.abs || a.traction_control || a.stability_control));
+  setHidden(asAbsEl, !a.abs);
+  setHidden(asTcEl, !a.traction_control);
+  setHidden(asEscEl, !a.stability_control);
+  setClass(asEscEl, 'chip on');
   // Fun mode shifts for you; the others get gear buttons above the pedals.
   touch.showShift(mode !== 'fun');
   touch.release();
@@ -1707,6 +1743,7 @@ function togglePause() {
   ownMusic.setPaused(paused);
   radio.setPaused(paused);
   if (paused) {
+    endlessBestSaver.flush();
     fillPause();
     show('pause');
   } else {
@@ -1718,7 +1755,7 @@ function quit() {
   racing = false;
   paused = false;
   finished = false;
-  if (endlessSeed !== null) saveValue('apex.endless.best', endlessBest);
+  endlessBestSaver.flush();
   leaveEndless();
   stopGuide();
   ownMusic.stop();
@@ -1780,15 +1817,14 @@ function stopGuide() {
 }
 
 function flash(text: string, ms: number) {
-  const el = $('hud-message');
-  if (isOpen(el) && el.textContent !== text) {
+  if (isOpen(hudMessageEl) && hudMessageEl.textContent !== text) {
     // A new message over an old one: play its entrance again.
-    el.classList.remove('again');
-    void el.offsetWidth;
-    el.classList.add('again');
+    hudMessageEl.classList.remove('again');
+    void hudMessageEl.offsetWidth;
+    hudMessageEl.classList.add('again');
   }
-  el.textContent = text;
-  fadeShow(el);
+  hudMessageEl.textContent = text;
+  fadeShow(hudMessageEl);
   messageUntil = performance.now() + ms;
 }
 
@@ -1835,32 +1871,31 @@ function updateHud(s: Float32Array, now: number) {
   txt('hud-fuel', l100 > 0 && l100 < 200 ? `${l100.toFixed(1)} L/100` : '-');
   tyreEls.forEach((el, i) => {
     const g = s[S.grip + i];
-    el.className = g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '';
+    setClass(el, g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '');
   });
   // Slipstream: how much drag the vehicle ahead is taking away. Brakes: cold carbon bites less, overcooked
   // brakes fade (both from the physics).
   const draft = s[S.draft] ?? 0;
-  $('hud-draft').hidden = !(draft > 0.05);
+  setHidden(hudDraftEl, !(draft > 0.05));
   if (draft > 0.05) txt('hud-draft', `SLIPSTREAM -${Math.round(draft * 100)}% DRAG`);
   const bite = s[S.brakeBite] ?? 1;
   // The hybrid store: shown while it is not full, lit while it runs out.
   const store = s[S.store];
-  $('hud-ers').hidden = !(store >= 0 && store < 0.98);
+  setHidden(hudErsEl, !(store >= 0 && store < 0.98));
   if (store >= 0 && store < 0.98) {
     txt('hud-ers', store < 0.05 ? 'BATTERY EMPTY -120 KW' : `BATTERY ${Math.round(store * 100)}%`);
-    $('hud-ers').className = `chip ${store < 0.05 ? 'active' : ''}`;
+    setClass(hudErsEl, `chip ${store < 0.05 ? 'active' : ''}`);
   }
-  $('hud-brakes').hidden = !(bite < 0.97);
+  setHidden(hudBrakesEl, !(bite < 0.97));
   if (bite < 0.97) {
     txt('hud-brakes', s[S.brakeTemp] > 500 ? 'BRAKES FADING' : 'BRAKES COLD');
-    $('hud-brakes').className = `chip ${s[S.brakeTemp] > 500 ? 'active' : ''}`;
+    setClass(hudBrakesEl, `chip ${s[S.brakeTemp] > 500 ? 'active' : ''}`);
   }
-  if (!$('hud-assists').hidden) {
-    $('as-abs').className = `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`;
-    $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;
-    $('as-esc').className = 'chip on';
+  if (hudHidden.get(hudAssistsEl) !== true) {
+    setClass(asAbsEl, `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`);
+    setClass(asTcEl, `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`);
   }
-  if (now > messageUntil) fadeHide($('hud-message'));
+  if (now > messageUntil) fadeHide(hudMessageEl);
 }
 
 function fillPause() {
@@ -2003,6 +2038,11 @@ $<HTMLInputElement>('set-volume').oninput = (e) => {
 };
 // ---------- Your own music (own-music.ts) ----------
 
+let ownMusicLoaded: Promise<void> | null = null;
+function ensureOwnMusicLoaded(): Promise<void> {
+  if (!ownMusicLoaded) ownMusicLoaded = ownMusic.load().then(() => { showOwnCount(); refreshPlayer(); });
+  return ownMusicLoaded;
+}
 function showOwnCount() {
   const n = ownMusic.tracks.length;
   txt('own-count', n ? `${n} SONG${n > 1 ? 'S' : ''}` : 'NO SONGS');
@@ -2015,6 +2055,7 @@ $<HTMLInputElement>('own-files').onchange = async (e) => {
   const input = e.target as HTMLInputElement;
   if (!input.files?.length) return;
   try {
+    await ensureOwnMusicLoaded();
     const n = await ownMusic.add(input.files);
     if (!n) flash('NO MUSIC FILES IN THAT PICK', 2500);
   } catch (err) {
@@ -2025,6 +2066,7 @@ $<HTMLInputElement>('own-files').onchange = async (e) => {
   showOwnCount();
 };
 $('own-clear').onclick = async () => {
+  await ensureOwnMusicLoaded();
   await ownMusic.clear();
   showOwnCount();
 };
@@ -2038,6 +2080,7 @@ $<HTMLInputElement>('set-beside').onchange = (e) => {
   settings.beside = (e.target as HTMLInputElement).checked;
   saveSettings();
   syncSettings();
+  if (settings.sound && !settings.beside) void ensureOwnMusicLoaded();
 };
 ownMusic.onSong = () => refreshPlayer();
 
@@ -2128,7 +2171,6 @@ radio.onSong = (t) => {
   link.href = t.link;
   refreshPlayer();
 };
-
 // ---------- The music player on the drive screen (player.ts) ----------
 
 function tuneIn(id: string) {
@@ -2146,10 +2188,21 @@ function musicNext() {
 /// Music on or off (N).
 function musicToggle() {
   if (radioOn() || radio.playing) { ownMusic.stop(); radio.attach(menuAudio.context); radio.toggle(settings.radio); }
-  else if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(endlessSeed ?? 1);
-  else {
+  else if (ownMusic.playing) ownMusic.stop();
+  else if (settings.beside || !settings.sound) {
     flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A STATION IN THE PLAYER (TOP RIGHT)', 2500);
     player.toggleList(false);
+  } else {
+    const seed = endlessSeed;
+    void ensureOwnMusicLoaded().then(() => {
+      if (!racing || endlessSeed !== seed || radioOn() || radio.playing) return;
+      if (ownMusicOn() || ownMusic.playing) ownMusic.toggle(seed ?? 1);
+      else {
+        flash(settings.beside ? 'PLAYING BESIDE ANOTHER APP' : 'PICK A STATION IN THE PLAYER (TOP RIGHT)', 2500);
+        player.toggleList(false);
+      }
+      refreshPlayer();
+    });
   }
   refreshPlayer();
 }
@@ -2225,7 +2278,6 @@ function refreshPlayer() {
 }
 // The play state can change on its own (a song ends, a station fails), so check once a second.
 window.setInterval(refreshPlayer, 1000);
-void ownMusic.load().then(showOwnCount);
 
 // Browsers only allow sound after a click or key press, so turning it on is a good moment to start it.
 $('set-sound').addEventListener('change', () => {
@@ -2236,6 +2288,7 @@ for (const [id, key] of [['set-mph', 'mph'], ['set-fps', 'fps'], ['set-touch', '
     settings[key] = (e.target as HTMLInputElement).checked;
     saveSettings();
     syncSettings();
+    if (key === 'sound' && settings.sound && !settings.beside) void ensureOwnMusicLoaded();
   };
 }
 for (const b of all('[data-tsteer]')) b.onclick = async () => {
