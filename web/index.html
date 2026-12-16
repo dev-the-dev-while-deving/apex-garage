@@ -7,11 +7,15 @@
 <meta name="description" content="A midnight run on an endless road, with real physics, in your browser.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link id="fonts-css" rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Inter:wght@400;500;600&display=swap">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet"></noscript>
 <link rel="stylesheet" href="style.css">
 <link rel="modulepreload" href="pkg/apex_web.js">
-<!-- The renderer module is the biggest download: start it with the page, not after the script asks for it. -->
+<!-- Start downloading renderer and physics modules with the page so they overlap with GPU setup. -->
 <link rel="preload" href="pkg/apex_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="modulepreload" href="sim-worker.js">
+<link rel="modulepreload" href="pkg/apex_web_sim.js">
+<link rel="preload" href="pkg/apex_web_sim_bg.wasm" as="fetch" type="application/wasm" crossorigin>
 </head>
 <body>
 <canvas id="view" aria-label="The road"></canvas>

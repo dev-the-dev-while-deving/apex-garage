@@ -56,6 +56,29 @@ pub trait Ground: Send + Sync {
         self.sample(x, y)
     }
 
+    /// Ground height at `(x, y)` under something at height `z`. Override to skip surface classification and
+    /// finite-difference normals when only height is needed.
+    fn height_at(&self, x: f64, y: f64, z: f64) -> f64 {
+        self.sample_at(x, y, z).height
+    }
+
+    /// Ground height and upward unit normal at `(x, y)` under something at height `z`. Override to skip
+    /// surface classification when the surface is unused.
+    fn height_normal_at(&self, x: f64, y: f64, z: f64) -> (f64, DVec3) {
+        let hit = self.sample_at(x, y, z);
+        (hit.height, hit.normal)
+    }
+
+    /// Constant height if the entire ground is a flat horizontal plane.
+    fn flat_height(&self) -> Option<f64> {
+        None
+    }
+
+    /// Upper bound on road grade (rise over run) while on paved road, if bounded.
+    fn max_on_road_grade(&self) -> Option<f64> {
+        None
+    }
+
     /// Barriers: how far a point at height `z` is through one, m, and the horizontal unit direction back out.
     /// `None` where there is no barrier.
     fn wall(&self, _x: f64, _y: f64, _z: f64) -> Option<(f64, DVec3)> {
@@ -111,6 +134,22 @@ impl Ground for FlatGround {
             surface: self.surface,
         }
     }
+
+    fn height_at(&self, _x: f64, _y: f64, _z: f64) -> f64 {
+        self.height
+    }
+
+    fn height_normal_at(&self, _x: f64, _y: f64, _z: f64) -> (f64, DVec3) {
+        (self.height, DVec3::Z)
+    }
+
+    fn flat_height(&self) -> Option<f64> {
+        Some(self.height)
+    }
+
+    fn max_on_road_grade(&self) -> Option<f64> {
+        Some(0.0)
+    }
 }
 
 /// Ground defined by a height function and a surface function. Normals come from finite differences.
@@ -125,15 +164,24 @@ where
     S: Fn(f64, f64) -> Surface + Send + Sync,
 {
     fn sample(&self, x: f64, y: f64) -> GroundHit {
+        let (height, normal) = self.height_normal_at(x, y, 0.0);
+        GroundHit {
+            height,
+            normal,
+            surface: (self.surface)(x, y),
+        }
+    }
+
+    fn height_at(&self, x: f64, y: f64, _z: f64) -> f64 {
+        (self.height)(x, y)
+    }
+
+    fn height_normal_at(&self, x: f64, y: f64, _z: f64) -> (f64, DVec3) {
         const E: f64 = 0.05;
         let h = (self.height)(x, y);
         let dx = ((self.height)(x + E, y) - (self.height)(x - E, y)) / (2.0 * E);
         let dy = ((self.height)(x, y + E) - (self.height)(x, y - E)) / (2.0 * E);
-        GroundHit {
-            height: h,
-            normal: DVec3::new(-dx, -dy, 1.0).normalize(),
-            surface: (self.surface)(x, y),
-        }
+        (h, DVec3::new(-dx, -dy, 1.0).normalize())
     }
 }
 
@@ -158,6 +206,7 @@ impl Surface {
 /// and the track's hills (see [`apex_spec::Terrain`]).
 pub struct TrackGround {
     terrain: apex_spec::Terrain,
+    max_grade: f64,
 }
 
 /// Corners tighter than this radius (m) get kerbs.
@@ -165,9 +214,23 @@ pub const KERB_RADIUS: f64 = apex_spec::KERB_RADIUS;
 
 impl TrackGround {
     pub fn new(track: &apex_spec::Track) -> Self {
-        Self {
-            terrain: apex_spec::Terrain::new(track),
-        }
+        let terrain = apex_spec::Terrain::new(track);
+        let max_grade = if terrain.is_hilly() {
+            let pts = track.centreline(2.0);
+            let n = pts.len();
+            let mut g = 0.0f64;
+            for i in 0..n {
+                let (p, q) = (pts[i], pts[(i + 1) % n]);
+                let len = (q.pos[0] - p.pos[0]).hypot(q.pos[1] - p.pos[1]);
+                if len > 1e-6 {
+                    g = g.max((q.z - p.z).abs() / len);
+                }
+            }
+            g
+        } else {
+            0.0
+        };
+        Self { terrain, max_grade }
     }
 
     pub fn terrain(&self) -> &apex_spec::Terrain {
@@ -201,6 +264,23 @@ impl Ground for TrackGround {
             normal: DVec3::new(n[0], n[1], n[2]),
             surface: track_surface(patch),
         }
+    }
+
+    fn height_at(&self, x: f64, y: f64, z: f64) -> f64 {
+        self.terrain.height_at(x, y, z)
+    }
+
+    fn height_normal_at(&self, x: f64, y: f64, z: f64) -> (f64, DVec3) {
+        let (height, n) = self.terrain.height_normal_at(x, y, z);
+        (height, DVec3::new(n[0], n[1], n[2]))
+    }
+
+    fn flat_height(&self) -> Option<f64> {
+        (!self.terrain.is_hilly()).then_some(0.0)
+    }
+
+    fn max_on_road_grade(&self) -> Option<f64> {
+        Some(self.max_grade)
     }
 
     fn wall(&self, x: f64, y: f64, z: f64) -> Option<(f64, DVec3)> {
@@ -328,6 +408,35 @@ impl Ground for EndlessGround {
         hit
     }
 
+    fn height_at(&self, x: f64, y: f64, z: f64) -> f64 {
+        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+        let h = e.height(x, y);
+        if h > z + apex_spec::endless::UNDER_DECK {
+            let (under_h, _) = e.height_normal_at(x, y, z);
+            if under_h < h - apex_spec::endless::UNDER_DECK {
+                return under_h;
+            }
+        }
+        h
+    }
+
+    fn height_normal_at(&self, x: f64, y: f64, z: f64) -> (f64, DVec3) {
+        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+        let (mut height, mut n) = e.height_normal(x, y);
+        if height > z + apex_spec::endless::UNDER_DECK {
+            let (under_h, under_n) = e.height_normal_at(x, y, z);
+            if under_h < height - apex_spec::endless::UNDER_DECK {
+                height = under_h;
+                n = under_n;
+            }
+        }
+        (height, DVec3::new(n[0], n[1], n[2]))
+    }
+
+    fn max_on_road_grade(&self) -> Option<f64> {
+        Some(apex_spec::endless::MAX_GRADE)
+    }
+
     /// The rivers and lakes the renderer draws, with the current their waves run with.
     fn water(&self, x: f64, y: f64) -> Option<WaterHit> {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());
@@ -358,16 +467,27 @@ impl Ground for EndlessGround {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());
         let mut cache: Option<std::sync::MutexGuard<'_, WallCache>> = None;
         let mut deepest: Option<(usize, f64, DVec3)> = None;
-        e.locate_many(points, 45.0, |idx, s| {
+        // Only near a junction's island is it worth asking about one.
+        let gores = e
+            .gores()
+            .any(|g| points.iter().any(|&(x, y)| g.near(x, y, 2.0)));
+        e.locate_many_on(points, 45.0, |idx, s, line| {
             let (x, y) = points[idx];
-            let Some(p) = e.at(s) else {
+            let Some(p) = e.line_at(line, s) else {
                 return;
             };
+            // Tunnels and buildings stand only by the road being driven (as in `apex_spec::city::wall_at`).
+            let main = line == 0;
             let left = [-p.dir[1], p.dir[0]];
             let d = (x - p.pos[0]) * left[0] + (y - p.pos[1]) * left[1];
-            let tunnel_hit = apex_spec::tunnel::wall_depth(d);
-            let check_lots = d.abs() > apex_spec::endless::ROAD_WIDTH / 2.0 + apex_spec::city::PAVE;
-            let mut best: Option<(f64, [f64; 2])> = None;
+            let tunnel_hit = apex_spec::tunnel::wall_depth(d).filter(|_| main);
+            let check_lots =
+                main && d.abs() > apex_spec::endless::ROAD_WIDTH / 2.0 + apex_spec::city::PAVE;
+            let mut best: Option<(f64, [f64; 2])> = if gores {
+                apex_spec::city::gore_wall(&e, x, y, z)
+            } else {
+                None
+            };
             if let Some((depth, side)) = tunnel_hit {
                 let cache = cache
                     .get_or_insert_with(|| self.walls.lock().unwrap_or_else(|p| p.into_inner()));

@@ -14,7 +14,7 @@ use glam::{DQuat, DVec3};
 
 use crate::controls::Controls;
 use crate::energy::EnergyLedger;
-use crate::ground::Ground;
+use crate::ground::{Ground, Surface};
 use crate::mode::{Mode, ModeSettings};
 use crate::params::{ParamsError, VehicleParams};
 use crate::powertrain::{omega_to_rpm, PowertrainState};
@@ -484,10 +484,16 @@ impl Vehicle {
         let mut film = [0.0f64; 4];
         let mut strut = [0.0f64; 4];
         let mut damper_force = [0.0f64; 4];
+        let mut max_wheel_ground_z = f64::NEG_INFINITY;
+        let mut all_wheels_contact = true;
+        let mut all_wheels_paved = true;
         for (i, cp) in p.corners.iter().enumerate() {
             let w = &mut self.wheels[i];
             let mount = self.body.to_world(cp.mount);
             let hit = ground.sample_at(mount.x, mount.y, mount.z);
+            max_wheel_ground_z = max_wheel_ground_z.max(hit.height);
+            all_wheels_paved &=
+                hit.surface == Surface::ASPHALT || hit.surface == Surface::WET_ASPHALT;
             let n = hit.normal;
             let n_up = n.dot(up);
             let r = cp.tyre.radius;
@@ -535,8 +541,14 @@ impl Vehicle {
                 w.contact = false;
                 w.compression = 0.0;
                 w.compression_rate = 0.0;
+                all_wheels_contact = false;
             }
         }
+        let clearance = BodyGroundClearance {
+            max_wheel_ground_z,
+            all_wheels_contact,
+            all_wheels_paved,
+        };
         for (l, r) in [(0usize, 1usize), (2, 3)] {
             if self.wheels[l].contact && self.wheels[r].contact {
                 let f = p.corners[l].suspension.anti_roll
@@ -969,7 +981,7 @@ impl Vehicle {
         // --- Forces on the body.
         let body = &mut self.body;
         body.apply_force(DVec3::new(0.0, 0.0, -p.mass * env.gravity));
-        self.energy.body_ground_j += body_ground(body, p, ground, dt);
+        self.energy.body_ground_j += body_ground(body, p, ground, clearance, dt);
         self.energy.water_j += water_body(body, p, &self.water, dt);
         for i in 0..4 {
             // Tyres ploughing through water: a river or lake (drag on the part of each one under it, against the
@@ -1128,10 +1140,6 @@ const BODY_STIFFNESS: f64 = 25.0;
 /// Friction of bodywork sliding on the ground (painted metal and plastic on asphalt or grass). Estimated.
 const BODY_FRICTION: f64 = 0.5;
 
-/// The body box touching the ground: when the car has rolled over or lands nose first, its corners (at the
-/// height of the centre of gravity and at the roof) are pushed out of the ground and slide with friction,
-/// instead of the car falling through it. In normal driving nothing below the wheels' reach touches. Returns
-/// the work the ground took out of the car this step, J.
 /// Density of fresh water, kg/m³ (published: 1000 at 4 °C, 998 at 20 °C).
 const WATER_DENSITY: f64 = 1000.0;
 /// Drag coefficient of a car's body or a tyre pushed through water (estimated: a bluff box, Cd about 1).
@@ -1236,12 +1244,66 @@ fn water_body(body: &mut RigidBody, p: &VehicleParams, water: &WaterCache, dt: f
     work
 }
 
-fn body_ground(body: &mut RigidBody, p: &VehicleParams, ground: &dyn Ground, dt: f64) -> f64 {
+/// Wheel clearance summary collected during suspension sampling for [`body_ground`]'s broad-phase guard.
+#[derive(Clone, Copy, Debug)]
+struct BodyGroundClearance {
+    max_wheel_ground_z: f64,
+    all_wheels_contact: bool,
+    all_wheels_paved: bool,
+}
+
+/// The body box touching the ground: when the car has rolled over or lands nose first, its corners (at the
+/// height of the centre of gravity and at the roof) are pushed out of the ground and slide with friction,
+/// instead of the car falling through it. In normal driving nothing below the wheels' reach touches. Returns
+/// the work the ground took out of the car this step, J.
+fn body_ground(
+    body: &mut RigidBody,
+    p: &VehicleParams,
+    ground: &dyn Ground,
+    clearance: BodyGroundClearance,
+    dt: f64,
+) -> f64 {
     let (l, w, roof) = (
         p.footprint.half_length,
         p.footprint.half_width,
         p.roof_above_cg,
     );
+    let ex = body.rot * DVec3::X;
+    let ey = body.rot * DVec3::Y;
+    let ez = body.rot * DVec3::Z;
+    let min_bot_z = body.pos.z - l * ex.z.abs() - w * ey.z.abs();
+    let min_corner_z = min_bot_z + (roof * ez.z).min(0.0);
+
+    // Broad-phase 1: on a flat ground plane, no corner can penetrate if the lowest corner sits above the plane.
+    if let Some(flat_h) = ground.flat_height() {
+        if min_corner_z >= flat_h + 1e-9 {
+            return 0.0;
+        }
+    }
+
+    // Broad-phase 2: upright on bounded-grade paved road with all 4 wheels in contact, each corner's ground
+    // height is bounded by the highest wheel ground height plus overhang * max_grade.
+    if clearance.all_wheels_contact && clearance.all_wheels_paved && ez.z > 0.9 {
+        if let Some(max_grade) = ground.max_on_road_grade() {
+            let mut max_overhang_bot = 0.0f64;
+            let mut max_overhang_top = 0.0f64;
+            for (cx, cy, idx) in [(l, w, 0usize), (l, -w, 1), (-l, w, 2), (-l, -w, 3)] {
+                let m = p.corners[idx].mount;
+                let dxy2 = (cx - m.x).powi(2) + (cy - m.y).powi(2);
+                max_overhang_bot = max_overhang_bot.max((dxy2 + m.z * m.z).sqrt());
+                max_overhang_top = max_overhang_top.max((dxy2 + (roof - m.z).powi(2)).sqrt());
+            }
+            const EXTRA_MARGIN: f64 = 0.05;
+            let clear_bot = min_bot_z
+                > clearance.max_wheel_ground_z + max_overhang_bot * max_grade + EXTRA_MARGIN;
+            let clear_top = min_bot_z + roof * ez.z
+                > clearance.max_wheel_ground_z + max_overhang_top * max_grade + EXTRA_MARGIN;
+            if clear_bot && clear_top {
+                return 0.0;
+            }
+        }
+    }
+
     let k = BODY_STIFFNESS * p.mass * 9.81 / 0.04;
     let c = 0.5 * (k * p.mass * 0.25).sqrt();
     let mut work = 0.0;
@@ -1249,9 +1311,12 @@ fn body_ground(body: &mut RigidBody, p: &VehicleParams, ground: &dyn Ground, dt:
         for y in [-w, w] {
             for z in [0.0, roof] {
                 let at = body.to_world(DVec3::new(x, y, z));
-                let hit = ground.sample_at(at.x, at.y, at.z);
-                let n = hit.normal;
-                let depth = (hit.height - at.z) * n.z;
+                let h = ground.height_at(at.x, at.y, at.z);
+                if at.z >= h {
+                    continue;
+                }
+                let (h, n) = ground.height_normal_at(at.x, at.y, at.z);
+                let depth = (h - at.z) * n.z;
                 if depth <= 0.0 {
                     continue;
                 }
@@ -1568,6 +1633,396 @@ mod tests {
         assert_eq!(
             fun_locked, 0,
             "ABS must prevent front wheel lockup while braking in reverse"
+        );
+    }
+
+    struct CountingGround<G> {
+        inner: G,
+        sample_at_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        height_at_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        height_normal_at_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl<G: Ground> CountingGround<G> {
+        fn new(
+            inner: G,
+        ) -> (
+            Self,
+            std::sync::Arc<std::sync::atomic::AtomicUsize>,
+            std::sync::Arc<std::sync::atomic::AtomicUsize>,
+            std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        ) {
+            let sample_at_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let height_at_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let height_normal_at_calls =
+                std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            (
+                Self {
+                    inner,
+                    sample_at_calls: sample_at_calls.clone(),
+                    height_at_calls: height_at_calls.clone(),
+                    height_normal_at_calls: height_normal_at_calls.clone(),
+                },
+                sample_at_calls,
+                height_at_calls,
+                height_normal_at_calls,
+            )
+        }
+    }
+
+    impl<G: Ground> Ground for CountingGround<G> {
+        fn sample(&self, x: f64, y: f64) -> crate::ground::GroundHit {
+            self.inner.sample(x, y)
+        }
+
+        fn sample_at(&self, x: f64, y: f64, z: f64) -> crate::ground::GroundHit {
+            self.sample_at_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.sample_at(x, y, z)
+        }
+
+        fn height_at(&self, x: f64, y: f64, z: f64) -> f64 {
+            self.height_at_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.height_at(x, y, z)
+        }
+
+        fn height_normal_at(&self, x: f64, y: f64, z: f64) -> (f64, DVec3) {
+            self.height_normal_at_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.height_normal_at(x, y, z)
+        }
+
+        fn flat_height(&self) -> Option<f64> {
+            self.inner.flat_height()
+        }
+
+        fn max_on_road_grade(&self) -> Option<f64> {
+            self.inner.max_on_road_grade()
+        }
+
+        fn water(&self, x: f64, y: f64) -> Option<crate::ground::WaterHit> {
+            self.inner.water(x, y)
+        }
+
+        fn pool(&self, x: f64, y: f64) -> f64 {
+            self.inner.pool(x, y)
+        }
+
+        fn wall(&self, x: f64, y: f64, z: f64) -> Option<(f64, DVec3)> {
+            self.inner.wall(x, y, z)
+        }
+    }
+
+    /// Reference unguarded body-ground contact using `Ground::sample_at` on all 8 corners.
+    fn body_ground_reference(
+        body: &mut RigidBody,
+        p: &VehicleParams,
+        ground: &dyn Ground,
+        dt: f64,
+    ) -> f64 {
+        let (l, w, roof) = (
+            p.footprint.half_length,
+            p.footprint.half_width,
+            p.roof_above_cg,
+        );
+        let k = BODY_STIFFNESS * p.mass * 9.81 / 0.04;
+        let c = 0.5 * (k * p.mass * 0.25).sqrt();
+        let mut work = 0.0;
+        for x in [-l, l] {
+            for y in [-w, w] {
+                for z in [0.0, roof] {
+                    let at = body.to_world(DVec3::new(x, y, z));
+                    let hit = ground.sample_at(at.x, at.y, at.z);
+                    let n = hit.normal;
+                    let depth = (hit.height - at.z) * n.z;
+                    if depth <= 0.0 {
+                        continue;
+                    }
+                    let v = body.point_velocity(at);
+                    let vn = v.dot(n);
+                    let push = (k * depth - c * vn).max(0.0);
+                    let slide = v - n * vn;
+                    let rub = -slide / slide.length().max(0.05) * BODY_FRICTION * push;
+                    let f = n * push + rub;
+                    body.apply_force_at(f, at);
+                    work -= f.dot(v) * dt;
+                }
+            }
+        }
+        work
+    }
+
+    #[test]
+    fn body_ground_makes_zero_queries_on_flat_and_paved_upright_driving() {
+        use std::sync::atomic::Ordering;
+
+        let spec = apex_spec::parse_vehicle(MX5).unwrap();
+
+        // 1. FlatGround
+        {
+            let (ground, sample_at, height_at, height_normal_at) =
+                CountingGround::new(FlatGround::default());
+            let mut world = World::new(Box::new(ground), Environment::default());
+            let id = world
+                .add_spec(&spec, Mode::Realistic, 0.0, 0.0, 0.0)
+                .unwrap();
+            for _ in 0..200 {
+                world.substep_once();
+            }
+            sample_at.store(0, Ordering::Relaxed);
+            height_at.store(0, Ordering::Relaxed);
+            height_normal_at.store(0, Ordering::Relaxed);
+            for _ in 0..100 {
+                world.set_controls(
+                    id,
+                    Controls {
+                        throttle: 0.5,
+                        ..Default::default()
+                    },
+                );
+                world.substep_once();
+            }
+            assert_eq!(sample_at.load(Ordering::Relaxed), 400);
+            assert_eq!(height_at.load(Ordering::Relaxed), 0);
+            assert_eq!(height_normal_at.load(Ordering::Relaxed), 0);
+        }
+
+        // 2. Hilly TrackGround on paved asphalt
+        {
+            const HILL_LOOP: &str = include_str!("../../../tracks/hill-loop.json");
+            let track = apex_spec::parse_track(HILL_LOOP).unwrap();
+            let (ground, sample_at, height_at, height_normal_at) =
+                CountingGround::new(crate::ground::TrackGround::new(&track));
+            let mut world = World::new(Box::new(ground), Environment::default());
+            let id = world
+                .add_spec(&spec, Mode::Realistic, 0.0, 0.0, 0.0)
+                .unwrap();
+            for _ in 0..200 {
+                world.substep_once();
+            }
+            sample_at.store(0, Ordering::Relaxed);
+            height_at.store(0, Ordering::Relaxed);
+            height_normal_at.store(0, Ordering::Relaxed);
+            for _ in 0..100 {
+                world.set_controls(
+                    id,
+                    Controls {
+                        throttle: 0.4,
+                        ..Default::default()
+                    },
+                );
+                world.substep_once();
+            }
+            assert_eq!(sample_at.load(Ordering::Relaxed), 400);
+            assert_eq!(height_at.load(Ordering::Relaxed), 0);
+            assert_eq!(height_normal_at.load(Ordering::Relaxed), 0);
+        }
+
+        // 3. EndlessGround on paved asphalt
+        {
+            let mut road = apex_spec::Endless::new(42);
+            road.ensure(500.0);
+            let p0 = road.at(50.0).unwrap();
+            let yaw = p0.dir[1].atan2(p0.dir[0]);
+            let road = std::sync::Arc::new(std::sync::RwLock::new(road));
+            let (ground, sample_at, height_at, height_normal_at) =
+                CountingGround::new(crate::ground::EndlessGround::new(road));
+            let mut world = World::new(Box::new(ground), Environment::default());
+            let id = world
+                .add_spec(&spec, Mode::Realistic, p0.pos[0], p0.pos[1], yaw)
+                .unwrap();
+            for _ in 0..200 {
+                world.substep_once();
+            }
+            sample_at.store(0, Ordering::Relaxed);
+            height_at.store(0, Ordering::Relaxed);
+            height_normal_at.store(0, Ordering::Relaxed);
+            for _ in 0..100 {
+                world.set_controls(
+                    id,
+                    Controls {
+                        throttle: 0.3,
+                        ..Default::default()
+                    },
+                );
+                world.substep_once();
+            }
+            assert_eq!(sample_at.load(Ordering::Relaxed), 400);
+            assert_eq!(height_at.load(Ordering::Relaxed), 0);
+            assert_eq!(height_normal_at.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn body_ground_matches_reference_across_ramps_crests_banks_compressions_and_rollovers() {
+        use std::sync::atomic::Ordering;
+
+        let spec = apex_spec::parse_vehicle(MX5).unwrap();
+        let params = VehicleParams::from_spec(&spec).unwrap();
+        let dt = 0.001;
+
+        let check_case = |label: &str,
+                          ground: &dyn Ground,
+                          pos: DVec3,
+                          rot: DQuat,
+                          vel: DVec3,
+                          ang_vel: DVec3,
+                          expect_contact: bool| {
+            let mut body_guarded = RigidBody::new(params.mass, params.inertia);
+            body_guarded.pos = pos;
+            body_guarded.rot = rot;
+            body_guarded.vel = vel;
+            body_guarded.ang_vel = ang_vel;
+            let mut body_ref = body_guarded.clone();
+
+            let up = rot * DVec3::Z;
+            let mut max_wheel_ground_z = f64::NEG_INFINITY;
+            let mut all_wheels_contact = true;
+            let mut all_wheels_paved = true;
+            for cp in &params.corners {
+                let mount = body_guarded.to_world(cp.mount);
+                let hit = ground.sample_at(mount.x, mount.y, mount.z);
+                max_wheel_ground_z = max_wheel_ground_z.max(hit.height);
+                all_wheels_paved &=
+                    hit.surface == Surface::ASPHALT || hit.surface == Surface::WET_ASPHALT;
+                let n_up = hit.normal.dot(up);
+                let length = if n_up > 0.2 {
+                    (hit.normal
+                        .dot(mount - DVec3::new(mount.x, mount.y, hit.height))
+                        - cp.tyre.radius)
+                        / n_up
+                } else {
+                    f64::INFINITY
+                };
+                if length >= cp.suspension.travel {
+                    all_wheels_contact = false;
+                }
+            }
+            let clearance = BodyGroundClearance {
+                max_wheel_ground_z,
+                all_wheels_contact,
+                all_wheels_paved,
+            };
+
+            let work_guarded = body_ground(&mut body_guarded, &params, ground, clearance, dt);
+            let work_ref = body_ground_reference(&mut body_ref, &params, ground, dt);
+
+            assert!(
+                (work_guarded - work_ref).abs() <= 1e-12 * work_ref.abs().max(1.0),
+                "{label}: work mismatch guarded={work_guarded} ref={work_ref}"
+            );
+            if expect_contact {
+                assert!(
+                    work_ref.abs() > 0.0,
+                    "{label}: expected body-ground contact work"
+                );
+            }
+
+            body_guarded.integrate(dt);
+            body_ref.integrate(dt);
+            assert!(
+                (body_guarded.vel - body_ref.vel).length() <= 1e-12,
+                "{label}: vel mismatch guarded={:?} ref={:?}",
+                body_guarded.vel,
+                body_ref.vel
+            );
+            assert!(
+                (body_guarded.ang_vel - body_ref.ang_vel).length() <= 1e-12,
+                "{label}: ang_vel mismatch guarded={:?} ref={:?}",
+                body_guarded.ang_vel,
+                body_ref.ang_vel
+            );
+        };
+
+        // 1. Steep 40% ramp with non-penetrating clearance (verifies height_at only, 0 normal calls)
+        let (steep_ramp, _, ramp_h, ramp_hn) = CountingGround::new(crate::ground::HeightFnGround {
+            height: |x, _y| 0.40 * x,
+            surface: |_, _| Surface::ASPHALT,
+        });
+        check_case(
+            "steep_ramp_clear",
+            &steep_ramp,
+            DVec3::new(0.0, 0.0, 1.2),
+            DQuat::from_rotation_y(-0.40_f64.atan()),
+            DVec3::new(15.0, 0.0, 0.0),
+            DVec3::ZERO,
+            false,
+        );
+        assert_eq!(ramp_h.load(Ordering::Relaxed), 8);
+        assert_eq!(ramp_hn.load(Ordering::Relaxed), 0);
+
+        // 2. Steep ramp with nose digging in
+        check_case(
+            "steep_ramp_contact",
+            &steep_ramp,
+            DVec3::new(0.0, 0.0, 0.35),
+            DQuat::IDENTITY,
+            DVec3::new(10.0, 0.0, -1.5),
+            DVec3::ZERO,
+            true,
+        );
+
+        // 3. Sharp crest scraping corners
+        let crest = crate::ground::HeightFnGround {
+            height: |x, _y| 0.55 - 0.10 * x * x,
+            surface: |_, _| Surface::ASPHALT,
+        };
+        check_case(
+            "sharp_crest",
+            &crest,
+            DVec3::new(0.0, 0.0, 0.45),
+            DQuat::from_rotation_y(0.25),
+            DVec3::new(20.0, 0.0, -0.5),
+            DVec3::new(0.0, 0.4, 0.0),
+            true,
+        );
+
+        // 4. Heavy bottoming-out compression on flat ground
+        let flat = FlatGround::default();
+        check_case(
+            "bottoming_out_flat",
+            &flat,
+            DVec3::new(0.0, 0.0, 0.08),
+            DQuat::from_rotation_y(0.12),
+            DVec3::new(12.0, 0.0, -2.0),
+            DVec3::new(0.0, 0.3, 0.0),
+            true,
+        );
+
+        // 5. Steep off-road bank (grass surface bypasses paved-road guard)
+        let bank = crate::ground::HeightFnGround {
+            height: |_x: f64, y: f64| 0.55 * y.max(0.0),
+            surface: |_, _| Surface::GRASS,
+        };
+        check_case(
+            "off_road_bank",
+            &bank,
+            DVec3::new(0.0, 0.4, 0.42),
+            DQuat::from_rotation_x(0.1),
+            DVec3::new(8.0, 3.0, -0.5),
+            DVec3::new(0.2, 0.0, 0.0),
+            true,
+        );
+
+        // 6. Rollover (90 deg on side and 180 deg upside down)
+        check_case(
+            "rollover_90",
+            &flat,
+            DVec3::new(0.0, 0.0, 0.5),
+            DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+            DVec3::new(10.0, 2.0, -1.0),
+            DVec3::new(1.0, 0.0, 0.2),
+            true,
+        );
+        check_case(
+            "rollover_180",
+            &flat,
+            DVec3::new(0.0, 0.0, 0.5),
+            DQuat::from_rotation_x(std::f64::consts::PI),
+            DVec3::new(12.0, -1.0, -1.5),
+            DVec3::new(0.5, 0.3, 0.1),
+            true,
         );
     }
 }

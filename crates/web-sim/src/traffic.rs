@@ -116,6 +116,9 @@ pub struct Traffic {
     filled: bool,
     /// Share of the usual number of vehicles (0 for an empty road).
     pub density: f64,
+    /// Things in the lanes that traffic stops for (cows, rocks, a train at a crossing): `(s, lat)`, lat m left of
+    /// the centreline. Set before each step.
+    pub blocks: Vec<(f64, f64)>,
 }
 
 fn mix(h: u64) -> u64 {
@@ -128,7 +131,7 @@ fn mix(h: u64) -> u64 {
 }
 
 /// The road at `s`, between samples: position, unit direction and height.
-fn road_at(road: &Endless, s: f64) -> Option<(DVec3, DVec3)> {
+pub(crate) fn road_at(road: &Endless, s: f64) -> Option<(DVec3, DVec3)> {
     let k = (s / STEP).floor();
     let a = road.at(k * STEP)?;
     let b = road.at((k + 1.0) * STEP).unwrap_or(a);
@@ -171,6 +174,7 @@ impl Traffic {
             cars: Vec::new(),
             spawn_in: 0.0,
             filled: false,
+            blocks: Vec::new(),
             density: 1.0,
         }
     }
@@ -292,6 +296,12 @@ impl Traffic {
             for &(s, d) in &snapshot {
                 let ahead = (s - c.s) * c.dir;
                 if d == c.dir && ahead > 0.1 {
+                    gap = gap.min(ahead);
+                }
+            }
+            for &(s, lat) in &self.blocks {
+                let ahead = (s - c.s) * c.dir;
+                if (lat + LANE * c.dir).abs() < 2.2 && ahead > 0.0 {
                     gap = gap.min(ahead);
                 }
             }

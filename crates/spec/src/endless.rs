@@ -708,6 +708,9 @@ struct Gen {
     split_s: f64,
     split_side: f64,
     split_bias: f64,
+    /// Where that junction's split is and the heading the road had there.
+    split_pos: [f64; 2],
+    split_heading: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -734,6 +737,8 @@ struct Spur {
     road: Road,
     junction: Junction,
     live: bool,
+    /// The divider between this leg and the road's, once both are generated far enough to lay it.
+    gore: Option<crate::gore::Gore>,
 }
 
 /// Stack-allocated biome weights at a coordinate (1 biome inside a region, more while blending across borders).
@@ -811,6 +816,17 @@ const SPLIT_BIAS: f64 = 0.42;
 const SPLIT_IN: f64 = 220.0;
 const SPLIT_HOLD: f64 = 1300.0;
 const SPLIT_OUT: f64 = 700.0;
+/// After a split both legs keep the same height for this far, m, then ease over to their own land over the next.
+const LEGS_LEVEL: f64 = 160.0;
+const LEGS_EASE: f64 = 200.0;
+/// How far ahead the road looks for water to bridge, m, and how high its deck stands over the water, m (estimated:
+/// enough that a bridge reads as one and the parapets clear a lake's ripples).
+const WATER_LOOK: f64 = 156.0;
+const DECK_CLEAR: f64 = 2.0;
+/// Water near a road never stands higher than this below it, m, nor within [`WATER_GIVE`] m of its kerbs higher
+/// than that plus 0.3 m per metre out.
+pub const WATER_UNDER_ROAD: f64 = 0.5;
+const WATER_GIVE: f64 = 14.0;
 /// Over this distance after a split a leg's wander blends from the old road's into its own, m.
 const LANE_BLEND: f64 = 400.0;
 
@@ -1087,6 +1103,8 @@ impl Endless {
                     split_s: -1e9,
                     split_side: 0.0,
                     split_bias: 0.0,
+                    split_pos: [0.0; 2],
+                    split_heading: 0.0,
                 },
             },
             spurs: Vec::new(),
@@ -1169,6 +1187,9 @@ impl Endless {
         else {
             return false;
         };
+        // Both legs reach far enough past the split for its divider (see `crate::gore`) before one is left.
+        let j = self.spurs[i].junction;
+        self.ensure(j.s + crate::gore::SPAN + STEP);
         self.spurs[i].live = false;
         if branch {
             let j = self.spurs[i].junction;
@@ -1182,6 +1203,7 @@ impl Endless {
             std::mem::swap(&mut self.main.gen, &mut self.spurs[i].road.gen);
         }
         self.version += 1;
+        self.lay_gores();
         true
     }
 
@@ -1244,6 +1266,8 @@ impl Endless {
                 g.lane = hash(self.seed ^ 0x1A4E, j.id, ix);
                 g.split_s = s;
                 g.split_side = side;
+                g.split_pos = j.pos;
+                g.split_heading = g.head.heading;
                 g.split_bias = SPLIT_BIAS
                     * (0.85
                         + 0.3 * ((hash(self.seed ^ 0x5B1A, j.id, ix) >> 20) % 100) as f64 / 100.0);
@@ -1259,6 +1283,7 @@ impl Endless {
                 road: spur,
                 junction: j,
                 live: true,
+                gore: None,
             });
         }
         let mut main = std::mem::take(&mut self.main.line);
@@ -1276,7 +1301,47 @@ impl Endless {
             self.spurs[i].road.line = line;
             self.spurs[i].road.gen = g;
         }
+        self.lay_gores();
         true
+    }
+
+    /// Lay the divider of every junction whose legs are now generated far enough (see [`crate::gore::Gore`]).
+    fn lay_gores(&mut self) {
+        let main = &self.main.line;
+        for sp in self.spurs.iter_mut().filter(|sp| sp.gore.is_none()) {
+            let j = sp.junction;
+            if main.end_s() >= j.s + crate::gore::SPAN
+                && sp.road.line.end_s() >= j.s + crate::gore::SPAN
+            {
+                sp.gore = crate::gore::Gore::build(j, main, &sp.road.line);
+            }
+        }
+    }
+
+    /// The dividers laid at junctions so far (one per junction whose legs part, which is every one).
+    pub fn gores(&self) -> impl Iterator<Item = &crate::gore::Gore> {
+        self.spurs.iter().filter_map(|sp| sp.gore.as_ref())
+    }
+
+    /// Sample `s` m along road number `line` (as [`Endless::nearest`] numbers them).
+    pub fn line_at(&self, line: usize, s: f64) -> Option<RoadPoint> {
+        if line > self.spurs.len() {
+            return None;
+        }
+        self.line_of(line).at(s)
+    }
+
+    /// The closest road point within `reach` of `(x, y)` on any road: which road (0 the one being driven, then the
+    /// branches in [`Endless::spurs`] order), and its sample there.
+    pub fn nearest(&self, x: f64, y: f64, reach: f64) -> Option<(usize, RoadPoint)> {
+        let mut best: Option<Near> = None;
+        self.for_each_near(x, y, reach, |n| {
+            if best.is_none_or(|b| n.d.total_cmp(&b.d).is_lt()) {
+                best = Some(n);
+            }
+        });
+        let n = best?;
+        Some((n.line, self.line_of(n.line).at(n.s)?))
     }
 
     /// The junction whose split is at sample distance `s`, if one is: one per [`JUNCTION_SLOT`], in the slot's
@@ -1703,7 +1768,7 @@ impl Endless {
             kerb: curvature.abs() > 1.0 / KERB_RADIUS,
             hairpin,
             bridge: self
-                .water_raw(h.x, h.y)
+                .water_free(h.x, h.y)
                 .map_or(0.0, |(level, wet)| bridge_weight(level, wet, h.z)),
             kind,
             fade,
@@ -1723,8 +1788,25 @@ impl Endless {
         // Height: steer the grade towards the land's broad shape, limited, and change it gently (rounded crests).
         // On a flight of hairpins, hold a steady climb or drop instead.
         let want = flight_grade.unwrap_or_else(|| {
-            ((self.road_target(nx, ny) - h.z) / 60.0).clamp(-MAX_GRADE, MAX_GRADE)
+            // Just past a junction both legs climb as one (from the same points along the road they left), so
+            // they stay level with each other until the divider parts them; then each eases to its own land.
+            let since = s + STEP - g.split_s;
+            let shared = |d: f64| {
+                let a = g.split_heading;
+                (g.split_pos[0] + a.cos() * d, g.split_pos[1] + a.sin() * d)
+            };
+            let along = |d: f64| (nx + dir[0] * d, ny + dir[1] * d);
+            let own = self.grade_want(along, h.z);
+            if (0.0..LEGS_LEVEL + LEGS_EASE).contains(&since) {
+                let k = smooth((since - LEGS_LEVEL) / LEGS_EASE);
+                let one = self.grade_want(|d| shared(since + d), h.z);
+                one * (1.0 - k) + own * k
+            } else {
+                own
+            }
         });
+        // Never so sudden a change that a crest or dip gets sharp (as when water ahead calls for a climb).
+        let want = want.clamp(h.grade - 0.155, h.grade + 0.155);
         let grade = h.grade + (want - h.grade) * (STEP / 40.0);
         g.prev_heading = heading;
         g.head = Head {
@@ -2140,6 +2222,28 @@ impl Endless {
             .map_or(Biome::Meadow, |b| b.0)
     }
 
+    /// The grade a road at height `z` wants for its next sample, with `ahead(d)` the point `d` m on along it:
+    /// towards the land's broad shape, limited, and always high enough to cross water ahead on a bridge (rule:
+    /// water never lies on the road). It looks ahead far enough to climb at the limit before the water's edge.
+    fn grade_want(&self, ahead: impl Fn(f64) -> (f64, f64), z: f64) -> f64 {
+        let (nx, ny) = ahead(0.0);
+        let mut want = ((self.road_target(nx, ny) - z) / 60.0).clamp(-MAX_GRADE, MAX_GRADE);
+        let mut d = 0.0;
+        while d <= WATER_LOOK {
+            let (x, y) = ahead(d);
+            if let Some((level, wet)) = self.water_free(x, y) {
+                if wet > 0.0 {
+                    // Climb so as to reach the deck height by the time the road gets there, starting gently
+                    // (the grade itself eases in over about 40 m).
+                    let need = (level + DECK_CLEAR - z) / (d + 40.0) * 1.6;
+                    want = want.max(need.min(MAX_GRADE));
+                }
+            }
+            d += 12.0;
+        }
+        want
+    }
+
     /// The height the road heads for at `(x, y)`: the land's broad shape, flattened where it is mountainous.
     fn road_target(&self, x: f64, y: f64) -> f64 {
         let (bs, ridge) = self.spot(x, y);
@@ -2330,8 +2434,20 @@ impl Endless {
         (level > self.height(x, y) + 0.05).then_some(level)
     }
 
-    /// The water's surface at `(x, y)` before roads, and how much of the point is water (0 to 1).
+    /// The water's surface at `(x, y)`, and how much of the point is water (0 to 1), as the land holds it: where
+    /// the road would sit lower than the water beside it (rare: the road climbs onto a bridge over water it
+    /// meets), the water gives way to it, kept [`WATER_UNDER_ROAD`] below the road and rising gently away
+    /// from it. So water never lies on a road (one of the placement rules, see the renderer's `rules`).
     pub fn water_raw(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let (mut level, wet) = self.water_free(x, y)?;
+        self.for_each_near(x, y, EDGE + WATER_GIVE, |n| {
+            level = level.min(n.z - WATER_UNDER_ROAD + (n.d - EDGE).max(0.0) * 0.3);
+        });
+        (level > self.land(x, y) + 0.05).then_some((level, wet))
+    }
+
+    /// The water's surface at `(x, y)` before roads, and how much of the point is water (0 to 1).
+    fn water_free(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         let (biomes, ridge) = self.spot(x, y);
         if !biomes.iter().any(|b| b.0.has_water()) {
             return None;
@@ -2500,6 +2616,17 @@ impl Endless {
         best
     }
 
+    /// [`Endless::distance_to_road`] counting every road but number `own` (as [`Endless::nearest`] numbers them).
+    pub fn distance_to_road_except(&self, own: usize, x: f64, y: f64, reach: f64) -> Option<f64> {
+        let mut best: Option<f64> = None;
+        self.for_each_near(x, y, reach, |n| {
+            if n.line != own && best.is_none_or(|b| n.d.total_cmp(&b).is_lt()) {
+                best = Some(n.d);
+            }
+        });
+        best
+    }
+
     /// Distance from the road's centreline and the road's height there, for the closest road within `reach`.
     pub fn road_near(&self, x: f64, y: f64, reach: f64) -> Option<(f64, f64)> {
         let mut best: Option<Near> = None;
@@ -2542,6 +2669,16 @@ impl Endless {
     /// locating nearby stretches once around the points' footprint. Calls `f(index, s)` for each point
     /// that has a road within `reach`.
     pub fn locate_many(&self, points: &[(f64, f64)], reach: f64, mut f: impl FnMut(usize, f64)) {
+        self.locate_many_on(points, reach, |i, s, _| f(i, s));
+    }
+
+    /// [`Endless::locate_many`], also giving which road each point is closest to (as [`Endless::nearest`]).
+    pub fn locate_many_on(
+        &self,
+        points: &[(f64, f64)],
+        reach: f64,
+        mut f: impl FnMut(usize, f64, usize),
+    ) {
         if points.is_empty() {
             return;
         }
@@ -2560,8 +2697,14 @@ impl Endless {
         }
         if radius > 10.0 {
             for (idx, &(x, y)) in points.iter().enumerate() {
-                if let Some(s) = self.locate(x, y, reach) {
-                    f(idx, s);
+                let mut best: Option<Near> = None;
+                self.for_each_near(x, y, reach, |n| {
+                    if best.is_none_or(|b| n.d.total_cmp(&b.d).is_lt()) {
+                        best = Some(n);
+                    }
+                });
+                if let Some(n) = best {
+                    f(idx, n.s, n.line);
                 }
             }
             return;
@@ -2614,7 +2757,7 @@ impl Endless {
                         });
                 }
                 if let Some(n) = best {
-                    f(idx, n.s);
+                    f(idx, n.s, n.line);
                 }
             }
             return;
@@ -2638,7 +2781,7 @@ impl Endless {
                 }
             }
             if let Some(n) = best.filter(|n| n.d <= reach) {
-                f(idx, n.s);
+                f(idx, n.s, n.line);
             }
         }
     }
