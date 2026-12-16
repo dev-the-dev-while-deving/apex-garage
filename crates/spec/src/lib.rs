@@ -14,7 +14,7 @@ pub mod tunnel;
 mod upgrade;
 mod validate;
 
-pub use endless::{Biome, Endless};
+pub use endless::{Biome, Endless, RoadKind};
 pub use model::*;
 pub use terrain::{Patch, Terrain, Verge, KERB_RADIUS, SPREAD};
 pub use track::*;

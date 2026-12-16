@@ -3,7 +3,7 @@
 //! inside it.
 //!
 //! ```text
-//! cargo run --release -p apex-render --example endless_night_shots -- <out-dir> [seed] [camera: chase|low|high] [weather: clear|rain]
+//! cargo run --release -p apex-render --example endless_night_shots -- <out-dir> [seed] [camera: chase|low|high|sun] [weather: clear|rain]
 //! ```
 //!
 //! Needs a GPU, or a software Vulkan driver such as lavapipe.
@@ -40,6 +40,11 @@ fn main() {
             ..Conditions::new(None, weather)
         },
     );
+    // APEX_SHAFTS=0: no god rays (for before/after stills).
+    let mut style = style;
+    if std::env::var("APEX_SHAFTS").is_ok_and(|v| v == "0") {
+        style.shafts = 0.0;
+    }
     let mut gpu = Headless::new().expect("no GPU adapter found");
     let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
     let boxes = gpu.renderer.box_mesh();
@@ -71,14 +76,17 @@ fn main() {
     // `new` for the sand sea, salt flats, lava fields and tundra.
     if matches!(
         args.get(4).map(String::as_str),
-        Some("mountains") | Some("new")
+        Some("mountains") | Some("new") | Some("lands")
     ) {
         let newb = args.get(4).map(String::as_str) == Some("new");
+        let lands = args.get(4).map(String::as_str) == Some("lands");
         use apex_spec::Biome;
         world.road.ensure(150_000.0);
         let road = &world.road;
         spots.clear();
-        let list: Vec<(&str, Biome)> = if newb {
+        let list: Vec<(&str, Biome)> = if lands {
+            vec![("wetlands", Biome::Marsh), ("wine-hills", Biome::Vineyard)]
+        } else if newb {
             vec![
                 ("dunes", Biome::Dunes),
                 ("salt", Biome::SaltFlat),
@@ -144,6 +152,56 @@ fn main() {
             spots.push(("fork-far", j.s - 230.0));
             spots.push(("fork", j.s - 165.0));
             spots.push(("fork-split", j.s + 20.0));
+        }
+    }
+    // `kit` as the fifth argument: the first few chunks whose landmarks glow (lit hamlets, wind farms, masts).
+    if args.get(4).map(String::as_str) == Some("kit") {
+        spots.clear();
+        world.road.ensure(40_000.0);
+        let mut n = 0;
+        for k in 1..300u64 {
+            let Some(pts) = apex_render::endless::chunk_points(&world.road, k) else {
+                continue;
+            };
+            let (mut m, mut g) = (
+                apex_render::mesh::MeshData::default(),
+                apex_render::mesh::MeshData::default(),
+            );
+            apex_render::landmarks::landmarks(&world.road, k, &pts, &mut m, &mut g);
+            if g.vertices.is_empty() {
+                continue;
+            }
+            n += 1;
+            let name: &'static str = Box::leak(format!("kit-{n}").into_boxed_str());
+            eprintln!("{name} at {}", pts[0].s);
+            spots.push((name, pts[0].s));
+            if n == 5 {
+                break;
+            }
+        }
+    }
+    // `roads` as the fifth argument: the middle of the first stretch of each kind of road.
+    if args.get(4).map(String::as_str) == Some("roads") {
+        use apex_spec::RoadKind;
+        spots.clear();
+        world.road.ensure(80_000.0);
+        for (name, want) in [
+            ("highway", RoadKind::Highway),
+            ("lane", RoadKind::Lane),
+            ("gravel", RoadKind::Gravel),
+            ("cobbles", RoadKind::Cobbles),
+        ] {
+            let at = (0..39_000).map(|i| i as f64 * 2.0).find(|&s| {
+                (0..6).all(|k| {
+                    world
+                        .road
+                        .at(s + k as f64 * 20.0)
+                        .is_some_and(|p| p.kind == want)
+                })
+            });
+            if let Some(s) = at {
+                spots.push((name, s + 60.0));
+            }
         }
     }
     // `water` as the fifth argument: the first bridges over rivers and a lakeside.
@@ -287,6 +345,16 @@ fn main() {
                         ..Camera::chase(at, fwd, 7.5, 2.4)
                     }
                 }
+                // Into the sun (or moon): for god rays through trees and past buildings.
+                "sun" => {
+                    let sd = Vec3::from(style.sun_dir());
+                    let flat = Vec3::new(sd.x, sd.y, 0.0).normalize_or(fwd);
+                    Camera {
+                        eye: at - flat * 9.0 + Vec3::Z * 2.2,
+                        target: at + flat * 40.0 + Vec3::Z * (2.0 + sd.z.max(0.0) * 40.0),
+                        ..Camera::chase(at, fwd, 7.5, 2.4)
+                    }
+                }
                 "low" => Camera {
                     eye: at + fwd * 6.0 + left * 3.0 + Vec3::Z * 0.6,
                     target: at - fwd * 4.0 + Vec3::Z * 1.0,
@@ -321,8 +389,10 @@ fn main() {
             }
         };
         // A frame from 1.6 m back first, so the still has the move of a car at speed.
-        gpu.render(1280, 720, &shot(1.6), &style);
-        let (px, _) = gpu.render(1280, 720, &shot(0.0), &style);
+        // Full HD, so a game pixel is the size the game draws it on a 1080p screen.
+        let (ww, hh) = (1920u32, 1080u32);
+        gpu.render(ww, hh, &shot(1.6), &style);
+        let (px, _) = gpu.render(ww, hh, &shot(0.0), &style);
         let file = format!(
             "{name}-{cam}{}.png",
             if weather == Weather::Rain {
@@ -334,8 +404,8 @@ fn main() {
         image::save_buffer(
             out.join(&file),
             &px,
-            1280,
-            720,
+            ww,
+            hh,
             image::ExtendedColorType::Rgba8,
         )
         .unwrap();

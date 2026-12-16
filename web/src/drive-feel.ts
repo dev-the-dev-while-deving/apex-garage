@@ -68,6 +68,17 @@ export function tyreVoice(grip: ArrayLike<number>, slide: ArrayLike<number>, sur
   };
 }
 
+/// The road surface under the car, heard through the tyres: cobbles drum like a long kerb (setts about half a
+/// metre apart along the wheel's path, felt as a throb), gravel crunches. `kind` indexes `RoadKind::ALL`
+/// (0 asphalt, 1 highway, 2 lane, 3 gravel, 4 cobbles); the car's own kerbs and run-offs still win where louder.
+export function roadVoice(v: TyreVoice, kind: number, speed: number): TyreVoice {
+  const moving = smooth(1, 8, speed);
+  if (kind === 4) return { ...v, kerb: Math.max(v.kerb, 0.5 * moving), kerbHz: v.kerb > 0.5 * moving ? v.kerbHz : Math.min(45, speed / 0.5) };
+  if (kind === 3) return { ...v, dirt: Math.max(v.dirt, 0.6 * moving) };
+  if (kind === 2) return { ...v, dirt: Math.max(v.dirt, 0.12 * moving) };
+  return v;
+}
+
 /// How strongly to show the grip limit on screen, 0 to 1: a faint edge as the tyres near their limit, stronger
 /// once the car is sliding. Only while the car is moving.
 export function limitCue(grip: ArrayLike<number>, slide: ArrayLike<number>, surface: ArrayLike<number>, speed: number): number {

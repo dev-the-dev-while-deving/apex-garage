@@ -1,5 +1,6 @@
 // The page: screens, input, the HUD, and the frame loop. The physics runs in sim-worker.ts; the renderer is
 // the apex-web wasm module. Everything here is plain DOM, so menus cost nothing while driving.
+import { photoGestures } from './photo.ts';
 import { inject } from '@vercel/analytics';
 import init, { Game } from './pkg/apex_web.js';
 import { EngineAudio, type SoundProfile } from './audio';
@@ -8,7 +9,7 @@ import {
   looksLikeWheel, rumble, playRumble, wheelForce, hidAvailable,
 } from './input';
 import { CinemaUi, titleFor } from './cinema.ts';
-import { Governor, pixelStep, effectsFor, type Quality } from './quality.ts';
+import { Governor, pixelStep, effectsFor, shadowsAt, type Quality } from './quality.ts';
 import { MenuAudio } from './menu-audio.ts';
 import { DriveMusic } from './drive-music.ts';
 import { TapeDeck } from './tape.ts';
@@ -19,12 +20,16 @@ import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './l
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
 import { MusicPanel, type PlayerView } from './player.ts';
-import { worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { dailySeed, worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { drawRunCard } from './run-card.ts';
 import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
+import { worldStart, worldPump, worldStats } from './world-build.ts';
 import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, stepWetness, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
-import { tyreVoice, limitCue, shiftOf } from './drive-feel.ts';
+import { Moments, momentAt, STRETCH_M, MOMENT_NAMES, type MomentKind } from './moments.ts';
+import { treeLayout } from './tree.ts';
+import { tyreVoice, roadVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
@@ -229,6 +234,7 @@ function applyQuality(h: number) {
   floorFor = { level: governor.level, h };
   game.set_pixel_step(pixelStep(governor.level));
   game.set_effects(effectsFor(governor.level, settings.effects));
+  game.set_shadows(shadowsAt(governor.level));
   if (settings.quality === 'auto') saveValue('apex.qlevel', governor.level);
 }
 
@@ -252,17 +258,71 @@ let controlsReturn = 'title';
 /// Where Escape goes from each menu screen: one step back up the menu tree.
 const ESCAPE_TO: Record<string, string> = { controls: 'title' };
 
+/// Whether the player asked their system for less motion: transitions then cut (almost) straight away.
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+/// Screens that fade out rather than vanish (each fades in by itself, see style.css's screen-in), and how long, ms.
+const FADES_OUT = new Set(['loading', 'pause', 'controls', 'photo', 'dawn', 'garage']);
+const FADE_MS = 220;
+/// Hide a screen or panel, fading it out first where it has an exit (its `.out` class) and motion is wanted.
+function fadeHide(el: HTMLElement, fade = true) {
+  if (el.hidden || el.classList.contains('out')) return;
+  if (!fade || calm) { el.hidden = true; return; }
+  el.classList.add('out');
+  el.dataset.outAt = String(window.setTimeout(() => {
+    if (!el.classList.contains('out')) return;
+    el.classList.remove('out');
+    el.hidden = true;
+  }, FADE_MS));
+}
+/// Whether a panel is up (and not on its way out).
+const isOpen = (el: HTMLElement) => !el.hidden && !el.classList.contains('out');
+/// Show a screen or panel, cancelling a fade-out still running on it.
+function fadeShow(el: HTMLElement) {
+  clearTimeout(Number(el.dataset.outAt ?? 0));
+  el.classList.remove('out');
+  el.hidden = false;
+}
+
 function show(name: string) {
   const prev = screen;
   if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
   updateMenuAudio();
-  for (const id of screens) $(id).hidden = id !== name && !((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
+  for (const id of screens) {
+    const on = id === name || ((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
+    if (on) fadeShow($(id));
+    else fadeHide($(id), FADES_OUT.has(id));
+  }
   // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
   const first = $(name).querySelector<HTMLElement>('.primary:not([disabled]):not([hidden])') ?? $(name).querySelector<HTMLElement>('button:not([disabled])');
   if (name === 'pause') pushDialog($('pause'), first);
   else if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
 }
+
+/// The curtain: a fade to black and back over a change of world (a new road, the next night, back to the title),
+/// so the picture never jumps. `change` runs while the screen is black; the curtain lifts once the new world has
+/// had a few frames to draw.
+let curtainBusy = false;
+function curtain(change: () => void | Promise<void>) {
+  if (curtainBusy) return;
+  const c = $('curtain');
+  if (calm) { void change(); return; }
+  curtainBusy = true;
+  c.hidden = false;
+  requestAnimationFrame(() => c.classList.add('on'));
+  window.setTimeout(async () => {
+    try { await change(); } finally {
+      let frames = 0;
+      const lift = () => {
+        if (++frames < 4) { requestAnimationFrame(lift); return; }
+        c.classList.remove('on');
+        window.setTimeout(() => { if (!c.classList.contains('on')) c.hidden = true; curtainBusy = false; }, CURTAIN_MS);
+      };
+      requestAnimationFrame(lift);
+    }
+  }, CURTAIN_MS);
+}
+const CURTAIN_MS = 380;
 
 // ---------- Engine start-up ----------
 
@@ -340,7 +400,7 @@ canvas.addEventListener('webglcontextrestored', () => {
       game = g;
       configureRenderer(g);
       if (vehicle) { try { g.set_vehicle(vehicle); } catch { /* fallback stock */ } }
-      if (endlessSeed !== null) g.set_endless(endlessSeed);
+      if (endlessSeed !== null) { g.set_endless(endlessSeed); worldStart(endlessSeed); }
       renderFault = false;
       notify('good', 'GRAPHICS RESTORED', 'Renderer recovered.', { key: 'webgl', ms: 3000 });
     } catch (err) {
@@ -490,11 +550,16 @@ async function loadCar(): Promise<string> {
 
 // ---------- Worker messages ----------
 
+/// Endless mode's traffic as last sent by the physics worker, to hear it go by (audio.ts's PassBys).
+let lastTraffic: Float32Array = new Float32Array(0);
+/// When the sound of the space round the car (tunnel, city) was last looked up, ms.
+let spaceAt = 0;
+
 function onWorker(e: MessageEvent) {
   const m = e.data;
   if (m.type === 'state') {
     state = m.state as Float32Array;
-    if (m.traffic) game?.set_traffic(m.traffic as Float32Array);
+    if (m.traffic) { lastTraffic = m.traffic as Float32Array; game?.set_traffic(lastTraffic); }
   } else if (m.type === 'garage') {
     const w = carWaiting.get(m.id);
     carWaiting.delete(m.id);
@@ -537,6 +602,10 @@ window.addEventListener('keydown', (e) => {
   const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
   if (e.target instanceof HTMLInputElement && e.target.type === 'range' && k !== 'Escape') return;
   if (inInput) return;
+  if (screen === 'pause' && (isOpen($('explorer')) || isOpen($('album')))) {
+    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB') { e.preventDefault(); closePausePanel(); }
+    return;
+  }
   if (screen === 'hud' || screen === 'pause') {
     if (k === 'Escape' || k === 'KeyP') { e.preventDefault(); togglePause(); return; }
   }
@@ -560,8 +629,8 @@ window.addEventListener('keydown', (e) => {
       if (!MUSIC && endlessSeed !== null && k === 'KeyM') musicNext();
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
       if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
-      if (endlessSeed !== null && k === 'KeyB') showAlbum($('album').hidden);
-      if (endlessSeed !== null && k === 'Tab') { e.preventDefault(); showExplorer($('explorer').hidden); }
+      if (endlessSeed !== null && k === 'KeyB') showAlbum(!isOpen($('album')));
+      if (endlessSeed !== null && k === 'Tab') { e.preventDefault(); showExplorer(!isOpen($('explorer'))); }
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
@@ -710,6 +779,8 @@ let endlessBest = loadNumber('apex.endless.best', 0);
 let endlessRecordShown = false;
 /// The biome the car was last in (index into the generator's biome list), to announce a new one.
 let endlessBiome = 0;
+/// `Biome::City`'s index in `Biome::ALL`, where the street echoes.
+const CITY_BIOME = 7;
 /// Biomes crossed this run, in order, and the next distance milestone to announce, m.
 let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
@@ -744,6 +815,7 @@ function prepareTitle() {
   conditions.weather = 'clear';
   applyConditions();
   game?.set_endless(seed);
+  worldStart(seed);
   game?.set_sky(NIGHT_START, 'clear', 'clear', 0);
   worker.postMessage({ type: 'start', wetness: 0, mode, vehicle, endless: seed, traffic: settings.traffic });
 }
@@ -783,6 +855,10 @@ function startEndless() {
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
   endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
+  dailyRun = endlessSeed === dailySeed(new Date());
+  nightNear = 0;
+  nightBestStreak = 0;
+  roadKind = -1;
   // A shared world is driven once; NEW ROAD after it rolls a fresh one.
   sharedWorld = null;
   runClockFrom = fromTitle && state ? state[S.simTime] : 0;
@@ -791,6 +867,7 @@ function startEndless() {
   } else {
     gliding = null;
     game?.set_endless(endlessSeed);
+    worldStart(endlessSeed);
   }
   titleRoad = null;
   endlessBiome = 0;
@@ -877,9 +954,18 @@ function leaveEndless() {
   cinema.reset();
   $('film-btn').setAttribute('aria-pressed', 'false');
   game?.clear_endless();
+  worldStart(null);
   $('hud-flow').hidden = true;
   applyConditions();
 }
+
+/// Tonight's near misses and best streak, for the run card.
+let nightNear = 0;
+let nightBestStreak = 0;
+/// The last dawn card's distance and average speed, for the run card.
+let dawnNumbers = { km: 0, kmh: 0 };
+/// Whether tonight is the day's shared road (TONIGHT'S ROAD on the title screen).
+let dailyRun = false;
 
 /// When the flow call-out should fade, ms (performance.now).
 let flowCallUntil = 0;
@@ -889,6 +975,8 @@ function updateFlowHud() {
   const g = game;
   if (!g) return;
   const f = parseFlow(g.flow_state());
+  nightNear += f.events.filter((e) => e.kind === 'near').length;
+  nightBestStreak = Math.max(nightBestStreak, f.best);
   const el = $('hud-flow');
   el.hidden = false;
   const pct = Math.round(f.level * 100);
@@ -949,6 +1037,36 @@ function updateEndlessHud(s: Float32Array) {
   updateJourney(s);
   updateForks(s);
   updateWonders(s);
+  updateRoadKind(s);
+  updateMoments(s);
+}
+
+/// Tonight's rare moments (moments.ts), in the order they came, and the stretch of road last looked at.
+let tonightMoments: MomentKind[] = [];
+let momentStretch = -1;
+function updateMoments(s: Float32Array) {
+  if (endlessSeed === null) return;
+  const n = Math.floor(s[S.road] / STRETCH_M);
+  if (n === momentStretch) return;
+  momentStretch = n;
+  const kind = momentAt(endlessSeed, n, endlessBiome, journey.sky);
+  if (!kind || moments.playing) return;
+  moments.start(kind, (endlessSeed ^ n) >>> 0);
+  tonightMoments.push(kind);
+  flash(`RARE MOMENT · ${MOMENT_NAMES[kind]}`, 3500);
+}
+
+/// The kind of road under the car (RoadKind index), so a change of surface is announced.
+let roadKind = -1;
+const ROAD_KIND_HINT = ['', 'OPEN ROAD', 'NO LINES', 'LESS GRIP', 'BUMPY · LESS GRIP'];
+function updateRoadKind(s: Float32Array) {
+  if (!game) return;
+  const k = game.endless_road_kind(s[S.road]);
+  if (k < 0 || k === roadKind) return;
+  const first = roadKind < 0;
+  roadKind = k;
+  if (first || k === 0) return;
+  flash(`${Game.road_kind_name(k).toUpperCase()} · ${ROAD_KIND_HINT[k] ?? ''}`, 2500);
 }
 
 // ---------- Forks and the night map (forks.ts) ----------
@@ -966,6 +1084,8 @@ function resetForks() {
   $('hud-wonder').hidden = true;
   route = [];
   taken = [];
+  tonightMoments = [];
+  momentStretch = -1;
   nextFork = null;
   forkDecided = -1;
   $('hud-fork').hidden = true;
@@ -1014,7 +1134,7 @@ function takeFork(f: Fork, right: boolean, car: [number, number]): boolean {
   const ok = game?.choose_fork(f.id, right) ?? false;
   worker?.postMessage({ type: 'fork', cell: f.id, right });
   const biome = right ? f.right : f.left;
-  taken.push({ x: car[0], y: car[1], biome, right });
+  taken.push({ x: car[0], y: car[1], biome, other: right ? f.left : f.right, right });
   flash(`${Game.biome_name(biome).toUpperCase()} AHEAD · YOUR ROAD`, 3000);
   return ok;
 }
@@ -1049,7 +1169,8 @@ function updateWonders(s: Float32Array) {
     box.hidden = true;
     return;
   }
-  box.hidden = !near;
+  // Not while the first drives' controls guide is up: on a phone on its side the two land on top of each other.
+  box.hidden = !near || guideRun !== null;
   if (near) txt('hud-wonder', hint(near.d, arrowTo(mapHeading, near.w.x - x, near.w.y - y)));
 }
 
@@ -1134,14 +1255,32 @@ function drawExplorer(canvas: HTMLCanvasElement) {
 let explorerTimer = 0;
 function showExplorer(on: boolean) {
   const el = $('explorer');
-  el.hidden = !on;
+  if (on) fadeShow(el); else fadeHide(el);
   clearInterval(explorerTimer);
   if (on) {
     drawExplorer($('explorer-map') as HTMLCanvasElement);
     explorerTimer = window.setInterval(() => drawExplorer($('explorer-map') as HTMLCanvasElement), 1000);
   }
 }
-$('explorer-close').onclick = () => showExplorer(false);
+$('explorer-close').onclick = () => closePausePanel();
+
+/// From the pause menu: the map or the postcards over the paused road (the pause menu steps aside until they close),
+/// so touch and gamepad players reach them too.
+function pausePanel(which: 'explorer' | 'album') {
+  if (screen !== 'pause' || endlessSeed === null) return;
+  fadeHide($('pause'));
+  if (which === 'explorer') showExplorer(true); else showAlbum(true);
+  $(`${which}-close`).focus({ preventScroll: true });
+}
+/// Close the map or postcards; from the pause menu, the menu comes back.
+function closePausePanel() {
+  showExplorer(false);
+  showAlbum(false);
+  if (screen === 'pause') {
+    fadeShow($('pause'));
+    pushDialog($('pause'), $('pause').querySelector<HTMLElement>('.primary'));
+  }
+}
 
 /// Draw tonight's route on a canvas: the road coloured by region, a ring where each fork was taken.
 /// Tonight's physics measurements (lessons.ts).
@@ -1178,6 +1317,39 @@ function drawRing(canvas: HTMLCanvasElement, m: NightMeasures) {
   ctx.font = '10px monospace';
   ctx.fillText(`${max} G`, cx + r - 28, cy - 4);
   ctx.fillText('BRAKE', cx + 4, cy + r - 2);
+}
+
+/// The dawn tree (tree.ts): tonight's forks from dusk at the bottom to dawn at the top, roads not taken greyed.
+function drawTree(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const { width: w, height: h } = canvas;
+  ctx.clearRect(0, 0, w, h);
+  const start = route.length ? route[0].biome : 0;
+  const { segments, labels } = treeLayout(start, taken, w, h);
+  ctx.lineCap = 'round';
+  for (const sg of segments) {
+    ctx.strokeStyle = REGION_COLOURS[sg.biome] ?? '#ccc';
+    ctx.globalAlpha = sg.taken ? 1 : 0.35;
+    ctx.lineWidth = sg.taken ? 4 : 2;
+    ctx.setLineDash(sg.taken ? [] : [4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(sg.x0, sg.y0);
+    ctx.lineTo(sg.x1, sg.y1);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 0.6;
+  ctx.font = '10px monospace';
+  ctx.fillStyle = '#ffffff';
+  for (const l of labels) {
+    ctx.textAlign = l.align;
+    ctx.fillText(Game.biome_name(l.biome).toUpperCase(), l.x, l.y + 3);
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'center';
+  ctx.fillText('DAWN', w / 2, 10);
+  ctx.fillText('DUSK', w / 2, h - 2);
 }
 
 function drawMap(canvas: HTMLCanvasElement) {
@@ -1243,8 +1415,8 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
 /// The postcard album (B on the endless road, and from the setup card).
 function showAlbum(on: boolean) {
   const el = $('album');
-  el.hidden = !on;
-  if (!on) return;
+  if (!on) { fadeHide(el); return; }
+  fadeShow(el);
   const keys = albumKeys();
   const extra = [...postcards].filter((k) => !keys.includes(k));
   $('album-count').textContent = `${keys.filter((k) => postcards.has(k)).length} OF ${keys.length}`;
@@ -1253,7 +1425,7 @@ function showAlbum(on: boolean) {
     return `<div class="postcard${got ? ' got' : ''}">${got ? '' : '? '}${stampLabel(k)}</div>`;
   }).join('');
 }
-$('album-close').onclick = () => showAlbum(false);
+$('album-close').onclick = () => closePausePanel();
 
 const SKY_NEWS: Record<Sky, string> = { clear: ' · SKIES CLEARING', cloudy: ' · CLOUD ROLLING IN', rain: ' · RAIN AHEAD', fog: ' · MIST AHEAD' };
 
@@ -1435,7 +1607,7 @@ async function driveFromGarage() {
   startEndless();
 }
 
-$('garage-drive').onclick = () => { void driveFromGarage(); };
+$('garage-drive').onclick = () => curtain(driveFromGarage);
 $('garage-back').onclick = () => show('dawn');
 
 /// Sunrise: stop the night, add it up, and show the dawn card (dawn.ts).
@@ -1445,6 +1617,7 @@ function showDawn(s: Float32Array) {
   const last = readMemory(loadObject<object>('apex.dawn.last', {}));
   const card = dawnCard(booksFromState(s, S.books), s[S.fuel], journey.driven / 60, nightsDone, last);
   saveValue('apex.dawn.last', card.memory);
+  dawnNumbers = { km: card.km, kmh: card.kmh };
   txt('dawn-night', `NIGHT ${card.night} · ${clockText(journey.hour)}`);
   txt('dawn-km', `${card.km.toFixed(1)} KM`);
   txt('dawn-kmh', `${Math.round(card.kmh)} KM/H`);
@@ -1472,12 +1645,15 @@ function showDawn(s: Float32Array) {
   txt('dawn-judge', judged);
   txt('dawn-route', taken.length ? `THE ROUTE · ${taken.length} FORK${taken.length > 1 ? 'S' : ''}, ${taken.map((t) => Game.biome_name(t.biome).toUpperCase()).join(', ')}` : 'THE ROUTE');
   drawMap($('dawn-map') as HTMLCanvasElement);
+  drawTree($('dawn-tree') as HTMLCanvasElement);
+  const seen = [...new Set(tonightMoments)].map((k) => MOMENT_NAMES[k]);
+  txt('dawn-moments', seen.length ? `RARE MOMENTS TONIGHT · ${seen.join(', ')}` : 'NO RARE MOMENTS TONIGHT · THEY COME ROUND ONE STRETCH IN TEN OR SO');
   txt('dawn-world', endlessSeed === null ? '' : `WORLD ${worldCode(endlessSeed)}`);
   txt('dawn-lesson-title', card.lesson.title);
   txt('dawn-fact', card.lesson.fact);
   txt('dawn-change', card.lesson.change);
   txt('dawn-measure', card.lesson.measure);
-  txt('dawn-world', card.lesson.world);
+  txt('dawn-lesson-world', card.lesson.world);
   txt('dawn-engine', card.engine);
   txt('dawn-energy', card.fuel);
   const measures = nightMeter.measures();
@@ -1598,8 +1774,14 @@ function stopGuide() {
 
 function flash(text: string, ms: number) {
   const el = $('hud-message');
+  if (isOpen(el) && el.textContent !== text) {
+    // A new message over an old one: play its entrance again.
+    el.classList.remove('again');
+    void el.offsetWidth;
+    el.classList.add('again');
+  }
   el.textContent = text;
-  el.hidden = false;
+  fadeShow(el);
   messageUntil = performance.now() + ms;
 }
 
@@ -1671,7 +1853,7 @@ function updateHud(s: Float32Array, now: number) {
     $('as-tc').className = `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`;
     $('as-esc').className = 'chip on';
   }
-  if (now > messageUntil) $('hud-message').hidden = true;
+  if (now > messageUntil) fadeHide($('hud-message'));
 }
 
 function fillPause() {
@@ -2145,19 +2327,71 @@ for (const b of all('[data-action]')) {
   b.addEventListener('click', () => {
     switch (b.dataset.action) {
       case 'resume': togglePause(); break;
-      case 'restart': startEndless(); break;
-      case 'quit': quit(); break;
+      case 'restart': curtain(() => startEndless()); break;
+      case 'quit': curtain(() => quit()); break;
       case 'photo': enterPhoto(); break;
+      case 'map': pausePanel('explorer'); break;
+      case 'album': pausePanel('album'); break;
+      case 'unstick': resetCar(); togglePause(); break;
       case 'copy-world': copyWorld(b); break;
-      case 'next-night': saveValue('apex.setup.change', ''); startEndless(); break;
+      case 'run-card': shareRunCard(b); break;
+      case 'next-night': saveValue('apex.setup.change', ''); curtain(() => startEndless()); break;
       case 'garage': openGarage(); break;
       case 'keep-driving': keepDriving(); break;
     }
   });
 }
 $('drive').onclick = () => startEndless();
+// The day's shared road: the same world for everyone today, built fresh rather than the one behind the menu.
+$('daily').onclick = () => curtain(() => {
+  sharedWorld = dailySeed(new Date());
+  titleRoad = null;
+  startEndless();
+});
+$('daily-hint').textContent = `ONE WORLD FOR EVERYONE TODAY · ${worldCode(dailySeed(new Date()))}`;
 
 /// Copy a link to this world, so a friend can drive the same land and roads.
+/// The run card (run-card.ts): tonight summed up in one picture, shared where the browser can, else saved.
+function shareRunCard(button: HTMLElement) {
+  if (endlessSeed === null) return;
+  const seed = endlessSeed;
+  const map = document.createElement('canvas');
+  map.width = 560;
+  map.height = 300;
+  drawMap(map);
+  const canvas = drawRunCard({
+    night: nightsDone,
+    km: dawnNumbers.km,
+    kmh: dawnNumbers.kmh,
+    nearMisses: nightNear,
+    bestStreak: nightBestStreak,
+    regions: endlessTrail.map((b) => Game.biome_name(b).toUpperCase()),
+    moments: [...new Set(tonightMoments)].map((k) => MOMENT_NAMES[k]),
+    code: worldCode(seed),
+    link: worldLink(location.origin, location.pathname, seed),
+    date: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase(),
+    daily: dailyRun,
+  }, map);
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const file = new File([blob], `night-run-${worldCode(seed)}.png`, { type: 'image/png' });
+    const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+    if (nav.canShare?.({ files: [file] })) {
+      void navigator.share({ files: [file], title: 'Night Run' }).catch(() => {});
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    const was = button.textContent;
+    button.textContent = 'CARD SAVED';
+    window.setTimeout(() => (button.textContent = was), 1600);
+  }, 'image/png');
+}
+
 function copyWorld(button: HTMLElement) {
   if (endlessSeed === null) return;
   const link = worldLink(location.origin, location.pathname, endlessSeed);
@@ -2246,16 +2480,23 @@ function loop(now: number) {
     const wantAudio = live && settings.sound;
     if (wantAudio) {
       audioOn = true;
-      audio.update(state[S.rpm], state[S.throttle], true, mps, feel ? tyreVoice(grip, slide, surf, mps) : undefined);
+      audio.update(state[S.rpm], state[S.throttle], true, mps, feel ? roadVoice(tyreVoice(grip, slide, surf, mps), roadKind, mps) : undefined);
+      audio.traffic(lastTraffic, state[0], state[1], carHeading(state));
+      if (now - spaceAt > 150) {
+        spaceAt = now;
+        audio.setSpace(game.endless_tunnel(state[S.road]), endlessBiome === CITY_BIOME ? 1 : 0);
+      }
     } else if (audioOn) {
       audioOn = false;
       audio.update(0, 0, false);
+      audio.traffic([], 0, 0, 0);
     }
     const gear = state[S.gear];
     if (wantAudio) audio.shift(shiftOf(lastGear, gear));
     lastGear = gear;
     const showFx = live && screen === 'hud' && settings.effects >= 1;
     speedLines.update(mps, Math.min(dt, 0.1), showFx, showFx && feel ? limitCue(grip, slide, surf, mps) : 0);
+    moments.update(Math.min(dt, 0.1), live && screen === 'hud');
   }
   const [w, h] = sizeCanvas();
   const frozen = paused;
@@ -2263,6 +2504,7 @@ function loop(now: number) {
   applyQuality(h);
   let res: ReturnType<Game['frame']>;
   try {
+    if (endlessSeed !== null) worldPump(game);
     res = game.frame(w, h, frozen ? 0 : dt);
   } catch (e) {
     renderFault = true;
@@ -2274,7 +2516,8 @@ function loop(now: number) {
   }
 
   // A photo is read back in the same task the frame was drawn in (WebGPU and WebGL clear the picture after it).
-  if (photoShot) {
+  // Only a frame that really drew (res[0] > 0) holds a picture; otherwise try again on the next one.
+  if (photoShot && res[0] > 0) {
     photoShot = false;
     showCard(($('view') as HTMLCanvasElement).toDataURL('image/png'));
   }
@@ -2288,6 +2531,7 @@ function loop(now: number) {
 }
 
 const speedLines = new SpeedLines($('speed-fx') as HTMLCanvasElement);
+const moments = new Moments($('sky-fx') as HTMLCanvasElement);
 
 // ---------- Photo mode ----------
 
@@ -2295,6 +2539,8 @@ const speedLines = new SpeedLines($('speed-fx') as HTMLCanvasElement);
 const photoCam = { yaw: 0, pitch: 0.25, dist: 9 };
 /// Take a photo on the next frame drawn.
 let photoShot = false;
+/// The last share card's blob link (freed when the next photo replaces it).
+let photoUrl = '';
 
 function photoTurn(dyaw: number, dpitch: number, zoom: number) {
   photoCam.yaw += dyaw;
@@ -2353,18 +2599,20 @@ function showCard(shot: string) {
     g.fillText(new Date().toLocaleDateString(), c.width - pad, img.height + band * 0.38);
     g.fillStyle = '#ff4d6d';
     g.fillText('APEX GARAGE', c.width - pad, img.height + band * 0.72);
-    const url = c.toDataURL('image/png');
-    ($('photo-img') as HTMLImageElement).src = url;
-    ($('photo-save') as HTMLAnchorElement).href = url;
     const share = $('photo-share');
     c.toBlob((blob) => {
       if (!blob) return;
+      // A blob link, not a data: URL: browsers refuse to download long data: URLs (big screens make big PNGs).
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoUrl = URL.createObjectURL(blob);
+      ($('photo-img') as HTMLImageElement).src = photoUrl;
+      ($('photo-save') as HTMLAnchorElement).href = photoUrl;
       const file = new File([blob], 'night-run.png', { type: 'image/png' });
       const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
       share.hidden = !(nav.canShare && nav.canShare({ files: [file] }));
       share.onclick = () => void navigator.share({ files: [file], title: 'Night Run' }).catch(() => {});
-    });
-    $('photo-card').hidden = false;
+      $('photo-card').hidden = false;
+    }, 'image/png');
   };
   img.src = shot;
 }
@@ -2372,38 +2620,8 @@ function showCard(shot: string) {
 $('photo-take').onclick = () => { photoShot = true; };
 $('photo-back').onclick = () => leavePhoto();
 $('photo-close').onclick = () => { $('photo-card').hidden = true; };
-{
-  // Drag to turn round the car, wheel or pinch to zoom.
-  const view = $('view');
-  const pts = new Map<number, { x: number; y: number }>();
-  let pinch = 0;
-  view.addEventListener('pointerdown', (e) => {
-    if (screen !== 'photo') return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    view.setPointerCapture(e.pointerId);
-  });
-  view.addEventListener('pointermove', (e) => {
-    const was = pts.get(e.pointerId);
-    if (screen !== 'photo' || !was) return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 2) {
-      const [a, b] = [...pts.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (pinch > 0) photoTurn(0, 0, pinch / d);
-      pinch = d;
-      return;
-    }
-    photoTurn(-(e.clientX - was.x) * 0.006, (e.clientY - was.y) * 0.005, 1);
-  });
-  const up = (e: PointerEvent) => { pts.delete(e.pointerId); pinch = 0; };
-  view.addEventListener('pointerup', up);
-  view.addEventListener('pointercancel', up);
-  view.addEventListener('wheel', (e) => {
-    if (screen !== 'photo') return;
-    e.preventDefault();
-    photoTurn(0, 0, Math.exp(e.deltaY * 0.001));
-  }, { passive: false });
-}
+// Drag to turn round the car, wheel or pinch to zoom (photo.ts).
+photoGestures($('photo'), () => screen === 'photo' && $('photo-card').hidden, photoTurn);
 
 /// The camera back on the car (after the roadside stops swing it round).
 function aimRig() {
@@ -2414,6 +2632,7 @@ function aimRig() {
 
 if (new URLSearchParams(location.search).has('test')) {
   (window as unknown as { apexTest: object }).apexTest = {
+    world: () => ({ ...worldStats }),
     vehicle: () => vehicle,
     feel: () => {
       if (!state) return null;

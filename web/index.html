@@ -19,7 +19,9 @@
 </head>
 <body>
 <canvas id="view" aria-label="The road"></canvas>
+<canvas id="sky-fx" aria-hidden="true"></canvas>
 <canvas id="speed-fx" aria-hidden="true"></canvas>
+<div id="curtain" class="curtain" aria-hidden="true" hidden></div>
 
 <!-- Loading and errors -->
 <section id="loading" class="screen center">
@@ -41,12 +43,13 @@
     </div>
     <nav class="menu" aria-label="Main menu">
       <button class="btn primary big" id="drive"><span>DRIVE</span><span class="hint">AN ENDLESS ROAD THROUGH THE NIGHT</span></button>
+      <button class="btn" id="daily"><span>TONIGHT'S ROAD</span><span class="hint" id="daily-hint">ONE WORLD FOR EVERYONE TODAY</span></button>
       <button class="btn" data-go="controls"><span>SETTINGS</span><span class="hint">CONTROLS · DISPLAY · SOUND</span></button>
     </nav>
     <div class="car-card">
       <span class="label bar"><span>YOUR CAR</span></span>
       <span class="strong" id="car-name">F1 CAR</span>
-      <span class="body" id="car-line">Soon: a car you engineer yourself.</span>
+      <span class="body" id="car-line">Tune it at sunrise in the dawn garage.</span>
     </div>
   </div>
   <p class="tag" id="backend-tag">V1.0</p>
@@ -127,14 +130,14 @@
   <div class="explorer box" id="explorer" hidden aria-label="Explorer map">
     <span class="h2">MAP <span class="small" id="map-count"></span></span>
     <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The lands around you, your route and the wonders"></canvas>
-    <span class="small">? marks a wonder not yet found: follow its beacon and pick the road that leads there. Tab closes.</span>
+    <span class="small">? marks a wonder not yet found: follow its beacon and pick the road that leads there.</span>
     <button class="btn" id="explorer-close">CLOSE</button>
   </div>
   <div class="album box" id="album" hidden aria-label="Postcard album">
     <span class="h2">POSTCARDS <span class="small" id="album-count"></span></span>
     <span class="small">Stop at chai stalls, dhabas, viewpoints and villages, and reach every region. Stamps stay in this browser.</span>
     <div class="album-grid" id="album-grid"></div>
-    <button class="btn" id="album-close">CLOSE (B)</button>
+    <button class="btn" id="album-close">CLOSE</button>
   </div>
   <p class="fps" id="fps" hidden></p>
   <div class="touch" id="touch" hidden>
@@ -160,6 +163,9 @@
       <h1 class="h1" id="pause-title">PAUSED</h1>
       <button class="btn primary" data-action="resume">RESUME</button>
       <button class="btn" data-action="photo">PHOTO MODE</button>
+      <button class="btn" data-action="map">MAP</button>
+      <button class="btn" data-action="album">POSTCARDS</button>
+      <button class="btn" data-action="unstick">BACK ON THE ROAD</button>
       <button class="btn" data-action="restart">NEW ROAD</button>
       <button class="btn" data-go="controls">CONTROLS</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
@@ -203,6 +209,11 @@
       <span class="label muted-text" id="dawn-world"></span>
       <canvas class="night-map" id="dawn-map" width="560" height="150" aria-label="Map of the night's route"></canvas>
     </div>
+    <div class="stack-8">
+      <span class="label">TONIGHT'S CHOICES</span>
+      <canvas class="night-map" id="dawn-tree" width="560" height="220" aria-label="Tonight's forks as a tree: the roads taken in colour, the roads not taken greyed"></canvas>
+      <span class="label muted-text" id="dawn-moments"></span>
+    </div>
     <p class="body dawn-judge" id="dawn-judge" hidden></p>
     <div class="card-inner stack-8 dawn-lesson">
       <span class="label accent">THINK LIKE AN ENGINEER</span>
@@ -211,7 +222,7 @@
       <p class="body"><span class="label accent">CHANGE ONE THING</span><br><span id="dawn-change"></span></p>
       <p class="body muted-text" id="dawn-measure"></p>
     </div>
-    <p class="body" id="dawn-world"></p>
+    <p class="body" id="dawn-lesson-world"></p>
     <div class="card-inner stack-8 dawn-phys">
       <span class="label accent">TONIGHT'S PHYSICS</span>
       <h2 class="strong" id="dawn-phys-title">-</h2>
@@ -225,6 +236,7 @@
     <div class="dawn-actions">
       <button class="btn primary" data-action="garage">TO THE GARAGE</button>
       <button class="btn" data-action="next-night">NEXT NIGHT</button>
+      <button class="btn" data-action="run-card">SHARE RUN CARD</button>
       <button class="btn" data-action="keep-driving">KEEP DRIVING</button>
       <button class="btn muted" data-action="quit">QUIT TO MENU</button>
     </div>
@@ -332,7 +344,7 @@
         </div>
         <div class="row gap-12"><span class="label w160">QUALITY</span>
           <div class="row gap-6" role="radiogroup" aria-label="Picture quality">
-            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Draws coarser when the frame rate drops, finer when there is room">AUTO</button>
+            <button class="chip-btn" role="radio" aria-checked="false" data-quality="auto" title="Drops effects, then shadows, when the frame rate drops; keeps the pixels sharp">AUTO</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-quality="high">HIGH</button>
             <button class="chip-btn" role="radio" aria-checked="false" data-quality="low">LOW</button>
           </div>

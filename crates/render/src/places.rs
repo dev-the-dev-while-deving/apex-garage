@@ -414,6 +414,8 @@ pub fn region_colour(b: Biome) -> [f32; 3] {
         Biome::SaltFlat => [0.9, 0.95, 1.0],
         Biome::Volcanic => [1.0, 0.3, 0.1],
         Biome::Tundra => [0.6, 0.85, 1.0],
+        Biome::Marsh => [0.45, 0.9, 0.75],
+        Biome::Vineyard => [0.85, 0.4, 0.75],
         Biome::City => [1.0, 0.35, 0.9],
     }
 }

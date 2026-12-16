@@ -139,6 +139,9 @@ impl RemoteMotion {
 
 /// The renderer plus what it draws, independent of the browser so it can be tested natively.
 pub struct World {
+    /// Draw the sun/moon shadow map (the frame-rate governor turns it off on slow devices before it coarsens
+    /// the pixels).
+    pub shadows: bool,
     pub track: MeshId,
     /// The track's ground heights, for laying the racing line and the cars' shadows on hills.
     pub terrain: apex_spec::Terrain,
@@ -555,6 +558,7 @@ impl World {
             particles: Particles::default(),
             skids: SkidMarks::default(),
             time_s: 0.0,
+            shadows: true,
             traffic: None,
             slide: [0.0; 4],
             surface: [0; 4],
@@ -1189,7 +1193,15 @@ impl World {
                 (12, TILE_MS)
             };
             let start = now_ms();
+            // The first build is done here in full, whoever builds the rest (the loading screen covers it).
+            let remote = e.is_remote();
+            if self.endless_fresh && remote {
+                e.set_remote(false);
+            }
             e.update_within(renderer, device, car, budget, &mut || now_ms() - start < ms);
+            if self.endless_fresh && remote {
+                e.set_remote(true);
+            }
             self.endless_fresh = false;
         }
     }
@@ -1435,7 +1447,7 @@ impl World {
             brake_glows: self.brake_glows(),
             liveries: self.liveries(),
             time_s: self.time_s,
-            shadows: true,
+            shadows: self.shadows,
             showroom: false,
             // Far mountain ranges on the endless road's horizon (none on circuits).
             range: self.endless.as_ref().map_or([0.0; 4], |e| e.range()),
@@ -1890,6 +1902,11 @@ impl Game {
         self.pixel_step = step.min(6);
     }
 
+    /// The shadow map on or off (the frame-rate governor's lighter levels turn it off).
+    pub fn set_shadows(&mut self, on: bool) {
+        self.world.shadows = on;
+    }
+
     /// Particle effects: 0 off, 1 low, 2 high.
     pub fn set_effects(&mut self, level: u32) {
         let fx = Effects::from_index(level);
@@ -2140,6 +2157,37 @@ impl Game {
             .collect()
     }
 
+    /// Endless mode: the kind of road at distance `s` (an index into `apex_spec::RoadKind::ALL`), -1 off it.
+    pub fn endless_road_kind(&self, s: f32) -> i32 {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.at(s as f64))
+            .map_or(-1, |p| p.kind as i32)
+    }
+
+    /// Endless mode: how deep into a tunnel distance `s` along the road is, 0 out in the open rising to 1 about
+    /// 20 m in, starting 10 m before the mouth, so the sound of the space can close in as the car enters.
+    pub fn endless_tunnel(&self, s: f32) -> f32 {
+        let Some(e) = self.world.endless.as_ref() else {
+            return 0.0;
+        };
+        let s = s as f64;
+        apex_render::tunnel::tunnels(&e.road, s - 30.0, s + 30.0)
+            .iter()
+            .map(|&(a, b)| ((s - a).min(b - s) + 10.0) / 30.0)
+            .fold(0.0f64, f64::max)
+            .clamp(0.0, 1.0) as f32
+    }
+
+    /// The name of road kind `k` (an index into `apex_spec::RoadKind::ALL`).
+    pub fn road_kind_name(k: u32) -> String {
+        apex_spec::RoadKind::ALL
+            .get(k as usize)
+            .map_or("Road", |r| r.name())
+            .to_string()
+    }
+
     /// The name of wonder `k` (an index into `apex_spec::endless::Wonder::ALL`).
     pub fn wonder_name(k: u32) -> String {
         apex_spec::endless::Wonder::ALL
@@ -2173,7 +2221,72 @@ impl Game {
         self.world
             .endless
             .as_mut()
-            .is_some_and(|e| e.road.take(id as i64, right))
+            .is_some_and(|e| e.take(id as i64, right))
+    }
+
+    /// Build the endless world's meshes in a worker (`WorldWorker`) instead of on this thread: `endless_jobs` then
+    /// hands out what to build and `endless_deliver` takes the results. False builds here again.
+    pub fn endless_remote(&mut self, on: bool) {
+        if let Some(e) = self.world.endless.as_mut() {
+            e.set_remote(on);
+        }
+    }
+
+    /// Whether the endless world is built in a worker.
+    pub fn endless_is_remote(&self) -> bool {
+        self.world.endless.as_ref().is_some_and(|e| e.is_remote())
+    }
+
+    /// The build jobs waiting for the worker: `[kind, a, b, c, version]` five numbers each (see
+    /// `apex_render::endless::Job::to_f64s`), followed by the car as `[x, y, s]` at the end. Empty when none.
+    pub fn endless_jobs(&mut self) -> Vec<f64> {
+        let Some(e) = self.world.endless.as_mut() else {
+            return Vec::new();
+        };
+        let jobs = e.take_jobs();
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<f64> = jobs
+            .iter()
+            .flat_map(|(j, v)| {
+                let [a, b, c, d] = j.to_f64s();
+                [a, b, c, d, *v as f64]
+            })
+            .collect();
+        out.extend(e.car());
+        out
+    }
+
+    /// The junctions decided so far, `[id, took the branch (0/1)]` pairs, for the worker to take too.
+    pub fn endless_forks(&self) -> Vec<f64> {
+        self.world.endless.as_ref().map_or(Vec::new(), |e| {
+            e.forks()
+                .iter()
+                .flat_map(|&(id, b)| [id as f64, b as u8 as f64])
+                .collect()
+        })
+    }
+
+    /// The worker could not build `job` (`[kind, a, b, c]`): ask for it again later.
+    pub fn endless_drop(&mut self, job: &[f64]) {
+        if let (Some(e), Some(j)) = (
+            self.world.endless.as_mut(),
+            apex_render::endless::Job::from_f64s(job),
+        ) {
+            e.drop_job(j);
+        }
+    }
+
+    /// Put a mesh the worker built into the world. False when it was stale or malformed.
+    pub fn endless_deliver(&mut self, bytes: &[u8]) -> bool {
+        let (Some(e), Some(b)) = (
+            self.world.endless.as_mut(),
+            apex_render::endless::Built::decode(bytes),
+        ) else {
+            return false;
+        };
+        e.deliver(&mut self.renderer, &self.device, b)
     }
 
     /// Endless mode: the road point `ahead` metres on from the one nearest `(x, y)`, as `[x, y]` (empty off the
@@ -2403,6 +2516,41 @@ impl Game {
         );
         self.queue.present(texture);
         vec![info.low_res.0, info.low_res.1]
+    }
+}
+
+/// Builds the endless world's meshes in a worker, from the same seed and junctions as the page's world (see
+/// `Game::endless_remote`).
+#[wasm_bindgen]
+pub struct WorldWorker {
+    builder: apex_render::endless::WorldBuilder,
+}
+
+#[wasm_bindgen]
+impl WorldWorker {
+    #[wasm_bindgen(constructor)]
+    pub fn new(seed: u32) -> WorldWorker {
+        WorldWorker {
+            builder: apex_render::endless::WorldBuilder::new(seed as u64),
+        }
+    }
+
+    /// Build one job (`[kind, a, b, c, version]`) with the junctions `forks` (`[id, branch]` pairs) and the car at
+    /// `car` (`[x, y, s]`). The packed meshes, or empty when it cannot be built.
+    pub fn build(&mut self, job: &[f64], forks: &[f64], car: &[f64]) -> Vec<u8> {
+        let (Some(j), [x, y, s]) = (apex_render::endless::Job::from_f64s(job), car) else {
+            return Vec::new();
+        };
+        let forks: Vec<(i64, bool)> = forks
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|f| (f[0] as i64, f[1] > 0.5))
+            .collect();
+        // The result carries the version of the road it was built on, which the page checks against its own.
+        self.builder
+            .build(j, &forks, [*x, *y, *s])
+            .map_or(Vec::new(), |b| b.encode())
     }
 }
 

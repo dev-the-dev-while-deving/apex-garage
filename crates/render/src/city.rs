@@ -90,6 +90,59 @@ fn streets(
     // Streetlights.
     lamps.extend(crate::street::lamps_along(points, step, half_width + 0.4));
 
+    // Street furniture on the pavements: bollards at the kerb, bins and benches, and cables slung across the
+    // street between the buildings.
+    let every = (12.0 / step).round().max(1.0) as usize;
+    for (j, i) in (0..n).step_by(every).enumerate() {
+        let (p, f) = at(i);
+        let left = Vec3::new(-f.y, f.x, 0.0);
+        let yaw = f.y.atan2(f.x);
+        for side in [-1.0f32, 1.0] {
+            let kerb = p + left * side * (hw + 0.45);
+            for k in [-1.5f32, 0.0, 1.5] {
+                put(
+                    kerb + f * k + Vec3::Z * 0.6,
+                    Vec3::new(0.18, 0.18, 0.8),
+                    yaw,
+                    [0.22, 0.22, 0.24, 1.0],
+                );
+            }
+            match (rng.next() * 4.0) as i32 {
+                0 => put(
+                    p + left * side * (hw + pave - 1.0) + f * 4.0 + Vec3::Z * 0.65,
+                    Vec3::new(0.6, 0.6, 1.0),
+                    yaw,
+                    [0.12, 0.2, 0.14, 1.0],
+                ),
+                1 => {
+                    let at = p + left * side * (hw + pave - 1.2) + f * 4.0;
+                    put(
+                        at + Vec3::Z * 0.6,
+                        Vec3::new(1.8, 0.5, 0.08),
+                        yaw,
+                        [0.3, 0.2, 0.12, 1.0],
+                    );
+                    put(
+                        at + Vec3::Z * 0.3,
+                        Vec3::new(1.6, 0.4, 0.5),
+                        yaw,
+                        [0.1, 0.1, 0.11, 1.0],
+                    );
+                }
+                _ => {}
+            }
+        }
+        if j % 3 == 1 {
+            let across = hw + pave + 2.0;
+            put(
+                p + Vec3::Z * (7.5 + rng.next()) + f * rng.range(-3.0, 3.0),
+                Vec3::new(0.06, across * 2.0, 0.06),
+                yaw,
+                [0.05, 0.05, 0.06, 1.0],
+            );
+        }
+    }
+
     // Buildings: the footprints come from `lots` (shared with the physics); the dressing is decided here.
     for lot in lots {
         if lot.kind != LotKind::Building {
@@ -164,23 +217,81 @@ fn streets(
                     } else {
                         [0.55 * glow, 0.8 * glow, 1.0 * glow]
                     };
+                    // Two panes with a dark mullion between, so a window reads as a window, not a lit tile.
+                    for pane in [-0.39f32, 0.39] {
+                        put(
+                            face + f * (along + pane) + Vec3::Z * (p.z + up),
+                            Vec3::new(0.66, 0.12, 1.5),
+                            yaw,
+                            [c[0], c[1], c[2], 0.0],
+                        );
+                    }
+                }
+            }
+            // Every window, lit or dark, gets a sill, so the facade has a rhythm even where nobody is home.
+            let toward = -left * side;
+            for row in 0..rows.clamp(0, 14) {
+                for col in 0..cols.max(0) {
+                    let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
+                    let up = 4.5 + row as f32 * 3.6;
                     put(
-                        face + f * along + Vec3::Z * (p.z + up),
-                        Vec3::new(1.5, 0.12, 1.5),
+                        face + f * along + Vec3::Z * (p.z + up - 0.82) + toward * 0.1,
+                        Vec3::new(1.7, 0.24, 0.1),
                         yaw,
-                        [c[0], c[1], c[2], 0.0],
+                        trim,
                     );
                 }
+            }
+            // Some blocks are flats: balconies with railings on alternate bays.
+            if rng.next() < 0.3 && cols > 1 {
+                for row in 0..rows.clamp(0, 12) {
+                    for col in (0..cols).step_by(2) {
+                        let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
+                        let up = 4.5 + row as f32 * 3.6 - 1.2;
+                        let at = face + f * along + Vec3::Z * (p.z + up) + toward * 0.6;
+                        put(at, Vec3::new(2.6, 1.2, 0.14), yaw, trim);
+                        put(
+                            at + toward * 0.55 + Vec3::Z * 0.55,
+                            Vec3::new(2.6, 0.06, 1.0),
+                            yaw,
+                            [tint[0] * 0.7, tint[1] * 0.7, tint[2] * 0.7, 1.0],
+                        );
+                    }
+                }
+            }
+            // Roof clutter: air-conditioning boxes, a water tank, a mast.
+            let roof = p.z + tall + 0.9;
+            for _ in 0..(2 + (rng.next() * 4.0) as i32) {
+                let at = centre
+                    + f * rng.range(-width * 0.35, width * 0.35)
+                    + left * rng.range(-depth * 0.3, depth * 0.3)
+                    + Vec3::Z * (roof + 0.4);
+                put(at, Vec3::new(1.3, 0.9, 0.8), yaw, trim);
+            }
+            if rng.next() < 0.5 {
+                let at = centre + f * rng.range(-width * 0.3, width * 0.3) + Vec3::Z * roof;
+                put(at + Vec3::Z * 1.0, Vec3::new(0.15, 0.15, 2.0), yaw, trim);
+                put(
+                    at + Vec3::Z * 2.6,
+                    Vec3::new(2.2, 2.2, 1.8),
+                    yaw,
+                    [tint[0] * 1.4, tint[1] * 1.3, tint[2] * 1.2, 1.0],
+                );
+            }
+            if rng.next() < 0.4 {
+                let at = centre + f * rng.range(-width * 0.3, width * 0.3) + Vec3::Z * (roof + 3.0);
+                put(at, Vec3::new(0.12, 0.12, 6.0), yaw, trim);
             }
             // Shopfront: a lit strip at street level, often with a neon sign above.
             if rng.next() < 0.7 {
                 let neon = NEON[(rng.next() * NEON.len() as f32) as usize % NEON.len()];
                 // Shop windows: a row of lit panes at street level.
                 let panes = ((width - 2.0) / 3.2).max(1.0) as i32;
+                // Dimmer than the neon above, so the shop glows and the sign reads.
                 let shop = if rng.next() < 0.5 {
-                    [0.62, 0.52, 0.36]
+                    [0.52, 0.43, 0.29]
                 } else {
-                    [0.4, 0.5, 0.58]
+                    [0.33, 0.42, 0.49]
                 };
                 for k in 0..panes {
                     let along =
@@ -190,6 +301,18 @@ fn streets(
                         Vec3::new((width - 3.2) / panes as f32 - 0.6, 0.1, 2.0),
                         yaw,
                         [shop[0], shop[1], shop[2], 0.0],
+                    );
+                }
+                // An awning over the shop, now and then.
+                if rng.next() < 0.5 {
+                    let col = AWNINGS[(rng.next() * AWNINGS.len() as f32) as usize % AWNINGS.len()];
+                    let at = face + toward * 1.0 + Vec3::Z * (p.z + 3.3);
+                    put(at, Vec3::new(width - 2.0, 2.0, 0.12), yaw, col);
+                    put(
+                        at + toward * 1.0 - Vec3::Z * 0.25,
+                        Vec3::new(width - 2.0, 0.06, 0.5),
+                        yaw,
+                        col,
                     );
                 }
                 let sign_up = rng.range(4.5, 8.0);
@@ -206,7 +329,37 @@ fn streets(
                     + offset
                     + f * rng.range(-width * 0.3, width * 0.3)
                     + Vec3::Z * (p.z + sign_up + size.z * 0.5);
-                put(sign_at, size, yaw, [neon[0], neon[1], neon[2], 0.0]);
+                // A dark board, with the sign's lettering and border in thin glowing tubes on it: shapes, not a
+                // lit block that blooms into a blob.
+                put(sign_at, size, yaw, [0.05, 0.05, 0.06, 1.0]);
+                let toward = -left * side;
+                if vertical {
+                    // Letters stacked down both faces, read from up and down the street.
+                    let u = toward;
+                    for face_n in [f, -f] {
+                        let front = sign_at + face_n * (size.x * 0.5 + 0.05);
+                        neon_frame(put, front, u, size.y, size.z, neon);
+                        let count = ((size.z - 0.6) / 1.25).max(1.0) as usize;
+                        let top = sign_at.z + size.z * 0.5 - 0.35;
+                        for g in 0..count {
+                            let origin =
+                                Vec3::new(front.x, front.y, top - (g as f32 + 1.0) * 1.25 + 0.1)
+                                    - u * 0.4;
+                            neon_glyph(put, rng, origin, u, 0.8, 1.0, neon);
+                        }
+                    }
+                } else {
+                    let front = sign_at + toward * (size.y * 0.5 + 0.05);
+                    neon_frame(put, front, f, size.x, size.z, neon);
+                    let gw = 0.62;
+                    let count = ((size.x - 0.5) / (gw + 0.28)).max(1.0) as usize;
+                    let span = count as f32 * (gw + 0.28) - 0.28;
+                    for g in 0..count {
+                        let origin =
+                            front + f * (-span * 0.5 + g as f32 * (gw + 0.28)) - Vec3::Z * 0.42;
+                        neon_glyph(put, rng, origin, f, gw, 0.84, neon);
+                    }
+                }
                 lamps.push(StreetLamp {
                     foot: sign_at,
                     head: sign_at,
@@ -226,6 +379,14 @@ fn streets(
         }
     }
 }
+
+/// Awning colours (faded, as night shows them).
+const AWNINGS: [[f32; 4]; 4] = [
+    [0.32, 0.08, 0.08, 1.0],
+    [0.08, 0.2, 0.14, 1.0],
+    [0.1, 0.13, 0.28, 1.0],
+    [0.3, 0.22, 0.08, 1.0],
+];
 
 /// Shipping container colours: rust red, blue, green, white, orange, grey (faded, as night shows them).
 const CONTAINERS: [[f32; 3]; 6] = [
@@ -325,6 +486,57 @@ fn dress(lot: &Lot, rng: &mut Rng, put: &mut Put) {
 
 /// Where a box goes: centre, size, heading (radians about z) and colour (alpha 0 glows).
 type Put<'a> = dyn FnMut(Vec3, Vec3, f32, [f32; 4]) + 'a;
+
+/// Letter shapes for neon signs, as the segments of a seven-segment glyph (a top, b top right, c bottom right,
+/// d bottom, e bottom left, f top left, g middle).
+const GLYPHS: [&str; 16] = [
+    "abcefg", "cdefg", "adef", "bcdeg", "adefg", "aefg", "bcefg", "def", "cdeg", "abefg", "ceg",
+    "acdfg", "defg", "bcdef", "bcdfg", "abcdef",
+];
+/// Neon tube thickness, m.
+const TUBE: f32 = 0.1;
+
+/// One neon letter `w` wide and `h` tall, its bottom-left corner at `origin`, reading along `u` (yaw `uyaw`).
+fn neon_glyph(put: &mut Put, rng: &mut Rng, origin: Vec3, u: Vec3, w: f32, h: f32, c: [f32; 3]) {
+    let uyaw = u.y.atan2(u.x);
+    let glyph = GLYPHS[(rng.next() * GLYPHS.len() as f32) as usize % GLYPHS.len()];
+    for seg in glyph.chars() {
+        // Segment from (x0, y0) to (x1, y1) in the glyph's 0..1 box.
+        let (x0, y0, x1, y1) = match seg {
+            'a' => (0.0, 1.0, 1.0, 1.0),
+            'b' => (1.0, 0.5, 1.0, 1.0),
+            'c' => (1.0, 0.0, 1.0, 0.5),
+            'd' => (0.0, 0.0, 1.0, 0.0),
+            'e' => (0.0, 0.0, 0.0, 0.5),
+            'f' => (0.0, 0.5, 0.0, 1.0),
+            _ => (0.0, 0.5, 1.0, 0.5),
+        };
+        let mid = origin + u * ((x0 + x1) * 0.5 * w) + Vec3::Z * ((y0 + y1) * 0.5 * h);
+        let size = Vec3::new((x1 - x0) * w + TUBE, TUBE, (y1 - y0) * h + TUBE);
+        put(mid, size, uyaw, [c[0], c[1], c[2], 0.0]);
+    }
+}
+
+/// A neon tube round the edge of a sign's face (`w` along `u`, `h` tall, centred on `centre`).
+fn neon_frame(put: &mut Put, centre: Vec3, u: Vec3, w: f32, h: f32, c: [f32; 3]) {
+    let uyaw = u.y.atan2(u.x);
+    let (iw, ih) = (w - 0.16, h - 0.16);
+    let col = [c[0] * 0.8, c[1] * 0.8, c[2] * 0.8, 0.0];
+    for s in [-0.5f32, 0.5] {
+        put(
+            centre + Vec3::Z * (s * ih),
+            Vec3::new(iw + TUBE, TUBE * 0.8, TUBE * 0.8),
+            uyaw,
+            col,
+        );
+        put(
+            centre + u * (s * iw),
+            Vec3::new(TUBE * 0.8, TUBE * 0.8, ih),
+            uyaw,
+            col,
+        );
+    }
+}
 
 /// Build a city along a road given as points `(x, y, z, heading x, heading y)` every `step` m, `half_width` m from
 /// the middle to the kerb. The same seed always builds the same city.

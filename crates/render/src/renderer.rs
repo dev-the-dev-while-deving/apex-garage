@@ -128,7 +128,18 @@ struct PostUniform {
     exposure: [f32; 4],
     /// HDR: x = 1 with an HDR scene, y = tone-map knee (below it colours pass unchanged), zw unused.
     hdr: [f32; 4],
+    /// God rays: x = sun/moon shaft strength (0 = off), y = taps towards the sun, z = air thickness for lamp light
+    /// (0 = off), w = how many streetlights scatter.
+    shafts: [f32; 4],
+    /// The streetlights nearest the camera, and the headlights, for light scattered in the air.
+    haze_pos: [[f32; 4]; HAZE_LIGHTS],
+    haze_col: [[f32; 4]; HAZE_LIGHTS],
+    beam_pos: [[f32; 4]; MAX_LAMPS],
+    beam_dir: [[f32; 4]; MAX_LAMPS],
 }
+
+/// Streetlights whose light scatters in the air (the nearest to the camera); the rest only light the ground.
+const HAZE_LIGHTS: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1579,7 +1590,7 @@ impl Renderer {
 
         let bloom_strength = if scene.showroom { 0.45 } else { 0.68 }
             // HDR lights are several times brighter: the glow takes them at the same overall strength.
-            * if self.hdr_scene() { 0.42 } else { 1.0 };
+            * if self.hdr_scene() { 0.36 } else { 0.9 };
         let post = PostUniform {
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             camera_pos: [cam.eye.x, cam.eye.y, cam.eye.z, scene.time_s],
@@ -1633,6 +1644,29 @@ impl Renderer {
                 [EXPOSURE_KEY, 0.0, 1.0, 1.0]
             },
             hdr: [if self.hdr_scene() { 1.0 } else { 0.0 }, 0.62, 0.0, 0.0],
+            shafts: if scene.showroom || self.trace_level == 0 || style.shafts <= 0.0 {
+                [0.0; 4]
+            } else {
+                let full = self.trace_level >= 2;
+                // Shafts from a low sun are the strongest; the moon's are fainter; cloud and rain hide the disc.
+                let low = 1.0 - smoothstep(0.12, 0.55, sun[2]);
+                let sun_amount =
+                    style.shafts * atmo.disc * (0.35 + 0.65 * low) * (1.0 - 0.6 * atmo.night);
+                // The air: a faint haze on a clear night, thick in rain, thicker with more fog.
+                let air = style.shafts
+                    * (0.02 + 0.1 * atmo.rain + 6.0 * fog_density)
+                    * atmo.night.max(atmo.lamps);
+                [
+                    sun_amount,
+                    if full { 24.0 } else { 12.0 },
+                    air,
+                    if full { HAZE_LIGHTS as f32 } else { 8.0 },
+                ]
+            },
+            haze_pos: [[0.0; 4]; HAZE_LIGHTS],
+            haze_col: [[0.0; 4]; HAZE_LIGHTS],
+            beam_pos: lamp_pos,
+            beam_dir: lamp_dir,
             sun_px: {
                 // Where the sun's disc lands on the low-res image (w 1 when it is in front of the camera).
                 let far = cam.eye + Vec3::from(sun) * cam.far * 0.5;
@@ -1650,6 +1684,20 @@ impl Renderer {
                 }
             },
         };
+        let mut post = post;
+        if post.shafts[2] > 0.0 {
+            // The streetlights nearest the camera (the scene's list is nearest the car, in no order).
+            let mut near: Vec<&crate::street::StreetLight> = scene.street_lights.iter().collect();
+            let d2 = |l: &crate::street::StreetLight| {
+                let p = l.position;
+                (p[0] - cam.eye.x).powi(2) + (p[1] - cam.eye.y).powi(2) + (p[2] - cam.eye.z).powi(2)
+            };
+            near.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
+            for (i, l) in near.iter().take(HAZE_LIGHTS).enumerate() {
+                post.haze_pos[i] = l.position;
+                post.haze_col[i] = l.color;
+            }
+        }
         self.prev_view_proj = Some(view_proj);
         queue.write_buffer(&self.post_uniform, 0, bytemuck::bytes_of(&post));
         let srgb = if self.output_format.is_srgb() {
@@ -1992,6 +2040,11 @@ impl Renderer {
             instances: self.data_scratch.len() as u32,
         }
     }
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
