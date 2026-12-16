@@ -896,10 +896,11 @@ impl Line {
         self.pts.back().map_or(0.0, |p| p.s)
     }
 
-    /// Index ranges (half open) of samples whose bounding boxes come within `reach` of `(x, y)`, in order.
-    fn spans(&self, x: f64, y: f64, reach: f64, out: &mut Vec<(usize, usize)>) {
-        out.clear();
+    /// Visits merged index ranges (half open) of samples whose bounding boxes come within `reach` of `(x, y)`,
+    /// in order.
+    fn for_each_span(&self, x: f64, y: f64, reach: f64, mut f: impl FnMut(usize, usize)) {
         let last = self.first + self.pts.len() as u64;
+        let mut cur: Option<(usize, usize)> = None;
         for (i, b) in self.boxes.iter().enumerate() {
             if x < b[0] - reach || x > b[2] + reach || y < b[1] - reach || y > b[3] + reach {
                 continue;
@@ -911,20 +912,25 @@ impl Line {
                 continue;
             }
             let (lo, hi) = ((lo - self.first) as usize, (hi - self.first) as usize);
-            match out.last_mut() {
-                Some(r) if r.1 >= lo => r.1 = r.1.max(hi),
-                _ => out.push((lo, hi)),
+            match cur {
+                Some((clo, chi)) if chi >= lo => cur = Some((clo, chi.max(hi))),
+                Some((clo, chi)) => {
+                    f(clo, chi);
+                    cur = Some((lo, hi));
+                }
+                None => cur = Some((lo, hi)),
             }
+        }
+        if let Some((clo, chi)) = cur {
+            f(clo, chi);
         }
     }
 
-    /// The closest point of each separate stretch of this line within `reach` of `(x, y)`.
-    fn near(&self, x: f64, y: f64, reach: f64, line: usize, out: &mut Vec<Near>) {
-        let mut ranges = Vec::new();
-        self.spans(x, y, reach + STEP, &mut ranges);
-        for (lo, hi) in ranges {
-            self.near_in(x, y, reach, lo, hi, line, out);
-        }
+    /// Visits the closest point of each separate stretch of this line within `reach` of `(x, y)`.
+    fn for_each_near(&self, x: f64, y: f64, reach: f64, line: usize, f: &mut impl FnMut(Near)) {
+        self.for_each_span(x, y, reach + STEP, |lo, hi| {
+            self.near_in(x, y, reach, lo, hi, line, f);
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -936,27 +942,21 @@ impl Line {
         lo: usize,
         hi: usize,
         line: usize,
-        out: &mut Vec<Near>,
+        f: &mut impl FnMut(Near),
     ) {
         if hi <= lo + 1 {
             return;
         }
-        // Coarse pass every 4th sample, then refine around each local minimum (one per stretch).
+        // Coarse pass every 4th sample with a 3-point sliding window, then refine around each local minimum.
         const C: usize = 4;
         let d2 = |i: usize| {
             let p = self.pts[i].pos;
             (p[0] - x).powi(2) + (p[1] - y).powi(2)
         };
-        let idx: Vec<usize> = (lo..hi).step_by(C).chain(std::iter::once(hi - 1)).collect();
-        let ds: Vec<f64> = idx.iter().map(|&i| d2(i)).collect();
         let slack = reach + C as f64 * STEP;
-        for j in 0..idx.len() {
-            let left = j == 0 || ds[j] <= ds[j - 1];
-            let right = j + 1 == idx.len() || ds[j] < ds[j + 1];
-            if !(left && right) || ds[j] > slack * slack {
-                continue;
-            }
-            let (a, b) = (idx[j].saturating_sub(C).max(lo), (idx[j] + C).min(hi - 1));
+        let slack2 = slack * slack;
+        let mut refine = |center: usize| {
+            let (a, b) = (center.saturating_sub(C).max(lo), (center + C).min(hi - 1));
             let mut best: Option<Near> = None;
             for i in a..b.max(a + 1) {
                 if i + 1 >= self.pts.len() {
@@ -968,7 +968,27 @@ impl Line {
                 }
             }
             if let Some(n) = best.filter(|n| n.d <= reach) {
-                out.push(n);
+                f(n);
+            }
+        };
+        let mut prev_d: Option<f64> = None;
+        let mut cur: Option<(usize, f64)> = None;
+        for next_i in (lo..hi).step_by(C).chain(std::iter::once(hi - 1)) {
+            let next_d = d2(next_i);
+            if let Some((ci, cd)) = cur {
+                let left = prev_d.is_none_or(|pd| cd <= pd);
+                let right = cd < next_d;
+                if left && right && cd <= slack2 {
+                    refine(ci);
+                }
+                prev_d = Some(cd);
+            }
+            cur = Some((next_i, next_d));
+        }
+        if let Some((ci, cd)) = cur {
+            let left = prev_d.is_none_or(|pd| cd <= pd);
+            if left && cd <= slack2 {
+                refine(ci);
             }
         }
     }
@@ -1068,17 +1088,18 @@ impl Endless {
     /// (`Some(true)` for the branch, `Some(false)` for the road's own way). None before then, or with no junction.
     pub fn picked(&self, x: f64, y: f64) -> Option<(i64, bool)> {
         let sp = self.spurs.iter().find(|sp| sp.live)?;
-        let mut a = Vec::new();
-        let mut b = Vec::new();
-        self.main.line.near(x, y, 60.0, 0, &mut a);
-        sp.road.line.near(x, y, 60.0, 1, &mut b);
-        let best = |v: &Vec<Near>| {
-            v.iter()
-                .filter(|n| n.s > sp.junction.s + DECIDE_AT)
-                .map(|n| (n.d, n.s))
-                .min_by(|p, q| p.0.total_cmp(&q.0))
+        let best_in = |line: &Line, id: usize| {
+            let mut best: Option<(f64, f64)> = None;
+            line.for_each_near(x, y, 60.0, id, &mut |n| {
+                if n.s > sp.junction.s + DECIDE_AT
+                    && best.is_none_or(|b| n.d.total_cmp(&b.0).is_lt())
+                {
+                    best = Some((n.d, n.s));
+                }
+            });
+            best
         };
-        match (best(&a), best(&b)) {
+        match (best_in(&self.main.line, 0), best_in(&sp.road.line, 1)) {
             (Some(m), Some(r)) if (m.0 - r.0).abs() > DECIDE_GAP => {
                 Some((sp.junction.id, r.0 < m.0))
             }
@@ -1722,9 +1743,13 @@ impl Endless {
     /// Where a road (generated by `g`) wants to head `s` metres along, at `(x, y)`: smooth noise of its own,
     /// wandering more in twisty biomes, plus the bearing away from the other leg after a junction.
     fn target_heading(&self, s: f64, x: f64, y: f64, g: &Gen) -> f64 {
-        let b = self.biomes(x, y);
-        let twist: f64 = b.iter().map(|(b, w)| self.shape(*b).twist * w).sum();
-        let bends: f64 = b.iter().map(|(b, w)| self.shape(*b).bends * w).sum();
+        let (bs, n) = self.biomes_inline(x, y);
+        let (mut twist, mut bends) = (0.0, 0.0);
+        for &(b, w) in &bs[..n] {
+            let sh = self.shape(b);
+            twist += sh.twist * w;
+            bends += sh.bends * w;
+        }
         let wander = |lane: u64| {
             0.6 * noise1(lane ^ 0xA1, s / 900.0)
                 + twist
@@ -1923,17 +1948,24 @@ impl Endless {
         ridge_of(self.inside(x, y))
     }
 
-    /// Which biomes are at `(x, y)`, with weights that sum to 1: one well inside a region, more near borders,
-    /// each fading smoothly with how much further its nearest site is than the closest one.
-    pub fn biomes(&self, x: f64, y: f64) -> Vec<(Biome, f64)> {
+    /// Allocation-free biome lookup: returns up to 12 `(Biome, weight)` entries and the active count.
+    fn biomes_inline(&self, x: f64, y: f64) -> ([(Biome, f64); 12], usize) {
         let (k, n) = self.kinds_near(x, y);
         weights_of(&k, n)
     }
 
-    /// [`Endless::biomes`] and the ridge at a point, from one search of the sites around it.
-    fn spot(&self, x: f64, y: f64) -> (Vec<(Biome, f64)>, f64) {
+    /// Which biomes are at `(x, y)`, with weights that sum to 1: one well inside a region, more near borders,
+    /// each fading smoothly with how much further its nearest site is than the closest one.
+    pub fn biomes(&self, x: f64, y: f64) -> Vec<(Biome, f64)> {
+        let (bs, n) = self.biomes_inline(x, y);
+        bs[..n].to_vec()
+    }
+
+    /// [`Endless::biomes_inline`] and the ridge at a point, from one search of the sites around it.
+    fn spot(&self, x: f64, y: f64) -> ([(Biome, f64); 12], usize, f64) {
         let (k, n) = self.kinds_near(x, y);
-        (weights_of(&k, n), ridge_of(inside_of(&k, n)))
+        let (bs, m) = weights_of(&k, n);
+        (bs, m, ridge_of(inside_of(&k, n)))
     }
 }
 
@@ -1949,18 +1981,23 @@ fn ridge_of(inside: f64) -> f64 {
     (std::f64::consts::FRAC_PI_2 * t).sin().powi(2)
 }
 
-fn weights_of(k: &Kinds, n: usize) -> Vec<(Biome, f64)> {
+fn weights_of(k: &Kinds, n: usize) -> ([(Biome, f64); 12], usize) {
     let d0 = k[0].0;
-    let mut out: Vec<(Biome, f64)> = k[..n]
-        .iter()
-        .map(|c| (c.1, smooth(1.0 - (c.0 - d0) / REGION_BLEND)))
-        .filter(|c| c.1 > 0.0)
-        .collect();
-    let total: f64 = out.iter().map(|c| c.1).sum();
-    for c in &mut out {
+    let mut out = [(Biome::Meadow, 0.0); 12];
+    let mut m = 0;
+    let mut total = 0.0;
+    for c in &k[..n] {
+        let w = smooth(1.0 - (c.0 - d0) / REGION_BLEND);
+        if w > 0.0 {
+            out[m] = (c.1, w);
+            m += 1;
+            total += w;
+        }
+    }
+    for c in &mut out[..m] {
         c.1 /= total;
     }
-    out
+    (out, m)
 }
 
 impl Endless {
@@ -2041,9 +2078,10 @@ impl Endless {
     /// One biome at `(x, y)`, dealt by the weights of [`Endless::biomes`] with `r` in [0, 1): near a border each
     /// land comes up as often as it is there, so what grows or stands on the land can blend as the ground does.
     pub fn biome_pick(&self, x: f64, y: f64, r: f64) -> Biome {
-        let all = self.biomes(x, y);
+        let (bs, n) = self.biomes_inline(x, y);
+        let all = &bs[..n];
         let mut left = r;
-        for &(b, w) in &all {
+        for &(b, w) in all {
             if left < w {
                 return b;
             }
@@ -2053,28 +2091,22 @@ impl Endless {
     }
 
     pub fn biome(&self, x: f64, y: f64) -> Biome {
-        self.biomes(x, y)
-            .into_iter()
+        let (bs, n) = self.biomes_inline(x, y);
+        bs[..n]
+            .iter()
+            .copied()
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(Biome::Meadow, |b| b.0)
     }
 
     /// The height the road heads for at `(x, y)`: the land's broad shape, flattened where it is mountainous.
     fn road_target(&self, x: f64, y: f64) -> f64 {
-        let follow: f64 = self
-            .biomes(x, y)
-            .iter()
-            .map(|(b, w)| self.shape(*b).follow * w)
-            .sum();
-        self.with_hills(x, y, follow * self.broad(x, y))
+        let (bs, n, ridge) = self.spot(x, y);
+        let follow: f64 = bs[..n].iter().map(|(b, w)| self.shape(*b).follow * w).sum();
+        self.with_hills(x, y, follow * self.broad_at(x, y, &bs[..n], ridge))
     }
 
     /// The land's broad shape at `(x, y)`, m.
-    fn broad(&self, x: f64, y: f64) -> f64 {
-        let (b, ridge) = self.spot(x, y);
-        self.broad_at(x, y, &b, ridge)
-    }
-
     fn broad_at(&self, x: f64, y: f64, biomes: &[(Biome, f64)], ridge: f64) -> f64 {
         biomes
             .iter()
@@ -2090,14 +2122,19 @@ impl Endless {
 
     /// The land's own height at `(x, y)`, before the road shapes it, m.
     pub fn land(&self, x: f64, y: f64) -> f64 {
-        let (biomes, _) = self.spot(x, y);
-        let land = self.land_dry(x, y);
-        self.carve(x, y, &biomes, land).0
+        let (biomes, n, ridge) = self.spot(x, y);
+        let land = self.land_dry_at(x, y, &biomes[..n], ridge);
+        self.carve(x, y, &biomes[..n], land).0
     }
 
     /// The land at `(x, y)` before rivers and lakes are cut in, m.
     fn land_dry(&self, x: f64, y: f64) -> f64 {
-        let (biomes, ridge) = self.spot(x, y);
+        let (biomes, n, ridge) = self.spot(x, y);
+        self.land_dry_at(x, y, &biomes[..n], ridge)
+    }
+
+    /// The land at `(x, y)` before rivers and lakes are cut in, given already-computed `biomes` and `ridge`, m.
+    fn land_dry_at(&self, x: f64, y: f64, biomes: &[(Biome, f64)], ridge: f64) -> f64 {
         biomes
             .iter()
             .map(|&(b, w)| {
@@ -2137,7 +2174,7 @@ impl Endless {
                 w * h
             })
             .sum::<f64>()
-            + self.hill_lift(x, y, &biomes, ridge)
+            + self.hill_lift(x, y, biomes, ridge)
     }
 
     /// The land at `(x, y)` with its rivers and lakes cut in: the height, the water's surface there (if any) and
@@ -2230,8 +2267,8 @@ impl Endless {
             cached.3
         } else {
             let base = |px: f64, py: f64| {
-                let (b, ridge) = self.spot(px, py);
-                self.broad_at(px, py, &b, ridge)
+                let (b, n, ridge) = self.spot(px, py);
+                self.broad_at(px, py, &b[..n], ridge)
             };
             let level = (0..12)
                 .map(|k| {
@@ -2254,12 +2291,12 @@ impl Endless {
 
     /// The water's surface at `(x, y)` before roads, and how much of the point is water (0 to 1).
     pub fn water_raw(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let (biomes, _) = self.spot(x, y);
-        if !biomes.iter().any(|b| b.0.has_water()) {
+        let (biomes, n, ridge) = self.spot(x, y);
+        if !biomes[..n].iter().any(|b| b.0.has_water()) {
             return None;
         }
-        let land = self.land_dry(x, y);
-        let (_, level, wet) = self.carve(x, y, &biomes, land);
+        let land = self.land_dry_at(x, y, &biomes[..n], ridge);
+        let (_, level, wet) = self.carve(x, y, &biomes[..n], land);
         level.map(|l| (l, wet))
     }
 
@@ -2331,20 +2368,23 @@ impl Endless {
         }
     }
 
-    /// The closest point of each separate stretch of every road (the one being driven and the branches) within
-    /// `reach` of `(x, y)`.
-    fn near(&self, x: f64, y: f64, reach: f64, out: &mut Vec<Near>) {
-        out.clear();
-        self.main.line.near(x, y, reach, 0, out);
+    /// Visits the closest point of each separate stretch of every road (the one being driven and the branches)
+    /// within `reach` of `(x, y)`.
+    fn for_each_near(&self, x: f64, y: f64, reach: f64, mut f: impl FnMut(Near)) {
+        self.main.line.for_each_near(x, y, reach, 0, &mut f);
         for (i, sp) in self.spurs.iter().enumerate() {
-            sp.road.line.near(x, y, reach, i + 1, out);
+            sp.road.line.for_each_near(x, y, reach, i + 1, &mut f);
         }
     }
 
     fn on_road(&self, x: f64, y: f64) -> Option<Near> {
-        let mut v = Vec::new();
-        self.near(x, y, EDGE + 1.0, &mut v);
-        v.into_iter().min_by(|a, b| a.d.total_cmp(&b.d))
+        let mut best: Option<Near> = None;
+        self.for_each_near(x, y, EDGE + 1.0, |n| {
+            if best.is_none_or(|b| n.d.total_cmp(&b.d).is_lt()) {
+                best = Some(n);
+            }
+        });
+        best
     }
 
     /// The kind of road at distance `s` at `(x, y)`: drawn per stretch from the seed, by the land's odds. The
@@ -2410,56 +2450,177 @@ impl Endless {
 
     /// Distance from the road's centreline when within `reach` of it, m.
     pub fn distance_to_road(&self, x: f64, y: f64, reach: f64) -> Option<f64> {
-        let mut v = Vec::new();
-        self.near(x, y, reach, &mut v);
-        v.into_iter().map(|n| n.d).min_by(f64::total_cmp)
+        let mut best: Option<f64> = None;
+        self.for_each_near(x, y, reach, |n| {
+            if best.is_none_or(|b| n.d.total_cmp(&b).is_lt()) {
+                best = Some(n.d);
+            }
+        });
+        best
     }
 
     /// Distance from the road's centreline and the road's height there, for the closest road within `reach`.
     pub fn road_near(&self, x: f64, y: f64, reach: f64) -> Option<(f64, f64)> {
-        let mut v = Vec::new();
-        self.near(x, y, reach, &mut v);
-        v.into_iter()
-            .min_by(|a, b| a.d.total_cmp(&b.d))
-            .map(|n| (n.d, n.z))
+        let mut best: Option<Near> = None;
+        self.for_each_near(x, y, reach, |n| {
+            if best.is_none_or(|b| n.d.total_cmp(&b.d).is_lt()) {
+                best = Some(n);
+            }
+        });
+        best.map(|n| (n.d, n.z))
     }
 
     /// Distance from the closest road within `reach`, and the lowest road height among all the roads that near
     /// (where the legs of a hairpin flight lie side by side, the lower one).
     pub fn road_near_low(&self, x: f64, y: f64, reach: f64) -> Option<(f64, f64)> {
-        let mut v = Vec::new();
-        self.near(x, y, reach, &mut v);
-        let d = v.iter().map(|n| n.d).min_by(f64::total_cmp)?;
-        let z = v.iter().map(|n| n.z).min_by(f64::total_cmp)?;
-        Some((d, z))
+        let mut best_d: Option<f64> = None;
+        let mut best_z: Option<f64> = None;
+        self.for_each_near(x, y, reach, |n| {
+            if best_d.is_none_or(|b| n.d.total_cmp(&b).is_lt()) {
+                best_d = Some(n.d);
+            }
+            if best_z.is_none_or(|b| n.z.total_cmp(&b).is_lt()) {
+                best_z = Some(n.z);
+            }
+        });
+        Some((best_d?, best_z?))
     }
 
     /// Distance along the road of the closest road point within `reach` of `(x, y)`.
     pub fn locate(&self, x: f64, y: f64, reach: f64) -> Option<f64> {
-        let mut v = Vec::new();
-        self.near(x, y, reach, &mut v);
-        v.into_iter()
-            .min_by(|a, b| a.d.total_cmp(&b.d))
-            .map(|n| n.s)
+        let mut best: Option<Near> = None;
+        self.for_each_near(x, y, reach, |n| {
+            if best.is_none_or(|b| n.d.total_cmp(&b.d).is_lt()) {
+                best = Some(n);
+            }
+        });
+        best.map(|n| n.s)
+    }
+
+    /// Distance along the road of the closest road point within `reach` of each point in `points`,
+    /// locating nearby stretches once around the points' footprint. Calls `f(index, s)` for each point
+    /// that has a road within `reach`.
+    pub fn locate_many(&self, points: &[(f64, f64)], reach: f64, mut f: impl FnMut(usize, f64)) {
+        if points.is_empty() {
+            return;
+        }
+        let (mut min_x, mut max_x) = (points[0].0, points[0].0);
+        let (mut min_y, mut max_y) = (points[0].1, points[0].1);
+        for &(x, y) in &points[1..] {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        let (cx, cy) = ((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
+        let mut radius = 0.0_f64;
+        for &(x, y) in points {
+            radius = radius.max((x - cx).hypot(y - cy));
+        }
+        if radius > 10.0 {
+            for (idx, &(x, y)) in points.iter().enumerate() {
+                if let Some(s) = self.locate(x, y, reach) {
+                    f(idx, s);
+                }
+            }
+            return;
+        }
+        let mut near = NearBuf::new();
+        let mut has_hairpin = false;
+        let search_reach = reach + radius;
+        let mut spans_inline = [(0usize, 0usize, 0usize); INLINE_NEAR];
+        let mut spans_len = 0usize;
+        let mut spans_overflow: Vec<(usize, usize, usize)> = Vec::new();
+        let num_lines = 1 + self.spurs.len();
+        for line_idx in 0..num_lines {
+            let l = self.line_of(line_idx);
+            l.for_each_span(cx, cy, search_reach + STEP, |lo, hi| {
+                if spans_overflow.is_empty() && spans_len < INLINE_NEAR {
+                    spans_inline[spans_len] = (line_idx, lo, hi);
+                    spans_len += 1;
+                } else {
+                    if spans_overflow.is_empty() {
+                        spans_overflow.extend_from_slice(&spans_inline[..spans_len]);
+                    }
+                    spans_overflow.push((line_idx, lo, hi));
+                }
+                l.near_in(cx, cy, search_reach, lo, hi, line_idx, &mut |n| {
+                    let k = ((n.s / STEP).floor() as u64).saturating_sub(l.first) as usize;
+                    if k < l.pts.len() && l.pts[k].hairpin {
+                        has_hairpin = true;
+                    }
+                    near.push(n);
+                });
+            });
+        }
+        if near.as_slice().is_empty() {
+            return;
+        }
+        if has_hairpin {
+            let spans = if spans_overflow.is_empty() {
+                &spans_inline[..spans_len]
+            } else {
+                &spans_overflow
+            };
+            for (idx, &(x, y)) in points.iter().enumerate() {
+                let mut best: Option<Near> = None;
+                for &(line_idx, lo, hi) in spans {
+                    self.line_of(line_idx)
+                        .near_in(x, y, reach, lo, hi, line_idx, &mut |n| {
+                            if best.is_none_or(|b| n.d.total_cmp(&b.d).is_lt()) {
+                                best = Some(n);
+                            }
+                        });
+                }
+                if let Some(n) = best {
+                    f(idx, n.s);
+                }
+            }
+            return;
+        }
+        let pad = (radius / STEP).ceil() as usize + 2;
+        for (idx, &(x, y)) in points.iter().enumerate() {
+            let mut best: Option<Near> = None;
+            for n in near.as_slice() {
+                let l = self.line_of(n.line);
+                let max_seg = l.pts.len().saturating_sub(2);
+                let k = ((n.s / STEP).floor() as u64)
+                    .saturating_sub(l.first)
+                    .min(max_seg as u64) as usize;
+                let lo = k.saturating_sub(pad);
+                let hi = (k + pad).min(max_seg);
+                for i in lo..=hi {
+                    let c = l.project(i, x, y, n.line);
+                    if best.is_none_or(|b| c.d.total_cmp(&b.d).is_lt()) {
+                        best = Some(c);
+                    }
+                }
+            }
+            if let Some(n) = best.filter(|n| n.d <= reach) {
+                f(idx, n.s);
+            }
+        }
     }
 
     /// Like [`Endless::locate`], but for something that was at `hint` along the road a moment ago: a nearby leg of
     /// a hairpin flight (far away along the road) only wins when it is clearly closer, so a car that runs wide
     /// between two legs is still found on its own.
     pub fn locate_near(&self, x: f64, y: f64, reach: f64, hint: f64) -> Option<f64> {
-        let mut v = Vec::new();
-        self.near(x, y, reach, &mut v);
-        let score = |n: &Near| n.d + 0.1 * (n.s - hint).abs();
-        v.into_iter()
-            .min_by(|a, b| score(a).total_cmp(&score(b)))
-            .map(|n| n.s)
+        let mut best: Option<(f64, f64)> = None;
+        self.for_each_near(x, y, reach, |n| {
+            let score = n.d + 0.1 * (n.s - hint).abs();
+            if best.is_none_or(|(bs, _)| score.total_cmp(&bs).is_lt()) {
+                best = Some((score, n.s));
+            }
+        });
+        best.map(|(_, s)| s)
     }
 
     /// Height of the ground at `(x, y)`, m.
     pub fn height(&self, x: f64, y: f64) -> f64 {
-        let mut v = Vec::new();
-        self.near(x, y, EDGE + SPREAD, &mut v);
-        self.blend(x, y, &v)
+        let mut v = NearBuf::new();
+        self.for_each_near(x, y, EDGE + SPREAD, |n| v.push(n));
+        self.blend(x, y, v.as_slice())
     }
 
     fn blend(&self, x: f64, y: f64, near: &[Near]) -> f64 {
@@ -2470,9 +2631,9 @@ impl Endless {
         {
             return n.z;
         }
-        let (biomes, _) = self.spot(x, y);
-        let dry = self.land_dry(x, y);
-        let (land, _, _) = self.carve(x, y, &biomes, dry);
+        let (biomes, n, ridge) = self.spot(x, y);
+        let dry = self.land_dry_at(x, y, &biomes[..n], ridge);
+        let (land, _, _) = self.carve(x, y, &biomes[..n], dry);
         // Beside a bridge the land keeps its own shape (the river's banks, the water): the ground falls away just
         // past the kerb instead of rising to the road on an embankment.
         let bridge = near
@@ -2506,21 +2667,21 @@ impl Endless {
     /// deck) the ground is the land and riverbed beneath it, not the deck overhead. Without this a car in the
     /// river that drifted under a bridge found itself metres inside the "ground" and was thrown into the sky.
     pub fn height_normal_at(&self, x: f64, y: f64, z: f64) -> (f64, [f64; 3]) {
-        let mut v = Vec::new();
-        self.near(x, y, EDGE, &mut v);
-        let under = v
-            .iter()
-            .filter(|n| n.d <= EDGE)
-            .min_by(|a, b| a.d.total_cmp(&b.d))
-            .is_some_and(|n| n.bridge > 0.05 && z < n.z - UNDER_DECK);
+        let mut closest: Option<Near> = None;
+        self.for_each_near(x, y, EDGE, |n| {
+            if n.d <= EDGE && closest.is_none_or(|b| n.d < b.d) {
+                closest = Some(n);
+            }
+        });
+        let under = closest.is_some_and(|n| n.bridge > 0.05 && z < n.z - UNDER_DECK);
         if !under {
             return self.height_normal(x, y);
         }
         const E: f64 = 0.05;
         let land = |px: f64, py: f64| {
-            let (biomes, _) = self.spot(px, py);
-            let dry = self.land_dry(px, py);
-            self.carve(px, py, &biomes, dry).0
+            let (biomes, n, ridge) = self.spot(px, py);
+            let dry = self.land_dry_at(px, py, &biomes[..n], ridge);
+            self.carve(px, py, &biomes[..n], dry).0
         };
         let h = land(x, y);
         let dx = (land(x + E, y) - land(x - E, y)) / (2.0 * E);
@@ -2529,39 +2690,108 @@ impl Endless {
         (h, [-dx / len, -dy / len, 1.0 / len])
     }
 
-    /// Height and upward unit normal `[nx, ny, nz]` at `(x, y)`, the normal from central differences.
-    pub fn height_normal(&self, x: f64, y: f64) -> (f64, [f64; 3]) {
+    /// Height, upward unit normal `[nx, ny, nz]`, surface patch, and road kind at `(x, y)`, finding nearby road
+    /// stretches once.
+    pub fn sample(&self, x: f64, y: f64) -> (f64, [f64; 3], Patch, RoadKind) {
         const E: f64 = 0.05;
-        // The road near a point barely changes over 5 cm, so find it once and reuse it for the differences.
-        let mut v = Vec::new();
-        self.near(x, y, EDGE + SPREAD + 0.1, &mut v);
-        let at = |px: f64, py: f64| {
-            let n: Vec<Near> = v
-                .iter()
-                .map(|n| {
-                    // Re-measure the distance to the same stretch: project onto its closest sample pair.
-                    let l = self.line_of(n.line);
-                    let k = ((n.s / STEP).floor() as u64).saturating_sub(l.first) as usize;
-                    let k = k.min(l.pts.len().saturating_sub(2));
-                    let mut best = l.project(k, px, py, n.line);
-                    for i in [k.saturating_sub(1), k + 1] {
-                        if i + 1 < l.pts.len() {
-                            let c = l.project(i, px, py, n.line);
-                            if c.d < best.d {
-                                best = c;
-                            }
+        // The road near a point barely changes over 5 cm, so find it once and reuse it for the differences and patch.
+        let mut v = NearBuf::new();
+        self.for_each_near(x, y, EDGE + SPREAD + 0.1, |n| v.push(n));
+        let closest = v
+            .as_slice()
+            .iter()
+            .copied()
+            .min_by(|a, b| a.d.total_cmp(&b.d));
+        let (patch, kind) = match closest {
+            Some(n) if n.d <= ROAD_WIDTH / 2.0 => (Patch::Asphalt, n.kind),
+            Some(n) if n.kerb && n.d <= EDGE => (Patch::Kerb, n.kind),
+            Some(n) if n.d <= EDGE + 1.0 => (Patch::Grass, n.kind),
+            _ => (Patch::Grass, RoadKind::Asphalt),
+        };
+        let mut buf = NearBuf::new();
+        let mut at = |px: f64, py: f64| {
+            buf.clear();
+            for n in v.as_slice() {
+                // Re-measure the distance to the same stretch: project onto its closest sample pair.
+                let l = self.line_of(n.line);
+                let k = ((n.s / STEP).floor() as u64).saturating_sub(l.first) as usize;
+                let k = k.min(l.pts.len().saturating_sub(2));
+                let mut best = l.project(k, px, py, n.line);
+                for i in [k.saturating_sub(1), k + 1] {
+                    if i + 1 < l.pts.len() {
+                        let c = l.project(i, px, py, n.line);
+                        if c.d < best.d {
+                            best = c;
                         }
                     }
-                    best
-                })
-                .collect();
-            self.blend(px, py, &n)
+                }
+                buf.push(best);
+            }
+            self.blend(px, py, buf.as_slice())
         };
         let h = at(x, y);
         let dx = (at(x + E, y) - at(x - E, y)) / (2.0 * E);
         let dy = (at(x, y + E) - at(x, y - E)) / (2.0 * E);
         let len = (dx * dx + dy * dy + 1.0).sqrt();
-        (h, [-dx / len, -dy / len, 1.0 / len])
+        (h, [-dx / len, -dy / len, 1.0 / len], patch, kind)
+    }
+
+    /// Height and upward unit normal `[nx, ny, nz]` at `(x, y)`, the normal from central differences.
+    pub fn height_normal(&self, x: f64, y: f64) -> (f64, [f64; 3]) {
+        let (h, n, _, _) = self.sample(x, y);
+        (h, n)
+    }
+}
+
+const INLINE_NEAR: usize = 8;
+
+/// Stack-backed buffer for nearby road stretches, spilling to a `Vec` only if more than [`INLINE_NEAR`] overlap.
+struct NearBuf {
+    inline: [Near; INLINE_NEAR],
+    len: usize,
+    overflow: Vec<Near>,
+}
+
+impl NearBuf {
+    fn new() -> Self {
+        Self {
+            inline: [Near {
+                d: 0.0,
+                s: 0.0,
+                z: 0.0,
+                kerb: false,
+                bridge: 0.0,
+                kind: RoadKind::Asphalt,
+                line: 0,
+            }; INLINE_NEAR],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.overflow.clear();
+    }
+
+    fn push(&mut self, n: Near) {
+        if self.overflow.is_empty() && self.len < INLINE_NEAR {
+            self.inline[self.len] = n;
+            self.len += 1;
+        } else {
+            if self.overflow.is_empty() {
+                self.overflow.extend_from_slice(&self.inline[..self.len]);
+            }
+            self.overflow.push(n);
+        }
+    }
+
+    fn as_slice(&self) -> &[Near] {
+        if self.overflow.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.overflow
+        }
     }
 }
 
@@ -2985,9 +3215,7 @@ mod tests {
             }
             // Any two samples more than 120 m apart along the road are at least two road widths apart.
             for (i, p) in pts.iter().enumerate().step_by(3) {
-                let mut near = Vec::new();
-                e.near(p.pos[0], p.pos[1], 2.0 * EDGE + 6.0, &mut near);
-                for n in near {
+                e.for_each_near(p.pos[0], p.pos[1], 2.0 * EDGE + 6.0, |n| {
                     assert!(
                         (n.s - p.s).abs() < 120.0,
                         "seed {seed}: road at {:.0} comes within {:.1} m of itself at {:.0} ({i})",
@@ -2995,7 +3223,7 @@ mod tests {
                         n.d,
                         n.s
                     );
-                }
+                });
             }
             // The ground at every sample is the road there, even next to another leg.
             for p in pts.iter().step_by(5) {
@@ -3188,5 +3416,81 @@ mod biome_tests {
                 worst[b as usize]
             );
         }
+    }
+
+    #[test]
+    fn sample_matches_height_normal_and_patch() {
+        let mut e = Endless::new(2024);
+        e.ensure(25_000.0);
+        // Check straight, curves, city, hairpins, kerbs, and off-road offsets.
+        for s in (100..24_000).step_by(97) {
+            let p = e.at(s as f64).unwrap();
+            let left = [-p.dir[1], p.dir[0]];
+            for &lat in &[0.0, 4.4, 4.9, 5.5, 10.0, 22.0, -4.8, -14.0] {
+                let (x, y) = (p.pos[0] + left[0] * lat, p.pos[1] + left[1] * lat);
+                let (h, n, patch, kind) = e.sample(x, y);
+                let (eh, en) = e.height_normal(x, y);
+                let (ep, ek) = e.surface(x, y);
+                assert_eq!(h, eh, "height mismatch at s={s} lat={lat}");
+                assert_eq!(n, en, "normal mismatch at s={s} lat={lat}");
+                assert_eq!(patch, ep, "patch mismatch at s={s} lat={lat}");
+                assert_eq!(kind, ek, "road kind mismatch at s={s} lat={lat}");
+            }
+        }
+    }
+
+    #[test]
+    fn locate_many_matches_locate_across_straights_and_hairpins() {
+        let mut e = Endless::new(2024);
+        e.ensure(40_000.0);
+        let mut checked_hairpins = 0usize;
+        for s in (100..39_000).step_by(113) {
+            let p = e.at(s as f64).unwrap();
+            if p.hairpin {
+                checked_hairpins += 1;
+            }
+            let u = p.dir;
+            let left = [-u[1], u[0]];
+            for &lat in &[0.0, 5.5, 13.0, -14.0, 35.0] {
+                let cx = p.pos[0] + left[0] * lat;
+                let cy = p.pos[1] + left[1] * lat;
+                let pts = [
+                    (
+                        cx + u[0] * 2.2 + left[0] * 0.9,
+                        cy + u[1] * 2.2 + left[1] * 0.9,
+                    ),
+                    (
+                        cx + u[0] * 2.2 - left[0] * 0.9,
+                        cy + u[1] * 2.2 - left[1] * 0.9,
+                    ),
+                    (
+                        cx - u[0] * 2.2 + left[0] * 0.9,
+                        cy - u[1] * 2.2 + left[1] * 0.9,
+                    ),
+                    (
+                        cx - u[0] * 2.2 - left[0] * 0.9,
+                        cy - u[1] * 2.2 - left[1] * 0.9,
+                    ),
+                    (cx + u[0] * 2.2, cy + u[1] * 2.2),
+                    (cx - u[0] * 2.2, cy - u[1] * 2.2),
+                ];
+                let mut got = [None; 6];
+                e.locate_many(&pts, 45.0, |idx, loc| got[idx] = Some(loc));
+                for (idx, &(x, y)) in pts.iter().enumerate() {
+                    let expected = e.locate(x, y, 45.0);
+                    match (got[idx], expected) {
+                        (Some(a), Some(b)) => assert!(
+                            (a - b).abs() < 1e-6,
+                            "s={s} lat={lat} idx={idx}: locate_many={a} vs locate={b}"
+                        ),
+                        (None, None) => {}
+                        (a, b) => {
+                            panic!("s={s} lat={lat} idx={idx}: locate_many={a:?} vs locate={b:?}")
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked_hairpins > 0, "expected to test hairpin samples");
     }
 }
