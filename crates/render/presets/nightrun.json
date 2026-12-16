@@ -32,5 +32,6 @@
   "streaks": 0.6,
   "trails": 0.7,
   "grain": 0.25,
-  "vignette": 0.45
+  "vignette": 0.45,
+  "shafts": 1.0
 }
