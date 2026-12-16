@@ -89,6 +89,12 @@ pub trait Ground: Send + Sync {
     fn water(&self, _x: f64, _y: f64) -> Option<WaterHit> {
         None
     }
+
+    /// How much rain water stands at `(x, y)` against the road's average (1): more in puddles, less on the crown
+    /// between them. The renderer paints the same puddles (see [`apex_spec::puddles`]).
+    fn pool(&self, x: f64, y: f64) -> f64 {
+        apex_spec::puddles::pool(x, y)
+    }
 }
 
 /// An infinite flat plane.
@@ -345,14 +351,44 @@ impl Ground for EndlessGround {
         }
     }
 
-    fn height_at(&self, x: f64, y: f64, _z: f64) -> f64 {
-        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
-        e.height(x, y)
+    /// Under a bridge, the land beneath it (see [`apex_spec::Endless::height_normal_at`]).
+    fn sample_at(&self, x: f64, y: f64, z: f64) -> GroundHit {
+        let mut hit = self.sample(x, y);
+        // Only something well below the surface here can be under a bridge (rare: the usual sample stands).
+        if hit.height > z + apex_spec::endless::UNDER_DECK {
+            let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+            let (height, n) = e.height_normal_at(x, y, z);
+            if height < hit.height - apex_spec::endless::UNDER_DECK {
+                hit.height = height;
+                hit.normal = DVec3::new(n[0], n[1], n[2]);
+                hit.surface = Surface::GRASS;
+            }
+        }
+        hit
     }
 
-    fn height_normal_at(&self, x: f64, y: f64, _z: f64) -> (f64, DVec3) {
+    fn height_at(&self, x: f64, y: f64, z: f64) -> f64 {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());
-        let (height, n) = e.height_normal(x, y);
+        let h = e.height(x, y);
+        if h > z + apex_spec::endless::UNDER_DECK {
+            let (under_h, _) = e.height_normal_at(x, y, z);
+            if under_h < h - apex_spec::endless::UNDER_DECK {
+                return under_h;
+            }
+        }
+        h
+    }
+
+    fn height_normal_at(&self, x: f64, y: f64, z: f64) -> (f64, DVec3) {
+        let e = self.road.read().unwrap_or_else(|p| p.into_inner());
+        let (mut height, mut n) = e.height_normal(x, y);
+        if height > z + apex_spec::endless::UNDER_DECK {
+            let (under_h, under_n) = e.height_normal_at(x, y, z);
+            if under_h < height - apex_spec::endless::UNDER_DECK {
+                height = under_h;
+                n = under_n;
+            }
+        }
         (height, DVec3::new(n[0], n[1], n[2]))
     }
 

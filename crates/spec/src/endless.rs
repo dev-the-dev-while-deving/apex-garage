@@ -805,6 +805,9 @@ const LAKE_DEPTH: f64 = 6.0;
 const W_GROUND: f64 = 1.0 / 900.0;
 /// Half width plus kerbs: the level road.
 pub const EDGE: f64 = ROAD_WIDTH / 2.0 + KERB_WIDTH;
+/// How far below a bridge's deck something is under the bridge rather than on it, m (estimated: a car on the deck
+/// never has a wheel mount or a body corner this far below the road).
+pub const UNDER_DECK: f64 = 0.5;
 
 impl Line {
     /// The sample `s` metres along, if generated and not trimmed.
@@ -2497,6 +2500,33 @@ impl Endless {
             den += w;
         }
         num / den
+    }
+
+    /// [`Endless::height_normal`] for something at height `z`: under a bridge (more than [`UNDER_DECK`] below its
+    /// deck) the ground is the land and riverbed beneath it, not the deck overhead. Without this a car in the
+    /// river that drifted under a bridge found itself metres inside the "ground" and was thrown into the sky.
+    pub fn height_normal_at(&self, x: f64, y: f64, z: f64) -> (f64, [f64; 3]) {
+        let mut v = Vec::new();
+        self.near(x, y, EDGE, &mut v);
+        let under = v
+            .iter()
+            .filter(|n| n.d <= EDGE)
+            .min_by(|a, b| a.d.total_cmp(&b.d))
+            .is_some_and(|n| n.bridge > 0.05 && z < n.z - UNDER_DECK);
+        if !under {
+            return self.height_normal(x, y);
+        }
+        const E: f64 = 0.05;
+        let land = |px: f64, py: f64| {
+            let (biomes, _) = self.spot(px, py);
+            let dry = self.land_dry(px, py);
+            self.carve(px, py, &biomes, dry).0
+        };
+        let h = land(x, y);
+        let dx = (land(x + E, y) - land(x - E, y)) / (2.0 * E);
+        let dy = (land(x, y + E) - land(x, y - E)) / (2.0 * E);
+        let len = (dx * dx + dy * dy + 1.0).sqrt();
+        (h, [-dx / len, -dy / len, 1.0 / len])
     }
 
     /// Height and upward unit normal `[nx, ny, nz]` at `(x, y)`, the normal from central differences.

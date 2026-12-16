@@ -8,6 +8,7 @@
 pub mod city;
 pub mod endless;
 mod model;
+pub mod puddles;
 mod terrain;
 mod track;
 pub mod tunnel;

@@ -798,7 +798,7 @@ impl World {
 
     /// Look for open water round the car (every 10 m driven: 9 probes out to 24 m) and, where the wheels plough
     /// through it, stir up wakes for the wave square. Endless mode only.
-    fn stir_water(&mut self, tyres: &[TyreSource; 4], speed: f32) {
+    fn stir_water(&mut self, tyres: &mut [TyreSource; 4], speed: f32) {
         self.wakes.clear();
         let Some(e) = self.endless.as_ref() else {
             self.water_near.1 = false;
@@ -818,11 +818,12 @@ impl World {
             return;
         }
         let fwd = self.pose.rotation * Vec3::X;
-        for t in tyres {
+        for t in tyres.iter_mut() {
             let Some(level) = e.road.water(t.contact.x as f64, t.contact.y as f64) else {
                 continue;
             };
             let depth = (level as f32 - t.contact.z).clamp(0.0, 1.0);
+            t.wade = depth;
             if depth > 0.02 {
                 // A wheel pushes the water aside at about its speed through it, over its depth.
                 let push = (speed.abs() * depth * 0.6).min(3.0);
@@ -868,10 +869,19 @@ impl World {
                 slide: slide_past_grip(self.slide[i], speed, self.surface[i]),
                 surface: self.surface[i],
                 rear: i >= 2,
+                // Rain standing under the tyre: puddles fill first (the physics reads the same ones).
+                film: if wet > 0.3 {
+                    let at = centre - up * radius;
+                    let pool = apex_spec::puddles::pool(at.x as f64, at.y as f64) as f32;
+                    ((wet * pool - 0.5) / 0.5).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                wade: 0.0,
             };
         }
+        self.stir_water(&mut tyres, speed);
         self.particles.emit(0, &tyres, fwd * speed, wet, dt);
-        self.stir_water(&tyres, speed);
         let widths = [
             d.front_tyre_width,
             d.front_tyre_width,
@@ -916,6 +926,8 @@ impl World {
                 slide: 0.0,
                 surface: 0,
                 rear,
+                film: 0.0,
+                wade: 0.0,
             };
             let tyres = [t(1.0, false), t(-1.0, false), t(1.0, true), t(-1.0, true)];
             self.particles.emit(j + 1, &tyres, m.vel, wet, dt);

@@ -55,6 +55,8 @@ pub struct Session {
     controls: Controls,
     clock: LapClock,
     top_speed_kmh: f64,
+    /// Just reset: brakes held on until the player presses the throttle or brake.
+    held: bool,
     fuel_before_reset_l: f64,
     /// The energy books of the run before the last reset (a reset clears the car's own ledger).
     ledger_before_reset: EnergyLedger,
@@ -165,6 +167,7 @@ impl Session {
             clock: LapClock::new(index),
             top_speed_kmh: 0.0,
             fuel_before_reset_l: 0.0,
+            held: false,
             ledger_before_reset: EnergyLedger::default(),
             endless: None,
             race: None,
@@ -208,6 +211,7 @@ impl Session {
             clock: LapClock::new(0),
             top_speed_kmh: 0.0,
             fuel_before_reset_l: 0.0,
+            held: false,
             ledger_before_reset: EnergyLedger::default(),
             endless: Some(EndlessRun {
                 road,
@@ -347,6 +351,13 @@ impl Session {
     pub fn step(&mut self, dt: f64) {
         let dt = dt.clamp(0.0, 0.1);
         let mut controls = self.controls;
+        if self.held {
+            if controls.throttle > 0.05 || controls.brake > 0.05 {
+                self.held = false;
+            } else {
+                controls.brake = 1.0;
+            }
+        }
         if let Some(race) = self.race.as_mut() {
             race.before_step(&mut self.world, self.car, &self.clock, &mut controls, dt);
         }
@@ -404,8 +415,14 @@ impl Session {
         if let Some(run) = &self.endless {
             let p = run.road.read().ok().and_then(|r| r.at(run.s));
             if let Some(c) = p {
-                self.world
-                    .place_vehicle(self.car, c.pos[0], c.pos[1], c.dir[1].atan2(c.dir[0]));
+                self.world.place_vehicle_at(
+                    self.car,
+                    c.pos[0],
+                    c.pos[1],
+                    c.z,
+                    c.dir[1].atan2(c.dir[0]),
+                );
+                self.settle_after_reset();
             }
             return;
         }
@@ -415,7 +432,17 @@ impl Session {
         let c = self.line[self.clock.index % self.line.len()];
         self.world
             .place_vehicle_at(self.car, c.pos[0], c.pos[1], c.z, c.dir[1].atan2(c.dir[0]));
+        self.settle_after_reset();
         self.clock.valid = false;
+    }
+
+    /// After a reset: the car settled on its springs and held on its brakes until the player drives off (so it
+    /// stays completely still, even on a hill).
+    fn settle_after_reset(&mut self) {
+        self.world.settle_vehicle(self.car);
+        self.held = true;
+        // What led to the reset (a stuck throttle, a gear request) doesn't carry over.
+        self.controls = Controls::default();
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
