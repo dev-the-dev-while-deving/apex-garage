@@ -16,7 +16,7 @@
   "outline": 1,
   "outline_strength": 0.8,
   "light_steps": 5,
-  "ambient": 0.4,
+  "ambient": 0.46,
   "sun_elevation_deg": 40,
   "sun_azimuth_deg": 210,
   "sun_color": "#fff4dc",
@@ -32,5 +32,6 @@
   "streaks": 0.6,
   "trails": 0.7,
   "grain": 0.25,
-  "vignette": 0.45
+  "vignette": 0.45,
+  "shafts": 1.0
 }

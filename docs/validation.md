@@ -23,7 +23,7 @@ Every run uses Realistic mode (no driver assists) on flat, dry asphalt at sea le
 |---|---|
 | Quarter-mile trap speed | 292.5 km/h |
 | 100-0 km/h braking distance | 24.0 m (peak 1.79 g) |
-| NEDC drive cycle | 10.48 L/100 km, 3.39 MJ/km, engine 27.6% efficient, followed to 0.20 km/h RMS |
+| NEDC drive cycle | 10.60 L/100 km, 3.43 MJ/km, engine 27.1% efficient, followed to 0.20 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 1.58 g |
 | Body roll in steady cornering | 0.1 °/g |
 | Understeer gradient (positive understeers) | 0.23 °/g |
@@ -62,7 +62,7 @@ Engine efficiency over the run: 57.0%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| NEDC fuel, combined (L/100 km) | 10.9 | 10.64 | -2.4% | porsche-718-gt4-2019 |
+| NEDC fuel, combined (L/100 km) | 10.9 | 11.15 | +2.3% | porsche-718-gt4-2019 |
 | 0-100 km/h (s) | 4.4 | 4.21 | -4.2% | wp-718 |
 | Top speed (km/h) | 304 | 311.21 | +2.4% | wp-718 |
 
@@ -78,7 +78,7 @@ Engine efficiency over the run: 57.0%.
 |---|---|
 | Quarter-mile trap speed | 193.4 km/h |
 | 100-0 km/h braking distance | 36.0 m (peak 1.18 g) |
-| NEDC drive cycle | 10.64 L/100 km, 3.44 MJ/km, engine 14.4% efficient, followed to 0.32 km/h RMS |
+| NEDC drive cycle | 11.15 L/100 km, 3.60 MJ/km, engine 14.0% efficient, followed to 0.27 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 1.14 g |
 | Body roll in steady cornering | 1.3 °/g |
 | Understeer gradient (positive understeers) | 0.65 °/g |
@@ -131,7 +131,7 @@ Engine efficiency over the run: 36.3%.
 |---|---|
 | Quarter-mile trap speed | 167.1 km/h |
 | 100-0 km/h braking distance | 40.3 m (peak 1.03 g) |
-| NEDC drive cycle | 7.87 L/100 km, 2.55 MJ/km, engine 18.4% efficient, followed to 0.28 km/h RMS |
+| NEDC drive cycle | 8.05 L/100 km, 2.60 MJ/km, engine 18.0% efficient, followed to 0.18 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 1.20 g |
 | Body roll in steady cornering | 2.0 °/g |
 | Understeer gradient (positive understeers) | 0.64 °/g |
@@ -170,7 +170,7 @@ Engine efficiency over the run: 34.8%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| NEDC fuel, combined (L/100 km) | 6.9 | 6.48 | -6.1% | fleetnews-mx5-2019 |
+| NEDC fuel, combined (L/100 km) | 6.9 | 6.69 | -3.0% | fleetnews-mx5-2019 |
 | 0-100 km/h (s) | 6.5 | 6.46 | -0.6% | ultimatespecs-nd2-184 |
 | Top speed (km/h) | 219 | 224.04 | +2.3% | ultimatespecs-nd2-184 |
 | 0-60 mph (s, 1-ft rollout) | 5.5 | 5.86 | +6.5% | cd-rf-club-test |
@@ -190,7 +190,7 @@ Engine efficiency over the run: 34.8%.
 |---|---|
 | Quarter-mile trap speed | 158.9 km/h |
 | 100-0 km/h braking distance | 40.3 m (peak 1.06 g) |
-| NEDC drive cycle | 6.48 L/100 km, 2.10 MJ/km, engine 19.1% efficient, followed to 0.36 km/h RMS |
+| NEDC drive cycle | 6.69 L/100 km, 2.16 MJ/km, engine 18.7% efficient, followed to 0.34 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 0.95 g |
 | Body roll in steady cornering | 2.2 °/g |
 | Understeer gradient (positive understeers) | 0.46 °/g |
@@ -243,7 +243,7 @@ Engine efficiency over the run: 35.0%.
 |---|---|
 | Quarter-mile trap speed | 160.0 km/h |
 | 100-0 km/h braking distance | 42.2 m (peak 1.00 g) |
-| NEDC drive cycle | 9.10 L/100 km, 2.94 MJ/km, engine 15.8% efficient, followed to 0.44 km/h RMS |
+| NEDC drive cycle | 9.51 L/100 km, 3.08 MJ/km, engine 15.5% efficient, followed to 0.43 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 1.00 g |
 | Body roll in steady cornering | 2.1 °/g |
 | Understeer gradient (positive understeers) | 0.68 °/g |
@@ -296,7 +296,7 @@ Engine efficiency over the run: 28.0%.
 |---|---|
 | Quarter-mile trap speed | 212.0 km/h |
 | 100-0 km/h braking distance | 35.2 m (peak 1.17 g) |
-| NEDC drive cycle | 11.29 L/100 km, 3.65 MJ/km, engine 13.7% efficient, followed to 0.29 km/h RMS |
+| NEDC drive cycle | 11.61 L/100 km, 3.75 MJ/km, engine 13.5% efficient, followed to 0.25 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 0.99 g |
 | Body roll in steady cornering | 1.3 °/g |
 | Understeer gradient (positive understeers) | 0.73 °/g |
@@ -335,7 +335,7 @@ Engine efficiency over the run: 35.6%.
 
 | Metric | Real | Simulated | Difference | Source |
 |---|---|---|---|---|
-| NEDC fuel, combined (L/100 km) | 9.4 | 9.10 | -3.2% | km77-amg-gt-s |
+| NEDC fuel, combined (L/100 km) | 9.4 | 9.26 | -1.5% | km77-amg-gt-s |
 | 0-100 km/h (s) | 4 | 4.19 | +4.7% | wp-amg-gt |
 | Top speed (km/h) | 304 | 305.72 | +0.6% | wp-amg-gt |
 
@@ -351,7 +351,7 @@ Engine efficiency over the run: 35.6%.
 |---|---|
 | Quarter-mile trap speed | 198.9 km/h |
 | 100-0 km/h braking distance | 36.1 m (peak 1.15 g) |
-| NEDC drive cycle | 9.10 L/100 km, 2.94 MJ/km, engine 17.9% efficient, followed to 0.25 km/h RMS |
+| NEDC drive cycle | 9.26 L/100 km, 2.99 MJ/km, engine 17.6% efficient, followed to 0.18 km/h RMS |
 | Max steady lateral acceleration at 60 km/h | 0.97 g |
 | Body roll in steady cornering | 1.4 °/g |
 | Understeer gradient (positive understeers) | 0.78 °/g |

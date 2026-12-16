@@ -103,6 +103,11 @@ pub struct Scene {
     pub range: [f32; 4],
     /// The orange glow a city casts up into the sky near the horizon, 0 none to 1 downtown.
     pub sky_glow: f32,
+    /// Where the wave square round the car sits (world x, y), when there is open water near; None steps no
+    /// waves (see [`crate::waves`]).
+    pub wave_centre: Option<[f32; 2]>,
+    /// What stirs the water this frame: wheels and body ploughing through it.
+    pub wakes: Vec<crate::waves::Wake>,
 }
 
 impl Default for Scene {
@@ -121,6 +126,8 @@ impl Default for Scene {
             showroom: false,
             range: [0.0; 4],
             sky_glow: 0.0,
+            wave_centre: None,
+            wakes: Vec::new(),
         }
     }
 }

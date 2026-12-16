@@ -94,6 +94,10 @@ pub struct TyreSource {
     /// 0 road, 1 kerb, 2 grass, 3 sand or gravel.
     pub surface: u8,
     pub rear: bool,
+    /// Rain water standing under it, 0 (none, or not known) to 1 (a full puddle): every tyre then throws it up.
+    pub film: f32,
+    /// How deep it ploughs through a river or lake, m: it throws up sheets of water.
+    pub wade: f32,
 }
 
 pub struct Particles {
@@ -191,6 +195,15 @@ impl Particles {
                 ),
                 _ => (0.0, Kind::Smoke),
             };
+            // Water beats the rest: a wheel through a river throws sheets of it, one through a puddle a burst
+            // of spray off every tyre, not just the rears.
+            let (rate, kind) = if t.wade > 0.03 && speed > 1.0 {
+                ((speed * t.wade * 30.0).min(60.0), Kind::Splash)
+            } else if t.film > 0.05 && speed > 5.0 && t.surface <= 1 {
+                (rate.max((speed - 5.0) * 2.5 * t.film), Kind::Spray)
+            } else {
+                (rate, kind)
+            };
             self.owed[key] += rate * scale * dt;
             while self.owed[key] >= 1.0 {
                 self.owed[key] -= 1.0;
@@ -269,6 +282,19 @@ impl Particles {
                 lift: -1.5,
                 turn: Quat::IDENTITY,
             },
+            // Water thrown up by a wheel in a river: heavier drops flung up and out, falling back fast.
+            Kind::Splash => Puff {
+                pos: at + Vec3::Z * 0.15 + jitter,
+                vel: car_v * 0.35 + Vec3::Z * (2.2 + r * 2.0) + self.spread(2.0),
+                age: 0.0,
+                life: 0.6 + r * 0.4,
+                size: (0.15, 0.5),
+                color: [0.86, 0.9, 0.93],
+                opacity: 0.7,
+                drag: 1.2,
+                lift: -9.0,
+                turn: Quat::IDENTITY,
+            },
         }
     }
 
@@ -340,6 +366,7 @@ enum Kind {
     Dust,
     Grass,
     Spray,
+    Splash,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -487,6 +514,7 @@ mod tests {
             slide,
             surface,
             rear,
+            ..Default::default()
         };
         [t(false), t(false), t(true), t(true)]
     }
@@ -511,6 +539,22 @@ mod tests {
         assert!(p.is_empty());
         run(&mut p, 12.0, 0, 20.0, 0.0);
         assert!(p.len() > 50, "{} puffs", p.len());
+    }
+
+    #[test]
+    fn a_puddle_sprays_off_every_tyre_and_a_river_throws_splashes() {
+        let mut p = Particles::default();
+        let mut t = tyres(0.0, 0);
+        for x in t.iter_mut() {
+            x.film = 1.0;
+        }
+        p.emit(0, &t, Vec3::new(25.0, 0.0, 0.0), 0.0, 0.5);
+        assert!(p.len() > 30, "puddle spray {}", p.len());
+        let mut q = Particles::default();
+        t[0].film = 0.0;
+        t[0].wade = 0.3;
+        q.emit(0, &[t[0]; 4], Vec3::new(8.0, 0.0, 0.0), 0.0, 0.5);
+        assert!(q.len() > 30, "splashes {}", q.len());
     }
 
     #[test]
@@ -576,24 +620,28 @@ mod tests {
                     slide: 7.0,
                     surface: 0,
                     rear: false,
+                    ..Default::default()
                 },
                 TyreSource {
                     contact: Vec3::new(x, -0.75, 0.0),
                     slide: 7.0,
                     surface: 0,
                     rear: false,
+                    ..Default::default()
                 },
                 TyreSource {
                     contact: Vec3::new(x - 2.4, 0.75, 0.0),
                     slide: 6.0,
                     surface: 2,
                     rear: true,
+                    ..Default::default()
                 },
                 TyreSource {
                     contact: Vec3::new(x - 2.4, -0.75, 0.0),
                     slide: 0.5,
                     surface: 0,
                     rear: true,
+                    ..Default::default()
                 },
             ];
             skids.record(0, &t, widths, Vec3::Z, 0.0, Effects::Low);

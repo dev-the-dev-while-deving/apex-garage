@@ -54,6 +54,9 @@ pub struct StyleDials {
     pub grain: f32,
     /// Darkened corners, 0 off to 1.
     pub vignette: f32,
+    /// God rays, 0 off to 1: shafts of light from a low sun or the moon past trees, buildings and ridges, and
+    /// streetlight and headlight beams hanging in wet or misty air.
+    pub shafts: f32,
 }
 
 /// Plain values used for any dial a preset file leaves out: full colour, soft outlines, stepped light.
@@ -86,6 +89,7 @@ impl Default for StyleDials {
             trails: 0.0,
             grain: 0.0,
             vignette: 0.0,
+            shafts: 0.0,
         }
     }
 }
@@ -156,6 +160,7 @@ impl StyleDials {
             &mut s.trails,
             &mut s.grain,
             &mut s.vignette,
+            &mut s.shafts,
         ] {
             *v = v.clamp(0.0, 1.0);
         }
