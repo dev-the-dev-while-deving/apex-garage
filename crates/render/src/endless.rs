@@ -24,8 +24,9 @@ const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
 const CHUNK: usize = apex_spec::city::CHUNK;
 
-/// The night sky held in still water.
-const WATER: [f32; 3] = [0.045, 0.075, 0.13];
+/// Marks a vertex as water for the scene shader (the red channel, offset by the depth there; see
+/// `water_surface` in scene.wgsl). Far below any colour.
+pub const WATER_CODE: f32 = -10.0;
 const LINE: [f32; 3] = [0.92, 0.92, 0.9];
 const KERB_RED: [f32; 3] = [0.82, 0.18, 0.15];
 
@@ -356,19 +357,29 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                 }
             }
             m.quad_smooth(c, ids.map(|g| normal[g]), cols);
-            // Rivers and lakes: a flat sheet at the water's surface over every cell that dips below it, unlit so
-            // it holds the sky's glow at night, with a ripple of moonlight.
-            if let Some((level, _)) = e.water_raw(cx, cy) {
+            // Rivers and lakes: a sheet at the water's surface over every cell that dips below it, shaded as
+            // water per pixel (see `water_surface` in scene.wgsl). The surface is taken at each corner, so
+            // neighbouring cells share it and a river that falls with the land runs on as one sheet instead of
+            // stepping down cell by cell (the steps showed the bank through them); a dry corner takes the
+            // cell's highest water, which the bank there hides. Each corner carries a code instead of a colour:
+            // red is WATER_CODE plus the depth there (negative where the bank stands above the water, so the
+            // shoreline falls inside the cell), green and blue the current, m/s.
+            let levels = c.map(|v| e.water_raw(v.x as f64, v.y as f64).map(|w| w.0));
+            let top = levels
+                .iter()
+                .flatten()
+                .copied()
+                .chain(e.water_raw(cx, cy).map(|w| w.0))
+                .reduce(f64::max);
+            if let Some(top) = top {
                 // Never over the road itself, which a bridge carries over (or, rarely, runs a little under) it.
-                if lo < level && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() {
-                    let z = level as f32;
-                    let flat = c.map(|v| Vec3::new(v.x, v.y, z));
-                    let r = apex_spec::endless::noise2(e.seed() ^ 0x3A7E, cx / 9.0, cy / 23.0);
-                    let shine = (0.5 + 0.5 * r).powi(3) as f32 * 0.10;
-                    glow.quad(
-                        flat,
-                        [WATER[0] + shine, WATER[1] + shine, WATER[2] + shine * 1.3],
-                    );
+                if lo < top && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() {
+                    let z = levels.map(|l| l.unwrap_or(top) as f32);
+                    let flat = [0, 1, 2, 3].map(|k| Vec3::new(c[k].x, c[k].y, z[k]));
+                    let [fx, fy] = e.water_flow(cx, cy).map(|v| v as f32);
+                    let code = [0, 1, 2, 3]
+                        .map(|k| [WATER_CODE + (z[k] - c[k].z).clamp(-4.0, 4.0), fx, fy]);
+                    glow.quad_colored(flat, code);
                 }
             }
         }
@@ -414,7 +425,11 @@ fn cover(e: &Endless, k: u64, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut
         {
             continue;
         }
-        let biome = e.biome(p.pos[0], p.pos[1]);
+        // The land dealt by how much of each is here, so the verge's grass changes over the same half kilometre
+        // as the ground does.
+        let pick = (crate::landmarks::hash(e.seed() ^ 0xB1E0, (p.s / STEP) as u64) >> 11) as f64
+            / (1u64 << 53) as f64;
+        let biome = e.biome_pick(p.pos[0], p.pos[1], pick);
         // Tufts per side per 2 m, how tall, and the colours at the root and the tip.
         let (count, tall, root, tip): (f32, f32, [f32; 3], [f32; 3]) = match biome {
             Biome::Meadow => (5.0, 0.6, [0.10, 0.20, 0.06], [0.42, 0.56, 0.20]),
@@ -514,20 +529,9 @@ fn spike(m: &mut MeshData, root: Vec3, up: Vec3, r: f32, c0: [f32; 3], c1: [f32;
 }
 
 /// Trees (rocks in the desert) for a tile, baked into its mesh. Placed from the seed, clear of the road.
-fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
-    let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
-    let mut rng =
-        (e.seed() ^ (ix as u64).wrapping_mul(0x9E37_79B9) ^ (iy as u64).wrapping_mul(0x85EB_CA6B))
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            | 1;
-    let mut next = || {
-        rng ^= rng >> 12;
-        rng ^= rng << 25;
-        rng ^= rng >> 27;
-        (rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
-    };
-    let biome = e.biome(x0 + TILE / 2.0, y0 + TILE / 2.0);
-    let count = match biome {
+/// Trees (or rocks, spires, reeds) a land puts on a tile.
+fn tree_count(biome: Biome) -> usize {
+    match biome {
         Biome::Meadow => 12,
         Biome::Forest => 36,
         Biome::Desert => 5,
@@ -542,11 +546,33 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         Biome::Tundra => 7,
         Biome::Marsh => 14,
         Biome::Vineyard => 4,
+    }
+}
+
+fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
+    let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
+    let mut rng =
+        (e.seed() ^ (ix as u64).wrapping_mul(0x9E37_79B9) ^ (iy as u64).wrapping_mul(0x85EB_CA6B))
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            | 1;
+    let mut next = || {
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        (rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
     };
+    // As many tries as the densest land here asks for; each try takes the land at its own spot (dealt by how much
+    // of each land is there), and keeps the tree as often as that land has trees. So a forest thins out tree by
+    // tree into the meadow beside it instead of stopping at a tile's edge.
+    let tries = e
+        .biomes(x0 + TILE / 2.0, y0 + TILE / 2.0)
+        .iter()
+        .map(|b| tree_count(b.0))
+        .max()
+        .unwrap_or(0);
     let cone = MeshData::cone(6);
     let cube = MeshData::unit_box();
-    let tn = tint(biome, e.variant(biome));
-    let put = |m: &mut MeshData, mesh: &MeshData, t: Mat4, col: [f32; 3]| {
+    let put = |m: &mut MeshData, mesh: &MeshData, t: Mat4, col: [f32; 3], tn: [f32; 3]| {
         let col = [0, 1, 2].map(|a| (col[a] * tn[a]).min(1.0));
         let start = m.vertices.len();
         m.append(mesh, t);
@@ -558,9 +584,17 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
             ];
         }
     };
-    for _ in 0..count {
+    for _ in 0..tries {
         let (x, y) = (x0 + next() * TILE, y0 + next() * TILE);
         let (r1, r2) = (next() as f32, next() as f32);
+        let (pick, keep) = (next(), next());
+        let biome = e.biome_pick(x, y, pick);
+        if keep * tries as f64 >= tree_count(biome) as f64 {
+            continue;
+        }
+        let tn = tint(biome, e.variant(biome));
+        let put =
+            |m: &mut MeshData, mesh: &MeshData, t: Mat4, col: [f32; 3]| put(m, mesh, t, col, tn);
         if e.distance_to_road(x, y, EDGE + 9.0).is_some() {
             continue;
         }
@@ -780,10 +814,26 @@ pub fn road_mesh(pts: &[RoadPoint]) -> (MeshData, MeshData) {
                 (kind + 0.98 * across.clamp(0.0, 1.0)) / 6.0,
             ]
         };
-        let kn = road_kind_code(kind);
-        // Two strips across, so `across` interpolates exactly between the edges.
-        for (x0, x1) in [(-1.0f32, 0.0f32), (0.0, 1.0)] {
+        // Two strips across, so `across` interpolates exactly between the edges; where two kinds of road meet,
+        // eight, each of one kind or the other in patches (`RoadPoint::kind_at`, which the tyres feel too).
+        let mixer = if w[0].mix > 0.0 { &w[0] } else { &w[1] };
+        let strips: &[(f32, f32)] = if mixer.mix > 0.0 {
+            &[
+                (-1.0, -0.75),
+                (-0.75, -0.5),
+                (-0.5, -0.25),
+                (-0.25, 0.0),
+                (0.0, 0.25),
+                (0.25, 0.5),
+                (0.5, 0.75),
+                (0.75, 1.0),
+            ]
+        } else {
+            &[(-1.0, 0.0), (0.0, 1.0)]
+        };
+        for &(x0, x1) in strips {
             let (a0, a1) = (x0 * 0.5 + 0.5, x1 * 0.5 + 0.5);
+            let kn = road_kind_code(mixer.kind_at(w[0].s + STEP / 2.0, ((a0 + a1) / 2.0) as f64));
             surf.quad_colored(
                 [
                     p + l * x0 * hw + up,

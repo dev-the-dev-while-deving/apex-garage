@@ -26,12 +26,15 @@ struct Globals {
     street_pos: array<vec4f, 64>, // streetlights: xyz, w = strength (0 = off)
     street_col: array<vec4f, 64>, // rgb, w = reach, m
     liveries: array<Livery, 16>,
-    hdr: vec4f,                  // x = emissive gain (1 without HDR)
+    hdr: vec4f,                  // x = emissive gain (1 without HDR), y = clock, s (wraps hourly), z = rain
+    wave: vec4f,                 // the wave square round the car: xy = corner (world m), z = size m, w = 1 when on
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_smp: sampler_comparison;
+@group(0) @binding(3) var wave_tex: texture_2d<f32>;
+@group(0) @binding(4) var wave_smp: sampler;
 
 struct VIn {
     @location(0) pos: vec3f,
@@ -309,12 +312,205 @@ fn sample_shadow(world: vec3f, n: vec3f, ndl: f32) -> f32 {
 // 3 = glossy car paint (clearcoat specular + sky-horizon reflection + rim)
 // 4 = car trim / dark glass & chrome (high-gloss crisp reflection + sharp specular)
 // 5 = reflective studio showroom floor
+// ---------- Water ----------
+// Rivers and lakes (see the water sheet in endless.rs). The vertex colour is a code: red = WATER_CODE (-10) plus
+// the depth there in metres (negative under a bank), green/blue = the current, m/s.
+
+// Wave height (m) at `p`: three octaves of noise carried along by the current at different speeds, plus a
+// fine wind ripple, so a river visibly runs and a lake only shivers. `fine` fades the small octaves out with
+// distance, where a low-res pixel covers more than they show.
+fn water_height(p: vec2f, flow: vec2f, t: f32, fine: f32) -> f32 {
+    let wind = vec2f(0.31, 0.17);
+    var h = (vnoise2((p - flow * t * 0.9 - wind * t) * 0.16) - 0.5) * 0.09;
+    h += (vnoise2((p - flow * t * 1.1 - wind * t * 2.0) * vec2f(0.45, 0.52) + vec2f(7.1, 3.3)) - 0.5) * 0.045;
+    h += (vnoise2((p - flow * t * 1.3 + wind.yx * t * 3.0) * 1.3 + vec2f(1.7, 9.2)) - 0.5) * 0.02 * fine;
+    h += (vnoise2((p - flow * t * 1.5 - wind * t * 4.0) * 3.1 + vec2f(4.4, 0.6)) - 0.5) * 0.008 * fine;
+    return h;
+}
+
+// Rain hitting the water: rings spreading from random points, about one per cell (0.8 m) a second. Returns the
+// slope the rings add (xy) and how much is ring (z), for a little sparkle.
+fn rain_rings(p: vec2f, t: f32) -> vec3f {
+    var slope = vec2f(0.0);
+    var lit = 0.0;
+    let cell = 0.8;
+    let base = vec2i(floor(p / cell));
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let c = base + vec2i(dx, dy);
+            let h = hash2(c);
+            let h2 = hash2(c + vec2i(57, 113));
+            let centre = (vec2f(c) + vec2f(h, h2)) * cell;
+            let age = fract(t * (0.7 + 0.6 * h2) + h);
+            let r = age * 0.55;
+            let to = p - centre;
+            let d = length(to);
+            let w = (d - r) / 0.035;
+            let ring = exp(-w * w) * (1.0 - age) * (1.0 - age);
+            // The ring's slope: up then down across its crest, pointing away from the centre.
+            slope += to / max(d, 1e-3) * (-2.0 * w * ring) * 0.35;
+            lit += ring;
+        }
+    }
+    return vec3f(slope, lit);
+}
+
+// The sky (and ground below the horizon) a reflection on water sees in direction `r`: the same gradient as the
+// car paint's, with the sun or moon's disc. The traced reflections in post.wgsl replace it with what is
+// really there wherever the screen holds it.
+fn water_sky(r: vec3f) -> vec3f {
+    let ground = mix(vec3f(0.03, 0.035, 0.045), g.fog.rgb * 0.35, smoothstep(-0.5, -0.04, r.z));
+    let sky = mix(g.fog.rgb, g.sky_top.rgb, smoothstep(0.02, 0.5, r.z));
+    let horizon = exp(-abs(r.z - 0.03) * 12.0);
+    return mix(ground, sky, smoothstep(-0.06, 0.04, r.z)) + g.fog.rgb * horizon * 0.25;
+}
+
+struct WaterOut {
+    c: vec3f,
+    n: vec3f,
+};
+
+fn water_surface(i: VOut) -> WaterOut {
+    let depth = i.vcol.r + 10.0;
+    let flow = i.vcol.gb;
+    let t = g.hdr.y;
+    let rain = g.hdr.z;
+    let p = i.world.xy;
+    let fine = 1.0 - smoothstep(12.0, 70.0, i.view_z);
+    // Waves calm near the shore (shallow water) and grow with the current.
+    let speed = length(flow);
+    let amp = mix(0.35, 1.0, smoothstep(0.0, 1.2, depth)) * (1.0 + 0.6 * smoothstep(0.5, 2.0, speed));
+    let e = 0.18;
+    let h0 = water_height(p, flow, t, fine);
+    let hx = water_height(p + vec2f(e, 0.0), flow, t, fine);
+    let hy = water_height(p + vec2f(0.0, e), flow, t, fine);
+    var slope = vec2f(hx - h0, hy - h0) / e * amp * 0.6;
+    var ring = 0.0;
+    if (rain > 0.01 && i.view_z < 60.0) {
+        let rr = rain_rings(p, t);
+        let near = (1.0 - smoothstep(25.0, 60.0, i.view_z)) * rain;
+        slope += rr.xy * near;
+        ring = rr.z * near;
+    }
+    // Far away the ripples average out: the surface flattens towards a mirror.
+    slope *= mix(0.12, 1.0, fine);
+    // The wakes the car stirs up (waves.wgsl), faded out at the square's edge.
+    var stir = 0.0;
+    if (g.wave.w > 0.5) {
+        let uv = (p - g.wave.xy) / g.wave.z;
+        let inside = smoothstep(0.0, 0.08, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+        if (inside > 0.0) {
+            let texel = 1.0 / 128.0;
+            let w0 = textureSampleLevel(wave_tex, wave_smp, uv, 0.0).r;
+            let wx = textureSampleLevel(wave_tex, wave_smp, uv + vec2f(texel, 0.0), 0.0).r;
+            let wy = textureSampleLevel(wave_tex, wave_smp, uv + vec2f(0.0, texel), 0.0).r;
+            slope += vec2f(wx - w0, wy - w0) / (g.wave.z * texel) * inside;
+            stir = abs(w0) * inside;
+        }
+    }
+    let n = normalize(vec3f(-slope, 1.0));
+
+    let view_vec = g.camera_pos.xyz - i.world;
+    let dist = max(length(view_vec), 1e-3);
+    let v = view_vec / dist;
+    let ndv = max(dot(n, v), 0.0);
+    // Schlick's Fresnel for water (F0 = 0.02): you see into it looking down, the sky across it at a low angle.
+    let fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    let r = reflect(-v, n);
+
+    // What you see into: the bed through clear shallows, a dark green-blue in deep water, lit like the land
+    // (sky light plus the sun on the bed), and by headlights and streetlights shining into it.
+    let shallow = vec3f(0.30, 0.31, 0.22);
+    let deep = vec3f(0.025, 0.07, 0.085);
+    let murk = smoothstep(0.0, 2.6, depth);
+    var light = vec3f(g.sun_color.w) * mix(vec3f(0.9, 0.95, 1.05), g.sky_top.rgb * 2.0 + 0.4, 0.15)
+        + g.sun_color.rgb * max(g.sun_dir.z, 0.0) * mix(0.8, 0.25, murk);
+    for (var li = 0u; li < 6u; li++) {
+        let lpos = g.lamp_pos[li];
+        if (lpos.w > 0.0) {
+            let ldir = g.lamp_dir[li];
+            let to = i.world - lpos.xyz;
+            let d = max(length(to), 1e-3);
+            let cone = smoothstep(0.80, 0.95, dot(to / d, ldir.xyz));
+            let fall = clamp(1.0 - d / max(ldir.w, 1.0), 0.0, 1.0);
+            light += cone * fall * fall * lpos.w * vec3f(1.0, 0.93, 0.76) * 0.5;
+        }
+    }
+    for (var si = 0u; si < 64u; si++) {
+        let sp = g.street_pos[si];
+        if (sp.w <= 0.0) {
+            break;
+        }
+        let sc = g.street_col[si];
+        let to = sp.xyz - i.world;
+        let d2 = dot(to, to);
+        if (d2 < sc.w * sc.w) {
+            let k = clamp(1.0 - d2 / (sc.w * sc.w), 0.0, 1.0);
+            light += k * k * sp.w * sc.rgb * 0.6;
+        }
+    }
+    let body = mix(shallow, deep, murk) * light;
+
+    // What it mirrors: the sky, the sun or moon's glitter path, and every lamp as a long rippling streak.
+    let shadow = sample_shadow(i.world, n, max(dot(n, g.sun_dir.xyz), 0.0));
+    var refl = water_sky(r);
+    let sun = pow(max(dot(r, g.sun_dir.xyz), 0.0), 900.0) * 30.0 + pow(max(dot(r, g.sun_dir.xyz), 0.0), 120.0) * 0.15;
+    refl += g.sun_color.rgb * sun * shadow * (0.35 + 0.65 * g.hdr.x / max(g.hdr.x, 1.0));
+    var c = mix(body, refl, fres);
+    for (var si = 0u; si < 64u; si++) {
+        let sp = g.street_pos[si];
+        if (sp.w <= 0.0) {
+            break;
+        }
+        let to_l = normalize(sp.xyz - i.world);
+        let h = normalize(to_l + v);
+        let gloss = pow(max(dot(n, h), 0.0), 380.0);
+        c += g.street_col[si].rgb * min(gloss * 2.0, 1.5) * sp.w * 0.7;
+    }
+    for (var li = 0u; li < 6u; li++) {
+        let lpos = g.lamp_pos[li];
+        if (lpos.w > 0.0) {
+            let to_l = normalize(lpos.xyz - i.world);
+            let h = normalize(to_l + v);
+            // Only lamps that face this way glint (a headlight seen from behind stays dark).
+            let facing = smoothstep(0.6, 0.9, dot(-to_l, g.lamp_dir[li].xyz));
+            c += vec3f(1.0, 0.95, 0.85) * pow(max(dot(n, h), 0.0), 500.0) * 3.0 * lpos.w * facing;
+        }
+    }
+
+    // Foam: a broken line where the water laps the bank, and streaks carried off by a fast current.
+    let lap = 0.5 + 0.5 * sin(t * 1.3 + vnoise2(p * 0.3) * 6.0);
+    let shore = 1.0 - smoothstep(0.0, 0.12 + 0.18 * lap, depth);
+    let froth = vnoise2((p - flow * t) * vec2f(1.6, 1.6)) * 0.6 + vnoise2((p - flow * t * 1.2) * 4.0 + vec2f(3.0, 8.0)) * 0.4;
+    let streaks = smoothstep(0.62, 0.8, froth) * smoothstep(1.0, 2.0, speed) * fine;
+    // Churned water round the car's wake whitens too.
+    let churn = smoothstep(0.03, 0.12, stir) * smoothstep(0.25, 0.6, froth + 0.2);
+    let foam = clamp(shore * smoothstep(0.3, 0.6, froth + 0.25) + streaks * 0.6 + churn * 0.8, 0.0, 1.0);
+    c = mix(c, vec3f(0.82, 0.86, 0.88) * light, foam * 0.85);
+    // Rain rings catch the light a touch.
+    c += water_sky(vec3f(0.0, 0.0, 1.0)) * ring * 0.08;
+    return WaterOut(c, n);
+}
+
 @fragment
 fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     var lit_amount = i.lit;
     var base_color = i.color;
     var mat_kind = 1u;
     var road = false;
+
+    if (lit_amount < 0.5 && lit_amount > -0.5 && i.vcol.r < -5.0) {
+        // Water: shaded on its own (waves, Fresnel, reflections, foam), then fogged and flagged for post.wgsl's
+        // traced reflections by a 0.62-long normal.
+        let w = water_surface(i);
+        let fog = clamp(1.0 - exp(-g.fog.w * length(g.camera_pos.xyz - i.world)), 0.0, 1.0);
+        let wc = mix(w.c, g.fog.rgb, fog);
+        let wd = u32(clamp(i.view_z / g.camera_pos.w, 0.0, 1.0) * 65535.0);
+        var wo: FOut;
+        wo.color = vec4f(clamp(wc, vec3f(0.0), vec3f(64.0)), f32(wd >> 8u) / 255.0);
+        wo.gbuf = vec4f(w.n * 0.31 + 0.5, f32(wd & 255u) / 255.0);
+        return wo;
+    }
 
     if (lit_amount > 6.5 && lit_amount < 7.5) {
         // The road's running surface: asphalt, setts or gravel painted per pixel.
@@ -589,13 +785,20 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     let wet = g.extra.x;
     if (wet > 0.0 && n.z > 0.8 && mat_kind == 1u && !showroom) {
         let p_noise = vnoise2(i.world.xy * 0.20) * 0.68 + vnoise2(i.world.xy * 0.52 + vec2f(13.1, 7.7)) * 0.32;
-        let puddle = smoothstep(0.36, 0.68, p_noise);
+        // The same puddles the tyres find (apex_spec::puddles): water stands where the road holds more than half
+        // a full soaking, so light rain shows only their middles and a downpour spreads them.
+        let puddle = smoothstep(0.45, 0.8, wet * (0.5 + 1.1 * smoothstep(0.36, 0.68, p_noise)));
         let fres = pow(1.0 - ndv, 4.0);
         let glint = pow(max(dot(refl, g.sun_dir.xyz), 0.0), 85.0) * shadow;
         let wet_darken = 1.0 - (0.18 + 0.24 * puddle) * wet;
         let mirror_mix = (0.28 + 0.68 * puddle) * fres * wet;
         let sky_mirror = mix(g.fog.rgb, g.sky_top.rgb, 0.35);
         c = c * wet_darken + (sky_mirror * mirror_mix * 0.75 + g.sun_color.rgb * glint * (0.35 + 0.65 * puddle) * 0.65 * wet);
+        // Rain still falling rings the puddles.
+        if (g.hdr.z > 0.01 && puddle > 0.2 && i.view_z < 40.0) {
+            let rr = rain_rings(i.world.xy, g.hdr.y);
+            c += sky_mirror * rr.z * smoothstep(0.4, 0.9, puddle) * g.hdr.z * (1.0 - smoothstep(15.0, 40.0, i.view_z)) * 0.35;
+        }
         // Streetlights mirrored in the wet tarmac: a glossy highlight that stretches towards the camera at a
         // grazing angle, the long shimmering reflections of a city street at night.
         for (var si = 0u; si < 64u; si++) {
@@ -622,7 +825,7 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     // View-space Z makes 1/z affine across planar surfaces so grazing asphalt has zero outline kinks.
     let d16 = u32(clamp(i.view_z / g.camera_pos.w, 0.0, 1.0) * 65535.0);
 
-    // Flag unlit emissive pixels (brake lights, headlights, gantry lamps) via half-length normal in gbuf
+    // Flag unlit emissive pixels (brake lights, headlights, gantry lamps) via a 0.44-long normal in gbuf
     // so bloom.wgsl can cleanly isolate them without affecting unit-normal decoding in post.wgsl.
     let max_c = max(c.r, max(c.g, c.b));
     let is_emissive = (mat_kind == 0u) && (max_c > 0.42);

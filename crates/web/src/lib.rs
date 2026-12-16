@@ -19,7 +19,7 @@ use apex_render::{
 use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::prelude::*;
 
-const MX5: &str = include_str!("../../../vehicles/mx5-nd2.json");
+const F1_2025: &str = include_str!("../../../vehicles/f1-2025.json");
 const TEST_LOOP: &str = include_str!("../../../tracks/test-loop.json");
 /// Cap cached rival car mesh sets so online lobbies cannot grow GPU memory without bound.
 const MAX_OTHER_MESHES: usize = 16;
@@ -139,6 +139,10 @@ impl RemoteMotion {
 
 /// The renderer plus what it draws, independent of the browser so it can be tested natively.
 pub struct World {
+    /// Open water near the car: where it was last looked for, and whether any lay within reach (see `stir_water`).
+    water_near: (Vec3, bool),
+    /// What the car stirs up in the water this frame (see [`apex_render::waves`]).
+    wakes: Vec<apex_render::waves::Wake>,
     /// Draw the sun/moon shadow map (the frame-rate governor turns it off on slow devices before it coarsens
     /// the pixels).
     pub shadows: bool,
@@ -504,7 +508,7 @@ impl Showroom {
 
 impl World {
     pub fn new(renderer: &mut Renderer, device: &wgpu::Device) -> Result<Self, String> {
-        let spec = apex_spec::parse_vehicle(MX5).map_err(|e| e.to_string())?;
+        let spec = apex_spec::parse_vehicle(F1_2025).map_err(|e| e.to_string())?;
         let track = apex_spec::parse_track(TEST_LOOP).map_err(|e| e.to_string())?;
         let dims = CarDims::from_spec(&spec).ok_or("vehicle has no body or tyres")?;
         let meshes = CarMeshes::new(renderer, device, &dims);
@@ -569,6 +573,8 @@ impl World {
             tv_spots: Vec::new(),
             tv_spot: None,
             camera_velocity: Vec3::ZERO,
+            water_near: (Vec3::splat(f32::MAX), false),
+            wakes: Vec::new(),
             cinema: None,
             film: (Film::OFF, false),
             cues: cinema::Cues::default(),
@@ -790,6 +796,60 @@ impl World {
         e.glow = (0.3 + 0.7 * self.atmosphere.lamps) * (1.0 + 0.7 * self.flow.level);
     }
 
+    /// Look for open water round the car (every 10 m driven: 9 probes out to 24 m) and, where the wheels plough
+    /// through it, stir up wakes for the wave square. Endless mode only.
+    fn stir_water(&mut self, tyres: &mut [TyreSource; 4], speed: f32) {
+        self.wakes.clear();
+        let Some(e) = self.endless.as_ref() else {
+            self.water_near.1 = false;
+            return;
+        };
+        let p = self.pose.position;
+        if (p - self.water_near.0).length_squared() > 100.0 {
+            let near = (-1..=1).any(|i| {
+                (-1..=1).any(|j| {
+                    let q = (p.x as f64 + i as f64 * 24.0, p.y as f64 + j as f64 * 24.0);
+                    e.road.water(q.0, q.1).is_some()
+                })
+            });
+            self.water_near = (p, near);
+        }
+        if !self.water_near.1 {
+            return;
+        }
+        let fwd = self.pose.rotation * Vec3::X;
+        for t in tyres.iter_mut() {
+            let Some(level) = e.road.water(t.contact.x as f64, t.contact.y as f64) else {
+                continue;
+            };
+            let depth = (level as f32 - t.contact.z).clamp(0.0, 1.0);
+            t.wade = depth;
+            if depth > 0.02 {
+                // A wheel pushes the water aside at about its speed through it, over its depth.
+                let push = (speed.abs() * depth * 0.6).min(3.0);
+                self.wakes.push(apex_render::waves::Wake {
+                    x: t.contact.x,
+                    y: t.contact.y,
+                    radius: 0.55,
+                    push,
+                });
+            }
+        }
+        // The nose shoves a bow wave once the water is up to the body.
+        let nose = p + fwd * (self.dims.cg_to_front + 0.3);
+        if let Some(level) = e.road.water(nose.x as f64, nose.y as f64) {
+            let depth = (level as f32 - (p.z - 0.15)).clamp(0.0, 1.0);
+            if depth > 0.05 {
+                self.wakes.push(apex_render::waves::Wake {
+                    x: nose.x,
+                    y: nose.y,
+                    radius: 1.1,
+                    push: (speed.abs() * depth * 0.8).min(4.0),
+                });
+            }
+        }
+    }
+
     pub fn update_particles(&mut self, dt: f32) {
         if self.showroom.is_some() || dt <= 0.0 {
             return;
@@ -809,8 +869,18 @@ impl World {
                 slide: slide_past_grip(self.slide[i], speed, self.surface[i]),
                 surface: self.surface[i],
                 rear: i >= 2,
+                // Rain standing under the tyre: puddles fill first (the physics reads the same ones).
+                film: if wet > 0.3 {
+                    let at = centre - up * radius;
+                    let pool = apex_spec::puddles::pool(at.x as f64, at.y as f64) as f32;
+                    ((wet * pool - 0.5) / 0.5).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                wade: 0.0,
             };
         }
+        self.stir_water(&mut tyres, speed);
         self.particles.emit(0, &tyres, fwd * speed, wet, dt);
         let widths = [
             d.front_tyre_width,
@@ -856,6 +926,8 @@ impl World {
                 slide: 0.0,
                 surface: 0,
                 rear,
+                film: 0.0,
+                wade: 0.0,
             };
             let tyres = [t(1.0, false), t(-1.0, false), t(1.0, true), t(-1.0, true)];
             self.particles.emit(j + 1, &tyres, m.vel, wet, dt);
@@ -1452,6 +1524,11 @@ impl World {
             // Far mountain ranges on the endless road's horizon (none on circuits).
             range: self.endless.as_ref().map_or([0.0; 4], |e| e.range()),
             sky_glow: self.endless.as_ref().map_or(0.0, |e| e.sky_glow()),
+            wave_centre: self
+                .water_near
+                .1
+                .then_some([self.pose.position.x, self.pose.position.y]),
+            wakes: self.wakes.clone(),
         }
     }
 }
@@ -2268,6 +2345,17 @@ impl Game {
         })
     }
 
+    /// Endless mode's weather at `(x, y)` `t` s into the run: `[rain, mist, road wetness]`, each 0 to 1 (see
+    /// `Endless::weather_at`). Empty off Endless mode.
+    pub fn endless_weather(&self, x: f32, y: f32, t: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        let (x, y, t) = (x as f64, y as f64, t as f64);
+        let (rain, fog) = e.road.weather_at(x, y, t);
+        vec![rain as f32, fog as f32, e.road.wet_at(x, y, t) as f32]
+    }
+
     /// The worker could not build `job` (`[kind, a, b, c]`): ask for it again later.
     pub fn endless_drop(&mut self, job: &[f64]) {
         if let (Some(e), Some(j)) = (
@@ -2600,7 +2688,7 @@ mod rig_tests {
 
     #[test]
     fn remote_motion_estimates_wheel_spin_steer_and_braking() {
-        let spec = apex_spec::parse_vehicle(MX5).unwrap();
+        let spec = apex_spec::parse_vehicle(F1_2025).unwrap();
         let dims = CarDims::from_spec(&spec).unwrap();
         let mut m = RemoteMotion::default();
         let dt = 1.0 / 60.0;
