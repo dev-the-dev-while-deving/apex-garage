@@ -352,6 +352,8 @@ impl RoadKind {
 
 /// How long a stretch of one kind of road runs, m (it also changes where the land does).
 const KIND_STRETCH: f64 = 1800.0;
+/// How far each side of the change from one kind of road to the next the two kinds mix, m.
+const KIND_BLEND: f64 = 60.0;
 
 /// A point on the generated road.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -372,6 +374,27 @@ pub struct RoadPoint {
     pub bridge: f64,
     /// What kind of road it is here.
     pub kind: RoadKind,
+    /// Near the change to another kind of road: that kind, and how much of it shows here (0 to 0.5, half at the
+    /// change itself), in patches that grow as the change nears (see [`RoadPoint::kind_at`]).
+    pub fade: RoadKind,
+    pub mix: f64,
+}
+
+impl RoadPoint {
+    /// The kind of road `s` m along it, `across` of the way from its right edge (0) to its left (1): where two
+    /// kinds meet, patches of the next spread over the last (gravel spilling across asphalt, setts starting in
+    /// islands), so the change is gradual for the eye and for the tyres alike.
+    pub fn kind_at(&self, s: f64, across: f64) -> RoadKind {
+        if self.mix <= 0.0 {
+            return self.kind;
+        }
+        let n = 0.5 + 0.5 * noise2(0xB1E0_5EED, s / 2.5, across * ROAD_WIDTH / 1.2);
+        if n < self.mix {
+            self.fade
+        } else {
+            self.kind
+        }
+    }
 }
 
 /// A hidden wonder of the world, one to find in most regions: off the road, seen from afar by its beacon, found by
@@ -1012,13 +1035,16 @@ impl Line {
         let (dx, dy) = (q.pos[0] - p.pos[0], q.pos[1] - p.pos[1]);
         let len2 = (dx * dx + dy * dy).max(1e-12);
         let t = (((x - p.pos[0]) * dx + (y - p.pos[1]) * dy) / len2).clamp(0.0, 1.0);
+        // Where across the road, as the road mesh counts it: 0 at the right edge, 1 at the left.
+        let off = (x - p.pos[0]) * -p.dir[1] + (y - p.pos[1]) * p.dir[0];
+        let across = 0.5 + off / ROAD_WIDTH;
         Near {
             d: (x - p.pos[0] - t * dx).hypot(y - p.pos[1] - t * dy),
             s: p.s + t * STEP,
             z: p.z + (q.z - p.z) * t,
             kerb: p.kerb,
             bridge: p.bridge + (q.bridge - p.bridge) * t,
-            kind: p.kind,
+            kind: p.kind_at(p.s + t * STEP, across),
             line,
         }
     }
@@ -1651,6 +1677,9 @@ impl Endless {
         };
         let dir = [heading.cos(), heading.sin()];
         let curvature = wrap(heading - g.prev_heading) / STEP;
+        let s = h.k as f64 * STEP;
+        let kind = self.road_kind(s, h.x, h.y, hairpin);
+        let (fade, mix) = self.kind_fade(s, h.x, h.y, hairpin, kind);
         let point = RoadPoint {
             pos: [h.x, h.y],
             dir,
@@ -1662,7 +1691,9 @@ impl Endless {
             bridge: self
                 .water_raw(h.x, h.y)
                 .map_or(0.0, |(level, wet)| bridge_weight(level, wet, h.z)),
-            kind: self.road_kind(h.k as f64 * STEP, h.x, h.y, hairpin),
+            kind,
+            fade,
+            mix,
         };
         if let Some(last) = line.pts.back_mut() {
             // Kerbs where either end of a segment is tight (as on circuits).
@@ -1996,6 +2027,20 @@ fn weights_of(k: &Kinds, n: usize) -> BiomeWeights {
 
 impl Endless {
     /// The main biome at `(x, y)`.
+    /// One biome at `(x, y)`, dealt by the weights of [`Endless::biomes`] with `r` in [0, 1): near a border each
+    /// land comes up as often as it is there, so what grows or stands on the land can blend as the ground does.
+    pub fn biome_pick(&self, x: f64, y: f64, r: f64) -> Biome {
+        let all = self.biomes(x, y);
+        let mut left = r;
+        for &(b, w) in &all {
+            if left < w {
+                return b;
+            }
+            left -= w;
+        }
+        all.last().map_or(Biome::Meadow, |b| b.0)
+    }
+
     pub fn biome(&self, x: f64, y: f64) -> Biome {
         self.biomes(x, y)
             .into_iter()
@@ -2271,6 +2316,25 @@ impl Endless {
             r -= o as u64;
         }
         RoadKind::Asphalt
+    }
+
+    /// The kind of road a point `s` m along shades into, and how much (see [`RoadPoint::mix`]).
+    fn kind_fade(&self, s: f64, x: f64, y: f64, hairpin: bool, kind: RoadKind) -> (RoadKind, f64) {
+        let into = s.rem_euclid(KIND_STRETCH);
+        let (other, dist) = if KIND_STRETCH - into < KIND_BLEND {
+            (
+                self.road_kind(s + KIND_BLEND, x, y, hairpin),
+                KIND_STRETCH - into,
+            )
+        } else if into < KIND_BLEND {
+            (self.road_kind(s - KIND_BLEND, x, y, hairpin), into)
+        } else {
+            return (kind, 0.0);
+        };
+        if other == kind {
+            return (kind, 0.0);
+        }
+        (other, 0.5 * (1.0 - dist / KIND_BLEND))
     }
 
     /// What is under `(x, y)`, and on the road, what kind of road it is.
@@ -2634,6 +2698,44 @@ mod tests {
             assert!(agree * 100 > pts.len() * 99, "{agree} of {}", pts.len());
         }
         assert_eq!(seen.len(), RoadKind::ALL.len(), "kinds seen: {seen:?}");
+    }
+
+    #[test]
+    fn one_kind_of_road_shades_into_the_next_over_a_few_dozen_metres() {
+        let mut e = Endless::new(2);
+        e.ensure(40_000.0);
+        let pts: Vec<RoadPoint> = e.road().iter().copied().collect();
+        let mut changes = 0;
+        let mut mixed = 0.0;
+        for w in pts.windows(2) {
+            // Changes at the end of a stretch (not the odd one where the land itself changes mid-stretch).
+            if w[0].kind == w[1].kind || w[1].s.rem_euclid(KIND_STRETCH) > 2.0 * STEP {
+                continue;
+            }
+            changes += 1;
+            // Share of the next kind across the road, from 40 m before the change to 40 m after.
+            let share = |s: f64, want: RoadKind| {
+                let p = e.at(s).unwrap();
+                (0..40)
+                    .filter(|i| p.kind_at(s, (*i as f64 + 0.5) / 40.0) == want)
+                    .count() as f64
+                    / 40.0
+            };
+            let (next, at) = (w[1].kind, w[1].s);
+            assert_eq!(share(at - 70.0, next), 0.0, "next kind already at -70 m");
+            mixed += (1..28)
+                .map(|i| share(at - 2.0 * i as f64, next))
+                .sum::<f64>()
+                / 27.0;
+            assert_eq!(share(at + 70.0, next), 1.0, "old kind still at +70 m");
+        }
+        assert!(changes >= 3, "only {changes} changes of road kind");
+        // Patches of the next kind cover about a quarter of the last 54 m before the change.
+        let mixed = mixed / changes as f64;
+        assert!(
+            mixed > 0.08 && mixed < 0.45,
+            "share of the next kind before the change: {mixed}"
+        );
     }
 
     #[test]
