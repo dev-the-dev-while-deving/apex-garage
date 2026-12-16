@@ -467,16 +467,27 @@ impl Ground for EndlessGround {
         let e = self.road.read().unwrap_or_else(|p| p.into_inner());
         let mut cache: Option<std::sync::MutexGuard<'_, WallCache>> = None;
         let mut deepest: Option<(usize, f64, DVec3)> = None;
-        e.locate_many(points, 45.0, |idx, s| {
+        // Only near a junction's island is it worth asking about one.
+        let gores = e
+            .gores()
+            .any(|g| points.iter().any(|&(x, y)| g.near(x, y, 2.0)));
+        e.locate_many_on(points, 45.0, |idx, s, line| {
             let (x, y) = points[idx];
-            let Some(p) = e.at(s) else {
+            let Some(p) = e.line_at(line, s) else {
                 return;
             };
+            // Tunnels and buildings stand only by the road being driven (as in `apex_spec::city::wall_at`).
+            let main = line == 0;
             let left = [-p.dir[1], p.dir[0]];
             let d = (x - p.pos[0]) * left[0] + (y - p.pos[1]) * left[1];
-            let tunnel_hit = apex_spec::tunnel::wall_depth(d);
-            let check_lots = d.abs() > apex_spec::endless::ROAD_WIDTH / 2.0 + apex_spec::city::PAVE;
-            let mut best: Option<(f64, [f64; 2])> = None;
+            let tunnel_hit = apex_spec::tunnel::wall_depth(d).filter(|_| main);
+            let check_lots =
+                main && d.abs() > apex_spec::endless::ROAD_WIDTH / 2.0 + apex_spec::city::PAVE;
+            let mut best: Option<(f64, [f64; 2])> = if gores {
+                apex_spec::city::gore_wall(&e, x, y, z)
+            } else {
+                None
+            };
             if let Some((depth, side)) = tunnel_hit {
                 let cache = cache
                     .get_or_insert_with(|| self.walls.lock().unwrap_or_else(|p| p.into_inner()));

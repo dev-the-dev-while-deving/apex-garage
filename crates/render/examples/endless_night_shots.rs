@@ -174,6 +174,9 @@ fn main() {
             spots.push(("fork-far", j.s - 230.0));
             spots.push(("fork", j.s - 165.0));
             spots.push(("fork-split", j.s + 20.0));
+            // The divider: the painted gore opening ahead, then right up to the island's nose.
+            spots.push(("fork-gore", j.s + 60.0));
+            spots.push(("fork-nose", j.s + 85.0));
         }
     }
     // `kit` as the fifth argument: the first few chunks whose landmarks glow (lit hamlets, wind farms, masts).
