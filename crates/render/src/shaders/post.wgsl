@@ -35,6 +35,15 @@ struct Post {
     exposure: vec4f,
     // x = 1 with an HDR scene (tone map on), y = tone-map knee.
     hdr: vec4f,
+    // God rays: x = sun (or moon) shaft strength (0 = off), y = taps towards the sun, z = how thick the air is for
+    // the lamps' light (0 = off), w = how many streetlights scatter.
+    shafts: vec4f,
+    // The streetlights nearest the camera (xyz, w = strength; rgb, w = reach) and the headlights (xyz, w = strength;
+    // direction, w = range), for light scattered in the air on its way to the eye.
+    haze_pos: array<vec4f, 16>,
+    haze_col: array<vec4f, 16>,
+    beam_pos: array<vec4f, 6>,
+    beam_dir: array<vec4f, 6>,
 };
 
 @group(0) @binding(0) var<uniform> p: Post;
@@ -609,6 +618,124 @@ fn flare(frag: vec2f) -> vec3f {
     return glow * edge * p.film.x;
 }
 
+// Whether direction `dir` meets one of the far ranges before the sky (only tested low over the horizon).
+fn behind_range(dir: vec3f) -> bool {
+    if (p.range.x <= 0.0 || dir.z > p.range.x * 1.8 + 0.02 || dir.z < -0.05) {
+        return false;
+    }
+    let a = atan2(dir.y, dir.x);
+    for (var k = 0; k < 3; k++) {
+        if (dir.z < ridge(k, a)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// God rays from the sun or moon: march from this pixel towards the sun's place on screen and count how much of the
+// way is open sky. Trees, buildings and ridges in front of a low sun cut the glow into shafts (and dark gaps).
+fn sun_shafts(frag: vec2f, pc: vec2i) -> vec3f {
+    if (p.shafts.x <= 0.0 || p.sun_px.w < 0.5) {
+        return vec3f(0.0);
+    }
+    let size = vec2f(p.info.y, p.info.z);
+    let sun = p.sun_px.xy;
+    // Still there with the sun just off the edge of the screen, gone well past it.
+    let off = max(max(-sun.x, sun.x - size.x) / size.x, max(-sun.y, sun.y - size.y) / size.y);
+    let on_screen = 1.0 - smoothstep(0.0, 0.5, off);
+    // Rays reach about a screen's height from the sun.
+    let to_sun = sun - frag;
+    let reach = 1.0 - smoothstep(0.0, size.y * 1.1, length(to_sun));
+    if (on_screen <= 0.0 || reach <= 0.0) {
+        return vec3f(0.0);
+    }
+    let taps = i32(p.shafts.y);
+    let step = to_sun * (0.9 / f32(taps));
+    // Each pixel starts a little further along than its neighbour: the dither turns the steps into fine grain.
+    var at = frag + step * bayer(pc, 4.0);
+    var open = 0.0;
+    var total = 0.0;
+    var w = 1.0;
+    let far = p.outline.z * 0.999;
+    for (var i = 0; i < taps; i++) {
+        let q = vec2i(at);
+        let inside = all(q >= vec2i(0)) && all(q < vec2i(size));
+        // Open sky (off the screen counts as sky) lets through light as bright as the sky is there: a tight glow
+        // round the disc, so the rays come from the sun and the gaps between branches show as streaks.
+        if (!inside || depth_at(q) >= far) {
+            let dir = ray_dir(at);
+            let k = max(dot(dir, p.sun_dir.xyz), 0.0);
+            // The far mountain ranges are painted into the sky: a sun setting behind them is cut by their ridges.
+            if (k > 0.3 && !behind_range(dir)) {
+                open += w * (pow(k, 40.0) + 0.15 * pow(k, 8.0));
+            }
+        }
+        total += w;
+        w *= 0.95;
+        at += step;
+    }
+    let lit = open / max(total, 1e-4);
+    // Over open sky the rays only show faintly (the sky's own halo is there already).
+    // The air between the camera and a near tree holds little light; far hillsides sit behind plenty of it.
+    let d = depth_at(pc);
+    let air = select(0.2 + 0.8 * smoothstep(8.0, 220.0, d), 0.55, d >= far);
+    return p.sun_color.rgb * lit * air * reach * on_screen * p.shafts.x * 1.3;
+}
+
+// Light scattered in the air between the camera and what the pixel shows (`dist` m away): cones of light under
+// the streetlights and the beams of the headlights, thick in rain, faint on a clear night.
+fn lamp_haze(frag: vec2f, pc: vec2i, dist: f32) -> vec3f {
+    let o = p.camera_pos.xyz;
+    let v = ray_dir(frag);
+    var sum = vec3f(0.0);
+    // Streetlights: the light along the whole ray from a point source has a closed form,
+    // the integral of 1 / distance^2 = (atan((D - b) / h) - atan(-b / h)) / h.
+    let count = i32(p.shafts.w);
+    for (var i = 0; i < count; i++) {
+        let sp = p.haze_pos[i];
+        if (sp.w <= 0.0) {
+            break;
+        }
+        let sc = p.haze_col[i];
+        let l = sp.xyz - o;
+        let b = dot(l, v);
+        let h2 = dot(l, l) - b * b;
+        if (h2 > sc.w * sc.w) {
+            continue;
+        }
+        let h = sqrt(max(h2, 0.36));
+        let glow = (atan((dist - b) / h) - atan(-b / h)) / h;
+        // Where the ray passes the lamp: below its head (inside the cone the lamp throws down) is brightest.
+        let q = o + v * clamp(b, 0.0, dist) - sp.xyz;
+        let down = -q.z / max(length(q), 1e-3);
+        let cone = 0.2 + 0.8 * smoothstep(0.35, 0.8, down);
+        let fade = 1.0 - smoothstep(sc.w * 0.4, sc.w, sqrt(h2));
+        sum += sc.rgb * (sp.w * glow * cone * fade);
+    }
+    // Headlights: a short march along the ray through each beam.
+    let beam_len = min(dist, 60.0);
+    let steps = 6;
+    let dt = beam_len / f32(steps);
+    var t = dt * bayer(pc, 4.0);
+    for (var k = 0; k < steps; k++) {
+        let x = o + v * t;
+        for (var li = 0; li < 6; li++) {
+            let lp = p.beam_pos[li];
+            if (lp.w <= 0.0) {
+                continue;
+            }
+            let ld = p.beam_dir[li];
+            let to = x - lp.xyz;
+            let d = max(length(to), 0.3);
+            let cone = smoothstep(0.84, 0.97, dot(to / d, ld.xyz));
+            let fall = clamp(1.0 - d / max(ld.w, 1.0), 0.0, 1.0);
+            sum += vec3f(1.0, 0.93, 0.76) * (cone * fall * fall * lp.w * dt / (1.0 + d * 0.08)) * 0.12;
+        }
+        t += dt;
+    }
+    return sum * p.shafts.z;
+}
+
 @fragment
 fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let pc = vec2i(frag.xy);
@@ -625,6 +752,15 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         let o = occlusion(pc, frag.xy, dc_raw, normal_at(pc));
         let near = 1.0 - smoothstep(90.0, 160.0, dc_raw);
         c = c * (1.0 - 0.45 * o.a * near) + o.rgb * 0.9 * near;
+    }
+
+    // God rays: shafts from a low sun or the moon, and lamp light hanging in the wet or misty air.
+    if (p.shafts.x > 0.0) {
+        c += sun_shafts(frag.xy, pc);
+    }
+    if (p.shafts.z > 0.0) {
+        let dist = select(length(world_at(frag.xy, dc_raw) - p.camera_pos.xyz), 150.0, is_sky);
+        c += lamp_haze(frag.xy, pc, dist);
     }
 
     // Outlines: silhouettes from view-space inverse-depth kinks (mathematically flat on grazing
