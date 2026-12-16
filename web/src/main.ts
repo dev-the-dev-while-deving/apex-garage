@@ -34,7 +34,7 @@ import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
-import { loadObject, loadArray, loadNumber, loadString, saveValue } from './storage.ts';
+import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
 import { readWonders, landAreas, nearestUnfound, markFound, parseFound, arrowTo, hint, wonderKey, FOUND_M, HINT_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
@@ -619,8 +619,10 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => { keys.clear(); touch.release(); });
 // Leaving the tab or app mid-drive pauses, so the car isn't left driving itself.
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') endlessBestSaver.flush();
   if (document.hidden && isDriving()) togglePause();
 });
+window.addEventListener('pagehide', () => endlessBestSaver.flush());
 
 const touch = new TouchControls($('touch'));
 touch.setMode(settings.touchSteer);
@@ -743,6 +745,7 @@ function pollPadMenus() {
 let endlessSeed: number | null = null;
 /// Furthest anyone has driven on an endless road in this browser, m.
 let endlessBest = loadNumber('apex.endless.best', 0);
+const endlessBestSaver = createDeferredSaver<number>('apex.endless.best');
 let endlessRecordShown = false;
 /// The biome the car was last in (index into the generator's biome list), to announce a new one.
 let endlessBiome = 0;
@@ -985,7 +988,7 @@ function updateEndlessHud(s: Float32Array) {
   if (furthest > endlessBest) {
     endlessBest = furthest;
     if (!endlessRecordShown) { endlessRecordShown = true; flash('NEW RECORD! KEEP GOING', 2500); }
-    if (++hudTick % 60 === 0) saveValue('apex.endless.best', endlessBest);
+    endlessBestSaver.markDirty(endlessBest);
   }
   txt('hud-best', `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`);
   const biome = game?.endless_biome() ?? -1;
@@ -1707,6 +1710,7 @@ function togglePause() {
   ownMusic.setPaused(paused);
   radio.setPaused(paused);
   if (paused) {
+    endlessBestSaver.flush();
     fillPause();
     show('pause');
   } else {
@@ -1718,7 +1722,7 @@ function quit() {
   racing = false;
   paused = false;
   finished = false;
-  if (endlessSeed !== null) saveValue('apex.endless.best', endlessBest);
+  endlessBestSaver.flush();
   leaveEndless();
   stopGuide();
   ownMusic.stop();
