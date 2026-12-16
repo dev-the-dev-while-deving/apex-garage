@@ -44,7 +44,7 @@ export function forkSign(metres: number): string {
 export interface MapPoint { readonly x: number; readonly y: number; readonly biome: number }
 
 /// A fork taken, for the map: where, and the region chosen.
-export interface Taken { readonly x: number; readonly y: number; readonly biome: number; readonly right: boolean }
+export interface Taken { readonly x: number; readonly y: number; readonly biome: number; readonly right: boolean; /** The land of the road not taken. */ readonly other: number }
 
 /// Add a point to the route if the car has moved `every` m since the last one.
 export function record(route: MapPoint[], p: MapPoint, every = 80): boolean {
@@ -70,4 +70,4 @@ export function fitter(route: readonly { x: number; y: number }[], w: number, h:
 }
 
 /// The CSS colour of a region on the map and the HUD (the same hues as its sign panel, crates/render/src/places.rs).
-export const REGION_COLOURS = ['#8cf273', '#40cc66', '#ffc766', '#80ccff', '#4dff99', '#ebf2ff', '#ff7340', '#ff59e6', '#ffb35c', '#f4f4fa', '#ff4a1c', '#a8d4ff'];
+export const REGION_COLOURS = ['#8cf273', '#40cc66', '#ffc766', '#80ccff', '#4dff99', '#ebf2ff', '#ff7340', '#ff59e6', '#ffb35c', '#f4f4fa', '#ff4a1c', '#a8d4ff', '#73e6bf', '#d966bf'];

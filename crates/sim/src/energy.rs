@@ -39,6 +39,9 @@ pub struct EnergyLedger {
     /// The body itself touching the ground (a roll-over, a hard landing): scraping and impacts.
     #[serde(default)]
     pub body_ground_j: f64,
+    /// Water: drag wading through rivers and lakes, and work done by the current and buoyancy (signed).
+    #[serde(default)]
+    pub water_j: f64,
     /// Work the hybrid motor put into the crank from its store (included in `crank_work_j`).
     #[serde(default)]
     pub electric_j: f64,
@@ -60,6 +63,7 @@ impl EnergyLedger {
             + self.brakes_j
             + self.dampers_j
             + self.body_ground_j
+            + self.water_j
     }
 
     /// Add another ledger's totals to this one (a run's books across resets).
@@ -79,6 +83,7 @@ impl EnergyLedger {
         self.distance_m += o.distance_m;
         self.contact_j += o.contact_j;
         self.body_ground_j += o.body_ground_j;
+        self.water_j += o.water_j;
         self.electric_j += o.electric_j;
         self.harvest_j += o.harvest_j;
     }

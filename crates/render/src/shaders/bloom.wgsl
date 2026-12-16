@@ -42,7 +42,7 @@ fn sample_extract(q: vec2i, dims: vec2i) -> vec3f {
 
     // Half-length normal in gbuf signals an unlit emissive pixel (brake lights, headlights, gantry).
     let raw_n = gb.rgb * 2.0 - 1.0;
-    let is_emissive = length(raw_n) < 0.72;
+    let is_emissive = length(raw_n) < 0.53;
     let max_c = max(col.r, max(col.g, col.b));
     if (is_emissive && max_c > 0.42) {
         return col.rgb * smoothstep(0.40, 0.75, max_c) * 1.45;

@@ -8,13 +8,14 @@
 pub mod city;
 pub mod endless;
 mod model;
+pub mod puddles;
 mod terrain;
 mod track;
 pub mod tunnel;
 mod upgrade;
 mod validate;
 
-pub use endless::{Biome, Endless};
+pub use endless::{Biome, Endless, RoadKind};
 pub use model::*;
 pub use terrain::{Patch, Terrain, Verge, KERB_RADIUS, SPREAD};
 pub use track::*;
@@ -62,6 +63,7 @@ pub fn parse_part(json: &str) -> Result<Part, LoadError> {
 
 /// JSON Schema for part files, for tools that write parts (shipped in the part kit). It describes the shape only;
 /// the validator also checks ranges and consistency.
+#[cfg(feature = "schema")]
 pub fn part_schema() -> serde_json::Value {
     let mut s = serde_json::to_value(schemars::schema_for!(Part)).unwrap_or_default();
     if let Some(o) = s.as_object_mut() {

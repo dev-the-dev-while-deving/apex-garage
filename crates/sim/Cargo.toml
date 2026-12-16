@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-apex-spec.workspace = true
+apex-spec = { workspace = true, default-features = false }
 glam = { version = "0.30", default-features = false, features = ["std"] }
 serde.workspace = true
 

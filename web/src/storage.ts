@@ -91,3 +91,83 @@ export function saveValue(key: string, value: unknown, storage: StorageLike | nu
     /* private mode or quota exceeded: value won't persist */
   }
 }
+
+export interface DeferredSaver<T> {
+  markDirty(value: T): void;
+  flush(): void;
+}
+
+export interface DeferredSaverOptions {
+  intervalMs?: number;
+  idleTimeoutMs?: number;
+  storage?: StorageLike | null;
+  setTimeout?: (cb: () => void, ms: number) => unknown;
+  clearTimeout?: (id: unknown) => void;
+  requestIdleCallback?: ((cb: () => void, opts?: { timeout: number }) => unknown) | null;
+  cancelIdleCallback?: ((id: unknown) => void) | null;
+}
+
+/// Coalesces frequent updates into low-frequency idle writes and exposes a synchronous `flush()` for
+/// lifecycle events (pause, quit, tab backgrounding, page unload).
+export function createDeferredSaver<T>(key: string, options: DeferredSaverOptions = {}): DeferredSaver<T> {
+  const intervalMs = options.intervalMs ?? 5000;
+  const idleTimeoutMs = options.idleTimeoutMs ?? 1000;
+  const scheduleTimeout = options.setTimeout ?? ((cb: () => void, ms: number) => globalThis.setTimeout(cb, ms));
+  const cancelTimeout = options.clearTimeout ?? ((id: unknown) => globalThis.clearTimeout(id as ReturnType<typeof setTimeout>));
+
+  const g = globalThis as typeof globalThis & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => unknown;
+    cancelIdleCallback?: (id: unknown) => void;
+  };
+  const scheduleIdle = options.requestIdleCallback !== undefined
+    ? options.requestIdleCallback
+    : (typeof g.requestIdleCallback === 'function'
+      ? (cb: () => void, opts?: { timeout: number }) => g.requestIdleCallback!(cb, opts)
+      : null);
+  const cancelIdle = options.cancelIdleCallback !== undefined
+    ? options.cancelIdleCallback
+    : (typeof g.cancelIdleCallback === 'function'
+      ? (id: unknown) => g.cancelIdleCallback!(id)
+      : null);
+
+  let dirty = false;
+  let latest: T | undefined;
+  let timeoutId: unknown = null;
+  let idleId: unknown = null;
+
+  function flush(): void {
+    if (timeoutId !== null) {
+      cancelTimeout(timeoutId);
+      timeoutId = null;
+    }
+    if (idleId !== null) {
+      cancelIdle?.(idleId);
+      idleId = null;
+    }
+    if (!dirty) return;
+    dirty = false;
+    const value = latest;
+    latest = undefined;
+    saveValue(key, value, options.storage === undefined ? defaultStorage() : options.storage);
+  }
+
+  function markDirty(value: T): void {
+    latest = value;
+    dirty = true;
+    if (timeoutId !== null || idleId !== null) return;
+    timeoutId = scheduleTimeout(() => {
+      timeoutId = null;
+      if (!dirty) return;
+      if (scheduleIdle) {
+        idleId = scheduleIdle(() => {
+          idleId = null;
+          flush();
+        }, { timeout: idleTimeoutMs });
+      } else {
+        flush();
+      }
+    }, intervalMs);
+  }
+
+  return { markDirty, flush };
+}

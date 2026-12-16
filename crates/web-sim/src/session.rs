@@ -13,7 +13,7 @@ use crate::laps::LapClock;
 use crate::race::{condition_for, grid_pose, Assists, Learned, Race, RaceConfig};
 
 /// Number of floats in [`Session::state`]. The layout is documented on that method.
-pub const STATE_LEN: usize = 82;
+pub const STATE_LEN: usize = 84;
 
 /// How far ahead of the car the endless road is generated, and how far behind it is kept, m.
 const ENDLESS_AHEAD: f64 = 1500.0;
@@ -55,6 +55,8 @@ pub struct Session {
     controls: Controls,
     clock: LapClock,
     top_speed_kmh: f64,
+    /// Just reset: brakes held on until the player presses the throttle or brake.
+    held: bool,
     fuel_before_reset_l: f64,
     /// The energy books of the run before the last reset (a reset clears the car's own ledger).
     ledger_before_reset: EnergyLedger,
@@ -165,6 +167,7 @@ impl Session {
             clock: LapClock::new(index),
             top_speed_kmh: 0.0,
             fuel_before_reset_l: 0.0,
+            held: false,
             ledger_before_reset: EnergyLedger::default(),
             endless: None,
             race: None,
@@ -208,6 +211,7 @@ impl Session {
             clock: LapClock::new(0),
             top_speed_kmh: 0.0,
             fuel_before_reset_l: 0.0,
+            held: false,
             ledger_before_reset: EnergyLedger::default(),
             endless: Some(EndlessRun {
                 road,
@@ -347,6 +351,13 @@ impl Session {
     pub fn step(&mut self, dt: f64) {
         let dt = dt.clamp(0.0, 0.1);
         let mut controls = self.controls;
+        if self.held {
+            if controls.throttle > 0.05 || controls.brake > 0.05 {
+                self.held = false;
+            } else {
+                controls.brake = 1.0;
+            }
+        }
         if let Some(race) = self.race.as_mut() {
             race.before_step(&mut self.world, self.car, &self.clock, &mut controls, dt);
         }
@@ -404,8 +415,14 @@ impl Session {
         if let Some(run) = &self.endless {
             let p = run.road.read().ok().and_then(|r| r.at(run.s));
             if let Some(c) = p {
-                self.world
-                    .place_vehicle(self.car, c.pos[0], c.pos[1], c.dir[1].atan2(c.dir[0]));
+                self.world.place_vehicle_at(
+                    self.car,
+                    c.pos[0],
+                    c.pos[1],
+                    c.z,
+                    c.dir[1].atan2(c.dir[0]),
+                );
+                self.settle_after_reset();
             }
             return;
         }
@@ -415,7 +432,17 @@ impl Session {
         let c = self.line[self.clock.index % self.line.len()];
         self.world
             .place_vehicle_at(self.car, c.pos[0], c.pos[1], c.z, c.dir[1].atan2(c.dir[0]));
+        self.settle_after_reset();
         self.clock.valid = false;
+    }
+
+    /// After a reset: the car settled on its springs and held on its brakes until the player drives off (so it
+    /// stays completely still, even on a hill).
+    fn settle_after_reset(&mut self) {
+        self.world.settle_vehicle(self.car);
+        self.held = true;
+        // What led to the reset (a stuck throttle, a gear request) doesn't carry over.
+        self.controls = Controls::default();
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
@@ -562,6 +589,8 @@ impl Session {
     /// | 64 | slipstream: share of aero drag taken away, 0-0.6 |
     /// | 65 | hottest brake disc, °C |
     /// | 66 | weakest brake's bite, share of full (cold or faded brakes below 1) |
+    /// | 82 | water over the ground under the deepest wheel, m (0 on dry land) |
+    /// | 83 | engine drowned: its intake is under water (1) or not (0) |
     pub fn state(&self) -> [f32; STATE_LEN] {
         let v = self.world.vehicle(self.car);
         let t = v.telemetry();
@@ -686,7 +715,7 @@ impl Session {
         s[73] = mj(e.tyre_slip_j);
         s[74] = mj(e.drivetrain_j + e.clutch_j);
         s[75] = mj(e.engine_braking_j);
-        s[76] = mj(e.dampers_j + e.body_ground_j + e.aero_lift_j);
+        s[76] = mj(e.dampers_j + e.body_ground_j + e.aero_lift_j + e.water_j);
         s[77] = (e.distance_m / 1000.0) as f32;
         // Hybrid: energy the generator caught under braking, energy the motor gave the crank, and how full the
         // store is (-1 without one).
@@ -705,6 +734,9 @@ impl Session {
         } else {
             0.0
         };
+        // Rivers and lakes: how deep the car is in, and whether the water has reached the engine's intake.
+        s[82] = v.water_depth as f32;
+        s[83] = if v.drowned { 1.0 } else { 0.0 };
         s
     }
 

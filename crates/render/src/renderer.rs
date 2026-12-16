@@ -73,8 +73,10 @@ struct Globals {
     street_pos: [[f32; 4]; MAX_STREET_LIGHTS],
     street_col: [[f32; 4]; MAX_STREET_LIGHTS],
     liveries: [crate::livery::LiveryGpu; crate::livery::MAX_LIVERIES],
-    /// HDR: x = emissive gain (1 without HDR), yzw unused.
+    /// HDR: x = emissive gain (1 without HDR), y = clock, z = rain, w unused.
     hdr: [f32; 4],
+    /// The wave square round the car (see [`crate::waves::Waves::window`]).
+    wave: [f32; 4],
 }
 
 #[repr(C)]
@@ -126,9 +128,21 @@ struct PostUniform {
     /// HDR: x = metering key (scene brightness the look was made for), y = how far the eye adapts (0 = fixed,
     /// 1 = fully), z = lowest exposure, w = highest exposure.
     exposure: [f32; 4],
-    /// HDR: x = 1 with an HDR scene, y = tone-map knee (below it colours pass unchanged), zw unused.
+    /// HDR: x = 1 with an HDR scene, y = tone-map knee (below it colours pass unchanged), z = raindrops on the lens
+    /// (0 = none), w unused.
     hdr: [f32; 4],
+    /// God rays: x = sun/moon shaft strength (0 = off), y = taps towards the sun, z = air thickness for lamp light
+    /// (0 = off), w = how many streetlights scatter.
+    shafts: [f32; 4],
+    /// The streetlights nearest the camera, and the headlights, for light scattered in the air.
+    haze_pos: [[f32; 4]; HAZE_LIGHTS],
+    haze_col: [[f32; 4]; HAZE_LIGHTS],
+    beam_pos: [[f32; 4]; MAX_LAMPS],
+    beam_dir: [[f32; 4]; MAX_LAMPS],
 }
+
+/// Streetlights whose light scatters in the air (the nearest to the camera); the rest only light the ground.
+const HAZE_LIGHTS: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -408,6 +422,8 @@ pub struct Renderer {
     exposure_flip: usize,
     /// Seconds since the last frame, for the eye's adaptation (0 = snap straight to the scene, as for stills).
     frame_dt: f32,
+    /// Waves round the car on open water.
+    waves: crate::waves::Waves,
     /// Screen-space tracing quality: 0 off, 1 light, 2 full.
     trace_level: u32,
     /// How far past white lights go on the display (0 = an SDR display).
@@ -668,6 +684,8 @@ impl Renderer {
                 uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 depth_texture_entry(1),
                 comparison_sampler_entry(2),
+                texture_entry(3, true),
+                sampler_entry(4),
             ],
         });
         let bloom_extract_layout =
@@ -738,6 +756,7 @@ impl Renderer {
             }],
         });
         let globals = mk_uniform("globals", std::mem::size_of::<Globals>());
+        let waves = crate::waves::Waves::new(device, scene_format == HDR_FORMAT);
         let globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
             layout: &globals_layout,
@@ -753,6 +772,14 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(waves.view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&bloom_sampler),
                 },
             ],
         });
@@ -992,6 +1019,7 @@ impl Renderer {
             shadow_bind,
             globals,
             globals_bind,
+            waves,
             extract_uniform,
             bloom_h_uniform,
             bloom_v_uniform,
@@ -1527,10 +1555,12 @@ impl Renderer {
             },
             hdr: [
                 if self.hdr_scene() { EMISSIVE_GAIN } else { 1.0 },
-                0.0,
-                0.0,
+                // Water's waves and rain rings: the clock (wrapped, so a long run keeps its precision) and rain.
+                scene.time_s.rem_euclid(3600.0),
+                atmo.rain,
                 0.0,
             ],
+            wave: self.waves.window(),
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -1579,7 +1609,7 @@ impl Renderer {
 
         let bloom_strength = if scene.showroom { 0.45 } else { 0.68 }
             // HDR lights are several times brighter: the glow takes them at the same overall strength.
-            * if self.hdr_scene() { 0.42 } else { 1.0 };
+            * if self.hdr_scene() { 0.36 } else { 0.9 };
         let post = PostUniform {
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             camera_pos: [cam.eye.x, cam.eye.y, cam.eye.z, scene.time_s],
@@ -1632,7 +1662,40 @@ impl Renderer {
             } else {
                 [EXPOSURE_KEY, 0.0, 1.0, 1.0]
             },
-            hdr: [if self.hdr_scene() { 1.0 } else { 0.0 }, 0.62, 0.0, 0.0],
+            hdr: [
+                if self.hdr_scene() { 1.0 } else { 0.0 },
+                0.62,
+                // Raindrops on the lens (off on the lowest quality, where nothing is traced).
+                if self.hdr_scene() && self.trace_level > 0 && !scene.showroom {
+                    atmo.rain
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
+            shafts: if scene.showroom || self.trace_level == 0 || style.shafts <= 0.0 {
+                [0.0; 4]
+            } else {
+                let full = self.trace_level >= 2;
+                // Shafts from a low sun are the strongest; the moon's are fainter; cloud and rain hide the disc.
+                let low = 1.0 - smoothstep(0.12, 0.55, sun[2]);
+                let sun_amount =
+                    style.shafts * atmo.disc * (0.35 + 0.65 * low) * (1.0 - 0.6 * atmo.night);
+                // The air: a faint haze on a clear night, thick in rain, thicker with more fog.
+                let air = style.shafts
+                    * (0.02 + 0.1 * atmo.rain + 6.0 * fog_density)
+                    * atmo.night.max(atmo.lamps);
+                [
+                    sun_amount,
+                    if full { 24.0 } else { 12.0 },
+                    air,
+                    if full { HAZE_LIGHTS as f32 } else { 8.0 },
+                ]
+            },
+            haze_pos: [[0.0; 4]; HAZE_LIGHTS],
+            haze_col: [[0.0; 4]; HAZE_LIGHTS],
+            beam_pos: lamp_pos,
+            beam_dir: lamp_dir,
             sun_px: {
                 // Where the sun's disc lands on the low-res image (w 1 when it is in front of the camera).
                 let far = cam.eye + Vec3::from(sun) * cam.far * 0.5;
@@ -1650,6 +1713,20 @@ impl Renderer {
                 }
             },
         };
+        let mut post = post;
+        if post.shafts[2] > 0.0 {
+            // The streetlights nearest the camera (the scene's list is nearest the car, in no order).
+            let mut near: Vec<&crate::street::StreetLight> = scene.street_lights.iter().collect();
+            let d2 = |l: &crate::street::StreetLight| {
+                let p = l.position;
+                (p[0] - cam.eye.x).powi(2) + (p[1] - cam.eye.y).powi(2) + (p[2] - cam.eye.z).powi(2)
+            };
+            near.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
+            for (i, l) in near.iter().take(HAZE_LIGHTS).enumerate() {
+                post.haze_pos[i] = l.position;
+                post.haze_col[i] = l.color;
+            }
+        }
         self.prev_view_proj = Some(view_proj);
         queue.write_buffer(&self.post_uniform, 0, bytemuck::bytes_of(&post));
         let srgb = if self.output_format.is_srgb() {
@@ -1835,6 +1912,15 @@ impl Renderer {
 
         let targets = self.targets.as_ref().expect("targets");
 
+        // Waves round the car, stepped before the scene reads them.
+        self.waves.step(
+            queue,
+            &mut encoder,
+            scene.wave_centre,
+            &scene.wakes,
+            self.frame_dt,
+        );
+
         // Pass 1: 3D scene at low resolution.
         {
             // Alpha 1 in both targets decodes to the far depth, which the pixel pass reads as sky.
@@ -2006,6 +2092,11 @@ impl Renderer {
             instances: self.data_scratch.len() as u32,
         }
     }
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

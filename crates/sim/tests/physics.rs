@@ -1023,3 +1023,207 @@ fn slicks_aquaplane_in_standing_water_and_treaded_tyres_hold_on_longer() {
         "a road tyre in town barely notices"
     );
 }
+
+#[test]
+fn the_automatic_gearbox_shifts_down_when_the_wheels_spin_on_the_spot() {
+    // Beached off the road (a grassy bank too steep to climb), the driven wheels spin at the limiter in a high
+    // gear while the car goes nowhere. The box shifted down only on low engine revs, which never came, so the car
+    // stayed stuck in that gear at full revs. It should drop to the low gears the road speed asks for.
+    let ground = HeightFnGround {
+        height: |x: f64, _y: f64| 0.3 * x,
+        surface: |_x: f64, _y: f64| Surface::GRASS,
+    };
+    let mut world = World::new(Box::new(ground), Environment::default());
+    let f1 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vehicles/f1-2025.json"
+    ))
+    .unwrap();
+    let id = world
+        .add_spec(
+            &apex_spec::parse_vehicle(&f1).unwrap(),
+            Mode::Fun,
+            0.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    for _ in 0..500 {
+        world.substep_once();
+    }
+    let env = world.env;
+    let v = world.vehicle_mut(id);
+    let top = v.params.transmission.top_gear();
+    v.set_rolling(&env, 0.0, top);
+    // Wheels spinning with the engine at the limiter, the clutch in.
+    let limit = apex_sim::powertrain::rpm_to_omega(v.params.engine.redline_rpm - 100.0);
+    let ratio = v.params.transmission.ratio(top);
+    for (w, c) in v.wheels.iter_mut().zip(&v.params.corners) {
+        if c.driven {
+            w.omega = limit / ratio;
+        }
+    }
+    v.powertrain.engine_omega = limit;
+    v.powertrain.clutch_locked = true;
+    let mut low = top;
+    for _ in 0..(3.0 / world.substep) as usize {
+        world.set_controls(
+            id,
+            Controls {
+                throttle: 1.0,
+                ..Default::default()
+            },
+        );
+        world.substep_once();
+        low = low.min(world.vehicle(id).powertrain.gear);
+    }
+    let v = world.vehicle(id);
+    assert!(
+        low <= 2,
+        "stayed in gear {} (lowest {low}) at {:.0} rpm, {:.1} m/s",
+        v.powertrain.gear,
+        v.powertrain.rpm(),
+        v.forward_speed()
+    );
+}
+
+#[test]
+fn the_automatic_clutch_pulls_away_again_after_a_stop() {
+    // Brake to a standstill in Fun mode, then floor it: the clutch must open as the revs fall to idle (as an
+    // automated manual's does) so the engine keeps running and the car pulls away. A clutch left locked dragged
+    // the engine to a stop with the wheels, and the car sat there at 0 rpm.
+    let mut world = World::default();
+    let f1 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vehicles/f1-2025.json"
+    ))
+    .unwrap();
+    let id = world
+        .add_spec(
+            &apex_spec::parse_vehicle(&f1).unwrap(),
+            Mode::Fun,
+            0.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    for _ in 0..500 {
+        world.substep_once();
+    }
+    let env = world.env;
+    world.vehicle_mut(id).set_rolling(&env, 15.0, 2);
+    let run = |world: &mut World, secs: f64, c: Controls| {
+        for _ in 0..(secs / world.substep) as usize {
+            world.set_controls(id, c);
+            world.substep_once();
+        }
+    };
+    run(
+        &mut world,
+        4.0,
+        Controls {
+            brake: 1.0,
+            ..Default::default()
+        },
+    );
+    let v = world.vehicle(id);
+    assert!(
+        v.forward_speed().abs() < 0.3,
+        "should have stopped, {:.1} m/s",
+        v.forward_speed()
+    );
+    let idle = v.params.engine.idle_rpm;
+    assert!(
+        v.powertrain.rpm() > 0.8 * idle,
+        "stalled at {:.0} rpm (idle {idle:.0})",
+        v.powertrain.rpm()
+    );
+    run(
+        &mut world,
+        3.0,
+        Controls {
+            throttle: 1.0,
+            ..Default::default()
+        },
+    );
+    let v = world.vehicle(id);
+    assert!(
+        v.forward_speed() > 15.0,
+        "did not pull away: {:.1} m/s at {:.0} rpm in gear {}",
+        v.forward_speed(),
+        v.powertrain.rpm(),
+        v.powertrain.gear
+    );
+}
+
+#[test]
+fn the_automatic_clutch_lets_the_engine_run_after_the_car_is_stopped_dead() {
+    // Hit something in 1st and the wheels stop at once. The automatic clutch must slip rather than let the wheels
+    // drag the engine down to a stall: on the road the F1 sat pinned at 50 rpm with the throttle floored.
+    let mut world = World::default();
+    let f1 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vehicles/f1-2025.json"
+    ))
+    .unwrap();
+    let id = world
+        .add_spec(
+            &apex_spec::parse_vehicle(&f1).unwrap(),
+            Mode::Fun,
+            0.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    for _ in 0..500 {
+        world.substep_once();
+    }
+    let env = world.env;
+    world.vehicle_mut(id).set_rolling(&env, 20.0, 1);
+    assert!(world.vehicle(id).powertrain.clutch_locked);
+    // The impact: body and wheels stopped in one step, the clutch still locked.
+    {
+        let v = world.vehicle_mut(id);
+        v.body.vel = Default::default();
+        for w in v.wheels.iter_mut() {
+            w.omega = 0.0;
+        }
+    }
+    let run = |world: &mut World, secs: f64, c: Controls| {
+        for _ in 0..(secs / world.substep) as usize {
+            world.set_controls(id, c);
+            world.substep_once();
+        }
+    };
+    run(
+        &mut world,
+        1.0,
+        Controls {
+            brake: 1.0,
+            ..Default::default()
+        },
+    );
+    let v = world.vehicle(id);
+    let idle = v.params.engine.idle_rpm;
+    assert!(
+        v.powertrain.rpm() > 0.8 * idle,
+        "stalled at {:.0} rpm (idle {idle:.0})",
+        v.powertrain.rpm()
+    );
+    run(
+        &mut world,
+        3.0,
+        Controls {
+            throttle: 1.0,
+            ..Default::default()
+        },
+    );
+    let v = world.vehicle(id);
+    assert!(
+        v.forward_speed() > 15.0,
+        "did not pull away: {:.1} m/s at {:.0} rpm in gear {}",
+        v.forward_speed(),
+        v.powertrain.rpm(),
+        v.powertrain.gear
+    );
+}

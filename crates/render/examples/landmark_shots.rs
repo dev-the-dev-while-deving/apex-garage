@@ -25,7 +25,13 @@ fn main() {
             continue;
         };
         let mut m = mesh::MeshData::default();
-        apex_render::landmarks::landmarks(&world.road, k, &pts, &mut m);
+        apex_render::landmarks::landmarks(
+            &world.road,
+            k,
+            &pts,
+            &mut m,
+            &mut mesh::MeshData::default(),
+        );
         if m.vertices.len() < 40 {
             continue;
         }
