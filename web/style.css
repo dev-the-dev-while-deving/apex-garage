@@ -152,7 +152,7 @@ body.cine .film-btn:hover, body.cine #pause-btn:hover { opacity: 1; }
 /* Flow meter: a slim bar at the top middle; it glows as it fills, a call-out flashes under it for each near miss. */
 .flow { position: absolute; left: 50%; top: calc(18px + var(--sat)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
 .flow-bar { width: min(36vw, 260px); height: 8px; background: rgba(14, 17, 22, 0.75); border: 2px solid rgba(232, 234, 240, 0.35); }
-.flow-bar i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #4cd3ff, #ff4fa3); transition: width 0.15s linear; }
+.flow-bar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #4cd3ff, #ff4fa3); transform: scaleX(0); transform-origin: left center; transition: transform 0.15s linear; }
 .flow.hot .flow-bar { border-color: #ff4fa3; box-shadow: 0 0 12px rgba(255, 79, 163, 0.7); }
 .flow.draft .flow-bar { border-color: #4cd3ff; }
 .flow-call { font-size: 18px; letter-spacing: 2px; color: #fff; text-shadow: 0 0 8px #ff4fa3, 2px 2px 0 #12142e; opacity: 0; transition: opacity 0.3s; }

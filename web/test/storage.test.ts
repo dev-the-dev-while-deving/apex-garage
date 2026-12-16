@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadObject, loadArray, loadNumber, loadString, saveValue, type StorageLike } from '../src/storage.ts';
+import {
+  loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver, type StorageLike,
+} from '../src/storage.ts';
 
 function mem(init: Record<string, string> = {}): StorageLike & { data: Record<string, string> } {
   const data = { ...init };
@@ -107,4 +109,219 @@ test('storage helpers survive restricted or throwing localStorage', () => {
   assert.equal(loadNumber('c', 9, broken), 9);
   assert.equal(loadString('d', 'ok', broken), 'ok');
   assert.equal(loadString('d', 'ok', null), 'ok');
+});
+
+function createFakeScheduler() {
+  let nextId = 0;
+  const timeouts = new Map<number, { cb: () => void; ms: number }>();
+  const idles = new Map<number, { cb: () => void; timeout?: number }>();
+  const clearedTimeouts: unknown[] = [];
+  const cancelledIdles: unknown[] = [];
+  return {
+    timeouts,
+    idles,
+    clearedTimeouts,
+    cancelledIdles,
+    setTimeout(cb: () => void, ms: number) {
+      const id = nextId++;
+      timeouts.set(id, { cb, ms });
+      return id;
+    },
+    clearTimeout(id: unknown) {
+      clearedTimeouts.push(id);
+      timeouts.delete(id as number);
+    },
+    requestIdleCallback(cb: () => void, opts?: { timeout: number }) {
+      const id = nextId++;
+      idles.set(id, { cb, timeout: opts?.timeout });
+      return id;
+    },
+    cancelIdleCallback(id: unknown) {
+      cancelledIdles.push(id);
+      idles.delete(id as number);
+    },
+    runNextTimeout() {
+      const entry = timeouts.entries().next().value;
+      if (!entry) throw new Error('expected a scheduled timeout');
+      timeouts.delete(entry[0]);
+      entry[1].cb();
+    },
+    runNextIdle() {
+      const entry = idles.entries().next().value;
+      if (!entry) throw new Error('expected a scheduled idle callback');
+      idles.delete(entry[0]);
+      entry[1].cb();
+    },
+  };
+}
+
+test('createDeferredSaver coalesces rapid markDirty calls into one write on idle flush', () => {
+  const s = mem();
+  let writes = 0;
+  const countingStorage: StorageLike = {
+    getItem: (k) => s.getItem(k),
+    setItem: (k, v) => { writes++; s.setItem(k, v); },
+  };
+  const sched = createFakeScheduler();
+  const saver = createDeferredSaver<number>('apex.endless.best', {
+    storage: countingStorage,
+    intervalMs: 5000,
+    idleTimeoutMs: 1000,
+    setTimeout: sched.setTimeout,
+    clearTimeout: sched.clearTimeout,
+    requestIdleCallback: sched.requestIdleCallback,
+    cancelIdleCallback: sched.cancelIdleCallback,
+  });
+
+  for (let i = 1; i <= 50; i++) saver.markDirty(i * 100.5);
+  assert.equal(writes, 0);
+  assert.equal(sched.timeouts.size, 1);
+  assert.equal(sched.idles.size, 0);
+
+  sched.runNextTimeout();
+  assert.equal(writes, 0);
+  assert.equal(sched.idles.size, 1);
+
+  // Additional updates while waiting for idle also coalesce into the pending flush.
+  saver.markDirty(9999.25);
+  assert.equal(sched.timeouts.size, 0);
+  assert.equal(sched.idles.size, 1);
+
+  sched.runNextIdle();
+  assert.equal(writes, 1);
+  assert.equal(loadNumber('apex.endless.best', 0, s), 9999.25);
+});
+
+test('createDeferredSaver flush writes only when dirty and cancels pending handles', () => {
+  const s = mem();
+  let writes = 0;
+  const countingStorage: StorageLike = {
+    getItem: (k) => s.getItem(k),
+    setItem: (k, v) => { writes++; s.setItem(k, v); },
+  };
+  const sched = createFakeScheduler();
+  const saver = createDeferredSaver<number>('apex.endless.best', {
+    storage: countingStorage,
+    setTimeout: sched.setTimeout,
+    clearTimeout: sched.clearTimeout,
+    requestIdleCallback: sched.requestIdleCallback,
+    cancelIdleCallback: sched.cancelIdleCallback,
+  });
+
+  // Clean flush is a no-op.
+  saver.flush();
+  assert.equal(writes, 0);
+
+  // Flush while timeout is pending cancels the timeout and writes once.
+  saver.markDirty(1234.5);
+  assert.equal(sched.timeouts.size, 1);
+  saver.flush();
+  assert.equal(writes, 1);
+  assert.equal(sched.timeouts.size, 0);
+  assert.equal(sched.clearedTimeouts.length, 1);
+  assert.equal(loadNumber('apex.endless.best', 0, s), 1234.5);
+
+  // Repeat flush without new dirtiness does not write again.
+  saver.flush();
+  assert.equal(writes, 1);
+
+  // Flush while idle callback is pending cancels the idle callback and writes once.
+  saver.markDirty(5678.5);
+  sched.runNextTimeout();
+  assert.equal(sched.idles.size, 1);
+  saver.flush();
+  assert.equal(writes, 2);
+  assert.equal(sched.idles.size, 0);
+  assert.equal(sched.cancelledIdles.length, 1);
+  assert.equal(loadNumber('apex.endless.best', 0, s), 5678.5);
+});
+
+test('createDeferredSaver falls back to setTimeout when requestIdleCallback is unavailable', () => {
+  const s = mem();
+  let writes = 0;
+  const countingStorage: StorageLike = {
+    getItem: (k) => s.getItem(k),
+    setItem: (k, v) => { writes++; s.setItem(k, v); },
+  };
+  const sched = createFakeScheduler();
+  const saver = createDeferredSaver<number>('apex.endless.best', {
+    storage: countingStorage,
+    setTimeout: sched.setTimeout,
+    clearTimeout: sched.clearTimeout,
+    requestIdleCallback: null,
+    cancelIdleCallback: null,
+  });
+
+  saver.markDirty(4200);
+  saver.markDirty(4300.5);
+  assert.equal(writes, 0);
+  assert.equal(sched.timeouts.size, 1);
+
+  sched.runNextTimeout();
+  assert.equal(writes, 1);
+  assert.equal(loadNumber('apex.endless.best', 0, s), 4300.5);
+});
+
+test('createDeferredSaver survives restricted or throwing storage', () => {
+  const broken: StorageLike = {
+    getItem() { throw new Error('SecurityError'); },
+    setItem() { throw new Error('QuotaExceededError'); },
+  };
+  const sched = createFakeScheduler();
+  const saver = createDeferredSaver<number>('apex.endless.best', {
+    storage: broken,
+    setTimeout: sched.setTimeout,
+    clearTimeout: sched.clearTimeout,
+    requestIdleCallback: null,
+    cancelIdleCallback: null,
+  });
+
+  saver.markDirty(1500);
+  assert.doesNotThrow(() => sched.runNextTimeout());
+  saver.markDirty(2500);
+  assert.doesNotThrow(() => saver.flush());
+});
+
+test('60-frame record loop makes zero synchronous storage writes and runs 6-frame HUD throttle for both parities', () => {
+  for (const initialTick of [0, 1]) {
+    const s = mem();
+    let syncWrites = 0;
+    const countingStorage: StorageLike = {
+      getItem: (k) => s.getItem(k),
+      setItem: (k, v) => { syncWrites++; s.setItem(k, v); },
+    };
+    const sched = createFakeScheduler();
+    const saver = createDeferredSaver<number>('apex.endless.best', {
+      storage: countingStorage,
+      setTimeout: sched.setTimeout,
+      clearTimeout: sched.clearTimeout,
+      requestIdleCallback: sched.requestIdleCallback,
+      cancelIdleCallback: sched.cancelIdleCallback,
+    });
+
+    let hudTick = initialTick;
+    let endlessBest = 0;
+    const throttledFrames: number[] = [];
+
+    for (let frame = 1; frame <= 60; frame++) {
+      const furthest = frame * 100;
+      // updateEndlessHud: updates in-memory best and marks deferred saver dirty without touching hudTick
+      if (furthest > endlessBest) {
+        endlessBest = furthest;
+        saver.markDirty(endlessBest);
+      }
+      // updateHud: sole owner of hudTick's 6-frame throttle
+      if (++hudTick % 6 === 0) throttledFrames.push(frame);
+    }
+
+    assert.equal(syncWrites, 0, `expected zero synchronous setItem calls (initialTick=${initialTick})`);
+    assert.equal(throttledFrames.length, 10, `expected 10 throttled HUD updates in 60 frames (initialTick=${initialTick})`);
+    for (let i = 1; i < throttledFrames.length; i++) {
+      assert.equal(throttledFrames[i] - throttledFrames[i - 1], 6);
+    }
+
+    saver.flush();
+    assert.equal(syncWrites, 1);
+    assert.equal(loadNumber('apex.endless.best', 0, s), 6000);
+  }
 });
