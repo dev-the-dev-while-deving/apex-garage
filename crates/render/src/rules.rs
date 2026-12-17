@@ -147,6 +147,7 @@ pub fn water_over_land(e: &Endless, glow: &MeshData, job: Job, out: &mut Vec<Vio
 pub fn road_in_water(e: &Endless, out: &mut Vec<Violation>) {
     let mut lines: Vec<&apex_spec::endless::Line> = vec![e.line()];
     lines.extend(e.spurs().map(|sp| sp.0));
+    lines.extend(e.streets().map(|st| st.1));
     for line in lines {
         for p in line.points().iter().step_by(2) {
             let left = [-p.dir[1], p.dir[0]];
@@ -231,6 +232,11 @@ pub fn tiles_along(e: &Endless, s0: f64, s1: f64, step: f64) -> Vec<(i32, i32)> 
         }
     }
     for (line, _, _) in e.spurs() {
+        for p in line.points().iter().step_by(every) {
+            add(p);
+        }
+    }
+    for (_, line, _) in e.streets() {
         for p in line.points().iter().step_by(every) {
             add(p);
         }
