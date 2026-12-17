@@ -2525,10 +2525,9 @@ impl Endless {
         if !in_lake {
             for a in 0..6 {
                 let t = a as f64 * std::f64::consts::TAU / 6.0;
-                for r in [25.0] {
-                    let d = self.land_dry_at(x + r * t.cos(), y + r * t.sin(), &biomes[..n], ridge);
-                    level = level.min(d - 1.5);
-                }
+                let d =
+                    self.land_dry_at(x + 25.0 * t.cos(), y + 25.0 * t.sin(), &biomes[..n], ridge);
+                level = level.min(d - 1.5);
             }
             if level <= bed + 0.05 {
                 return None;
