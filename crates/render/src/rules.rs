@@ -7,7 +7,9 @@
 //! 2. Water never lies on a road: no river, lake or pool surface over the asphalt at or above the road's
 //!    height. Where water crosses, the road is a bridge over it (or the water gives way).
 //! 3. Buildings keep off every road and its pavement.
-//! 4. Every junction has a divider where its two legs part: a painted gore, then a kerbed island with a
+//! 4. Water never stands above dry land: every corner of a water sheet is either in the water or tucked
+//!    under the bank there, so no sheet floats over a slope or a hilltop.
+//! 5. Every junction has a divider where its two legs part: a painted gore, then a kerbed island with a
 //!    chevron board at its nose.
 //!
 //! [`scan`] builds a stretch of a seed's world the way the game does and lists every break of these rules.
@@ -37,6 +39,7 @@ pub enum Rule {
     WaterOnRoad,
     BuildingOnRoad,
     NoDivider,
+    WaterOverLand,
 }
 
 /// Points spread over a triangle: its corners, edge middles, middle and, for big triangles, a finer grid.
@@ -120,6 +123,25 @@ pub fn water_on_road(e: &Endless, glow: &MeshData, job: Job, out: &mut Vec<Viola
     }
 }
 
+/// Every corner of a water sheet in `glow` that floats above dry land (no water there, the sheet above the
+/// ground).
+pub fn water_over_land(e: &Endless, glow: &MeshData, job: Job, out: &mut Vec<Violation>) {
+    for v in &glow.vertices {
+        if (v.color[0] - WATER_CODE).abs() > 4.01 {
+            continue;
+        }
+        let [x, y, z] = v.pos.map(|c| c as f64);
+        if e.water_raw(x, y).is_none() && z > e.height(x, y) + 0.3 {
+            out.push(Violation {
+                rule: Rule::WaterOverLand,
+                pos: [x, y, z],
+                job: Some(job),
+                note: format!("water {:.2} m above dry ground", z - e.height(x, y)),
+            });
+        }
+    }
+}
+
 /// Every road sample (of every road) where the generator itself says there is water over the road: a car there
 /// would be driving in it.
 pub fn road_in_water(e: &Endless, out: &mut Vec<Violation>) {
@@ -180,7 +202,10 @@ pub fn buildings_on_road(e: &Endless, k: u64, out: &mut Vec<Violation>) {
 pub fn check_built(e: &Endless, b: &Built, out: &mut Vec<Violation>) {
     props_on_road(e, &b.mesh, b.job, out);
     match b.job {
-        Job::Tile { .. } => water_on_road(e, &b.glow, b.job, out),
+        Job::Tile { .. } => {
+            water_on_road(e, &b.glow, b.job, out);
+            water_over_land(e, &b.glow, b.job, out);
+        }
         _ => props_on_road(e, &b.glow, b.job, out),
     }
 }

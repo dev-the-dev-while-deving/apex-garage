@@ -49,6 +49,9 @@ pub struct Conditions {
     /// A journey's own clock (hours, 0-24): the endless night runs from dusk to dawn, so this overrides even a
     /// look's fixed hour, which `hour` does not.
     pub clock: Option<f32>,
+    /// Weather as amounts instead (clear, cloudy, rain, fog; they need not add to 1): the sky is all of them
+    /// mixed, so a storm's edge or a mist over rain rolls in smoothly. Overrides `weather`, `was` and `fading`.
+    pub mix: Option<[f32; 4]>,
 }
 
 impl Conditions {
@@ -60,6 +63,7 @@ impl Conditions {
             was: weather,
             fading: 0.0,
             clock: None,
+            mix: None,
         }
     }
 }
@@ -268,6 +272,34 @@ fn weathered(w: Weather, day: &Sky) -> Sky {
     s
 }
 
+/// The sky under `c`'s weather over the bare sky `day`; `q` steps the blend weights (the palette quantizes them).
+fn weather_sky(c: &Conditions, day: &Sky, q: impl Fn(f32) -> f32) -> Sky {
+    if let Some(w) = c.mix {
+        let kinds = [Weather::Clear, Weather::Cloudy, Weather::Rain, Weather::Fog];
+        let total: f32 = w.iter().map(|v| v.max(0.0)).sum();
+        if total <= 0.0 {
+            return weathered(Weather::Clear, day);
+        }
+        // A weighted mean, built up one weather at a time.
+        let (mut acc, mut so_far) = (weathered(Weather::Clear, day), 0.0f32);
+        for (k, kind) in kinds.iter().enumerate() {
+            let v = w[k].max(0.0) / total;
+            if v <= 0.0 {
+                continue;
+            }
+            so_far += v;
+            acc = blend(&acc, &weathered(*kind, day), q(v / so_far));
+        }
+        return acc;
+    }
+    let now = weathered(c.weather, day);
+    if c.fading > 0.0 && c.was != c.weather {
+        blend(&now, &weathered(c.was, day), q(c.fading.clamp(0.0, 1.0)))
+    } else {
+        now
+    }
+}
+
 fn blend(a: &Sky, b: &Sky, t: f32) -> Sky {
     let f = |x: f32, y: f32| x + (y - x) * t;
     Sky {
@@ -364,13 +396,8 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
         dark = 1.0 - smoothstep(2.0, 14.0, e);
     }
 
-    // The weather, rolling from the old to the new while it changes.
-    let now = weathered(c.weather, &day);
-    let sky = if c.fading > 0.0 && c.was != c.weather {
-        blend(&now, &weathered(c.was, &day), c.fading.clamp(0.0, 1.0))
-    } else {
-        now
-    };
+    // The weather, rolling from the old to the new while it changes (or mixed by amounts).
+    let sky = weather_sky(c, &day, |t| t);
     a.wet = sky.wet.max(base.wet.clamp(0.0, 1.0));
     a.rain = sky.rain;
     a.disc = sky.disc;
@@ -441,12 +468,7 @@ pub fn apply(base: &StyleDials, c: &Conditions) -> (StyleDials, Atmosphere) {
             p_dusk = 1.0 - smoothstep(14.0, 24.0, ep);
             p_dark = 1.0 - smoothstep(2.0, 14.0, ep);
         }
-        let p_now = weathered(c.weather, &p_day);
-        let p_sky = if c.fading > 0.0 && c.was != c.weather {
-            blend(&p_now, &weathered(c.was, &p_day), quant_unit(c.fading))
-        } else {
-            p_now
-        };
+        let p_sky = weather_sky(c, &p_day, quant_unit);
         let p_lamps = p_sky.lamps.max(p_day.lamps);
         let p_street = base.street_lamps.clamp(0.0, 1.0) * p_lamps;
         let p_haze = 0.55 * p_street * p_night;
@@ -638,6 +660,37 @@ mod tests {
     }
 
     #[test]
+    fn weather_amounts_mix_smoothly_and_rain_with_mist_works() {
+        let base = arcade();
+        let at = |w: [f32; 4]| {
+            apply(
+                &base,
+                &Conditions {
+                    mix: Some(w),
+                    ..Conditions::new(Some(11.0), Weather::Clear)
+                },
+            )
+        };
+        let pure = |w| apply(&base, &Conditions::new(Some(11.0), w));
+        assert_eq!(
+            at([1.0, 0.0, 0.0, 0.0]).0.sky_top,
+            pure(Weather::Clear).0.sky_top
+        );
+        assert_eq!(at([0.0, 0.0, 1.0, 0.0]).1.rain, 1.0);
+        // Rain and mist together: some rain, and fog thicker than rain alone.
+        let both = at([0.0, 0.0, 0.5, 0.5]);
+        assert!(both.1.rain > 0.3 && both.0.fog_density > pure(Weather::Rain).0.fog_density);
+        // Any path through the amounts moves the sky a little at a time.
+        let path = |t: f32| at([(1.0 - t) * 0.6, 0.4 * (1.0 - t), t * 0.7, t * t * 0.3]);
+        let mut last = path(0.0);
+        for k in 0..=200 {
+            let now = path(k as f32 / 200.0);
+            assert!(jump(&last, &now) < 0.04, "step {k}");
+            last = now;
+        }
+    }
+
+    #[test]
     fn a_change_of_weather_rolls_in() {
         let base = arcade();
         let clear = apply(&base, &Conditions::new(Some(11.0), Weather::Clear));
@@ -650,6 +703,7 @@ mod tests {
                 was: Weather::Clear,
                 fading: 1.0 - k as f32 / 100.0,
                 clock: None,
+                mix: None,
             };
             let now = apply(&base, &c);
             assert!(jump(&last, &now) < 0.04, "step {k}");
@@ -665,6 +719,7 @@ mod tests {
                 was: Weather::Clear,
                 fading: 1.0,
                 clock: None,
+                mix: None,
             },
         );
         assert_eq!(start.0.sky_top, clear.0.sky_top);
