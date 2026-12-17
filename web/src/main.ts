@@ -26,7 +26,7 @@ import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, RE
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
 import { GaragePerfCache, isPerfCancelled } from './garage-perf.ts';
 import { worldStart, worldPump, worldStats } from './world-build.ts';
-import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, type Sky } from './journey.ts';
+import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
 import { Moments, momentAt, STRETCH_M, MOMENT_NAMES, type MomentKind } from './moments.ts';
 import { treeLayout } from './tree.ts';
@@ -835,6 +835,10 @@ let endlessRecordShown = false;
 let endlessBiome = 0;
 /// `Biome::City`'s index in `Biome::ALL`, where the street echoes.
 const CITY_BIOME = 7;
+/// Road driven after entering a land before another land counts as entered, m.
+const LAND_SETTLE = 400;
+/// Road over which a land's own sky turns from clear to overcast or back, m.
+const CLOUD_ROLL = 700;
 /// Biomes crossed this run, in order, and the next distance milestone to announce, m.
 let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
@@ -843,7 +847,10 @@ let endlessMilestone = 5000;
 const journey = { hour: NIGHT_START, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0, tickAt: 0, chapter: '', dawnShown: false, driven: 0,
   /** Seconds of the run (not paused), the clock the weather drifts on; the rain and mist where the car is (eased);
    *  when the weather was last sampled and last announced. */
-  t: 0, rain: 0, fog: 0, sampledAt: 0, toldAt: -1e9 };
+  t: 0, rain: 0, fog: 0, sampledAt: 0, toldAt: -1e9,
+  /** How overcast the land's own sky is (0 clear to 1 cloudy), eased over the road driven; the road distance it
+   *  was last eased at; and where the car last entered a new land (a border is not re-crossed within 400 m). */
+  cloud: 0, cloudAt: 0, landAt: -1e9 };
 /// Postcards stamped on endless runs (all runs, this browser), and the run's roadside stops, fuel and checkpoints.
 let postcards = new Set<string>(loadArray<unknown>('apex.postcards').filter((k): k is string => typeof k === 'string'));
 let roadside = new Roadside(postcards);
@@ -944,6 +951,9 @@ function startEndless() {
   journey.t = 0;
   journey.rain = 0;
   journey.fog = 0;
+  journey.cloud = conditions.weather === 'cloudy' ? 1 : 0;
+  journey.cloudAt = 0;
+  journey.landAt = -1e9;
   journey.sampledAt = 0;
   journey.toldAt = -1e9;
   resetForks();
@@ -1061,8 +1071,10 @@ function updateEndlessHud(s: Float32Array) {
   txt('hud-best', `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`);
   const biome = game?.endless_biome() ?? -1;
   let flashed = true;
-  if (biome >= 0 && biome !== endlessBiome) {
+  // A new land, once the car is properly into it: driving along a border never flips the sky back and forth.
+  if (biome >= 0 && biome !== endlessBiome && s[S.road] - journey.landAt > LAND_SETTLE) {
     endlessBiome = biome;
+    journey.landAt = s[S.road];
     endlessTrail.push(biome);
     // Each land's own sky (clear or overcast); rain and mist are places of their own (Endless::weather_at).
     const sky = cloudOnly(skyFor(endlessSeed ?? 0, endlessTrail.length - 1, biome, conditions.weather));
@@ -1519,16 +1531,18 @@ function updateJourney(s: Float32Array) {
       journey.wet = w[2];
     }
   }
-  let fading = journey.was !== journey.sky ? weatherFade(now - journey.changedAt) : 0;
-  let [sky, was] = [journey.sky, journey.was];
-  const storm = Math.max(journey.rain, journey.fog);
-  if (storm > 0.02) {
-    // Inside a storm or mist bank: its weather over the land's own sky, by how deep in it the car is.
-    was = journey.sky;
-    sky = journey.rain >= journey.fog ? 'rain' : 'fog';
-    fading = 1 - storm;
-  }
-  game?.set_sky(journey.hour, sky, was, fading);
+  // The land's own sky eases over the road driven (not a fixed time), so it changes as smoothly at any speed.
+  const rolled = Math.max(0, journey.road - journey.cloudAt);
+  journey.cloudAt = journey.road;
+  const cloudy = journey.sky === 'cloudy' ? 1 : 0;
+  journey.cloud += Math.sign(cloudy - journey.cloud) * Math.min(Math.abs(cloudy - journey.cloud), rolled / CLOUD_ROLL);
+  // Rain and mist (which may come together) over that sky, each by how deep in it the car is.
+  const storm = Math.min(1, Math.max(journey.rain, journey.fog));
+  const wet = journey.rain + journey.fog;
+  const [rainShare, fogShare] = wet > 1e-4 ? [storm * journey.rain / wet, storm * journey.fog / wet] : [0, 0];
+  const calm = 1 - storm;
+  game?.set_sky_mix(journey.hour, calm * (1 - journey.cloud), calm * journey.cloud, rainShare, fogShare);
+
   if (now - journey.lastAt < 250) return;
   journey.lastAt = now;
   worker?.postMessage({ type: 'wetness', value: journey.wet });

@@ -1,9 +1,10 @@
 //! Drawing Endless mode: the generated land in square tiles around the car, and the road in chunks, built as the
 //! car drives and recycled once they fall out of view.
 //!
-//! Performance: each tile is one mesh (its trees baked in), so the whole view is about a hundred draw calls.
-//! Tiles near the car use a 4 m grid, further ones 8 m and 16 m, with skirts hanging down from their edges so the
-//! seams between detail levels never show sky. Only a couple of tiles are built per frame, nearest first.
+//! Performance: each tile is one mesh (its trees baked in), so the whole view is about a hundred and fifty draw
+//! calls. Land reaches about 1.3 km ahead and 450 m behind. Tiles near the car use a 4 m grid, further ones 8, 16
+//! and 32 m, with skirts hanging down from their edges so the seams between detail levels never show sky. Gaps
+//! are built before finer detail, nearest the way the car is heading first, off the page's thread.
 
 use std::collections::{HashMap, HashSet};
 
@@ -92,11 +93,13 @@ fn chunk_range(s: f64) -> (u64, u64) {
 
 /// Grid spacing for a tile whose centre is `d` metres from the car.
 fn cell_for(d: f64) -> f64 {
-    if d < 220.0 {
+    // Each step to finer detail happens far enough out that the change is a pixel or two at the game's
+    // resolution, where it would show as land popping nearer in.
+    if d < 260.0 {
         4.0
-    } else if d < 420.0 {
+    } else if d < 500.0 {
         8.0
-    } else if d < 760.0 {
+    } else if d < 820.0 {
         16.0
     } else {
         // The far land, near the fog: its shape against the sky is what shows.
