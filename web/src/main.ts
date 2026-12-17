@@ -34,7 +34,7 @@ import { tyreVoice, roadVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
-import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
+import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, LOW_L, LIMP_THROTTLE } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
 import { runBoot } from './boot.ts';
 import { readWonders, landAreas, nearestUnfound, markFound, parseFound, arrowTo, hint, wonderKey, FOUND_M, HINT_M, KINDS, type WonderAt } from './wonders.ts';
@@ -54,12 +54,6 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const all = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) =>
   Array.from(root.querySelectorAll(sel)) as T[];
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
-function fmtTime(s: number): string {
-  if (!(s >= 0)) return '-';
-  const m = Math.floor(s / 60);
-  const rest = s - m * 60;
-  return `${m}:${rest.toFixed(2).padStart(5, '0')}`;
-}
 
 // ---------- Modal dialog focus trap & restoration ----------
 
@@ -170,10 +164,6 @@ const flowHud = new FlowHud({
   call: $('flow-call'),
 });
 const hudDeltaEl = $('hud-delta');
-const hudAssistsEl = $('hud-assists');
-const asAbsEl = $('as-abs');
-const asTcEl = $('as-tc');
-const asEscEl = $('as-esc');
 const hudMessageEl = $('hud-message');
 const hudDraftEl = $('hud-draft');
 const hudErsEl = $('hud-ers');
@@ -588,7 +578,6 @@ async function loadCar(): Promise<string> {
       if (workerError) throw workerError;
       console.warn('could not load the setup sheet:', e);
     }
-    $('car-name').textContent = 'F1 CAR';
     return vehicle;
   } catch (e) {
     if (workerError) throw workerError;
@@ -868,8 +857,6 @@ let titleRoad: { seed: number; traffic: number; at: number } | null = null;
 let sharedWorld = worldFromUrl(location.search);
 /// The glide from the title orbit to the chase camera, while it runs.
 let gliding: { from: Orbit; at: number } | null = null;
-/// The sim's clock when this run began: a run carried on from the title screen started its clock there.
-let runClockFrom = 0;
 
 function prepareTitle() {
   if (!worker) return;
@@ -925,7 +912,6 @@ function startEndless() {
   roadKind = -1;
   // A shared world is driven once; NEW ROAD after it rolls a fresh one.
   sharedWorld = null;
-  runClockFrom = fromTitle && state ? state[S.simTime] : 0;
   if (fromTitle && titleRoad && state) {
     gliding = { from: titleOrbit(carHeading(state), (performance.now() - titleRoad.at) / 1000), at: performance.now() };
   } else {
@@ -979,12 +965,8 @@ function startEndless() {
   refreshPlayer();
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
-  txt('hud-mode', `${label} MODE`);
-  $('p-mode').textContent = label;
   showAssistChips();
   txt('hud-delta', '');
-  txt('hud-lap-label', 'KM');
-  txt('hud-laps', '');
   $('hud-offtrack').hidden = true;
   // The run opens on its first title moment (it says what the old start banner did).
   clearTimeout(titleTimer);
@@ -1009,8 +991,7 @@ function startEndless() {
 function toggleCinema(on = !cinema.on) {
   const ok = game?.set_cinematic(on, endlessSeed ?? 1) ?? false;
   cinema.set(ok);
-  const b = $('film-btn');
-  b.setAttribute('aria-pressed', String(ok));
+  $('film-btn').setAttribute('aria-pressed', String(ok));
 }
 
 /// A title moment: the region's name fades in and the music swells under it.
@@ -1061,14 +1042,12 @@ function updateEndlessHud(s: Float32Array) {
   updateFlowHud();
   const km = Math.max(0, s[S.road]) / 1000;
   txt('hud-lap', km.toFixed(km < 10 ? 2 : 1));
-  txt('hud-time', fmtTime(Math.max(0, s[S.simTime] - runClockFrom)));
   const furthest = s[S.furthest];
   if (furthest > endlessBest) {
     endlessBest = furthest;
     if (!endlessRecordShown) { endlessRecordShown = true; flash('NEW RECORD! KEEP GOING', 2500); }
     endlessBestSaver.markDirty(endlessBest);
   }
-  txt('hud-best', `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`);
   const biome = game?.endless_biome() ?? -1;
   let flashed = true;
   // A new land, once the car is properly into it: driving along a border never flips the sky back and forth.
@@ -1466,8 +1445,12 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
   if (said.stamp) saveValue('apex.postcards', [...postcards]);
   const fuel = roadside.fuel;
   const ahead = roadside.ahead(road, Kind.Fuel);
-  txt('hud-delta', `FUEL ${fuel.toFixed(1)} L${ahead !== null && fuel < TANK_L * 0.6 ? ` · STATION ${(ahead / 1000).toFixed(1)} KM` : ''}${roadside.checkpoints > 0 ? ` · CP ${roadside.checkpoints}` : ''}`);
-  setClass(hudDeltaEl, fuel < LOW_L ? 'warn small' : 'good small');
+  // Fuel stays off the screen until it starts to matter (or while the tank fills at a station).
+  const filling = fuel > lastFuel + 1e-4;
+  lastFuel = fuel;
+  setHidden(hudDeltaEl, !(fuel < FUEL_SHOW_L || filling));
+  txt('hud-delta', `FUEL ${fuel.toFixed(1)} L${ahead !== null && !filling ? ` · STATION ${(ahead / 1000).toFixed(1)} KM` : ''}`);
+  setClass(hudDeltaEl, fuel < LOW_L ? 'warn small' : 'small');
   // Stopped at a stall, viewpoint or village: the camera swings slowly round the car and the view.
   if (roadside.panning && !cinema.on) {
     game.set_camera_rig(4, 0, 2.2 + roadside.panT * 0.16, 0.18, 13);
@@ -1572,12 +1555,6 @@ let messageUntil = 0;
 const assists = (): Assists => modeAssists(mode);
 
 function showAssistChips() {
-  const a = assists();
-  setHidden(hudAssistsEl, !(a.abs || a.traction_control || a.stability_control));
-  setHidden(asAbsEl, !a.abs);
-  setHidden(asTcEl, !a.traction_control);
-  setHidden(asEscEl, !a.stability_control);
-  setClass(asEscEl, 'chip on');
   // Fun mode shifts for you; the others get gear buttons above the pedals.
   touch.showShift(mode !== 'fun');
   touch.release();
@@ -1913,10 +1890,12 @@ const rpmBars: HTMLElement[] = [];
     rpmBars.push(b);
   }
 }
-const tyreEls = all('#hud-tyres i');
 const el = (tag: string, cls = '', text = ''): HTMLElement => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; return e; };
 
 let hudTick = 0;
+/// The fuel line shows below this, L, and while the tank fills.
+const FUEL_SHOW_L = 8;
+let lastFuel = 0;
 
 function updateHud(s: Float32Array, now: number) {
   const speed = settings.mph ? s[S.speed] * 0.621371 : s[S.speed];
@@ -1933,41 +1912,21 @@ function updateHud(s: Float32Array, now: number) {
       b.className = `${i < lit ? 'on' : ''} ${zone}`;
     });
   }
-  txt('hud-rpm-text', `${Math.round(rpm / 50) * 50} RPM`);
 
   updateEndlessHud(s);
   updateGuide(s, now);
 
   // Every few frames is plenty for the rest.
   if (++hudTick % 6) return;
-  const l100 = s[S.l100];
-  txt('hud-fuel', l100 > 0 && l100 < 200 ? `${l100.toFixed(1)} L/100` : '-');
-  tyreEls.forEach((el, i) => {
-    const g = s[S.grip + i];
-    setClass(el, g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '');
-  });
-  // Slipstream: how much drag the vehicle ahead is taking away. Brakes: cold carbon bites less, overcooked
-  // brakes fade (both from the physics).
+  // Only what needs the driver's attention right now: a tow, brakes that are fading, a battery running dry.
   const draft = s[S.draft] ?? 0;
   setHidden(hudDraftEl, !(draft > 0.05));
   if (draft > 0.05) txt('hud-draft', `SLIPSTREAM -${Math.round(draft * 100)}% DRAG`);
-  const bite = s[S.brakeBite] ?? 1;
-  // The hybrid store: shown while it is not full, lit while it runs out.
   const store = s[S.store];
-  setHidden(hudErsEl, !(store >= 0 && store < 0.98));
-  if (store >= 0 && store < 0.98) {
-    txt('hud-ers', store < 0.05 ? 'BATTERY EMPTY -120 KW' : `BATTERY ${Math.round(store * 100)}%`);
-    setClass(hudErsEl, `chip ${store < 0.05 ? 'active' : ''}`);
-  }
-  setHidden(hudBrakesEl, !(bite < 0.97));
-  if (bite < 0.97) {
-    txt('hud-brakes', s[S.brakeTemp] > 500 ? 'BRAKES FADING' : 'BRAKES COLD');
-    setClass(hudBrakesEl, `chip ${s[S.brakeTemp] > 500 ? 'active' : ''}`);
-  }
-  if (hudHidden.get(hudAssistsEl) !== true) {
-    setClass(asAbsEl, `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`);
-    setClass(asTcEl, `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`);
-  }
+  const lowStore = store >= 0 && store < 0.2;
+  setHidden(hudErsEl, !lowStore);
+  if (lowStore) txt('hud-ers', store < 0.05 ? 'BATTERY EMPTY' : `BATTERY ${Math.round(store * 100)}%`);
+  setHidden(hudBrakesEl, !((s[S.brakeBite] ?? 1) < 0.97 && s[S.brakeTemp] > 500));
   if (now > messageUntil) fadeHide(hudMessageEl);
 }
 
@@ -1976,11 +1935,8 @@ function fillPause() {
   const s = state;
   $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
   $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
-  const kinds = new Set(endlessTrail).size;
-  $('p-biomes').textContent = `${endlessTrail.length} crossed · ${kinds} of ${BIOMES.length} kinds`;
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
-  $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
   $('p-world').textContent = endlessSeed === null ? '-' : worldCode(endlessSeed);
   drawMap($('p-map') as HTMLCanvasElement);
 }
@@ -2463,6 +2419,7 @@ for (const b of all('[data-action]')) {
       case 'restart': curtain(() => startEndless()); break;
       case 'quit': curtain(() => quit()); break;
       case 'photo': enterPhoto(); break;
+      case 'film': togglePause(); toggleCinema(); break;
       case 'map': pausePanel('explorer'); break;
       case 'album': pausePanel('album'); break;
       case 'unstick': resetCar(); togglePause(); break;
@@ -2481,7 +2438,7 @@ $('daily').onclick = () => curtain(() => {
   titleRoad = null;
   startEndless();
 });
-$('daily-hint').textContent = `ONE WORLD FOR EVERYONE TODAY · ${worldCode(dailySeed(new Date()))}`;
+$('daily').title = `One world for everyone today: ${worldCode(dailySeed(new Date()))}`;
 
 /// Copy a link to this world, so a friend can drive the same land and roads.
 /// The run card (run-card.ts): tonight summed up in one picture, shared where the browser can, else saved.
@@ -2563,7 +2520,6 @@ function showSettingsTab(tab: string) {
 for (const b of all<HTMLElement>('[role="tab"][data-stab]')) b.onclick = () => showSettingsTab(b.dataset.stab!);
 wireTablist($('s-tablist'), (tab) => showSettingsTab(tab.dataset.stab!));
 $('pause-btn').onclick = togglePause;
-$('film-btn').onclick = () => toggleCinema();
 
 // ---------- Frame loop ----------
 
