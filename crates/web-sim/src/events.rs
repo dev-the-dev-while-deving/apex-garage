@@ -284,35 +284,12 @@ impl Events {
         }
         let biome = road.biome(p.pos[0], p.pos[1]);
         let r = self.next();
-        let cows = matches!(
-            biome,
-            Biome::Meadow | Biome::Forest | Biome::Ghat | Biome::Desert
-        );
         let rocks = matches!(
             biome,
             Biome::Ghat | Biome::Pass | Biome::Canyon | Biome::Alpine
         );
-        let village = road
-            .places(at - 300.0, at + 300.0)
-            .iter()
-            .any(|q| q.kind == Feature::Village);
-        if cows && r < if village { 0.6 } else { 0.3 } {
-            let n = 1 + (self.next() * 3.0) as usize;
-            let from = if self.next() < 0.5 { 1.0 } else { -1.0 };
-            for i in 0..n {
-                let paint = (self.next() * 2.0) as u8;
-                let stagger = self.next();
-                self.things.push(Thing {
-                    kind: COW,
-                    s: at + i as f64 * 4.5 + stagger * 2.0,
-                    lat: from * (ROAD_WIDTH / 2.0 + 1.0 + 2.5 * stagger + i as f64 * 1.5),
-                    vlat: -from * COW_PACE * (0.8 + 0.4 * stagger),
-                    pause: 0.0,
-                    paint,
-                });
-            }
-            self.news = Some("COWS ON THE ROAD AHEAD · EASY");
-        } else if rocks && r > 0.72 {
+        // No cows wander onto the road any more (Dev, 2026-12-17); the village ones stay at the roadside.
+        if rocks && r > 0.72 {
             // Rocks come down from the uphill side into the near lane.
             let n = 2 + (self.next() * 3.0) as usize;
             let side = if self.next() < 0.5 { 1.0 } else { -1.0 };
@@ -428,7 +405,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cows_rocks_and_trains_turn_up_along_the_road() {
+    fn rocks_and_trains_turn_up_along_the_road_and_no_cows() {
         let mut road = Endless::new(2024);
         road.ensure(42_000.0);
         let mut e = Events::new(2024);
@@ -453,8 +430,7 @@ mod tests {
         }
         trains += e.trains.len();
         eprintln!("cows {cows} rocks {rocks} trains {trains}");
-        // Seed 2024's road now runs mostly through mountains, so herds are rarer than rocks here.
-        assert!(cows >= 3 && rocks >= 4 && trains >= 1);
+        assert!(cows == 0 && rocks >= 4 && trains >= 1);
         // Rocks lie in a lane; cows start off the road and walk across it.
         assert!(e
             .things

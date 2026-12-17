@@ -17,8 +17,15 @@ use crate::Renderer;
 
 /// Side of a land tile, m.
 pub const TILE: f64 = 128.0;
-/// How far around the car land is drawn, m (the camera sees 800 m, fog hides the edge).
+/// How far round the car land is drawn to the sides and behind, m.
 pub const VIEW: f64 = 700.0;
+/// Land is drawn mostly ahead, where the car is going: round a point [`LEAD`] m up the road, out to [`LEAD_R`] m
+/// (so about 1.3 km ahead and 600 m to each side), and round the car itself out to [`BEHIND`] m.
+pub const LEAD: f64 = 500.0;
+pub const LEAD_R: f64 = 800.0;
+pub const BEHIND: f64 = 450.0;
+/// How far ahead of the car the road is generated for the land and drawn, m.
+pub const AHEAD: f64 = LEAD + LEAD_R + TILE;
 /// How far past the last chunk in view the road is generated, so the places along it are known, m.
 const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
@@ -42,10 +49,44 @@ fn cell_keep(d: f64, had: Option<f64>) -> f64 {
     }
 }
 
+/// Where land is wanted: round the car (sides and behind) and round a point up the road (ahead).
+#[derive(Clone, Copy, Default)]
+struct Reach {
+    car: [f64; 2],
+    lead: [f64; 2],
+}
+
+impl Reach {
+    /// How far a tile is outside the land wanted, m (0 or less: inside).
+    fn outside(&self, ix: i32, iy: i32) -> f64 {
+        let (x, y) = ((ix as f64 + 0.5) * TILE, (iy as f64 + 0.5) * TILE);
+        let car = (x - self.car[0]).hypot(y - self.car[1]) - BEHIND;
+        let lead = (x - self.lead[0]).hypot(y - self.lead[1]) - LEAD_R;
+        car.min(lead)
+    }
+
+    /// The tiles that may be in reach.
+    fn tiles(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let lo = [
+            self.car[0].min(self.lead[0]) - LEAD_R.max(BEHIND),
+            self.car[1].min(self.lead[1]) - LEAD_R.max(BEHIND),
+        ];
+        let hi = [
+            self.car[0].max(self.lead[0]) + LEAD_R.max(BEHIND),
+            self.car[1].max(self.lead[1]) + LEAD_R.max(BEHIND),
+        ];
+        let (x0, x1) = ((lo[0] / TILE).floor() as i32, (hi[0] / TILE).floor() as i32);
+        let (y0, y1) = ((lo[1] / TILE).floor() as i32, (hi[1] / TILE).floor() as i32);
+        (y0..=y1)
+            .flat_map(move |iy| (x0..=x1).map(move |ix| (ix, iy)))
+            .filter(|&(ix, iy)| self.outside(ix, iy) <= 0.0)
+    }
+}
+
 /// The road chunks drawn for a car `s` metres along the road: from a view behind to well ahead.
 fn chunk_range(s: f64) -> (u64, u64) {
     let lo = ((s - VIEW).max(0.0) / STEP) as u64 / CHUNK as u64;
-    let hi = ((s + 1.6 * VIEW) / STEP) as u64 / CHUNK as u64;
+    let hi = ((s + LEAD + LEAD_R) / STEP) as u64 / CHUNK as u64;
     (lo, hi)
 }
 
@@ -55,8 +96,11 @@ fn cell_for(d: f64) -> f64 {
         4.0
     } else if d < 420.0 {
         8.0
-    } else {
+    } else if d < 760.0 {
         16.0
+    } else {
+        // The far land, near the fog: its shape against the sky is what shows.
+        32.0
     }
 }
 
@@ -387,7 +431,12 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                     })
                 };
                 if lo < top && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() && road_clear() {
-                    let z = levels.map(|l| l.unwrap_or(top) as f32);
+                    // A dry corner never holds the sheet above its own ground (it showed as water standing on a
+                    // slope): it dips just under the bank there, so the shoreline falls inside the cell.
+                    let z = [0, 1, 2, 3].map(|k| match levels[k] {
+                        Some(l) => l as f32,
+                        None => (top as f32).min(c[k].z - 0.3),
+                    });
                     let flat = [0, 1, 2, 3].map(|k| Vec3::new(c[k].x, c[k].y, z[k]));
                     let [fx, fy] = e.water_flow(cx, cy).map(|v| v as f32);
                     let code = [0, 1, 2, 3]
@@ -1202,6 +1251,8 @@ pub struct EndlessScene {
     remote: Option<Remote>,
     /// Where the car was at the last update: x, y and distance along the road.
     car: [f64; 3],
+    /// The land wanted round the car then.
+    reach: Reach,
 }
 
 /// Build jobs handed to a [`WorldBuilder`] on another thread: those not yet sent, and those sent and not back.
@@ -1212,7 +1263,11 @@ struct Remote {
 }
 
 /// How many build jobs may be out at once: enough to keep a worker busy, few enough that the nearest go first.
-const IN_FLIGHT: usize = 12;
+const IN_FLIGHT: usize = 24;
+/// Sorts finer detail for land already there after every gap.
+const GAP_FIRST: f64 = 1e6;
+/// How far either side of the road a junction's decision can change the land, m.
+const REDO_REACH: f64 = 260.0;
 
 impl EndlessScene {
     pub fn new(seed: u64) -> Self {
@@ -1230,6 +1285,7 @@ impl EndlessScene {
             forks: Vec::new(),
             remote: None,
             car: [0.0; 3],
+            reach: Reach::default(),
         }
     }
 
@@ -1296,11 +1352,10 @@ impl EndlessScene {
 
     /// Whether a job's place is still in view and not built yet at that detail.
     fn wanted(&self, job: Job) -> bool {
-        let [cx, cy, s] = self.car;
+        let s = self.car[2];
         match job {
             Job::Tile { ix, iy, cell } => {
-                let d = ((ix as f64 + 0.5) * TILE - cx).hypot((iy as f64 + 0.5) * TILE - cy);
-                d <= VIEW + TILE
+                self.reach.outside(ix, iy) <= TILE
                     && self
                         .tiles
                         .get(&(ix, iy))
@@ -1432,8 +1487,8 @@ impl EndlessScene {
         }
         self.car = [cx, cy, self.s];
         // Road for blending the land up to the far edge of the view, and kept well behind.
-        self.road.ensure_x(cx + VIEW + TILE + 100.0);
-        self.road.ensure(self.s + 1.6 * VIEW);
+        self.road.ensure_x(cx + AHEAD + 100.0);
+        self.road.ensure(self.s + AHEAD);
         self.road.trim(self.s - 2500.0);
 
         // A junction was decided: the road past it is the other leg now, and places past it are known. Rebuild
@@ -1469,9 +1524,25 @@ impl EndlessScene {
                         self.free.extend(c.glow);
                     }
                 }
-                for (&(ix, iy), t) in self.tiles.iter_mut() {
-                    let d = ((ix as f64 + 0.5) * TILE - cx).hypot((iy as f64 + 0.5) * TILE - cy);
-                    if d > 300.0 {
+                // Only the land beside the road from the split on can have changed (the leg taken is the road now,
+                // and the road past where both legs stopped is new): rebuild those tiles, keep the rest.
+                let mut redo = HashSet::new();
+                let mut at = j.s - 250.0;
+                while let Some(p) = self.road.at(at) {
+                    let r = REDO_REACH;
+                    for iy in ((p.pos[1] - r) / TILE).floor() as i32
+                        ..=((p.pos[1] + r) / TILE).floor() as i32
+                    {
+                        for ix in ((p.pos[0] - r) / TILE).floor() as i32
+                            ..=((p.pos[0] + r) / TILE).floor() as i32
+                        {
+                            redo.insert((ix, iy));
+                        }
+                    }
+                    at += 32.0;
+                }
+                for (k, t) in self.tiles.iter_mut() {
+                    if redo.contains(k) {
                         t.cell = -1.0;
                     }
                 }
@@ -1577,16 +1648,23 @@ impl EndlessScene {
             self.wonders.insert(d.region, (m, g));
         }
 
-        // Land tiles within view, at the detail their distance calls for.
-        let r = (VIEW / TILE).ceil() as i32 + 1;
-        let (tx, ty) = ((cx / TILE).floor() as i32, (cy / TILE).floor() as i32);
+        // Land tiles within reach (mostly ahead), at the detail their distance from the car calls for.
+        let lead = self
+            .road
+            .at(self.s + LEAD)
+            .map_or([cx, cy], |p| [p.pos[0], p.pos[1]]);
+        self.reach = Reach {
+            car: [cx, cy],
+            lead,
+        };
+        let reach = self.reach;
         let centre =
             |ix: i32, iy: i32| ((ix as f64 + 0.5) * TILE - cx).hypot((iy as f64 + 0.5) * TILE - cy);
         let gone: Vec<(i32, i32)> = self
             .tiles
             .keys()
             .copied()
-            .filter(|&(ix, iy)| centre(ix, iy) > VIEW + TILE)
+            .filter(|&(ix, iy)| reach.outside(ix, iy) > TILE)
             .collect();
         for k in gone {
             if let Some(t) = self.tiles.remove(&k) {
@@ -1594,27 +1672,27 @@ impl EndlessScene {
                 self.free.extend(t.glow);
             }
         }
-        // Nearest first, measured from a little up the road, so the land the car is heading into comes first.
+        // Gaps first (land not there at all), nearest the way the car is heading first; then finer detail for
+        // land already there, nearest the car first.
         let ahead = self
             .road
             .at(self.s + TILE)
             .map_or([cx, cy], |p| [p.pos[0], p.pos[1]]);
         let mut want: Vec<(f64, i32, i32, f64)> = Vec::new();
-        for iy in ty - r..=ty + r {
-            for ix in tx - r..=tx + r {
-                let d = centre(ix, iy);
-                if d > VIEW + TILE * 0.7 {
-                    continue;
-                }
-                let had = self.tiles.get(&(ix, iy)).map(|t| t.cell);
-                let cell = cell_keep(d, had);
-                if had == Some(cell) {
-                    continue;
-                }
-                let near = ((ix as f64 + 0.5) * TILE - ahead[0])
-                    .hypot((iy as f64 + 0.5) * TILE - ahead[1]);
-                want.push((near.min(d), ix, iy, cell));
+        for (ix, iy) in reach.tiles() {
+            let d = centre(ix, iy);
+            let had = self.tiles.get(&(ix, iy)).map(|t| t.cell);
+            let cell = cell_keep(d, had);
+            if had == Some(cell) {
+                continue;
             }
+            let near =
+                ((ix as f64 + 0.5) * TILE - ahead[0]).hypot((iy as f64 + 0.5) * TILE - ahead[1]);
+            let key = match had {
+                None => near.min(d),
+                Some(_) => GAP_FIRST + d,
+            };
+            want.push((key, ix, iy, cell));
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut built = 0;
@@ -2013,8 +2091,8 @@ impl WorldBuilder {
         let [cx, _, s] = car;
         // Generate what the scene had, taking each junction the page took as the road reaches it.
         loop {
-            self.road.ensure_x(cx + VIEW + TILE + 100.0);
-            self.road.ensure(s + 1.6 * VIEW);
+            self.road.ensure_x(cx + AHEAD + 100.0);
+            self.road.ensure(s + AHEAD);
             if let Job::Chunk(k) = job {
                 self.road
                     .ensure(((k + 1) * CHUNK as u64) as f64 * STEP + PLACES_AHEAD);
@@ -2054,12 +2132,12 @@ pub fn scan_world(
     let mut s = 0.0;
     while s < length {
         s += 100.0;
-        road.ensure(s + PLACES_AHEAD + 1.6 * VIEW);
+        road.ensure(s + PLACES_AHEAD + AHEAD);
         if let Some(j) = road.junction() {
             road.take(j.id, pick(j.id));
         }
     }
-    road.ensure_x(road.at(length).map_or(0.0, |p| p.pos[0]) + VIEW + TILE + 100.0);
+    road.ensure_x(road.at(length).map_or(0.0, |p| p.pos[0]) + AHEAD + 100.0);
     let mut out = Vec::new();
     let last = (length / STEP) as u64 / CHUNK as u64;
     for k in 1..last {
@@ -2115,10 +2193,10 @@ mod tests {
         }
         assert_eq!(forks.len(), 1, "no junction in 40 km");
         let s = s + 600.0;
-        page.ensure(s + 1.6 * VIEW);
+        page.ensure(s + AHEAD);
         let p = page.at(s).unwrap();
         let car = [p.pos[0], p.pos[1], s];
-        page.ensure_x(car[0] + VIEW + TILE + 100.0);
+        page.ensure_x(car[0] + AHEAD + 100.0);
         let k = (s / STEP) as u64 / CHUNK as u64;
         let (ix, iy) = (
             (car[0] / TILE).floor() as i32,
