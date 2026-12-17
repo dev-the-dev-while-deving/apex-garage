@@ -292,6 +292,8 @@ struct Motion {
     /// and bumps. Easing world positions instead left the camera trailing by speed / rate, about 8 m extra at
     /// 200 km/h, so the car shrank and the world seemed to crawl the faster you went.
     anchor: Vec3,
+    /// Speed blur at the edges of the view, eased (0 to 1; see [`World::speed_blur`]).
+    blur: f32,
 }
 
 /// Glowing head and tail lamps for a simple body at `p`, `q`.
@@ -1194,10 +1196,14 @@ impl World {
         let k = 1.0 - (-dt * 4.0).exp();
         m.long_s += (m.long.clamp(-1.5, 1.5) - m.long_s) * k;
         m.lat_s += (m.lat.clamp(-1.5, 1.5) - m.lat_s) * k;
-        // Wider with speed (at full strength up to 30% at 250 km/h, 18% at the default) and a kick under hard
-        // acceleration. It starts early, so even town speeds open the view a little.
+        // Wider with speed, a stretch that keeps growing up to the F1's top end (at full strength up to 30% at
+        // 250 km/h and 45% at 320 km/h; 18% and 27% at the default), and a kick under hard acceleration. It starts
+        // early, so even town speeds open the view a little.
         let fast = (m.speed / 70.0).clamp(0.0, 1.0);
-        let kick_target = 0.3 * fast.powf(1.4) + 0.06 * m.long_s.clamp(0.0, 1.0);
+        let top = ((m.speed - 70.0) / 19.0).clamp(0.0, 1.0);
+        let kick_target = 0.3 * fast.powf(1.4)
+            + 0.15 * top * top * (3.0 - 2.0 * top)
+            + 0.06 * m.long_s.clamp(0.0, 1.0);
         m.kick += (kick_target - m.kick) * (1.0 - (-dt * 2.5).exp());
         let inside = matches!(self.view, View::Bonnet | View::Cockpit);
         let fov = 1.0 + fx.fov_kick * m.kick * if inside { 0.6 } else { 1.0 };
@@ -1222,6 +1228,11 @@ impl World {
         m.shift *= (-dt * 9.0).exp();
         shake.z -= fx.shake * 0.1 * m.shift * (1.0 - m.shift);
         (shake, fov)
+    }
+
+    /// How much the sides of the view blur with speed this frame (0 = none, 1 = full).
+    pub fn speed_blur(&self) -> f32 {
+        self.motion.blur
     }
 
     /// Switch to Endless mode's world generated from `seed` (`None` goes back to the track),
@@ -1281,7 +1292,17 @@ impl World {
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
         let (shake, fov) = self.camera_fx(dt);
+        // Speed blur at the sides of the view: only from the player's own driving views, from about 120 km/h, at
+        // full strength by about 300 km/h. Eased, so it swells and fades with the speed rather than snapping.
+        let blur_target = if matches!(self.rig, Rig::Driver) {
+            let s = ((self.motion.speed - 33.0) / 50.0).clamp(0.0, 1.0);
+            self.fx.fov_kick.min(1.0) / 0.6 * s * s * (3.0 - 2.0 * s)
+        } else {
+            0.0
+        };
+        self.motion.blur += (blur_target.min(1.0) - self.motion.blur) * (1.0 - (-dt * 3.0).exp());
         if self.cinematic_camera(dt) {
+            self.motion.blur = 0.0;
             return;
         }
         // Carry the eased camera along with the car it follows (see `Motion::anchor`).
@@ -2600,6 +2621,13 @@ impl Game {
             film.blur = 0.0;
         }
         self.renderer.set_film(film, cut);
+        // Speed blur is a few taps a pixel: off with the other blurs when effects are off.
+        self.renderer
+            .set_speed_blur(if self.world.particles.effects == Effects::Off {
+                0.0
+            } else {
+                self.world.speed_blur()
+            });
         self.world.update_particles(step);
         self.world.update_flow(step);
         let texture = match self.surface.get_current_texture() {

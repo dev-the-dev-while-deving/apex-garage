@@ -45,7 +45,32 @@ fn main() {
     if std::env::var("APEX_SHAFTS").is_ok_and(|v| v == "0") {
         style.shafts = 0.0;
     }
+    // APEX_SPEED=300 (km/h): shoot the chase view as the game frames it at that speed, with its wider field of view
+    // and the speed blur at the sides (as crates/web's camera_fx works them out at default camera effects).
+    let speed_kmh = std::env::var("APEX_SPEED")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok());
+    let (fov_scale, blur, pull, drop) = match speed_kmh {
+        Some(k) => {
+            let v = k / 3.6;
+            let fast = (v / 70.0).clamp(0.0, 1.0);
+            let top = ((v - 70.0) / 19.0).clamp(0.0, 1.0);
+            // APEX_SPEED_FX=0: the view as it was before the speed stretch and blur, for before/after stills.
+            let old = std::env::var("APEX_SPEED_FX").is_ok_and(|v| v == "0");
+            let kick = 0.3 * fast.powf(1.4)
+                + if old {
+                    0.0
+                } else {
+                    0.15 * top * top * (3.0 - 2.0 * top)
+                };
+            let s = ((v - 33.0) / 50.0).clamp(0.0, 1.0);
+            let blur = if old { 0.0 } else { s * s * (3.0 - 2.0 * s) };
+            (1.0 + 0.6 * kick, blur, 3.5 * fast.powf(1.5), 0.45 * fast)
+        }
+        None => (1.0, 0.0, 0.0, 0.0),
+    };
     let mut gpu = Headless::new().expect("no GPU adapter found");
+    gpu.renderer.set_speed_blur(blur);
     let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
     let boxes = gpu.renderer.box_mesh();
     let mut traffic = traffic::TrafficView::new(&mut gpu.renderer, &gpu.device);
@@ -445,7 +470,10 @@ fn main() {
                     target: at + fwd * 40.0,
                     ..Camera::chase(at, fwd, 7.5, 2.4)
                 },
-                _ => Camera::chase(at, fwd, 7.5, 2.4),
+                _ => Camera {
+                    fov_scale,
+                    ..Camera::chase(at, fwd, 7.5 + pull, 2.4 - drop)
+                },
             };
             let mut items = car_items(&dims, &pose, &CarLook::default(), &meshes);
             world.items(&mut items);
