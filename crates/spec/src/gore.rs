@@ -294,7 +294,8 @@ mod tests {
                 }
             }
         }
-        assert!(junctions >= 15, "only {junctions} junctions");
+        // Junctions skip twisty stretches (ghats, passes), which climate-ruled lands make longer on some seeds.
+        assert!(junctions >= 10, "only {junctions} junctions");
     }
 
     #[test]

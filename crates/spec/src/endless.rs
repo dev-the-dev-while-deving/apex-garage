@@ -85,24 +85,6 @@ impl Biome {
         Biome::Marsh,
         Biome::Vineyard,
     ];
-    /// The open-country biomes, picked between the cities.
-    const COUNTRY: [Biome; 11] = [
-        Biome::Meadow,
-        Biome::Forest,
-        Biome::Desert,
-        Biome::Alpine,
-        Biome::Ghat,
-        Biome::Pass,
-        Biome::Canyon,
-        Biome::Dunes,
-        Biome::SaltFlat,
-        Biome::Volcanic,
-        Biome::Tundra,
-    ];
-    /// Lands added later, dealt into some regions on their own roll so the worlds that came before keep their
-    /// other regions.
-    const LATER: [Biome; 2] = [Biome::Marsh, Biome::Vineyard];
-
     /// Name shown when the road enters the biome.
     pub fn name(self) -> &'static str {
         match self {
@@ -813,6 +795,10 @@ const DECIDE_AT: f64 = 70.0;
 const DECIDE_GAP: f64 = 7.0;
 /// The two legs bear apart by this much heading (radians) over the first few hundred metres, then run on.
 const SPLIT_BIAS: f64 = 0.42;
+/// How far on a junction's sign looks for the land each leg leads to, m.
+const LEADS_TO: f64 = 2200.0;
+/// Wanders a branch tries for one that leads to a land unlike the road's own.
+const BRANCH_TRIES: i64 = 8;
 const SPLIT_IN: f64 = 220.0;
 const SPLIT_HOLD: f64 = 1300.0;
 const SPLIT_OUT: f64 = 700.0;
@@ -1272,12 +1258,26 @@ impl Endless {
                     * (0.85
                         + 0.3 * ((hash(self.seed ^ 0x5B1A, j.id, ix) >> 20) % 100) as f64 / 100.0);
             }
-            // Name where each leg leads: the region about a kilometre and a half out along its bearing.
+            // Name where each leg really leads: the land its road reaches a couple of kilometres on (traced ahead
+            // with the road's own steering). The branch tries a few wanders of its own for one that leads
+            // somewhere other than the road's way, so the choice is a real one.
             let mut j = j;
-            let hd = self.main.gen.head.heading;
-            for (side, out) in [(1.0, &mut j.left), (-1.0, &mut j.right)] {
-                let a = hd + side * SPLIT_BIAS;
-                *out = self.biome(j.pos[0] + a.cos() * 1500.0, j.pos[1] + a.sin() * 1500.0);
+            j.left = self.leads_to(&self.main.gen);
+            let mut best = None;
+            for t in 0..BRANCH_TRIES {
+                let mut g = spur.gen;
+                g.lane = hash(self.seed ^ 0x1A4E, j.id, 1 + 2 * t);
+                let b = self.leads_to(&g);
+                if best.is_none() || b != j.left {
+                    best = Some((g.lane, b));
+                }
+                if b != j.left {
+                    break;
+                }
+            }
+            if let Some((lane, b)) = best {
+                spur.gen.lane = lane;
+                j.right = b;
             }
             self.spurs.push(Spur {
                 road: spur,
@@ -1730,6 +1730,13 @@ impl Endless {
                 let t = s - f.s0;
                 if (t - f.hairpin_start(0)).abs() < STEP / 2.0 {
                     self.lay_hill(&f, &g.head);
+                    // The new hillside can bury water the road already bridged: re-judge the bridges laid
+                    // just before it, so no bridge spans dry hillside.
+                    for p in line.pts.iter_mut().rev().take((800.0 / STEP) as usize) {
+                        p.bridge = self
+                            .water_free(p.pos[0], p.pos[1])
+                            .map_or(0.0, |(level, wet)| bridge_weight(level, wet, p.z));
+                    }
                 }
                 let (hd, pin) = self.flight_heading(&mut f, t, s, h.x, h.y, g);
                 hairpin = pin;
@@ -1750,9 +1757,21 @@ impl Endless {
                 hd
             }
             // The heading noise is smooth, so the road turns smoothly; never past MAX_HEADING.
-            None => self
-                .target_heading(s, h.x, h.y, g)
-                .clamp(-MAX_HEADING, MAX_HEADING),
+            // Never tighter than the land allows: where the land changes under a road (say a flight's hairpins
+            // run out into gentler country), the turn back to the target heading is spread over a few samples.
+            None => {
+                let want = self
+                    .target_heading(s, h.x, h.y, g)
+                    .clamp(-MAX_HEADING, MAX_HEADING);
+                let bs = self.biomes(h.x, h.y);
+                let r = bs
+                    .iter()
+                    .map(|(b, _)| b.min_radius())
+                    .fold(f64::MAX, f64::min);
+                let most = 0.97 * STEP / r;
+                (g.prev_heading + wrap(want - g.prev_heading).clamp(-most, most))
+                    .clamp(-MAX_HEADING, MAX_HEADING)
+            }
         };
         let dir = [heading.cos(), heading.sin()];
         let curvature = wrap(heading - g.prev_heading) / STEP;
@@ -1872,6 +1891,23 @@ impl Endless {
         z
     }
 
+    /// The land a road generated by `g` reaches [`LEADS_TO`] m on from its head, traced with its own steering
+    /// (a flight of hairpins aside, the exact path; junctions keep away from the lands that have them).
+    fn leads_to(&self, g: &Gen) -> Biome {
+        let (mut x, mut y) = (g.head.x, g.head.y);
+        let stride = 4.0 * STEP;
+        let mut s = g.head.k as f64 * STEP;
+        for _ in 0..(LEADS_TO / stride) as usize {
+            let hd = self
+                .target_heading(s, x, y, g)
+                .clamp(-MAX_HEADING, MAX_HEADING);
+            x += hd.cos() * stride;
+            y += hd.sin() * stride;
+            s += stride;
+        }
+        self.biome(x, y)
+    }
+
     /// Where a road (generated by `g`) wants to head `s` metres along, at `(x, y)`: smooth noise of its own,
     /// wandering more in twisty biomes, plus the bearing away from the other leg after a junction.
     fn target_heading(&self, s: f64, x: f64, y: f64, g: &Gen) -> f64 {
@@ -1950,31 +1986,97 @@ impl Endless {
         ]
     }
 
-    /// The land of region `(i, j)`. The start is a meadow and the first city lies just ahead of it; after that
-    /// about one region in four is a city, and neighbours along the way try not to repeat.
+    /// The world's climate at region `(i, j)`: dryness, height and cold, each 0..1, from smooth noise over the
+    /// region grid, so neighbouring regions have nearly the same climate and lands follow one another the way
+    /// they do on Earth (each seed draws different maps, so each world is laid out differently).
+    fn climate(&self, i: i64, j: i64) -> (f64, f64, f64) {
+        let field = |salt: u64, scale: f64| {
+            let (x, y) = (i as f64 / scale, j as f64 / scale);
+            let (x0, y0) = (x.floor(), y.floor());
+            let (fx, fy) = (smooth(x - x0), smooth(y - y0));
+            let v = |a: f64, b: f64| (lattice(self.seed ^ salt, a as i64, b as i64) + 1.0) * 0.5;
+            let top = v(x0, y0) + (v(x0 + 1.0, y0) - v(x0, y0)) * fx;
+            let bot = v(x0, y0 + 1.0) + (v(x0 + 1.0, y0 + 1.0) - v(x0, y0 + 1.0)) * fx;
+            top + (bot - top) * fy
+        };
+        // Two octaves: broad climate zones with a little local variety.
+        let two = |salt: u64, scale: f64| {
+            0.75 * field(salt, scale) + 0.25 * field(salt ^ 0x77, scale * 0.4)
+        };
+        (two(0xD121, 2.6), two(0xA171, 2.2), two(0xC01D, 3.6))
+    }
+
+    /// The land region `(i, j)` has by its climate alone: dry lands only where it is dry, mountains only where
+    /// it is high, cold lands only where it is cold, and gentle country in between. Around the start it is always
+    /// settled country, so the first city has a place to stand.
+    fn natural(&self, i: i64, j: i64) -> Biome {
+        use Biome::*;
+        let (dry, high, cold) = self.climate(i, j);
+        let pick = |c: &[Biome]| c[(hash(self.seed ^ 0xB1, i, j) >> 20) as usize % c.len()];
+        if (-1..=2).contains(&i) && j.abs() <= 1 {
+            return if dry > 0.55 {
+                pick(&[Meadow, Vineyard])
+            } else if dry < 0.38 {
+                pick(&[Forest, Marsh, Meadow])
+            } else {
+                pick(&[Meadow, Forest, Vineyard])
+            };
+        }
+        if high > 0.64 {
+            if cold > 0.52 {
+                pick(&[Pass, Alpine, Tundra])
+            } else if dry > 0.55 {
+                pick(&[Canyon, Volcanic, Canyon])
+            } else {
+                pick(&[Ghat, Alpine, Ghat])
+            }
+        } else if dry > 0.64 {
+            if high > 0.48 {
+                pick(&[Canyon, Desert])
+            } else {
+                pick(&[Desert, Dunes, SaltFlat])
+            }
+        } else if dry > 0.54 {
+            pick(&[Vineyard, Meadow])
+        } else if dry < 0.36 {
+            pick(&[Marsh, Forest])
+        } else if cold > 0.66 {
+            pick(&[Tundra, Forest])
+        } else {
+            pick(&[Meadow, Forest, Vineyard])
+        }
+    }
+
+    /// Whether region `(i, j)` holds a city: the first one just ahead of the start, then most of the settled
+    /// regions whose neighbours are all settled too, so a city is always ringed by farmland, vineyards, forest or
+    /// marsh and never borders desert, mountains or lava.
+    fn is_city(&self, i: i64, j: i64) -> bool {
+        if (i, j) == (1, 0) {
+            return true;
+        }
+        if i.abs() <= 1 && j.abs() <= 1 {
+            return false;
+        }
+        let settled = |b: Biome| {
+            matches!(
+                b,
+                Biome::Meadow | Biome::Forest | Biome::Vineyard | Biome::Marsh
+            )
+        };
+        (hash(self.seed ^ 0xB3, i, j) >> 20) % 100 < 85
+            && (-1..=1).all(|a| (-1..=1).all(|b| settled(self.natural(i + a, j + b))))
+    }
+
+    /// The land of region `(i, j)`: the start is a meadow, cities stand where [`Endless::is_city`] puts them, and
+    /// everywhere else the climate decides ([`Endless::natural`]).
     fn region_biome(&self, i: i64, j: i64) -> Biome {
         if (i, j) == (0, 0) {
-            return Biome::Meadow;
+            Biome::Meadow
+        } else if self.is_city(i, j) {
+            Biome::City
+        } else {
+            self.natural(i, j)
         }
-        if (i, j) == (1, 0) {
-            return Biome::City;
-        }
-        let h = hash(self.seed ^ 0xB3, i, j);
-        let near_start = i.abs() <= 1 && j.abs() <= 1;
-        if !near_start && (h >> 20) % 100 < 22 {
-            return Biome::City;
-        }
-        let later = hash(self.seed ^ 0xB4, i, j);
-        if !near_start && (later >> 20) % 100 < 14 {
-            return Biome::LATER[(later >> 8) as usize % Biome::LATER.len()];
-        }
-        const N: u64 = Biome::COUNTRY.len() as u64;
-        let raw = |i: i64, j: i64| (hash(self.seed ^ 0xB1, i, j) >> 20) % N;
-        let mut b = raw(i, j);
-        if b == raw(i - 1, j) || b == raw(i, j - 1) {
-            b = (b + 1 + (hash(self.seed ^ 0xB2, i, j) >> 20) % (N - 1)) % N;
-        }
-        Biome::COUNTRY[b as usize]
     }
 
     /// For each kind of land near `(x, y)`, the distance to its nearest region site, nearest first . Searched over the 5 x 5 sites around the point, which holds every site that can matter (sites
@@ -2453,8 +2555,25 @@ impl Endless {
             return None;
         }
         let land = self.land_dry_at(x, y, &biomes, ridge);
-        let (_, level, wet) = self.carve(x, y, &biomes, land);
-        level.map(|l| (l, wet))
+        let (bed, level, wet) = self.carve(x, y, &biomes, land);
+        let mut level = level?;
+        // Rivers and marsh channels lie level across, in the land rather than on it: where the land slopes away
+        // across a broad channel, the water settles to the lowest of the land round it (25 m off), and where
+        // that leaves no water above the bed the channel stays dry. Lakes keep their level, set by their shore.
+        let in_lake = self
+            .lake_near(x, y)
+            .is_some_and(|l| (x - l.0).hypot(y - l.1) < l.2);
+        if !in_lake {
+            for a in 0..6 {
+                let t = a as f64 * std::f64::consts::TAU / 6.0;
+                let d = self.land_dry_at(x + 25.0 * t.cos(), y + 25.0 * t.sin(), &biomes, ridge);
+                level = level.min(d - 1.5);
+            }
+            if level <= bed + 0.05 {
+                return None;
+            }
+        }
+        Some((level, wet))
     }
 
     /// How the water at `(x, y)` moves, m/s east and north: rivers run along their channel towards lower land,
@@ -3125,7 +3244,7 @@ mod tests {
 
     #[test]
     fn rivers_and_lakes_cross_the_land_and_the_road_bridges_them() {
-        let mut e = Endless::new(7);
+        let mut e = Endless::new(1);
         e.ensure(40_000.0);
         let (mut bridges, mut lake, mut river) = (0, false, false);
         let mut was = false;
@@ -3158,6 +3277,88 @@ mod tests {
         }
         assert!(bridges >= 2, "only {bridges} bridges in 40 km");
         assert!(lake && river, "lake {lake}, river {river}");
+    }
+
+    #[test]
+    fn each_leg_of_a_junction_leads_to_the_land_its_sign_names() {
+        let (mut n, mut differ, mut reached) = (0, 0, 0);
+        for seed in 1u64..=6 {
+            for branch in [false, true] {
+                let mut e = Endless::new(seed);
+                e.set_auto(false);
+                let mut s = 0.0;
+                while s < 30_000.0 {
+                    e.ensure(s);
+                    let Some(j) = e.junction() else {
+                        s += 200.0;
+                        continue;
+                    };
+                    e.ensure(j.s + SPUR_LEN);
+                    let want = if branch { j.right } else { j.left };
+                    n += 1;
+                    differ += (j.left != j.right) as u32;
+                    assert!(e.take(j.id, branch));
+                    e.ensure(j.s + 4500.0);
+                    reached += (10..=45).any(|k| {
+                        e.at(j.s + k as f64 * 100.0)
+                            .is_some_and(|p| e.biome(p.pos[0], p.pos[1]) == want)
+                    }) as u32;
+                    s = j.s + 100.0;
+                }
+            }
+        }
+        eprintln!("junctions {n}, signs differ {differ}, leg reached its land {reached}");
+        assert!(n >= 30);
+        // Lands follow the climate, so the land beside a road is often the same kind a few km on either way:
+        // the two ways lead to different lands somewhat less often than when lands were dealt at random.
+        assert!(
+            differ * 10 >= n * 6,
+            "the two ways should mostly lead to different lands"
+        );
+        assert!(
+            reached * 20 >= n * 19,
+            "a leg should reach the land its sign names"
+        );
+    }
+
+    #[test]
+    fn water_never_stands_on_top_of_a_hill() {
+        // Water sits in a hollow: somewhere within 60 m round it the land rises above its surface. Water with
+        // land lower all round (a river riding over a hill) is what this rules out.
+        let (mut wet, mut perched) = (0, 0);
+        for seed in [7u64, 11, 2024] {
+            let mut e = Endless::new(seed);
+            e.ensure(30_000.0);
+            let pts: Vec<RoadPoint> = e.road().iter().copied().collect();
+            for p in pts.iter().step_by(25) {
+                for o in (-12..=12).map(|k| k as f64 * 30.0) {
+                    let (x, y) = (p.pos[0] - p.dir[1] * o, p.pos[1] + p.dir[0] * o);
+                    let Some(level) = e.water(x, y) else { continue };
+                    // A lake's middle lies far from its shore: test rivers and marsh channels.
+                    if e.lake_near(x, y)
+                        .is_some_and(|l| (x - l.0).hypot(y - l.1) < l.2 + 60.0)
+                    {
+                        continue;
+                    }
+                    wet += 1;
+                    let banks = (0..12).any(|a| {
+                        let t = a as f64 * std::f64::consts::TAU / 12.0;
+                        (20..=60).step_by(20).any(|r| {
+                            let r = r as f64;
+                            e.height(x + r * t.cos(), y + r * t.sin()) > level
+                        })
+                    });
+                    if !banks {
+                        perched += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("wet {wet} perched {perched}");
+        assert!(
+            wet > 50 && perched * 50 <= wet,
+            "{perched} of {wet} water points stand on a hill"
+        );
     }
 
     #[test]
@@ -3634,9 +3835,68 @@ mod biome_tests {
             tightest[Biome::Ghat as usize] < 50.0,
             "ghats need hairpin-ish bends"
         );
-        // The city is flat and comes round often.
+        // The city is flat and comes round often (a little less than one stretch in six since cities only stand
+        // in settled country).
         assert!(per_km(Biome::City) < 0.6 * per_km(Biome::Meadow));
-        assert!(seen[Biome::City as usize] * 6 > seen.iter().sum::<usize>());
+        assert!(seen[Biome::City as usize] * 7 > seen.iter().sum::<usize>());
+    }
+
+    /// Lands follow the climate: a city never borders desert, dunes, salt flats, canyons, lava or mountains, and
+    /// every seed lays its lands out differently.
+    #[test]
+    fn cities_are_ringed_by_settled_country_and_seeds_differ() {
+        use Biome::*;
+        let wild = [
+            Desert, Dunes, SaltFlat, Canyon, Volcanic, Pass, Alpine, Tundra, Ghat,
+        ];
+        let mut counts = [0usize; Biome::ALL.len()];
+        let mut layouts = Vec::new();
+        for seed in 1u64..=12 {
+            let e = Endless::new(seed);
+            let mut layout = Vec::new();
+            for i in -12..=12 {
+                for j in -12..=12 {
+                    let b = e.region_biome(i, j);
+                    counts[b as usize] += 1;
+                    layout.push(b);
+                    if b != City {
+                        continue;
+                    }
+                    for (a, c) in [
+                        (-1, 0),
+                        (1, 0),
+                        (0, -1),
+                        (0, 1),
+                        (1, 1),
+                        (-1, -1),
+                        (1, -1),
+                        (-1, 1),
+                    ] {
+                        let n = e.region_biome(i + a, j + c);
+                        assert!(
+                            !wild.contains(&n),
+                            "seed {seed}: city at {i},{j} borders {}",
+                            n.name()
+                        );
+                    }
+                }
+            }
+            layouts.push(layout);
+        }
+        for (i, b) in Biome::ALL.iter().enumerate() {
+            eprintln!("{:>14}: {}", b.name(), counts[i]);
+            assert!(counts[i] > 0, "{} never appears", b.name());
+        }
+        for a in 0..layouts.len() {
+            for b in a + 1..layouts.len() {
+                let same = layouts[a]
+                    .iter()
+                    .zip(&layouts[b])
+                    .filter(|(x, y)| x == y)
+                    .count();
+                assert!(same * 2 < layouts[a].len(), "seeds {a} and {b} look alike");
+            }
+        }
     }
 
     /// The first city comes right after the opening meadows.

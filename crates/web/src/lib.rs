@@ -1965,6 +1965,30 @@ impl Game {
             fading: fading.clamp(0.0, 1.0),
             // The endless journey's clock: even the Night Run look's own midnight follows it, dusk to dawn.
             clock: hour,
+            mix: None,
+        };
+    }
+
+    /// As [`Game::set_sky`], with the weather as amounts of clear, cloudy, rain and fog mixed together, so it
+    /// changes as smoothly as the amounts do.
+    pub fn set_sky_mix(&mut self, hour: f32, clear: f32, cloudy: f32, rain: f32, fog: f32) {
+        let hour = (hour >= 0.0).then_some(hour.rem_euclid(24.0));
+        let most = [
+            (clear, "clear"),
+            (cloudy, "cloudy"),
+            (rain, "rain"),
+            (fog, "fog"),
+        ]
+        .into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or("clear", |m| m.1);
+        self.world.conditions = Conditions {
+            hour,
+            weather: Weather::from_name(most),
+            was: Weather::from_name(most),
+            fading: 0.0,
+            clock: hour,
+            mix: Some([clear, cloudy, rain, fog]),
         };
     }
 
