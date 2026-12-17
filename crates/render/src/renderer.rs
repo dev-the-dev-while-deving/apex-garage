@@ -2054,7 +2054,11 @@ impl Renderer {
             pass.set_bind_group(0, &self.shadow_bind, &[]);
             pass.set_vertex_buffer(1, self.shadow_instances.slice(..));
             for &(mesh, start, end) in &self.shadow_ranges_scratch {
-                if let Some(m) = self.meshes[mesh.0 as usize].as_ref() {
+                // An empty mesh (a short town street can give one) has no buffer to bind.
+                if let Some(m) = self.meshes[mesh.0 as usize]
+                    .as_ref()
+                    .filter(|m| m.count > 0)
+                {
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
                     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.count, 0, start..end);
@@ -2118,7 +2122,11 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for &(mesh, start, end) in &self.ranges_scratch {
-                if let Some(m) = self.meshes[mesh.0 as usize].as_ref() {
+                // An empty mesh (a short town street can give one) has no buffer to bind.
+                if let Some(m) = self.meshes[mesh.0 as usize]
+                    .as_ref()
+                    .filter(|m| m.count > 0)
+                {
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
                     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.count, 0, start..end);

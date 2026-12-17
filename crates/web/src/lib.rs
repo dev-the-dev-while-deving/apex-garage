@@ -2436,7 +2436,7 @@ impl Game {
 
     /// Endless mode: the roads within `r` m of `(x, y)` for the minimap, as runs of `[x, y]` pairs (every
     /// `stride` m), each run starting with a `[kind, 0]` pair where kind is -1 for the road being driven and -2 for
-    /// a leg of a junction. Empty off Endless mode.
+    /// a leg of a junction or a town street. Empty off Endless mode.
     pub fn endless_roads_near(&self, x: f32, y: f32, r: f32, stride: f32) -> Vec<f32> {
         let Some(e) = self.world.endless.as_ref() else {
             return Vec::new();
@@ -2460,6 +2460,9 @@ impl Game {
         };
         add(e.road.road(), -1.0);
         for (line, _, _) in e.road.spurs() {
+            add(line.points(), -2.0);
+        }
+        for (_, line, _) in e.road.streets() {
             add(line.points(), -2.0);
         }
         out

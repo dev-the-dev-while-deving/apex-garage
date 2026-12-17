@@ -1369,8 +1369,7 @@ impl EndlessScene {
                 (lo..=hi).contains(&k) && !self.chunks.contains_key(&k)
             }
             Job::Spur { id, k } => {
-                !self.spur_chunks.contains_key(&(id, k))
-                    && self.road.spurs().any(|sp| sp.1.id == id)
+                !self.spur_chunks.contains_key(&(id, k)) && branch_line(&self.road, id).is_some()
             }
         }
     }
@@ -1596,6 +1595,17 @@ impl EndlessScene {
                     continue;
                 }
                 wanted.push((j.id, k));
+            }
+        }
+        // The town streets, a chunk at a time like the branches.
+        for (id, line, _) in self.road.streets() {
+            let s0 = line.points().front().map_or(0.0, |p| p.s);
+            for k in lo..=hi {
+                let (a, b) = (k as f64 * span, (k + 1) as f64 * span);
+                if b < s0 || a > line.end_s() {
+                    continue;
+                }
+                wanted.push((id, k));
             }
         }
         let stale: Vec<(i64, u64)> = self
@@ -2036,8 +2046,20 @@ fn build_chunk(road: &mut Endless, k: u64) -> Option<Built> {
 }
 
 /// Build chunk `k` of the branch road at junction `id`.
+/// The line of branch road or town street `id`, its number (as [`Endless::nearest`] counts lines) and how far
+/// below the road it leaves it is drawn, m.
+fn branch_line(road: &Endless, id: i64) -> Option<(&apex_spec::endless::Line, usize, f64)> {
+    if let Some(i) = road.spurs().position(|sp| sp.1.id == id) {
+        let (line, _, _) = road.spurs().nth(i)?;
+        return Some((line, 1 + i, 0.03));
+    }
+    let (_, line, cross) = road.streets().find(|st| st.0 == id)?;
+    // Streets along the road sit a hair below those across it, so the two never fight where they cross.
+    Some((line, road.street_line(id)?, if cross { 0.03 } else { 0.05 }))
+}
+
 fn build_spur(road: &Endless, id: i64, k: u64) -> Option<Built> {
-    let (line, _, _) = road.spurs().find(|sp| sp.1.id == id)?;
+    let (line, own, below) = branch_line(road, id)?;
     let mut pts: Vec<RoadPoint> = (0..=CHUNK)
         .filter_map(|i| line.at((k * CHUNK as u64 + i as u64) as f64 * STEP))
         .collect();
@@ -2046,9 +2068,8 @@ fn build_spur(road: &Endless, id: i64, k: u64) -> Option<Built> {
     }
     // A hair below the road it leaves, so the two never fight where they overlap at the split.
     for p in &mut pts {
-        p.z -= 0.03;
+        p.z -= below;
     }
-    let own = 1 + road.spurs().position(|sp| sp.1.id == id)?;
     let mut b = Built::new(Job::Spur { id, k }, road.version());
     let (surface, mut paint) = road_mesh(&pts);
     b.road = surface;
@@ -2153,7 +2174,11 @@ pub fn scan_world(
         .spurs()
         .map(|(l, j, _)| (j.id, j.s, l.end_s()))
         .collect();
-    for (id, s0, s1) in spurs {
+    let streets: Vec<(i64, f64, f64)> = road
+        .streets()
+        .map(|(id, l, _)| (id, l.points().front().map_or(0.0, |p| p.s), l.end_s()))
+        .collect();
+    for (id, s0, s1) in spurs.into_iter().chain(streets) {
         let (k0, k1) = (
             (s0 / STEP) as u64 / CHUNK as u64,
             (s1 / STEP) as u64 / CHUNK as u64,
