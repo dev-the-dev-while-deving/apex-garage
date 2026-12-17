@@ -2413,6 +2413,37 @@ impl Game {
             .map_or(Vec::new(), |p| vec![p.pos[0] as f32, p.pos[1] as f32])
     }
 
+    /// Endless mode: the roads within `r` m of `(x, y)` for the minimap, as runs of `[x, y]` pairs (every
+    /// `stride` m), each run starting with a `[kind, 0]` pair where kind is -1 for the road being driven and -2 for
+    /// a leg of a junction. Empty off Endless mode.
+    pub fn endless_roads_near(&self, x: f32, y: f32, r: f32, stride: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        let (x, y, r2) = (x as f64, y as f64, (r as f64).powi(2));
+        let every = ((stride as f64 / apex_spec::endless::STEP).round() as usize).max(1);
+        let mut out = Vec::new();
+        let mut add = |pts: &std::collections::VecDeque<apex_spec::endless::RoadPoint>,
+                       kind: f32| {
+            let mut open = false;
+            for p in pts.iter().step_by(every) {
+                let near = (p.pos[0] - x).powi(2) + (p.pos[1] - y).powi(2) <= r2;
+                if near && !open {
+                    out.extend([kind, 0.0]);
+                }
+                if near {
+                    out.extend([p.pos[0] as f32, p.pos[1] as f32]);
+                }
+                open = near;
+            }
+        };
+        add(e.road.road(), -1.0);
+        for (line, _, _) in e.road.spurs() {
+            add(line.points(), -2.0);
+        }
+        out
+    }
+
     /// Endless mode: the places along the road from `s_from` to `s_to` m (villages, viewpoints, stalls, fuel,
     /// checkpoints, crossings), 5 numbers each: distance along the road, kind (`apex_spec::Feature` number), side
     /// (1 left, -1 right), length, and the biome index there. Empty off Endless mode.
