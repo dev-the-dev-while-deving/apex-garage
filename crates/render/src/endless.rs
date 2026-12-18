@@ -1227,6 +1227,8 @@ pub struct EndlessScene {
     postcards: HashMap<(i64, i64), Card>,
     /// The roadside scenes in view, the same way.
     life: HashMap<(i64, i64), Card>,
+    /// The start and finish gates of the great roads in view, by street and window * 2 (+1 for a finish).
+    gates: HashMap<(i64, i64), Card>,
     /// Where the postcards were last looked for, and the road's version then.
     cards_at: ([f64; 2], u64),
     /// The road's [`Endless::version`] the chunks were built for, and the junction then waiting.
@@ -1280,6 +1282,7 @@ impl EndlessScene {
             wonders: HashMap::new(),
             postcards: HashMap::new(),
             life: HashMap::new(),
+            gates: HashMap::new(),
             cards_at: ([f64::MAX; 2], 0),
             version: 0,
             pending: None,
@@ -1746,6 +1749,37 @@ impl EndlessScene {
             }
         }
 
+        // The start and finish gates of the great roads in view.
+        if fresh {
+            let mut ends = Vec::new();
+            for g in self.road.great_roads_near(cx, cy, VIEW) {
+                ends.push(((g.key.0, g.key.1 * 2), g.start, false));
+                ends.push(((g.key.0, g.key.1 * 2 + 1), g.end, true));
+            }
+            let gone: Vec<(i64, i64)> = self
+                .gates
+                .keys()
+                .copied()
+                .filter(|key| !ends.iter().any(|e| e.0 == *key))
+                .collect();
+            for key in gone {
+                if let Some((m, g, _)) = self.gates.remove(&key) {
+                    self.free.push(m);
+                    self.free.extend(g);
+                }
+            }
+            for (key, p, finish) in ends {
+                if self.gates.contains_key(&key) {
+                    continue;
+                }
+                let b = crate::postcards::great_gate(&self.road, &p, finish);
+                let m = self.upload(renderer, device, &b.lit);
+                let g =
+                    (!b.glow.vertices.is_empty()).then(|| self.upload(renderer, device, &b.glow));
+                self.gates.insert(key, (m, g, b.lamps));
+            }
+        }
+
         // Land tiles within reach (mostly ahead), at the detail their distance from the car calls for.
         let lead = self
             .road
@@ -1858,7 +1892,12 @@ impl EndlessScene {
                     color: [1.0, 1.0, 1.0, ROAD_MATERIAL],
                 }),
         );
-        for (m, g, _) in self.postcards.values().chain(self.life.values()) {
+        for (m, g, _) in self
+            .postcards
+            .values()
+            .chain(self.life.values())
+            .chain(self.gates.values())
+        {
             out.push(item(*m));
             if let Some(g) = g {
                 out.push(DrawItem {
@@ -1898,6 +1937,7 @@ impl EndlessScene {
             .flat_map(|c| c.lamps.iter())
             .chain(self.postcards.values().flat_map(|p| p.2.iter()))
             .chain(self.life.values().flat_map(|p| p.2.iter()))
+            .chain(self.gates.values().flat_map(|p| p.2.iter()))
     }
 
     /// Height of the ground, m.

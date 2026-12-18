@@ -563,3 +563,57 @@ fn neon_gate(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, h
         ));
     }
 }
+
+/// The start (or finish) gate of a great road ([`apex_spec::endless::GreatRoad`]): two lit posts and a banner
+/// over the road, a row of white lights to start, a chequer to finish.
+pub fn great_gate(e: &Endless, p: &apex_spec::endless::RoadPoint, finish: bool) -> Built {
+    const LIGHT: [f32; 3] = [1.5, 1.45, 1.3];
+    const GREEN: [f32; 3] = [0.4, 1.4, 0.6];
+    let f = Frame {
+        e,
+        origin: Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32),
+        yaw: Quat::from_rotation_z((p.dir[1] as f32).atan2(p.dir[0] as f32)),
+    };
+    let mut out = Built::default();
+    {
+        let mut k = Kit {
+            m: &mut out.lit,
+            origin: f.origin,
+            yaw: f.yaw,
+            cube: MeshData::unit_box(),
+        };
+        let mut g = Kit {
+            m: &mut out.glow,
+            origin: f.origin,
+            yaw: f.yaw,
+            cube: MeshData::unit_box(),
+        };
+        for y in [-8.0f32, 8.0] {
+            let z = f.ground(0.0, y).min(0.0) - 0.5;
+            k.block([1.0, 1.0, 9.0 - z], [0.0, y, z], DARK);
+            g.block(
+                [0.2, 0.2, 7.0],
+                [-0.55, y, 1.0],
+                if finish { LIGHT } else { GREEN },
+            );
+        }
+        k.block([1.2, 17.0, 2.2], [0.0, 0.0, 8.6], DARK);
+        for i in 0..16 {
+            let y = -7.5 + i as f32;
+            if finish {
+                for row in 0..2 {
+                    if (i + row) % 2 == 0 {
+                        g.block([0.15, 0.95, 0.95], [-0.62, y, 8.75 + row as f32], LIGHT);
+                    }
+                }
+            } else if i % 2 == 0 {
+                g.block([0.15, 0.6, 0.6], [-0.62, y, 9.4], LIGHT);
+            }
+        }
+    }
+    for y in [-6.0f32, 6.0] {
+        out.lamps
+            .push(f.lamp(Vec3::new(0.0, y, 8.0), [1.0, 0.95, 0.85], LAMP_REACH * 1.3));
+    }
+    out
+}

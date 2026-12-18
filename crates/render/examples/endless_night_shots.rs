@@ -502,6 +502,49 @@ fn main() {
         }
         eprintln!("life kinds found: {seen:?}");
     }
+    // APEX_WORLD=great: the start and finish gates of the first few great roads found across the island.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "great") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (start, _) = world.road.start().unwrap();
+        let mut n = 0;
+        for k in 0..9 {
+            let t = k as f64 * 0.8;
+            let q = if k == 0 {
+                start.pos
+            } else {
+                [
+                    start.pos[0] + 20_000.0 * t.cos() * (1.0 + k as f64 * 0.5),
+                    start.pos[1] + 15_000.0 * t.sin(),
+                ]
+            };
+            world.road.aim(q[0], q[1]);
+            for g in world.road.great_roads_near(q[0], q[1], 8000.0) {
+                if n >= 4 {
+                    break;
+                }
+                for (end, p, s) in [
+                    ("start", g.start, g.s0 - 45.0),
+                    ("finish", g.end, g.s1 - 45.0),
+                ] {
+                    let name: &'static str = Box::leak(
+                        format!(
+                            "great-{n}-{end}-{}",
+                            g.name.replace([' ', '\''], "-").to_lowercase()
+                        )
+                        .into_boxed_str(),
+                    );
+                    aims.push((name, p.pos));
+                    spots.push((name, s));
+                    looks.push((
+                        name,
+                        Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32 + 5.0),
+                    ));
+                }
+                n += 1;
+            }
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 

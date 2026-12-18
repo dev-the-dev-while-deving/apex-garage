@@ -38,6 +38,7 @@ import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, LOW_L, LIMP_THROTTL
 import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
 import { runBoot } from './boot.ts';
 import { paintMap, placeLabels, readMarks, spanText, toMap, fromMap, pickPlace, zoomStep, MAP_PX, SPANS, type MapSource, type View, type Place, type Label } from './world-map.ts';
+import { GreatRuns, readGreatRoad, type Best } from './greatroads.ts';
 import { readRuns, drawMini, goalLine, MINI_PX, MINI_M, type Run, type LandGrid } from './minimap.ts';
 import { readWonders, landAreas, markFound, parseFound, wonderKey, FOUND_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
@@ -1038,6 +1039,8 @@ function updateFlowHud() {
   const g = game;
   if (!g) return;
   const f = parseFlow(g.flow_state());
+  flowNow = f.level;
+  flowNear += f.events.filter((e) => e.kind === 'near').length;
   nightNear += f.events.filter((e) => e.kind === 'near').length;
   nightBestStreak = Math.max(nightBestStreak, f.best);
   flowHud.update(f, performance.now());
@@ -1084,6 +1087,29 @@ function updateEndlessHud(s: Float32Array) {
   updateWonders(s);
   updateRoadKind(s);
   updateMoments(s);
+  updateGreatRoad(s);
+}
+
+/// The great roads (greatroads.ts): the flow level now and near misses since the last look, the runs, and when the
+/// road was last asked about.
+let flowNow = 0;
+let flowNear = 0;
+const greatRuns = new GreatRuns(loadArray<Best>('apex.greatroads'));
+let greatAt = 0;
+function updateGreatRoad(s: Float32Array) {
+  const now = performance.now();
+  // Four looks a second is plenty at any speed: a great road is 2 km long.
+  if (!game || now - greatAt < 250) return;
+  const dt = Math.min((now - greatAt) / 1000, 1);
+  greatAt = now;
+  const road = readGreatRoad(game.endless_great_road(s[S.road], 600), game.endless_great_road_name(s[S.road], 600));
+  const line = greatRuns.update(now, dt, s[S.road], road, flowNow, flowNear);
+  flowNear = 0;
+  const el = $('hud-great');
+  el.hidden = line === null;
+  if (line !== null) txt('hud-great', line);
+  const bests = greatRuns.takeFinished();
+  if (bests) saveValue('apex.greatroads', bests);
 }
 
 /// Tonight's rare moments (moments.ts), in the order they came, and the stretch of road last looked at.
@@ -1130,6 +1156,7 @@ function resetForks() {
   wondersNear = [];
   $('hud-wonder').hidden = true;
   $('hud-goal').hidden = true;
+  $('hud-great').hidden = true;
   ($('minimap') as HTMLCanvasElement).hidden = true;
   miniGrid = null;
   miniRuns = [];

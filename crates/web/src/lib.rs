@@ -2283,6 +2283,27 @@ impl Game {
             .collect()
     }
 
+    /// Endless mode: the great road on the current road that distance `s` falls in, or the next starting within
+    /// `ahead` m, as `[start s, finish s, street id, window]` (distances along the road, m). Empty with none.
+    pub fn endless_great_road(&self, s: f64, ahead: f64) -> Vec<f64> {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.great_road_at(s, ahead))
+            .map_or(Vec::new(), |g| {
+                vec![g.s0, g.s1, g.key.0 as f64, g.key.1 as f64]
+            })
+    }
+
+    /// The name of [`Game::endless_great_road`]'s great road, or empty.
+    pub fn endless_great_road_name(&self, s: f64, ahead: f64) -> String {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.great_road_at(s, ahead))
+            .map_or(String::new(), |g| g.name)
+    }
+
     /// Endless mode: the kind of road at distance `s` (an index into `apex_spec::RoadKind::ALL`), -1 off it.
     pub fn endless_road_kind(&self, s: f32) -> i32 {
         self.world
