@@ -16,7 +16,8 @@ fn main() {
         let mut breaks = rule_breaks(&c);
         // Region rules in the 50 km round the first three cities.
         for city in c.cities.iter().take(3) {
-            let r = region::rule_breaks(&c, city.pos[0] - 25_000.0, city.pos[1] - 25_000.0, 50_000.0);
+            let r =
+                region::rule_breaks(&c, city.pos[0] - 25_000.0, city.pos[1] - 25_000.0, 50_000.0);
             breaks.extend(r.into_iter().map(|b| format!("near {}: {b}", city.name)));
         }
         if !breaks.is_empty() {
