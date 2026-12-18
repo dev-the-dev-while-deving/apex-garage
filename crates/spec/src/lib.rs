@@ -10,6 +10,7 @@ pub mod continent;
 pub mod endless;
 pub mod gore;
 mod model;
+pub mod network;
 pub mod puddles;
 pub mod region;
 mod terrain;

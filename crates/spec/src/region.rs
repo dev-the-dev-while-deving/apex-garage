@@ -36,10 +36,22 @@ pub struct Settlement {
     pub name: String,
 }
 
-/// A lane: the settlement it serves and its path, m from the map's corner, every [`FINE`] m or so.
+/// What a lane joins at its far end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Join {
+    /// A highway, at the middle of one of its cells (the drivable highway is smoothed, so it passes near, not
+    /// through, that point).
+    Highway,
+    /// A city's middle (its index), or another settlement's (its site).
+    City(usize),
+    Settlement((i32, i32)),
+}
+
+/// A lane: the settlement it serves, what it joins, and its path, m from the map's corner, every [`FINE`] m or so.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lane {
     pub from: (i32, i32),
+    pub to: Join,
     pub path: Vec<[f64; 2]>,
 }
 
@@ -141,12 +153,12 @@ fn rank(c: &Continent, s: &Settlement) -> (Size, std::cmp::Reverse<u8>, (i32, i3
 }
 
 /// Where settlement `s`'s lane goes: the nearest highway cell or bigger settlement within [`REACH`].
-fn lane_target(c: &Continent, s: &Settlement) -> Option<[f64; 2]> {
-    let mut best: Option<(f64, [f64; 2])> = None;
-    let mut take = |p: [f64; 2]| {
+fn lane_target(c: &Continent, s: &Settlement) -> Option<([f64; 2], Join)> {
+    let mut best: Option<(f64, [f64; 2], Join)> = None;
+    let mut take = |p: [f64; 2], j: Join| {
         let d = (p[0] - s.pos[0]).hypot(p[1] - s.pos[1]);
-        if d <= REACH && best.is_none_or(|(b, _)| d < b) {
-            best = Some((d, p));
+        if d <= REACH && best.is_none_or(|(b, _, _)| d < b) {
+            best = Some((d, p, j));
         }
     };
     let r = (REACH / CELL).ceil() as i64;
@@ -155,13 +167,16 @@ fn lane_target(c: &Continent, s: &Settlement) -> Option<[f64; 2]> {
         for h in &c.highways {
             for &(x, y) in &h.cells {
                 if (x as i64 - cx).abs() <= r && (y as i64 - cy).abs() <= r {
-                    take([(x as f64 + 0.5) * CELL, (y as f64 + 0.5) * CELL]);
+                    take(
+                        [(x as f64 + 0.5) * CELL, (y as f64 + 0.5) * CELL],
+                        Join::Highway,
+                    );
                 }
             }
         }
     }
-    for city in &c.cities {
-        take(city.pos);
+    for (k, city) in c.cities.iter().enumerate() {
+        take(city.pos, Join::City(k));
     }
     for o in settlements_in(
         c,
@@ -171,15 +186,15 @@ fn lane_target(c: &Continent, s: &Settlement) -> Option<[f64; 2]> {
         s.pos[1] + REACH,
     ) {
         if rank(c, &o) > rank(c, s) {
-            take(o.pos);
+            take(o.pos, Join::Settlement(o.site));
         }
     }
-    best.map(|(_, p)| p)
+    best.map(|(_, p, j)| (p, j))
 }
 
 /// The lane from settlement `s`, planned over the land; `None` if it has nowhere to go or no dry way there.
 pub fn lane(c: &Continent, s: &Settlement) -> Option<Lane> {
-    let to = lane_target(c, s)?;
+    let (to, join) = lane_target(c, s)?;
     let margin = 3000.0;
     let (x0, y0) = (s.pos[0].min(to[0]) - margin, s.pos[1].min(to[1]) - margin);
     let w = (((s.pos[0].max(to[0]) + margin - x0) / FINE).ceil() as usize).max(2);
@@ -234,6 +249,7 @@ pub fn lane(c: &Continent, s: &Settlement) -> Option<Lane> {
             out.reverse();
             return Some(Lane {
                 from: s.site,
+                to: join,
                 path: out,
             });
         }
