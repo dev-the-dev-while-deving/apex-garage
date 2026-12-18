@@ -2621,13 +2621,25 @@ impl Endless {
     /// The land at `(x, y)` with its rivers and lakes cut in: the height, the water's surface there (if any) and
     /// how much of the point is water, 0 to 1 (1 well inside the water, easing to 0 at the banks).
     fn carve(&self, x: f64, y: f64, biomes: &[(Biome, f64)], land: f64) -> (f64, Option<f64>, f64) {
+        // The sea (open world only): the land falls under it past the shore.
+        let sea = self.sea(x, y);
+        let land = if sea > 0.0 {
+            Self::sea_floor(land, sea)
+        } else {
+            land
+        };
+        let at_sea = (sea > 0.0 && land < atlas::SEA_Z - 0.05)
+            .then(|| (atlas::SEA_Z, smooth((atlas::SEA_Z - land) / 1.5)));
         let wet_land: f64 = biomes.iter().filter(|b| b.0.has_water()).map(|b| b.1).sum();
-        if wet_land <= 0.0 {
-            return (land, None, 0.0);
+        if wet_land <= 0.0 || sea > 0.5 {
+            return match at_sea {
+                Some((l, w)) => (land, Some(l), w),
+                None => (land, None, 0.0),
+            };
         }
         let mut h = land;
-        let mut level: Option<f64> = None;
-        let mut wet = 0.0f64;
+        let mut level: Option<f64> = at_sea.map(|s| s.0);
+        let mut wet = at_sea.map_or(0.0f64, |s| s.1);
         // Rivers: where a slow noise field crosses zero, a channel 30-70 m wide, the water a metre and a half
         // below the banks, following the land's fall.
         let n = noise2(self.seed ^ 0x21E5, x / RIVER_WAVE, y / RIVER_WAVE)
@@ -2745,12 +2757,17 @@ impl Endless {
     /// The water's surface at `(x, y)` before roads, and how much of the point is water (0 to 1).
     fn water_free(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         let (biomes, n, ridge) = self.spot(x, y);
-        if !biomes[..n].iter().any(|b| b.0.has_water()) {
+        let sea = self.sea(x, y);
+        if sea <= 0.0 && !biomes[..n].iter().any(|b| b.0.has_water()) {
             return None;
         }
         let land = self.land_dry_at(x, y, &biomes[..n], ridge);
         let (bed, level, wet) = self.carve(x, y, &biomes[..n], land);
         let mut level = level?;
+        // The sea lies level to its shore, like a lake.
+        if sea > 0.0 && level <= atlas::SEA_Z {
+            return Some((level, wet));
+        }
         // Rivers and marsh channels lie level across, in the land rather than on it: where the land slopes away
         // across a broad channel, the water settles to the lowest of the land round it (25 m off), and where
         // that leaves no water above the bed the channel stays dry. Lakes keep their level, set by their shore.
@@ -2779,6 +2796,9 @@ impl Endless {
         let Some((_, wet)) = self.water_raw(x, y) else {
             return [0.0; 2];
         };
+        if self.sea(x, y) > 0.0 {
+            return [0.0; 2];
+        }
         let river = |x: f64, y: f64| {
             noise2(self.seed ^ 0x21E5, x / RIVER_WAVE, y / RIVER_WAVE)
                 + 0.35
