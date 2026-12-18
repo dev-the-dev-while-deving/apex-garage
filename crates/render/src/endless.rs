@@ -84,6 +84,22 @@ impl Reach {
     }
 }
 
+/// The chunks of `line` with a sample within `reach` of `(x, y)`.
+fn chunks_near(line: &apex_spec::endless::Line, x: f64, y: f64, reach: f64) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    let r2 = reach * reach;
+    for p in line.points().iter().step_by(8) {
+        if (p.pos[0] - x).powi(2) + (p.pos[1] - y).powi(2) < r2 {
+            let k = (p.s / STEP).round() as u64 / CHUNK as u64;
+            if out.last() != Some(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out.dedup();
+    out
+}
+
 /// The road chunks drawn for a car `s` metres along the road: from a view behind to well ahead.
 fn chunk_range(s: f64) -> (u64, u64) {
     let lo = ((s - VIEW).max(0.0) / STEP) as u64 / CHUNK as u64;
@@ -1278,8 +1294,17 @@ const REDO_REACH: f64 = 260.0;
 
 impl EndlessScene {
     pub fn new(seed: u64) -> Self {
+        Self::on(Endless::new(seed))
+    }
+
+    /// The open world of `seed` (see [`Endless::world`]).
+    pub fn world(seed: u64) -> Self {
+        Self::on(Endless::world(seed))
+    }
+
+    fn on(road: Endless) -> Self {
         Self {
-            road: Endless::new(seed),
+            road,
             tiles: HashMap::new(),
             chunks: HashMap::new(),
             spur_chunks: HashMap::new(),
@@ -1373,8 +1398,7 @@ impl EndlessScene {
                 (lo..=hi).contains(&k) && !self.chunks.contains_key(&k)
             }
             Job::Spur { id, k } => {
-                !self.spur_chunks.contains_key(&(id, k))
-                    && self.road.spurs().any(|sp| sp.1.id == id)
+                !self.spur_chunks.contains_key(&(id, k)) && branch_line(&self.road, id).is_some()
             }
         }
     }
@@ -1393,7 +1417,7 @@ impl EndlessScene {
         }
         let built = match job {
             Job::Chunk(k) => build_chunk(&mut self.road, k),
-            Job::Spur { id, k } => build_spur(&self.road, id, k),
+            Job::Spur { id, k } => build_road(&mut self.road, id, k),
             Job::Tile { ix, iy, cell } => Some(build_tile(&self.road, ix, iy, cell)),
         };
         if let Some(b) = built {
@@ -1489,6 +1513,14 @@ impl EndlessScene {
         more: &mut dyn FnMut() -> bool,
     ) -> usize {
         let (cx, cy) = (car.x as f64, car.y as f64);
+        // The open world: load the roads round the car and drive the nearest (its distances are its own).
+        let main_before = self.road.main_id();
+        self.road.aim(cx, cy);
+        if self.road.main_id() != main_before {
+            if let Some(s) = self.road.locate(cx, cy, 1e5) {
+                self.s = s;
+            }
+        }
         if let Some(s) = self.road.locate_near(cx, cy, 300.0, self.s) {
             self.s = s;
         }
@@ -1579,6 +1611,10 @@ impl EndlessScene {
         self.road
             .ensure(((hi + 1) * CHUNK as u64) as f64 * STEP + PLACES_AHEAD);
         for k in lo..=hi {
+            // The open world draws every road alike, below.
+            if self.road.is_world() {
+                break;
+            }
             if self.chunks.contains_key(&k) || k * (CHUNK as u64) < first {
                 continue;
             }
@@ -1600,6 +1636,32 @@ impl EndlessScene {
                     continue;
                 }
                 wanted.push((j.id, k));
+            }
+        }
+        // The open world's roads (the one driven too): the chunks of each within view of the car.
+        if self.road.is_world() {
+            let main = self.road.main_id().map(|id| (id, self.road.line()));
+            for (id, line) in main
+                .into_iter()
+                .chain(self.road.streets().map(|(id, l, _)| (id, l)))
+            {
+                for k in chunks_near(line, cx, cy, VIEW.max(LEAD + LEAD_R)) {
+                    wanted.push((id, k));
+                }
+            }
+        }
+        // The town streets, a chunk at a time like the branches.
+        for (id, line, _) in self.road.streets() {
+            if self.road.is_world() {
+                break;
+            }
+            let s0 = line.points().front().map_or(0.0, |p| p.s);
+            for k in lo..=hi {
+                let (a, b) = (k as f64 * span, (k + 1) as f64 * span);
+                if b < s0 || a > line.end_s() {
+                    continue;
+                }
+                wanted.push((id, k));
             }
         }
         let stale: Vec<(i64, u64)> = self
@@ -2040,8 +2102,43 @@ fn build_chunk(road: &mut Endless, k: u64) -> Option<Built> {
 }
 
 /// Build chunk `k` of the branch road at junction `id`.
+/// The line of branch road or town street `id`, its number (as [`Endless::nearest`] counts lines) and how far
+/// below the road it leaves it is drawn, m.
+fn branch_line(road: &Endless, id: i64) -> Option<(&apex_spec::endless::Line, usize, f64)> {
+    if road.main_id() == Some(id) {
+        return Some((road.line(), 0, 0.0));
+    }
+    if let Some(i) = road.spurs().position(|sp| sp.1.id == id) {
+        let (line, _, _) = road.spurs().nth(i)?;
+        return Some((line, 1 + i, 0.03));
+    }
+    let (_, line, cross) = road.streets().find(|st| st.0 == id)?;
+    // Streets along the road sit a hair below those across it, so the two never fight where they cross.
+    Some((line, road.street_line(id)?, if cross { 0.03 } else { 0.05 }))
+}
+
+/// Build chunk `k` of branch road, town street or (in the open world) road `id`. Every road of the open world is
+/// built in full, roadside, places and cities included, just as the road driven is.
+pub fn build_road(road: &mut Endless, id: i64, k: u64) -> Option<Built> {
+    if !road.is_world() {
+        return build_spur(road, id, k);
+    }
+    let was = road.main_id();
+    if !road.swap_main(id) {
+        return None;
+    }
+    let built = build_chunk(road, k).map(|mut b| {
+        b.job = Job::Spur { id, k };
+        b
+    });
+    if let Some(w) = was {
+        road.swap_main(w);
+    }
+    built
+}
+
 fn build_spur(road: &Endless, id: i64, k: u64) -> Option<Built> {
-    let (line, _, _) = road.spurs().find(|sp| sp.1.id == id)?;
+    let (line, own, below) = branch_line(road, id)?;
     let mut pts: Vec<RoadPoint> = (0..=CHUNK)
         .filter_map(|i| line.at((k * CHUNK as u64 + i as u64) as f64 * STEP))
         .collect();
@@ -2050,9 +2147,8 @@ fn build_spur(road: &Endless, id: i64, k: u64) -> Option<Built> {
     }
     // A hair below the road it leaves, so the two never fight where they overlap at the split.
     for p in &mut pts {
-        p.z -= 0.03;
+        p.z -= below;
     }
-    let own = 1 + road.spurs().position(|sp| sp.1.id == id)?;
     let mut b = Built::new(Job::Spur { id, k }, road.version());
     let (surface, mut paint) = road_mesh(&pts);
     b.road = surface;
@@ -2092,10 +2188,27 @@ impl WorldBuilder {
         Self { road, applied: 0 }
     }
 
+    /// A builder for the open world of `seed`.
+    pub fn world(seed: u64) -> Self {
+        Self {
+            road: Endless::world(seed),
+            applied: 0,
+        }
+    }
+
     /// Build `job` as the scene would with the car at `car` (`[x, y, s]`), after the junctions `forks` decided
     /// on the page (all of them so far, in order). None when it cannot be built (yet), or the forks don't match.
     pub fn build(&mut self, job: Job, forks: &[(i64, bool)], car: [f64; 3]) -> Option<Built> {
-        let [cx, _, s] = car;
+        let [cx, cy, s] = car;
+        if self.road.is_world() {
+            // The open world holds the roads round the car: the same as the page's, given the same car.
+            self.road.aim(cx, cy);
+            return match job {
+                Job::Chunk(_) => None,
+                Job::Spur { id, k } => build_road(&mut self.road, id, k),
+                Job::Tile { ix, iy, cell } => Some(build_tile(&self.road, ix, iy, cell)),
+            };
+        }
         // Generate what the scene had, taking each junction the page took as the road reaches it.
         loop {
             self.road.ensure_x(cx + AHEAD + 100.0);
@@ -2157,7 +2270,11 @@ pub fn scan_world(
         .spurs()
         .map(|(l, j, _)| (j.id, j.s, l.end_s()))
         .collect();
-    for (id, s0, s1) in spurs {
+    let streets: Vec<(i64, f64, f64)> = road
+        .streets()
+        .map(|(id, l, _)| (id, l.points().front().map_or(0.0, |p| p.s), l.end_s()))
+        .collect();
+    for (id, s0, s1) in spurs.into_iter().chain(streets) {
         let (k0, k1) = (
             (s0 / STEP) as u64 / CHUNK as u64,
             (s1 / STEP) as u64 / CHUNK as u64,

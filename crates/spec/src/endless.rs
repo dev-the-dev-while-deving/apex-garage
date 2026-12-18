@@ -783,7 +783,39 @@ pub struct Endless {
     /// Decide junctions by themselves (keep to the road's own way) when the road is wanted past one. On for tests
     /// and tools; the game turns it off and decides from where the car goes.
     auto: bool,
+    /// Town streets: a grid laid either side of the road where it runs through a city, every one drivable. Each has
+    /// its own number (negative, so it never meets a junction's).
+    streets: Vec<Street>,
+    /// The parallel streets still being laid, by row (see [`STREET_ROWS`]), by number.
+    street_open: [Option<i64>; 4],
+    /// The end of the next block of road to consider for streets, m along the road, and the last block laid.
+    street_next: f64,
+    street_last: f64,
+    /// Which sides ([right, left]) the cross street at `street_last` reaches.
+    street_last_sides: [bool; 2],
+    street_count: i64,
+    /// The open world's map and loaded roads, when this is the open world (see [`Endless::world`]).
+    atlas: Option<Box<atlas::Atlas>>,
 }
+
+mod atlas;
+pub use atlas::{street_id, LOAD_CELL, LOAD_R};
+
+/// A town street: one drivable line of the grid either side of the road through a city.
+#[derive(Clone, Debug)]
+struct Street {
+    id: i64,
+    line: Line,
+    /// Square across the road (else along it, a row out).
+    cross: bool,
+}
+
+/// Streets are laid a block at a time: one block of road this long, m.
+pub const STREET_BLOCK: f64 = 140.0;
+/// The parallel streets run this far either side of the road (their centrelines), m.
+pub const STREET_ROWS: [f64; 4] = [-280.0, -140.0, 140.0, 280.0];
+/// How far behind the newest road a block is laid, m, so the tunnels and places by it are settled.
+const STREET_LAG: f64 = 700.0;
 
 /// Junctions come one per slot of this length along the road, m, somewhere in its second half.
 const JUNCTION_SLOT: f64 = 3000.0;
@@ -1067,8 +1099,24 @@ impl Line {
 
 impl Endless {
     pub fn new(seed: u64) -> Self {
+        let mut e = Self::new_bare(seed);
+        let g = &mut e.main.gen;
+        g.next_site = Self::site_after(0.0);
+        // Start level with the land, heading where the road wants to go.
+        let z = e.road_target(0.0, 0.0);
+        let hd = e.target_heading(0.0, 0.0, 0.0, &e.main.gen);
+        let g = &mut e.main.gen;
+        g.head.z = z;
+        g.head.heading = hd;
+        g.prev_heading = hd;
+        e.ensure(600.0);
+        e
+    }
+
+    /// The world with nothing generated yet.
+    fn new_bare(seed: u64) -> Self {
         let lane = hash(seed ^ 0x1A4E, -1, 0);
-        let mut e = Self {
+        Self {
             seed,
             main: Road {
                 line: Line::default(),
@@ -1097,18 +1145,14 @@ impl Endless {
             hills: VecDeque::new(),
             version: 0,
             auto: true,
-        };
-        let g = &mut e.main.gen;
-        g.next_site = Self::site_after(0.0);
-        // Start level with the land, heading where the road wants to go.
-        let z = e.road_target(0.0, 0.0);
-        let hd = e.target_heading(0.0, 0.0, 0.0, &e.main.gen);
-        let g = &mut e.main.gen;
-        g.head.z = z;
-        g.head.heading = hd;
-        g.prev_heading = hd;
-        e.ensure(600.0);
-        e
+            streets: Vec::new(),
+            street_open: [None; 4],
+            street_next: STREET_BLOCK,
+            street_last: -1.0,
+            street_last_sides: [false; 2],
+            street_count: 0,
+            atlas: None,
+        }
     }
 
     pub fn seed(&self) -> u64 {
@@ -1200,6 +1244,9 @@ impl Endless {
 
     /// Generate the road at least to `s` metres from the start (or as far as an undecided junction allows).
     pub fn ensure(&mut self, s: f64) {
+        if self.atlas.is_some() {
+            return;
+        }
         while (self.main.gen.head.k as f64) * STEP <= s + STEP {
             if !self.extend() {
                 break;
@@ -1210,6 +1257,9 @@ impl Endless {
     /// Generate the road until everything that shapes the ground at `x` and before is known: the road has passed
     /// `x` by [`REACH_BACK`], so no flight of hairpins still to come can double back or lay its hillside there.
     pub fn ensure_x(&mut self, x: f64) {
+        if self.atlas.is_some() {
+            return;
+        }
         while self.main.gen.head.x <= x + REACH_BACK || self.main.gen.flight.is_some() {
             if !self.extend() {
                 break;
@@ -1220,9 +1270,16 @@ impl Endless {
     /// Forget the road more than `s` metres from the start behind (keeps at least two points), and legs left
     /// behind once they end before it.
     pub fn trim(&mut self, s: f64) {
+        if self.atlas.is_some() {
+            return;
+        }
         self.main.line.trim(s);
         self.spurs
             .retain(|sp| sp.live || sp.road.line.end_s() > s - 200.0);
+        self.streets.retain(|st| st.line.end_s() > s - 600.0);
+        for st in &mut self.streets {
+            st.line.trim(s - 600.0);
+        }
         while self.hills.front().is_some_and(|h| h.s_end < s) {
             self.hills.pop_front();
         }
@@ -1302,7 +1359,175 @@ impl Endless {
             self.spurs[i].road.gen = g;
         }
         self.lay_gores();
+        while self.street_next + STREET_LAG <= self.main.gen.head.k as f64 * STEP {
+            let b1 = self.street_next;
+            self.lay_streets(b1 - STREET_BLOCK, b1);
+            self.street_next += STREET_BLOCK;
+        }
         true
+    }
+
+    /// The town streets: each one's number, line, and whether it runs square across the road (else along it).
+    pub fn streets(&self) -> impl Iterator<Item = (i64, &Line, bool)> {
+        self.streets.iter().map(|st| (st.id, &st.line, st.cross))
+    }
+
+    /// Lay the streets of the block of road from `b0` to `b1` m, if it runs through the heart of a city on a gentle
+    /// stretch away from junctions, tunnels, overpass knots, places and water: a cross street square across the road
+    /// at each end of the block, out to the outer row, and the parallel streets along it. Otherwise the parallel
+    /// streets end here.
+    fn lay_streets(&mut self, b0: f64, b1: f64) {
+        let sides = self.street_block_sides(b0, b1);
+        if sides == [false; 2] {
+            self.street_open = [None; 4];
+            self.street_last_sides = [false; 2];
+            return;
+        }
+        let pts: Vec<RoadPoint> = (0..=((b1 - b0) / STEP).round() as u64)
+            .filter_map(|i| self.main.line.at(b0 + i as f64 * STEP))
+            .collect();
+        let reach = STREET_ROWS[3];
+        let n = (reach / STEP).round() as i64;
+        // A street square across the road at `p`, out to each side in `want` ([right, left]).
+        let cross = |p: &RoadPoint, want: [bool; 2]| -> Line {
+            let left = [-p.dir[1], p.dir[0]];
+            let (lo, hi) = (if want[0] { -n } else { 0 }, if want[1] { n } else { 0 });
+            Line::from_points((lo..=hi).map(|i| {
+                let t = i as f64 * STEP;
+                RoadPoint {
+                    pos: [p.pos[0] + left[0] * t, p.pos[1] + left[1] * t],
+                    dir: left,
+                    s: p.s + reach + t,
+                    curvature: 0.0,
+                    kerb: false,
+                    hairpin: false,
+                    bridge: 0.0,
+                    ..*p
+                }
+            }))
+        };
+        // The cross street at the block's start: all of it if none stands there yet, else only the sides it lacks,
+        // so every row starts at a street that meets the road.
+        let have = if (self.street_last - b0).abs() < 1e-6 {
+            self.street_last_sides
+        } else {
+            [false; 2]
+        };
+        let want = [sides[0] && !have[0], sides[1] && !have[1]];
+        if want != [false; 2] {
+            let l = cross(&pts[0], want);
+            self.push_street(l, true);
+        }
+        let l = cross(&pts[pts.len() - 1], sides);
+        self.push_street(l, true);
+        for (r, &o) in STREET_ROWS.iter().enumerate() {
+            if !sides[usize::from(o > 0.0)] {
+                self.street_open[r] = None;
+                continue;
+            }
+            let along = |p: &RoadPoint| {
+                let left = [-p.dir[1], p.dir[0]];
+                RoadPoint {
+                    pos: [p.pos[0] + left[0] * o, p.pos[1] + left[1] * o],
+                    curvature: p.curvature / (1.0 - o * p.curvature),
+                    kerb: false,
+                    hairpin: false,
+                    bridge: 0.0,
+                    ..*p
+                }
+            };
+            let open =
+                self.street_open[r].and_then(|id| self.streets.iter().position(|st| st.id == id));
+            match open {
+                Some(i) if (self.streets[i].line.end_s() - b0).abs() < 1e-6 => {
+                    for p in &pts[1..] {
+                        self.streets[i].line.push(along(p));
+                    }
+                }
+                _ => {
+                    let l = Line::from_points(pts.iter().map(along));
+                    self.push_street(l, false);
+                    self.street_open[r] = Some(-self.street_count);
+                }
+            }
+        }
+        self.street_last = b1;
+        self.street_last_sides = sides;
+    }
+
+    fn push_street(&mut self, line: Line, cross: bool) {
+        self.street_count += 1;
+        self.streets.push(Street {
+            id: -self.street_count,
+            line,
+            cross,
+        });
+    }
+
+    /// Which sides ([right, left]) of the road from `b0` to `b1` m take a town grid (see [`Endless::lay_streets`]).
+    fn street_block_sides(&self, b0: f64, b1: f64) -> [bool; 2] {
+        let reach = STREET_ROWS[3];
+        // Away from junctions: their legs part over a kilometre and a half.
+        if self
+            .spurs
+            .iter()
+            .any(|sp| sp.junction.s > b0 - 1700.0 && sp.junction.s < b1 + 150.0)
+        {
+            return [false; 2];
+        }
+        if !crate::tunnel::tunnels(self, b0 - 120.0, b1 + 120.0).is_empty()
+            || !self.places(b0 - 80.0, b1 + 80.0).is_empty()
+        {
+            return [false; 2];
+        }
+        // Clear of overpass knots, whose pillars stand by the road.
+        let span = crate::city::CHUNK as f64 * STEP;
+        let (k0, k1) = (
+            ((b0 - span) / span).floor().max(0.0) as u64,
+            ((b1 + span) / span).floor() as u64,
+        );
+        for k in k0..=k1 {
+            if !crate::city::knot(self, k) {
+                continue;
+            }
+            let Some(pts) = crate::city::chunk_points(self, k) else {
+                return [false; 2];
+            };
+            if let Some(mid) = crate::city::knot_site(self, k, &pts) {
+                if mid.s > b0 - crate::city::KNOT_CLEAR && mid.s < b1 + crate::city::KNOT_CLEAR {
+                    return [false; 2];
+                }
+            }
+        }
+        // Each side ([right, left]) has its rows only where all of it is town on level dry ground.
+        let mut sides = [true; 2];
+        let mut s = b0;
+        while s <= b1 + 1e-6 {
+            let Some(p) = self.main.line.at(s) else {
+                return [false; 2];
+            };
+            // Gentle enough that the outer rows keep their shape (no row closer than half its offset to
+            // the bend's middle), level enough that the land need not be cut deep.
+            if p.hairpin || p.curvature.abs() * reach > 0.5 || p.bridge > 0.0 {
+                return [false; 2];
+            }
+            let left = [-p.dir[1], p.dir[0]];
+            for o in [0.0, -reach / 2.0, -reach, reach / 2.0, reach] {
+                let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
+                let bs = self.biomes(x, y);
+                let bad = bs.iter().any(|b| b.0 != Biome::City)
+                    || self.water_free(x, y).is_some()
+                    || (self.land(x, y) - p.z).abs() > 5.0;
+                if bad {
+                    if o == 0.0 {
+                        return [false; 2];
+                    }
+                    sides[usize::from(o > 0.0)] = false;
+                }
+            }
+            s += 20.0;
+        }
+        sides
     }
 
     /// Lay the divider of every junction whose legs are now generated far enough (see [`crate::gore::Gore`]).
@@ -1325,7 +1550,7 @@ impl Endless {
 
     /// Sample `s` m along road number `line` (as [`Endless::nearest`] numbers them).
     pub fn line_at(&self, line: usize, s: f64) -> Option<RoadPoint> {
-        if line > self.spurs.len() {
+        if line >= self.line_count() {
             return None;
         }
         self.line_of(line).at(s)
@@ -2070,6 +2295,9 @@ impl Endless {
     /// The land of region `(i, j)`: the start is a meadow, cities stand where [`Endless::is_city`] puts them, and
     /// everywhere else the climate decides ([`Endless::natural`]).
     fn region_biome(&self, i: i64, j: i64) -> Biome {
+        if let Some(b) = self.atlas_biome(i, j) {
+            return b;
+        }
         if (i, j) == (0, 0) {
             Biome::Meadow
         } else if self.is_city(i, j) {
@@ -2090,7 +2318,14 @@ impl Endless {
                 const { std::cell::Cell::new((0, i64::MIN, 0, [([0.0; 2], Biome::Meadow); 25])) };
         }
         let mut sites = SITES.with(|c| c.get());
-        if (sites.0, sites.1, sites.2) != (self.seed, ci, cj) {
+        // The open world lays its lands out differently from the classic road's of the same seed.
+        let key = self.seed
+            ^ if self.atlas.is_some() {
+                0xA71A_5000_0000_0000
+            } else {
+                0
+            };
+        if (sites.0, sites.1, sites.2) != (key, ci, cj) {
             let mut k = 0;
             for i in ci - 2..=ci + 2 {
                 for j in cj - 2..=cj + 2 {
@@ -2098,7 +2333,7 @@ impl Endless {
                     k += 1;
                 }
             }
-            sites = (self.seed, ci, cj, sites.3);
+            sites = (key, ci, cj, sites.3);
             SITES.with(|c| c.set(sites));
         }
         let mut out = [(f64::MAX, Biome::Meadow, (0i64, 0i64)); 14];
@@ -2427,13 +2662,25 @@ impl Endless {
     /// The land at `(x, y)` with its rivers and lakes cut in: the height, the water's surface there (if any) and
     /// how much of the point is water, 0 to 1 (1 well inside the water, easing to 0 at the banks).
     fn carve(&self, x: f64, y: f64, biomes: &[(Biome, f64)], land: f64) -> (f64, Option<f64>, f64) {
+        // The sea (open world only): the land falls under it past the shore.
+        let sea = self.sea(x, y);
+        let land = if sea > 0.0 {
+            Self::sea_floor(land, sea)
+        } else {
+            land
+        };
+        let at_sea = (sea > 0.0 && land < atlas::SEA_Z - 0.05)
+            .then(|| (atlas::SEA_Z, smooth((atlas::SEA_Z - land) / 1.5)));
         let wet_land: f64 = biomes.iter().filter(|b| b.0.has_water()).map(|b| b.1).sum();
-        if wet_land <= 0.0 {
-            return (land, None, 0.0);
+        if wet_land <= 0.0 || sea > 0.5 {
+            return match at_sea {
+                Some((l, w)) => (land, Some(l), w),
+                None => (land, None, 0.0),
+            };
         }
         let mut h = land;
-        let mut level: Option<f64> = None;
-        let mut wet = 0.0f64;
+        let mut level: Option<f64> = at_sea.map(|s| s.0);
+        let mut wet = at_sea.map_or(0.0f64, |s| s.1);
         // Rivers: where a slow noise field crosses zero, a channel 30-70 m wide, the water a metre and a half
         // below the banks, following the land's fall.
         let n = noise2(self.seed ^ 0x21E5, x / RIVER_WAVE, y / RIVER_WAVE)
@@ -2551,12 +2798,17 @@ impl Endless {
     /// The water's surface at `(x, y)` before roads, and how much of the point is water (0 to 1).
     fn water_free(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         let (biomes, ridge) = self.spot(x, y);
-        if !biomes.iter().any(|b| b.0.has_water()) {
+        let sea = self.sea(x, y);
+        if sea <= 0.0 && !biomes.iter().any(|b| b.0.has_water()) {
             return None;
         }
         let land = self.land_dry_at(x, y, &biomes, ridge);
         let (bed, level, wet) = self.carve(x, y, &biomes, land);
         let mut level = level?;
+        // The sea lies level to its shore, like a lake.
+        if sea > 0.0 && level <= atlas::SEA_Z {
+            return Some((level, wet));
+        }
         // Rivers and marsh channels lie level across, in the land rather than on it: where the land slopes away
         // across a broad channel, the water settles to the lowest of the land round it (25 m off), and where
         // that leaves no water above the bed the channel stays dry. Lakes keep their level, set by their shore.
@@ -2584,6 +2836,9 @@ impl Endless {
         let Some((_, wet)) = self.water_raw(x, y) else {
             return [0.0; 2];
         };
+        if self.sea(x, y) > 0.0 {
+            return [0.0; 2];
+        }
         let river = |x: f64, y: f64| {
             noise2(self.seed ^ 0x21E5, x / RIVER_WAVE, y / RIVER_WAVE)
                 + 0.35
@@ -2639,9 +2894,23 @@ impl Endless {
     fn line_of(&self, line: usize) -> &Line {
         if line == 0 {
             &self.main.line
-        } else {
+        } else if line <= self.spurs.len() {
             &self.spurs[line - 1].road.line
+        } else {
+            &self.streets[line - 1 - self.spurs.len()].line
         }
+    }
+
+    /// How many lines of road there are, as [`Endless::nearest`] numbers them: the road being driven, the
+    /// branches, then the town streets.
+    pub fn line_count(&self) -> usize {
+        1 + self.spurs.len() + self.streets.len()
+    }
+
+    /// The number (as [`Endless::nearest`] counts lines) of town street `id`.
+    pub fn street_line(&self, id: i64) -> Option<usize> {
+        let i = self.streets.iter().position(|st| st.id == id)?;
+        Some(1 + self.spurs.len() + i)
     }
 
     /// Visits the closest point of each separate stretch of every road (the one being driven and the branches)
@@ -2650,6 +2919,10 @@ impl Endless {
         self.main.line.for_each_near(x, y, reach, 0, &mut f);
         for (i, sp) in self.spurs.iter().enumerate() {
             sp.road.line.for_each_near(x, y, reach, i + 1, &mut f);
+        }
+        let first = 1 + self.spurs.len();
+        for (i, st) in self.streets.iter().enumerate() {
+            st.line.for_each_near(x, y, reach, first + i, &mut f);
         }
     }
 
@@ -2834,7 +3107,7 @@ impl Endless {
         let mut spans_inline = [(0usize, 0usize, 0usize); INLINE_NEAR];
         let mut spans_len = 0usize;
         let mut spans_overflow: Vec<(usize, usize, usize)> = Vec::new();
-        let num_lines = 1 + self.spurs.len();
+        let num_lines = self.line_count();
         for line_idx in 0..num_lines {
             let l = self.line_of(line_idx);
             l.for_each_span(cx, cy, search_reach + STEP, |lo, hi| {
@@ -3628,8 +3901,13 @@ mod tests {
                 flights += 1;
             }
             // Any two samples more than 120 m apart along the road are at least two road widths apart.
+            // Town streets are their own roads that cross the main one on purpose, so they are left out.
+            let roads = 1 + e.spurs.len();
             for (i, p) in pts.iter().enumerate().step_by(3) {
                 e.for_each_near(p.pos[0], p.pos[1], 2.0 * EDGE + 6.0, |n| {
+                    if n.line >= roads {
+                        return;
+                    }
                     assert!(
                         (n.s - p.s).abs() < 120.0,
                         "seed {seed}: road at {:.0} comes within {:.1} m of itself at {:.0} ({i})",
@@ -3897,6 +4175,47 @@ mod biome_tests {
                 assert!(same * 2 < layouts[a].len(), "seeds {a} and {b} look alike");
             }
         }
+    }
+
+    /// Cities get a drivable grid of streets either side of the road: only in the city, joined to the road, and the
+    /// ground is the street under every street.
+    #[test]
+    fn cities_get_a_street_grid_that_joins_the_road() {
+        let mut total = 0;
+        for seed in [1u64, 2, 3] {
+            let mut e = Endless::new(seed);
+            e.ensure(30_000.0);
+            let streets: Vec<(i64, Line)> = e.streets().map(|(id, l, _)| (id, l.clone())).collect();
+            total += streets.len();
+            for (id, l) in &streets {
+                assert!(l.points().len() >= 2);
+                for p in l.points().iter().step_by(10) {
+                    assert_eq!(
+                        e.biome(p.pos[0], p.pos[1]),
+                        Biome::City,
+                        "street {id} out of town"
+                    );
+                    let g = e.height(p.pos[0], p.pos[1]);
+                    assert!(
+                        (g - p.z).abs() < 0.3,
+                        "street {id}: ground {g:.2} vs street {:.2}",
+                        p.z
+                    );
+                }
+                // Cross streets cross the road being driven.
+                let (a, b) = (l.points().front().unwrap(), l.points().back().unwrap());
+                let mid = [(a.pos[0] + b.pos[0]) / 2.0, (a.pos[1] + b.pos[1]) / 2.0];
+                if (a.dir[0] - b.dir[0]).abs() < 1e-9
+                    && (a.dir[1] - b.dir[1]).abs() < 1e-9
+                    && a.curvature == 0.0
+                {
+                    let near = e.locate(mid[0], mid[1], 3.0);
+                    assert!(near.is_some(), "cross street {id} misses the road");
+                }
+            }
+        }
+        eprintln!("{total} streets");
+        assert!(total > 30, "only {total} streets");
     }
 
     /// The first city comes right after the opening meadows.

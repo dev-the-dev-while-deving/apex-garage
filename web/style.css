@@ -810,8 +810,15 @@ body.cine .guide { opacity: 0; }
 .link-btn[aria-pressed="true"] { color: var(--accent); }
 #pause #p-world { color: var(--text); }
 
+/* Goal line under the clock and the minimap: pixel-drawn, borderless, turning with the car. */
+.hud-goal { font-size: 13px; letter-spacing: 0.1em; color: var(--accent); }
+.minimap { position: absolute; left: calc(24px + var(--sal)); bottom: calc(24px + var(--sab)); width: 168px; height: 168px; image-rendering: pixelated; pointer-events: none; filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.5)); }
+.hud-bl:has(.hud-alert:not([hidden])) ~ .minimap { bottom: calc(64px + var(--sab)); }
+
 @media (max-width: 900px), (max-height: 500px) {
   .hud-tl { left: calc(14px + var(--sal)); top: calc(10px + var(--sat)); }
+  .minimap { left: auto; right: calc(14px + var(--sar)); bottom: auto; top: calc(58px + var(--sat)); width: 96px; height: 96px; }
+  .hud-goal { font-size: 11px; }
   .hud-line { font-size: 17px; }
   .hud-br { top: auto; right: auto; left: 50%; bottom: calc(12px + var(--sab)); transform: translateX(-50%); align-items: center; }
   .hud-br .num-xl { font-size: 40px; }

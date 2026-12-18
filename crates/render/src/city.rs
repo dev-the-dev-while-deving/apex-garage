@@ -683,7 +683,15 @@ pub fn endless(
         .collect();
     // The buildings (shared with the physics, so cars hit them).
     let lots = apex_spec::city::endless_lots(e, k, pts);
+    // Nothing of this street's own stands on another road (the town streets crossing it).
+    let off_streets = |x: f32, y: f32, r: f64| {
+        e.distance_to_road_except(0, x as f64, y as f64, ROAD_WIDTH / 2.0 + r)
+            .is_none()
+    };
     let mut put = |at: Vec3, size: Vec3, yaw: f32, color: [f32; 4]| {
+        if !off_streets(at.x, at.y, 0.5 * size.x.max(size.y).min(6.0) as f64 + 0.3) {
+            return;
+        }
         let m = if color[3] == 0.0 {
             &mut *glow
         } else {
@@ -709,8 +717,9 @@ pub fn endless(
     );
     // Streetlights only where the street is open (a tunnel lights itself).
     lamps.extend(street_lamps.into_iter().filter(|l| {
-        e.locate(l.head.x as f64, l.head.y as f64, 12.0)
-            .is_none_or(|s| tunnels.iter().all(|&(a, b)| s < a - 10.0 || s > b + 10.0))
+        off_streets(l.foot.x, l.foot.y, 0.6)
+            && e.locate(l.head.x as f64, l.head.y as f64, 12.0)
+                .is_none_or(|s| tunnels.iter().all(|&(a, b)| s < a - 10.0 || s > b + 10.0))
     }));
 
     // An overpass knot: decks crossing over the road and each other at angles, on the pillars from `lots`.

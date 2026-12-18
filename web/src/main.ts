@@ -20,7 +20,7 @@ import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './l
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
 import { MusicPanel, type PlayerView } from './player.ts';
-import { dailySeed, worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { worldCode, worldFromUrl, worldLink } from './world-code.ts';
 import { drawRunCard } from './run-card.ts';
 import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
@@ -37,7 +37,8 @@ import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, LOW_L, LIMP_THROTTLE } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
 import { runBoot } from './boot.ts';
-import { readWonders, landAreas, nearestUnfound, markFound, parseFound, arrowTo, hint, wonderKey, FOUND_M, HINT_M, KINDS, type WonderAt } from './wonders.ts';
+import { readRuns, drawMini, goalLine, MINI_PX, MINI_M, type Run, type LandGrid } from './minimap.ts';
+import { readWonders, landAreas, markFound, parseFound, wonderKey, FOUND_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
 // Initialize Vercel Web Analytics
@@ -491,7 +492,7 @@ async function boot() {
         game = g;
         configureRenderer(g);
         $('backend-tag').textContent = `V1.0 · ${g.backend()} · ${g.hdr()}`;
-        if (!failed && !workerError) text.textContent = 'Building tonight\'s road…';
+        if (!failed && !workerError) text.textContent = 'Building the world…';
         return g;
       },
       startWorkers,
@@ -906,7 +907,6 @@ function startEndless() {
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
   endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
-  dailyRun = endlessSeed === dailySeed(new Date());
   nightNear = 0;
   nightBestStreak = 0;
   roadKind = -1;
@@ -1026,7 +1026,6 @@ let nightBestStreak = 0;
 /// The last dawn card's distance and average speed, for the run card.
 let dawnNumbers = { km: 0, kmh: 0 };
 /// Whether tonight is the day's shared road (TONIGHT'S ROAD on the title screen).
-let dailyRun = false;
 
 /// The flow meter: fill the bar and call out each near miss.
 function updateFlowHud() {
@@ -1122,6 +1121,10 @@ function resetForks() {
   lastCar = null;
   wondersNear = [];
   $('hud-wonder').hidden = true;
+  $('hud-goal').hidden = true;
+  ($('minimap') as HTMLCanvasElement).hidden = true;
+  miniGrid = null;
+  miniRuns = [];
   route = [];
   taken = [];
   tonightMoments = [];
@@ -1201,22 +1204,64 @@ function updateWonders(s: Float32Array) {
   const now = performance.now();
   if (now - wondersAt > 500) {
     wondersAt = now;
-    wondersNear = readWonders(game.endless_wonders(x, y, HINT_M));
+    wondersNear = readWonders(game.endless_wonders(x, y, GOAL_M));
   }
   const world = worldCode(endlessSeed);
-  const box = $('hud-wonder');
-  const near = nearestUnfound(wondersNear, found, world, x, y);
+  // The goal: the nearest wonder not yet found, named, with the minimap's pip on it. Reaching it finds it and the
+  // next one becomes the goal.
+  const near = nearestGoal(wondersNear, world, x, y);
   if (near && near.d <= FOUND_M) {
     const { newKind } = markFound(found, world, near.w);
     saveValue('apex.wonders', found);
     const name = Game.wonder_name(near.w.kind).toUpperCase();
-    flash(newKind ? `NEW WONDER · ${name} · ${found.kinds.length} OF ${KINDS}` : `FOUND · ${name}`, 4000);
-    box.hidden = true;
+    flash(newKind ? `REACHED · ${name} · ${found.kinds.length} OF ${KINDS}` : `REACHED · ${name}`, 4000);
     return;
   }
-  // Not while the first drives' controls guide is up: on a phone on its side the two land on top of each other.
-  box.hidden = !near || guideRun !== null;
-  if (near) txt('hud-wonder', hint(near.d, arrowTo(mapHeading, near.w.x - x, near.w.y - y)));
+  const goalEl = $('hud-goal');
+  goalEl.hidden = !near || guideRun !== null;
+  if (near) txt('hud-goal', goalLine(Game.wonder_name(near.w.kind).toUpperCase(), near.d));
+  updateMinimap(x, y, near ? [near.w.x - x, near.w.y - y] : null, now);
+}
+
+/// How far ahead a wonder can be the goal, m.
+const GOAL_M = 6000;
+
+function nearestGoal(list: readonly WonderAt[], world: string, x: number, y: number): { w: WonderAt; d: number } | null {
+  let best: { w: WonderAt; d: number } | null = null;
+  for (const w of list) {
+    if (found.places.includes(wonderKey(world, w))) continue;
+    const d = Math.hypot(w.x - x, w.y - y);
+    if (d <= GOAL_M && (!best || d < best.d)) best = { w, d };
+  }
+  return best;
+}
+
+// ---------- Minimap (minimap.ts) ----------
+let miniGrid: LandGrid | null = null;
+let miniRuns: Run[] = [];
+let miniRunsAt = -1e9;
+let miniImg: ImageData | null = null;
+/// The land grid round the car: cells of MINI_GRID_CELL m, refreshed once the car is MINI_GRID_MOVE m from its middle.
+const MINI_GRID_N = 48;
+const MINI_GRID_CELL = 25;
+const MINI_GRID_MOVE = 150;
+
+function updateMinimap(x: number, y: number, goal: [number, number] | null, now: number) {
+  const canvas = $('minimap') as HTMLCanvasElement;
+  if (!game) return;
+  canvas.hidden = guideRun !== null;
+  if (canvas.hidden) return;
+  if (!miniGrid || Math.hypot(x - miniGrid.x, y - miniGrid.y) > MINI_GRID_MOVE) {
+    miniGrid = { x, y, cell: MINI_GRID_CELL, n: MINI_GRID_N, land: game.endless_land_map(x, y, MINI_GRID_CELL, MINI_GRID_N) };
+  }
+  if (now - miniRunsAt > 300) {
+    miniRunsAt = now;
+    miniRuns = readRuns(game.endless_roads_near(x, y, (MINI_PX / 2) * MINI_M * 1.5, 8));
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  miniImg ??= ctx.createImageData(MINI_PX, MINI_PX);
+  drawMini(ctx, miniImg, mapHeading, [x, y], miniGrid, miniRuns, goal);
 }
 
 /// The explorer map: the lands around the car, tonight's route and junctions, and the wonders (found ones by
@@ -2432,13 +2477,6 @@ for (const b of all('[data-action]')) {
   });
 }
 $('drive').onclick = () => startEndless();
-// The day's shared road: the same world for everyone today, built fresh rather than the one behind the menu.
-$('daily').onclick = () => curtain(() => {
-  sharedWorld = dailySeed(new Date());
-  titleRoad = null;
-  startEndless();
-});
-$('daily').title = `One world for everyone today: ${worldCode(dailySeed(new Date()))}`;
 
 /// Copy a link to this world, so a friend can drive the same land and roads.
 /// The run card (run-card.ts): tonight summed up in one picture, shared where the browser can, else saved.
@@ -2460,7 +2498,6 @@ function shareRunCard(button: HTMLElement) {
     code: worldCode(seed),
     link: worldLink(location.origin, location.pathname, seed),
     date: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase(),
-    daily: dailyRun,
   }, map);
   canvas.toBlob((blob) => {
     if (!blob) return;
