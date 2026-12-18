@@ -27,6 +27,14 @@ const SMOOTH: i64 = 16;
 const EASE: f64 = 260.0;
 /// A city's lands reach this far from its middle, m (plus a kilometre for the largest).
 const CITY_R: f64 = 3200.0;
+/// The sea's surface, world m (the land's broad shape sits round 0).
+pub(super) const SEA_Z: f64 = -1.0;
+/// How far the sea floor lies under the sea's surface well out from the shore, m.
+const SEA_DEPTH: f64 = 9.0;
+/// The shore is where the continent's height crosses 0; the beach from land to open sea is this wide, m.
+const SHORE: f64 = 160.0;
+/// How far the coast is bent from the continent's own, at most, m.
+const WARP: f64 = 1400.0;
 
 pub(super) struct Atlas {
     pub continent: Continent,
@@ -404,6 +412,50 @@ impl Endless {
             }
         });
         Line::from_points(pts)
+    }
+
+    /// How much of `(x, y)` is sea, 0 to 1: 1 off the coast, easing to 0 up the beach. The coast follows the
+    /// continent's smooth height where it crosses 0, wobbled a little so it is not drawn with a ruler. 0 outside
+    /// the open world.
+    pub(super) fn sea(&self, x: f64, y: f64) -> f64 {
+        let Some(a) = self.atlas.as_ref() else {
+            return 0.0;
+        };
+        let (cx, cy) = (a.origin[0] + x, a.origin[1] + y);
+        let c = &a.continent;
+        // The continent's height is coarse (2 km cells, its shore straight along their seams), so the shore is
+        // drawn on a warped copy of it, bending the coast into bays and headlands, and placed by distance rather
+        // than height: the height over its own fall per metre gives how far off the shore the point lies. The warp
+        // fades out round each city's middle, which stays on land.
+        let fall_at = |x: f64, y: f64| {
+            ((c.height_at(x + 100.0, y) - c.height_at(x - 100.0, y))
+                .hypot(c.height_at(x, y + 100.0) - c.height_at(x, y - 100.0))
+                / 200.0)
+                .max(0.002)
+        };
+        let h = c.height_at(cx, cy);
+        if h / fall_at(cx, cy) > WARP + SHORE {
+            return 0.0;
+        }
+        let near_city = c
+            .cities
+            .iter()
+            .map(|t| (t.pos[0] - cx).hypot(t.pos[1] - cy))
+            .fold(f64::MAX, f64::min);
+        let k = WARP * smooth((near_city - 600.0) / 2500.0);
+        let warp = |s: u64| {
+            noise2(self.seed ^ s, x / 3200.0, y / 3200.0)
+                + 0.35 * noise2(self.seed ^ s ^ 7, x / 900.0, y / 900.0)
+        };
+        let (wx, wy) = (cx + k * warp(0x5EA), cy + k * warp(0x5EB));
+        let off = -c.height_at(wx, wy) / fall_at(wx, wy)
+            + 60.0 * noise2(self.seed ^ 0x5EC, x / 160.0, y / 160.0);
+        smooth(0.5 + off / (2.0 * SHORE))
+    }
+
+    /// The land at `(x, y)` sunk under the sea by `sea` (see [`Endless::sea`]): a beach falling to the sea floor.
+    pub(super) fn sea_floor(land: f64, sea: f64) -> f64 {
+        land + (SEA_Z - SEA_DEPTH - land) * sea
     }
 
     /// The land of region `(i, j)` on the continent's map.
