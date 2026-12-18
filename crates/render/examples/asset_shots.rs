@@ -1014,6 +1014,16 @@ impl Lib {
         if let Some(id) = self.meshes.get(&k) {
             return *id;
         }
+        let f = self.find(key);
+        let mut mesh = MeshData::default();
+        mesh.append(&load_model(&f), Mat4::from_scale(Vec3::splat(scale)));
+        let id = gpu.renderer.add_mesh(&gpu.device, &mesh);
+        self.meshes.insert(k, id);
+        id
+    }
+
+    /// The file of a model by "pack/name".
+    fn find(&self, key: &str) -> PathBuf {
         let (pack, name) = key.split_once('/').unwrap();
         let dir = self.root.join(pack);
         let mut found = None;
@@ -1030,12 +1040,7 @@ impl Lib {
                 }
             }
         }
-        let f = found.unwrap_or_else(|| panic!("no model {key}"));
-        let mut mesh = MeshData::default();
-        mesh.append(&load_model(&f), Mat4::from_scale(Vec3::splat(scale)));
-        let id = gpu.renderer.add_mesh(&gpu.device, &mesh);
-        self.meshes.insert(k, id);
-        id
+        found.unwrap_or_else(|| panic!("no model {key}"))
     }
 
     fn put(
@@ -1617,10 +1622,252 @@ fn harbour(gpu: &mut Headless, lib: &mut Lib, car: &Car, boxes: MeshId, out: &Pa
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The game's props: a curated set baked into `crates/render/assets/props.bin`, read by `apex_render::props`.
+
+/// (name in the game, "pack/model", scale to metres, length along +x). Keep in step with `props::Prop`.
+const PROPS: &[(&str, &str, f32, bool)] = &[
+    (
+        "pine",
+        "kq-nature-countryside-low-poly-3d-models/pine_tree",
+        1.0,
+        false,
+    ),
+    (
+        "pine-tall",
+        "kq-nature-countryside-low-poly-3d-models/pine_tree_tall",
+        1.0,
+        false,
+    ),
+    (
+        "pine-snowy",
+        "kq-nature-countryside-low-poly-3d-models/pine_tree_snowy",
+        1.0,
+        false,
+    ),
+    (
+        "broadleaf",
+        "kq-nature-countryside-low-poly-3d-models/broadleaf_tree",
+        1.0,
+        false,
+    ),
+    (
+        "broadleaf-large",
+        "kq-nature-countryside-low-poly-3d-models/broadleaf_tree_large",
+        1.0,
+        false,
+    ),
+    (
+        "tropical",
+        "kq-nature-countryside-low-poly-3d-models/tropical_tree",
+        1.0,
+        false,
+    ),
+    (
+        "palm",
+        "kq-nature-countryside-low-poly-3d-models/palm_tree",
+        1.0,
+        false,
+    ),
+    (
+        "dead-tree",
+        "kq-nature-countryside-low-poly-3d-models/dead_tree",
+        1.0,
+        false,
+    ),
+    (
+        "cactus",
+        "kq-nature-countryside-low-poly-3d-models/cactus",
+        1.0,
+        false,
+    ),
+    (
+        "bush",
+        "kq-nature-countryside-low-poly-3d-models/bush_green",
+        1.0,
+        false,
+    ),
+    (
+        "bush-dry",
+        "kq-nature-countryside-low-poly-3d-models/bush_dry",
+        1.0,
+        false,
+    ),
+    (
+        "rock",
+        "kq-nature-countryside-low-poly-3d-models/rock",
+        1.0,
+        false,
+    ),
+    (
+        "rock-large",
+        "kq-nature-countryside-low-poly-3d-models/rock_large",
+        1.0,
+        false,
+    ),
+    (
+        "rock-snowy",
+        "kq-nature-countryside-low-poly-3d-models/rock_snowy",
+        1.0,
+        false,
+    ),
+    (
+        "reeds",
+        "kq-nature-countryside-low-poly-3d-models/reeds",
+        1.0,
+        false,
+    ),
+    (
+        "sandstone",
+        "kq-nature-countryside-low-poly-3d-models/sandstone_formation",
+        1.0,
+        false,
+    ),
+    (
+        "pole",
+        "kq-nature-countryside-low-poly-3d-models/telegraph_pole",
+        1.0,
+        false,
+    ),
+    (
+        "farmhouse",
+        "kq-nature-countryside-low-poly-3d-models/small_farmhouse",
+        1.0,
+        false,
+    ),
+    (
+        "farmhouse-blue",
+        "kq-nature-countryside-low-poly-3d-models/small_farmhouse_blue",
+        1.0,
+        false,
+    ),
+    (
+        "barn",
+        "kq-nature-countryside-low-poly-3d-models/barn",
+        1.0,
+        false,
+    ),
+    (
+        "wooden-house",
+        "kq-nature-countryside-low-poly-3d-models/old_wooden_house",
+        1.0,
+        false,
+    ),
+    (
+        "silo",
+        "kq-nature-countryside-low-poly-3d-models/grain_silo",
+        1.0,
+        false,
+    ),
+    (
+        "water-tower",
+        "kq-nature-countryside-low-poly-3d-models/water_tank_tower",
+        1.0,
+        false,
+    ),
+    (
+        "windmill",
+        "kq-nature-countryside-low-poly-3d-models/farm_windmill",
+        1.0,
+        false,
+    ),
+    ("car-hatch", "kaykit-city/car_hatchback", 4.8, true),
+    ("car-sedan", "kaykit-city/car_sedan", 4.8, true),
+    ("car-wagon", "kaykit-city/car_stationwagon", 4.8, true),
+    ("car-taxi", "kaykit-city/car_taxi", 4.8, true),
+    ("dumpster", "kaykit-city/dumpster", 4.8, false),
+    ("hydrant", "kaykit-city/firehydrant", 4.8, false),
+    ("bench", "kaykit-city/bench", 4.8, false),
+    ("traffic-light", "kaykit-city/trafficlight_A", 4.8, false),
+    (
+        "container-a",
+        "kenney-watercraft/cargo-container-a",
+        2.2,
+        true,
+    ),
+    (
+        "container-b",
+        "kenney-watercraft/cargo-container-b",
+        2.2,
+        true,
+    ),
+    (
+        "container-c",
+        "kenney-watercraft/cargo-container-c",
+        2.2,
+        true,
+    ),
+    ("ship-cargo", "kenney-watercraft/ship-cargo-a", 5.0, true),
+    ("ship-cargo-b", "kenney-watercraft/ship-cargo-b", 5.0, true),
+    ("tug", "kenney-watercraft/boat-tug-a", 3.0, true),
+    ("buoy", "kenney-watercraft/buoy", 1.0, false),
+];
+
+/// Bake [`PROPS`] from the library folder into `out`: per model its name, vertex and index counts, positions in
+/// centimetres (i16), normals (i8), colours (u8, square-root encoded over 0..2), indices (u16). Each model sits
+/// centred on its footprint with its base at z = 0.
+fn bake(lib: &Path, out: &Path) {
+    let libm = Lib {
+        root: lib.to_path_buf(),
+        meshes: HashMap::new(),
+    };
+    let mut b: Vec<u8> = Vec::new();
+    b.extend_from_slice(&(PROPS.len() as u32).to_le_bytes());
+    for (name, key, scale, along_x) in PROPS {
+        let path = libm.find(key);
+        let raw = load_model(&path);
+        let mut turn = Mat4::from_scale(Vec3::splat(*scale));
+        if *along_x {
+            turn = Mat4::from_rotation_z(-FRAC_PI_2) * turn;
+        }
+        let mut m = MeshData::default();
+        m.append(&raw, turn);
+        let (lo, hi) = bounds(&m);
+        let shift = Vec3::new(-(lo.x + hi.x) / 2.0, -(lo.y + hi.y) / 2.0, -lo.z);
+        assert!(m.vertices.len() < 65536, "{name}: too many vertices");
+        b.push(name.len() as u8);
+        b.extend_from_slice(name.as_bytes());
+        b.extend_from_slice(&(m.vertices.len() as u32).to_le_bytes());
+        b.extend_from_slice(&(m.indices.len() as u32).to_le_bytes());
+        for v in &m.vertices {
+            let p = Vec3::from(v.pos) + shift;
+            for a in 0..3 {
+                b.extend_from_slice(&((p[a] * 100.0).round() as i16).to_le_bytes());
+            }
+            for a in 0..3 {
+                b.push(((v.normal[a] * 127.0).round() as i8) as u8);
+            }
+            for a in 0..3 {
+                b.push(((v.color[a].clamp(0.0, 2.0) / 2.0).sqrt() * 255.0).round() as u8);
+            }
+        }
+        for i in &m.indices {
+            b.extend_from_slice(&(*i as u16).to_le_bytes());
+        }
+        let size = hi - lo;
+        println!(
+            "{name:16} {:5} tris  {:6.1} x {:6.1} x {:6.1} m",
+            m.indices.len() / 3,
+            size.x,
+            size.y,
+            size.z
+        );
+    }
+    std::fs::write(out, &b).unwrap();
+    println!("{} bytes -> {}", b.len(), out.display());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(args.first().map(String::as_str).unwrap_or("asset-shots"));
     let what = args.get(1).map(String::as_str).unwrap_or("all");
+    if what == "bake" {
+        bake(
+            Path::new(args.get(2).expect("bake needs the library folder")),
+            &out,
+        );
+        return;
+    }
     std::fs::create_dir_all(&out).unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = repo.join("assets/free");
