@@ -79,11 +79,32 @@ export interface MapSource {
   roads(x: number, y: number, r: number): { main: boolean; pts: readonly [number, number][] }[];
 }
 
+/// A name written on the map, at a fraction of its width and height.
+export interface Label { x: number; y: number; text: string; big: boolean }
+/// A place that can be picked on the map: where it is (world m), its name and what it is.
+export interface Place { x: number; y: number; name: string; kind: string }
+
+/// The place nearest world point `(x, y)` within `reach` m, if any.
+export function pickPlace(places: readonly Place[], x: number, y: number, reach: number): Place | null {
+  let best: Place | null = null;
+  let bd = reach;
+  for (const p of places) {
+    const d = Math.hypot(p.x - x, p.y - y);
+    if (d <= bd) { bd = d; best = p; }
+  }
+  return best;
+}
+
+/// The world point under map pixel `(px, py)` of a map `size` px across showing `view`: the inverse of [`toMap`].
+export function fromMap(view: View, size: number, px: number, py: number): [number, number] {
+  return [view.cx + ((px - size / 2) / size) * view.span, view.cy - ((py - size / 2) / size) * view.span];
+}
+
 /// The map's view: where it is centred and how wide it is.
 export interface View { cx: number; cy: number; span: number }
 
 /// The map's image for `view`: land, sea, rivers, highways, roads and places as pixels, and the labels to write.
-export function paintMap(src: MapSource, view: View): { img: ImageData | null; rgba: Uint8ClampedArray; labels: { x: number; y: number; text: string; big: boolean }[] } {
+export function paintMap(src: MapSource, view: View): { rgba: Uint8ClampedArray; labels: Label[]; places: Place[] } {
   const n = MAP_PX;
   const { cx, cy, span } = view;
   const rgb = src.pixels(cx, cy, span, n);
@@ -116,7 +137,8 @@ export function paintMap(src: MapSource, view: View): { img: ImageData | null; r
       }
     }
   }
-  const labels: { x: number; y: number; text: string; big: boolean }[] = [];
+  const labels: Label[] = [];
+  const places: Place[] = [];
   for (const m of marks) {
     if (m.kind !== 2 && m.kind !== 3) continue;
     const [x, y] = at(m.ax, m.ay);
@@ -128,8 +150,9 @@ export function paintMap(src: MapSource, view: View): { img: ImageData | null; r
     // Names: cities always, towns once zoomed in, villages and hamlets only close up.
     const named = city || (m.size >= 3 && span <= 50000) || span <= 15000;
     if (named && m.name) labels.push({ x: x / n, y: y / n, text: m.name.toUpperCase(), big: city });
+    if (m.name) places.push({ x: m.ax, y: m.ay, name: m.name.toUpperCase(), kind: city ? 'CITY' : m.size >= 3 ? 'TOWN' : m.size >= 2 ? 'VILLAGE' : 'HAMLET' });
   }
-  return { img: null, rgba, labels };
+  return { rgba, labels, places };
 }
 
 /// Keep labels from writing over each other: bigger ones first, then any that would overlap one already kept are
