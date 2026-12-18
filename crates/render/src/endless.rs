@@ -351,21 +351,25 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
     // Heights on the grid with a ring of one extra cell all round, so normals at the tile's edge match its
     // neighbour's and the land shades smoothly across tiles.
     let w = n + 3;
-    let (z, raw): (Vec<f64>, Vec<f64>) = (0..w)
-        .flat_map(|j| (0..w).map(move |i| (i, j)))
-        .map(|(i, j)| {
-            let (x, y) = (x0 + (i as f64 - 1.0) * cell, y0 + (j as f64 - 1.0) * cell);
-            let h = e.height(x, y);
-            match e.road_near_low(x, y, reach) {
+    let mut z = Vec::with_capacity(w * w);
+    let mut raw = Vec::with_capacity(w * w);
+    for j in 0..w {
+        let y = y0 + (j as f64 - 1.0) * cell;
+        for i in 0..w {
+            let x = x0 + (i as f64 - 1.0) * cell;
+            let (h, road_near) = e.height_and_road_near_low(x, y, reach);
+            let sunk = match road_near {
                 Some((d, road)) => {
                     let sink = (0.15 + 0.1 * (cell - 4.0))
                         * (1.0 - ((d - EDGE) / (1.5 * cell)).clamp(0.0, 1.0));
-                    (h.min(road) - sink.max(0.05), h)
+                    h.min(road) - sink.max(0.05)
                 }
-                None => (h, h),
-            }
-        })
-        .unzip();
+                None => h,
+            };
+            z.push(sunk);
+            raw.push(h);
+        }
+    }
     let zg = |i: usize, j: usize| z[(j + 1) * w + i + 1];
     let at = |i: usize, j: usize| {
         Vec3::new(
@@ -654,7 +658,6 @@ fn spike(m: &mut MeshData, root: Vec3, up: Vec3, r: f32, c0: [f32; 3], c1: [f32;
     }
 }
 
-/// Trees (rocks in the desert) for a tile, baked into its mesh. Placed from the seed, clear of the road.
 /// Trees (or rocks, spires, reeds) a land puts on a tile.
 fn tree_count(biome: Biome) -> usize {
     match biome {
@@ -675,6 +678,7 @@ fn tree_count(biome: Biome) -> usize {
     }
 }
 
+/// Trees (rocks in the desert) for a tile, baked into its mesh. Placed from the seed, clear of the road.
 fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
     let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
     let mut rng =
@@ -725,10 +729,10 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         let tn = tint(biome, e.variant(biome));
         let put =
             |m: &mut MeshData, mesh: &MeshData, t: Mat4, col: [f32; 3]| put(m, mesh, t, col, tn);
-        if e.distance_to_road(x, y, EDGE + 9.0).is_some() {
+        let (h, road) = e.height_and_road_near_low(x, y, EDGE + 9.0);
+        if road.is_some() {
             continue;
         }
-        let h = e.height(x, y);
         let p = Vec3::new(x as f32, y as f32, h as f32);
         match biome {
             Biome::Ghat => {
@@ -2389,6 +2393,50 @@ mod tests {
                             "cell {cell}: land {:.2} m above the road at s {s}",
                             c.z as f64 - z
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn land_tile_fused_query_matches_separate_queries() {
+        let mut e = Endless::new(2024);
+        e.ensure(20_000.0);
+        e.ensure_x(e.road().back().unwrap().pos[0] + 400.0);
+        for cell in [4.0, 8.0, 16.0] {
+            let n = (TILE / cell) as usize;
+            let reach = EDGE + 1.5 * cell;
+            for s in [200.0, 3_000.0, 12_000.0, 18_500.0] {
+                let p = e.at(s).unwrap();
+                let (ix, iy) = (
+                    (p.pos[0] / TILE).floor() as i32,
+                    (p.pos[1] / TILE).floor() as i32,
+                );
+                let m = land_tile(&e, ix, iy, cell);
+                let (x0, y0) = (ix as f64 * TILE, iy as f64 * TILE);
+                // First n*n quads are the terrain grid; check every quad's 4 corners against separate queries.
+                for j in 0..n {
+                    for i in 0..n {
+                        let base = (j * n + i) * 4;
+                        let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                        for (k, (ci, cj)) in corners.into_iter().enumerate() {
+                            let (x, y) = (x0 + ci as f64 * cell, y0 + cj as f64 * cell);
+                            let h = e.height(x, y);
+                            let expected_z = match e.road_near_low(x, y, reach) {
+                                Some((d, road)) => {
+                                    let sink = (0.15 + 0.1 * (cell - 4.0))
+                                        * (1.0 - ((d - EDGE) / (1.5 * cell)).clamp(0.0, 1.0));
+                                    h.min(road) - sink.max(0.05)
+                                }
+                                None => h,
+                            } as f32;
+                            let got_z = m.vertices[base + k].pos[2];
+                            assert!(
+                                (got_z - expected_z).abs() < 1e-5,
+                                "cell {cell} s {s} corner ({ci},{cj}): {got_z} != {expected_z}"
+                            );
+                        }
                     }
                 }
             }
