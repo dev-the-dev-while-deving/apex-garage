@@ -4,6 +4,7 @@
 pub mod bake;
 #[cfg(feature = "full-catalog")]
 pub mod daily;
+pub mod events;
 pub mod garage;
 pub mod laps;
 pub mod online;
@@ -109,7 +110,7 @@ impl SimCore {
             vehicle
         };
         let spec = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
-        let session = Session::new_endless(spec, seed as u64, parse_mode(mode))
+        let session = Session::new_world(spec, seed as u64, parse_mode(mode))
             .map_err(|e| JsError::new(&e))?;
         let track = load_track("").map_err(|e| JsError::new(&e))?;
         Ok(SimCore {
@@ -203,6 +204,11 @@ impl SimCore {
         if let Some(t) = self.session.traffic_mut() {
             t.density = density.clamp(0.0, 2.0);
         }
+    }
+
+    /// Something just set up on the endless road ahead ("COWS ON THE ROAD AHEAD"...), once; "" when nothing new.
+    pub fn take_news(&mut self) -> String {
+        self.session.take_news().unwrap_or("").to_string()
     }
 
     /// Endless mode's road traffic for the renderer (see [`traffic::Traffic::state`]); empty on a circuit.
@@ -493,6 +499,20 @@ pub fn performance_json(vehicle: &str) -> Result<String, JsError> {
     };
     let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
     garage::performance(&car)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// The dawn garage's test-strip figures for a vehicle file (empty means the standard car), as JSON.
+#[wasm_bindgen]
+pub fn strip_performance_json(vehicle: &str) -> Result<String, JsError> {
+    let text = if vehicle.trim().is_empty() {
+        DEFAULT_VEHICLE
+    } else {
+        vehicle
+    };
+    let car = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
+    garage::strip_performance(&car)
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e.to_string()))
 }

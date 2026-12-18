@@ -28,6 +28,8 @@ struct EndlessRun {
     furthest: f64,
     /// Cars, vans, lorries, buses and autos on the road.
     traffic: crate::traffic::Traffic,
+    /// Cows, rockfall and trains.
+    events: crate::events::Events,
 }
 
 /// A session's moving state, to wind it back (online races replay ticks after a collision; see `SimCore::kick`).
@@ -183,20 +185,23 @@ impl Session {
         // The page decides junctions (it sees the car first) and tells this copy, so both stay the same world.
         road.set_auto(false);
         road.ensure(ENDLESS_AHEAD);
-        let start = road.at(20.0).ok_or("no road")?;
+        Self::on_road(spec, road, seed, mode)
+    }
+
+    /// A session in the open world of `seed` (see [`Endless::world`]), starting out of its first city.
+    pub fn new_world(spec: Vehicle, seed: u64, mode: Mode) -> Result<Self, String> {
+        Self::on_road(spec, Endless::world(seed), seed, mode)
+    }
+
+    fn on_road(spec: Vehicle, road: Endless, seed: u64, mode: Mode) -> Result<Self, String> {
+        let (start, heading) = road.start().ok_or("no road")?;
         let road = Arc::new(RwLock::new(road));
         let mut world = World::new(
             Box::new(EndlessGround::new(road.clone())),
             Environment::default(),
         );
         let car = world
-            .add_spec(
-                &spec,
-                mode,
-                start.pos[0],
-                start.pos[1],
-                start.dir[1].atan2(start.dir[0]),
-            )
+            .add_spec(&spec, mode, start.pos[0], start.pos[1], heading)
             .map_err(|e| e.to_string())?;
         Ok(Self {
             world,
@@ -215,9 +220,10 @@ impl Session {
             ledger_before_reset: EnergyLedger::default(),
             endless: Some(EndlessRun {
                 road,
-                s: 20.0,
-                furthest: 20.0,
+                s: start.s,
+                furthest: start.s,
                 traffic: crate::traffic::Traffic::new(seed),
+                events: crate::events::Events::new(seed),
             }),
             race: None,
             assists: None,
@@ -244,6 +250,10 @@ impl Session {
             return;
         };
         let road = run.road.read().unwrap_or_else(|e| e.into_inner());
+        let bump = run
+            .events
+            .step(dt, &road, self.world.vehicle(self.car), fp, run.s);
+        run.traffic.blocks = run.events.blocks();
         let kick = run
             .traffic
             .step(dt, &road, self.world.vehicle(self.car), fp, run.s);
@@ -255,7 +265,7 @@ impl Session {
             .slipstream(&road, v.body.pos, fwd, fp.half_length);
         drop(road);
         self.world.vehicle_mut(self.car).slipstream = draft;
-        if let Some(k) = kick {
+        for k in [bump, kick].into_iter().flatten() {
             self.apply_kick(&k);
         }
     }
@@ -264,8 +274,20 @@ impl Session {
     pub fn traffic_state(&self) -> Vec<f32> {
         self.endless.as_ref().map_or(Vec::new(), |run| {
             let road = run.road.read().unwrap_or_else(|e| e.into_inner());
-            run.traffic.state(&road)
+            let mut out = run.traffic.state(&road);
+            out.extend(run.events.state(&road));
+            out
         })
+    }
+
+    /// Endless mode's roadside events (cows, rockfall, trains); `None` on a circuit.
+    pub fn events_mut(&mut self) -> Option<&mut crate::events::Events> {
+        self.endless.as_mut().map(|r| &mut r.events)
+    }
+
+    /// Something that has just come up on the road ahead, to tell the driver once.
+    pub fn take_news(&mut self) -> Option<&'static str> {
+        self.endless.as_mut().and_then(|r| r.events.take_news())
     }
 
     /// Endless mode's traffic (`None` on a circuit).
@@ -283,6 +305,20 @@ impl Session {
         let Some(run) = self.endless.as_mut() else {
             return;
         };
+        // The open world: load the roads round the car and drive the nearest (its distances are its own).
+        {
+            let mut r = run.road.write().unwrap_or_else(|e| e.into_inner());
+            if r.is_world() {
+                let before = r.main_id();
+                r.aim(p.x, p.y);
+                if r.main_id() != before {
+                    if let Some(s) = r.locate(p.x, p.y, 1e5) {
+                        run.s = s;
+                        run.furthest = s;
+                    }
+                }
+            }
+        }
         // Near the car's last place on the road, so a car between two legs of a hairpin flight stays on its own.
         let found = run
             .road

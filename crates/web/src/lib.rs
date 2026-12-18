@@ -292,6 +292,8 @@ struct Motion {
     /// and bumps. Easing world positions instead left the camera trailing by speed / rate, about 8 m extra at
     /// 200 km/h, so the car shrank and the world seemed to crawl the faster you went.
     anchor: Vec3,
+    /// Speed blur at the edges of the view, eased (0 to 1; see [`World::speed_blur`]).
+    blur: f32,
 }
 
 /// Glowing head and tail lamps for a simple body at `p`, `q`.
@@ -1194,10 +1196,14 @@ impl World {
         let k = 1.0 - (-dt * 4.0).exp();
         m.long_s += (m.long.clamp(-1.5, 1.5) - m.long_s) * k;
         m.lat_s += (m.lat.clamp(-1.5, 1.5) - m.lat_s) * k;
-        // Wider with speed (at full strength up to 30% at 250 km/h, 18% at the default) and a kick under hard
-        // acceleration. It starts early, so even town speeds open the view a little.
+        // Wider with speed, a stretch that keeps growing up to the F1's top end (at full strength up to 30% at
+        // 250 km/h and 45% at 320 km/h; 18% and 27% at the default), and a kick under hard acceleration. It starts
+        // early, so even town speeds open the view a little.
         let fast = (m.speed / 70.0).clamp(0.0, 1.0);
-        let kick_target = 0.3 * fast.powf(1.4) + 0.06 * m.long_s.clamp(0.0, 1.0);
+        let top = ((m.speed - 70.0) / 19.0).clamp(0.0, 1.0);
+        let kick_target = 0.3 * fast.powf(1.4)
+            + 0.15 * top * top * (3.0 - 2.0 * top)
+            + 0.06 * m.long_s.clamp(0.0, 1.0);
         m.kick += (kick_target - m.kick) * (1.0 - (-dt * 2.5).exp());
         let inside = matches!(self.view, View::Bonnet | View::Cockpit);
         let fov = 1.0 + fx.fov_kick * m.kick * if inside { 0.6 } else { 1.0 };
@@ -1224,6 +1230,11 @@ impl World {
         (shake, fov)
     }
 
+    /// How much the sides of the view blur with speed this frame (0 = none, 1 = full).
+    pub fn speed_blur(&self) -> f32 {
+        self.motion.blur
+    }
+
     /// Switch to Endless mode's world generated from `seed` (`None` goes back to the track),
     /// freeing the previous endless world's uploaded tile and road-chunk GPU buffers.
     pub fn set_endless(&mut self, renderer: &mut Renderer, seed: Option<u64>) {
@@ -1241,7 +1252,8 @@ impl World {
             }
         }
         self.endless = seed.map(|seed| {
-            let mut scene = EndlessScene::new(seed);
+            // The open world: the seed's continent, its roads loaded round the car.
+            let mut scene = EndlessScene::world(seed);
             // Junctions wait for the driver: the page calls `choose_fork` once the car is on a leg.
             scene.road.set_auto(false);
             scene
@@ -1281,7 +1293,17 @@ impl World {
     /// Move the camera towards its view for a frame of `dt` seconds.
     pub fn update_camera(&mut self, dt: f32) {
         let (shake, fov) = self.camera_fx(dt);
+        // Speed blur at the sides of the view: only from the player's own driving views, from about 120 km/h, at
+        // full strength by about 300 km/h. Eased, so it swells and fades with the speed rather than snapping.
+        let blur_target = if matches!(self.rig, Rig::Driver) {
+            let s = ((self.motion.speed - 33.0) / 50.0).clamp(0.0, 1.0);
+            self.fx.fov_kick.min(1.0) / 0.6 * s * s * (3.0 - 2.0 * s)
+        } else {
+            0.0
+        };
+        self.motion.blur += (blur_target.min(1.0) - self.motion.blur) * (1.0 - (-dt * 3.0).exp());
         if self.cinematic_camera(dt) {
+            self.motion.blur = 0.0;
             return;
         }
         // Carry the eased camera along with the car it follows (see `Motion::anchor`).
@@ -1965,6 +1987,30 @@ impl Game {
             fading: fading.clamp(0.0, 1.0),
             // The endless journey's clock: even the Night Run look's own midnight follows it, dusk to dawn.
             clock: hour,
+            mix: None,
+        };
+    }
+
+    /// As [`Game::set_sky`], with the weather as amounts of clear, cloudy, rain and fog mixed together, so it
+    /// changes as smoothly as the amounts do.
+    pub fn set_sky_mix(&mut self, hour: f32, clear: f32, cloudy: f32, rain: f32, fog: f32) {
+        let hour = (hour >= 0.0).then_some(hour.rem_euclid(24.0));
+        let most = [
+            (clear, "clear"),
+            (cloudy, "cloudy"),
+            (rain, "rain"),
+            (fog, "fog"),
+        ]
+        .into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or("clear", |m| m.1);
+        self.world.conditions = Conditions {
+            hour,
+            weather: Weather::from_name(most),
+            was: Weather::from_name(most),
+            fading: 0.0,
+            clock: hour,
+            mix: Some([clear, cloudy, rain, fog]),
         };
     }
 
@@ -2389,6 +2435,93 @@ impl Game {
             .map_or(Vec::new(), |p| vec![p.pos[0] as f32, p.pos[1] as f32])
     }
 
+    /// The open world's map (M): the `span` m square round `(x, y)` as `n` by `n` RGB pixels, row by row from the
+    /// north-west. Empty off the open world.
+    pub fn world_map_pixels(&self, x: f32, y: f32, span: f32, n: u32) -> Vec<u8> {
+        self.world.endless.as_ref().map_or(Vec::new(), |e| {
+            e.road
+                .map_pixels(x as f64, y as f64, span as f64, n.min(400) as usize)
+        })
+    }
+
+    /// The middle of the open world's continent, `[x, y]` m (empty off the open world).
+    pub fn world_map_middle(&self) -> Vec<f32> {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.map_middle())
+            .map_or(Vec::new(), |p| vec![p[0] as f32, p[1] as f32])
+    }
+
+    /// The marks over the open world's map of the `span` m square round `(x, y)`, six numbers each: kind (0
+    /// highway, 1 river, 2 city, 3 town or village), from x, y, to x, y (m) and size. Their names, in the same
+    /// order, come from `world_map_names`.
+    pub fn world_map_marks(&self, x: f32, y: f32, span: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        e.road
+            .map_marks(x as f64, y as f64, span as f64)
+            .iter()
+            .flat_map(|m| {
+                [
+                    m.kind as u8 as f32,
+                    m.a[0] as f32,
+                    m.a[1] as f32,
+                    m.b[0] as f32,
+                    m.b[1] as f32,
+                    m.size as f32,
+                ]
+            })
+            .collect()
+    }
+
+    /// The names of `world_map_marks`' marks, in the same order (empty for roads and rivers).
+    pub fn world_map_names(&self, x: f32, y: f32, span: f32) -> Vec<String> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        e.road
+            .map_marks(x as f64, y as f64, span as f64)
+            .into_iter()
+            .map(|m| m.name)
+            .collect()
+    }
+
+    /// Endless mode: the roads within `r` m of `(x, y)` for the minimap, as runs of `[x, y]` pairs (every
+    /// `stride` m), each run starting with a `[kind, 0]` pair where kind is -1 for the road being driven and -2 for
+    /// a leg of a junction or a town street. Empty off Endless mode.
+    pub fn endless_roads_near(&self, x: f32, y: f32, r: f32, stride: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        let (x, y, r2) = (x as f64, y as f64, (r as f64).powi(2));
+        let every = ((stride as f64 / apex_spec::endless::STEP).round() as usize).max(1);
+        let mut out = Vec::new();
+        let mut add = |pts: &std::collections::VecDeque<apex_spec::endless::RoadPoint>,
+                       kind: f32| {
+            let mut open = false;
+            for p in pts.iter().step_by(every) {
+                let near = (p.pos[0] - x).powi(2) + (p.pos[1] - y).powi(2) <= r2;
+                if near && !open {
+                    out.extend([kind, 0.0]);
+                }
+                if near {
+                    out.extend([p.pos[0] as f32, p.pos[1] as f32]);
+                }
+                open = near;
+            }
+        };
+        add(e.road.road(), -1.0);
+        for (line, _, _) in e.road.spurs() {
+            add(line.points(), -2.0);
+        }
+        for (_, line, _) in e.road.streets() {
+            add(line.points(), -2.0);
+        }
+        out
+    }
+
     /// Endless mode: the places along the road from `s_from` to `s_to` m (villages, viewpoints, stalls, fuel,
     /// checkpoints, crossings), 5 numbers each: distance along the road, kind (`apex_spec::Feature` number), side
     /// (1 left, -1 right), length, and the biome index there. Empty off Endless mode.
@@ -2545,6 +2678,13 @@ impl Game {
             film.blur = 0.0;
         }
         self.renderer.set_film(film, cut);
+        // Speed blur is a few taps a pixel: off with the other blurs when effects are off.
+        self.renderer
+            .set_speed_blur(if self.world.particles.effects == Effects::Off {
+                0.0
+            } else {
+                self.world.speed_blur()
+            });
         self.world.update_particles(step);
         self.world.update_flow(step);
         let texture = match self.surface.get_current_texture() {
@@ -2619,7 +2759,7 @@ impl WorldWorker {
     #[wasm_bindgen(constructor)]
     pub fn new(seed: u32) -> WorldWorker {
         WorldWorker {
-            builder: apex_render::endless::WorldBuilder::new(seed as u64),
+            builder: apex_render::endless::WorldBuilder::world(seed as u64),
         }
     }
 

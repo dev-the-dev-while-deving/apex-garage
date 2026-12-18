@@ -505,3 +505,38 @@ fn the_test_drive_passes_built_in_parts_and_catches_a_broken_car() {
     assert_eq!(r["ok"], false);
     assert!(!r["errors"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn strip_performance_matches_performance_test_strip_fields() {
+    let f1 = stock("f1-2025");
+    let f1_ups = garage::upgrades_for("f1-2025");
+    let low_wing = f1_ups
+        .iter()
+        .find(|u| u["id"] == "f1-wing-low")
+        .unwrap()
+        .to_string();
+    let cars = [
+        apex_spec::parse_vehicle(MX5).unwrap(),
+        apex_spec::parse_vehicle(f1).unwrap(),
+        garage::build_vehicle(f1, &format!("[{low_wing}]")).unwrap(),
+    ];
+    for car in &cars {
+        let full = garage::performance(car).unwrap();
+        let strip = garage::strip_performance(car).unwrap();
+        for key in [
+            "top_speed_kmh",
+            "zero_to_100_kmh_s",
+            "braking_100_0_m",
+            "max_lateral_g",
+        ] {
+            assert_eq!(
+                strip[key], full[key],
+                "{}: strip_performance mismatch on {key}",
+                car.id
+            );
+        }
+        assert!(strip.get("pi").is_none());
+        assert!(strip.get("class").is_none());
+        assert!(strip.get("lap_s").is_none());
+    }
+}

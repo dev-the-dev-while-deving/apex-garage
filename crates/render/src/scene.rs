@@ -32,7 +32,7 @@ impl Default for Camera {
             eye: Vec3::new(-10.0, 0.0, 4.0),
             target: Vec3::ZERO,
             near: 0.3,
-            far: 800.0,
+            far: 1400.0,
             fov_scale: 1.0,
         }
     }

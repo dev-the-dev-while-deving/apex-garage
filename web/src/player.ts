@@ -38,6 +38,7 @@ const ICON = {
   prev: '<rect x="1" y="1" width="1" height="6"/><rect x="5" y="1" width="1" height="6"/><rect x="4" y="2" width="1" height="4"/><rect x="3" y="3" width="1" height="2"/>',
   play: '<g class="ic-play"><rect x="2" y="1" width="1" height="6"/><rect x="3" y="2" width="1" height="4"/><rect x="4" y="3" width="1" height="2"/></g><g class="ic-pause"><rect x="2" y="1" width="1" height="6"/><rect x="5" y="1" width="1" height="6"/></g>',
   next: '<rect x="2" y="1" width="1" height="6"/><rect x="3" y="2" width="1" height="4"/><rect x="4" y="3" width="1" height="2"/><rect x="6" y="1" width="1" height="6"/>',
+  music: '<rect x="3" y="1" width="4" height="1"/><rect x="6" y="1" width="1" height="5"/><rect x="3" y="1" width="1" height="5"/><rect x="1" y="5" width="3" height="2"/><rect x="5" y="5" width="2" height="2"/>',
   list: '<rect x="1" y="1" width="6" height="1"/><rect x="1" y="3" width="6" height="1"/><rect x="1" y="5" width="6" height="1"/><rect x="1" y="7" width="4" height="1"/>',
 };
 
@@ -63,7 +64,8 @@ export class MusicPanel {
 
   constructor(root: HTMLElement, act: PlayerActions) {
     this.root = root;
-    root.classList.add('box', 'player');
+    // It starts folded to one small note button (and the song's name while one plays); a click unfolds it.
+    root.classList.add('player', 'min');
     root.setAttribute('role', 'group');
     root.setAttribute('aria-label', 'Music player');
     root.dataset.state = 'stop';
@@ -99,7 +101,18 @@ export class MusicPanel {
       const li = (e.target as HTMLElement).closest<HTMLElement>('[data-at]');
       if (li) act.pick(Number(li.dataset.at));
     };
-    root.append(this.select, this.title, this.sub, row, this.list);
+    const fold = button('music', 'Music', 'Music');
+    fold.classList.add('pl-fold');
+    fold.setAttribute('aria-expanded', 'false');
+    fold.onclick = () => {
+      const open = root.classList.toggle('min') === false;
+      fold.setAttribute('aria-expanded', String(open));
+      if (!open) this.toggleList(false);
+    };
+    const head = document.createElement('div');
+    head.className = 'pl-head';
+    head.append(fold, this.title);
+    root.append(head, this.select, this.sub, row, this.list);
   }
 
   /// Show or hide the songs coming up.
@@ -107,6 +120,7 @@ export class MusicPanel {
     this.list.hidden = !open;
     this.listBtn.setAttribute('aria-expanded', String(open));
     this.root.classList.toggle('open', open);
+    if (open) this.root.classList.remove('min');
   }
 
   render(v: PlayerView) {
