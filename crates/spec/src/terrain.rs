@@ -202,14 +202,12 @@ impl Terrain {
             }
         }
         // Ease the wall between the straight and corner distances over a few segments.
-        for side in 0..2 {
-            let raw: Vec<f64> = (0..n)
-                .map(|i| if outside[side][i] { wide } else { base })
-                .collect();
+        for (side, out) in outside.iter().enumerate() {
+            let raw: Vec<f64> = out.iter().map(|&o| if o { wide } else { base }).collect();
             for i in 0..n {
                 let w: f64 = (0..=10).map(|k| raw[(i + n + k - 5) % n]).sum::<f64>() / 11.0;
                 self.segs[i].wall[side] = w;
-                self.segs[i].gravel[side] = outside[side][i];
+                self.segs[i].gravel[side] = out[i];
             }
         }
         self.walled = true;
