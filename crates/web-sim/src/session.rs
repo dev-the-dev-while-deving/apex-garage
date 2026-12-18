@@ -472,6 +472,46 @@ impl Session {
         self.clock.valid = false;
     }
 
+    /// The open world: move the car to the road nearest `(x, y)` (world m), facing along it, settled and held on
+    /// its brakes (fast travel from the map). The roads there are loaded first; the traffic starts afresh. False off
+    /// the open world or with no road within reach.
+    pub fn travel(&mut self, x: f64, y: f64) -> bool {
+        let Some(run) = self.endless.as_mut() else {
+            return false;
+        };
+        let p = {
+            let mut r = run.road.write().unwrap_or_else(|e| e.into_inner());
+            if !r.is_world() {
+                return false;
+            }
+            r.aim(x, y);
+            let Some(s) = r.locate(x, y, 20_000.0) else {
+                return false;
+            };
+            // Roads end at a city's middle: start a little way out, facing along the road away from its end.
+            let pts = r.line().points();
+            let (lo, hi) = match (pts.front(), pts.back()) {
+                (Some(a), Some(b)) => (a.s, b.s),
+                _ => return false,
+            };
+            let room = (0.25 * (hi - lo)).min(80.0);
+            let back = s > hi - room;
+            let s = s.clamp(lo + room, hi - room);
+            run.s = s;
+            run.furthest = s;
+            r.at(s).map(|c| (c, back))
+        };
+        let Some((c, back)) = p else { return false };
+        let heading = c.dir[1].atan2(c.dir[0]) + if back { std::f64::consts::PI } else { 0.0 };
+        let seed = (x.to_bits() ^ y.to_bits().rotate_left(17)) | 1;
+        run.traffic = crate::traffic::Traffic::new(seed);
+        run.events = crate::events::Events::new(seed);
+        self.world
+            .place_vehicle_at(self.car, c.pos[0], c.pos[1], c.z, heading);
+        self.settle_after_reset();
+        true
+    }
+
     /// After a reset: the car settled on its springs and held on its brakes until the player drives off (so it
     /// stays completely still, even on a hill).
     fn settle_after_reset(&mut self) {

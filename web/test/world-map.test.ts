@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { zoomStep, spanText, toMap, plotLine, placeLabels, readMarks, SPANS } from '../src/world-map.ts';
+import { pickPlace, fromMap, zoomStep, spanText, toMap, plotLine, placeLabels, readMarks, SPANS } from '../src/world-map.ts';
 
 test('zoom steps stay within the spans', () => {
   assert.equal(zoomStep(15000, 1), 50000);
@@ -42,4 +42,17 @@ test('marks are read six numbers at a time with their names', () => {
   assert.equal(m.length, 2);
   assert.equal(m[0].name, 'Ashford');
   assert.equal(m[1].kind, 0);
+});
+
+test('a click picks the nearest place within reach', () => {
+  const places = [{ x: 0, y: 0, name: 'A', kind: 'CITY' }, { x: 1000, y: 0, name: 'B', kind: 'TOWN' }];
+  assert.equal(pickPlace(places, 900, 50, 300)?.name, 'B');
+  assert.equal(pickPlace(places, 500, 500, 300), null);
+});
+
+test('fromMap undoes toMap', () => {
+  const v = { cx: 300, cy: -200, span: 5000 };
+  const [px, py] = toMap(v.cx, v.cy, v.span, 560, 1234, 567);
+  const [x, y] = fromMap(v, 560, px, py);
+  assert.ok(Math.abs(x - 1234) < 1e-6 && Math.abs(y - 567) < 1e-6);
 });

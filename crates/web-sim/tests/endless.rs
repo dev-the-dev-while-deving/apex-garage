@@ -396,3 +396,49 @@ fn rocks_on_the_road_stop_the_car_and_traffic_waits_for_cows() {
         lorry.speed
     );
 }
+
+/// Fast travel from the map: the car lands on a road at the far city, upright and still, and drives off there.
+#[test]
+fn fast_travel_lands_on_a_road_at_the_far_city() {
+    let spec = apex_spec::parse_vehicle(MX5).unwrap();
+    let mut s = Session::new_world(spec, 7, Mode::Fun).unwrap();
+    let (x, y) = {
+        let e = apex_spec::endless::Endless::world(7);
+        let (c, o) = e.continent().unwrap();
+        let far = c
+            .cities
+            .iter()
+            .max_by(|a, b| {
+                let d = |p: [f64; 2]| (p[0] - o[0]).hypot(p[1] - o[1]);
+                d(a.pos).total_cmp(&d(b.pos))
+            })
+            .unwrap();
+        (far.pos[0] - o[0], far.pos[1] - o[1])
+    };
+    assert!(
+        x.hypot(y) > 100_000.0,
+        "the far city is only {} m off",
+        x.hypot(y)
+    );
+    assert!(s.travel(x, y));
+    let p = s.world().vehicles()[0].body.pos;
+    assert!(
+        (p.x - x).hypot(p.y - y) < 5_000.0,
+        "landed {} m from the city",
+        (p.x - x).hypot(p.y - y)
+    );
+    let at = s.road_distance().unwrap();
+    let q = s.road_point(at).unwrap();
+    assert!(
+        (q.pos[0] - p.x).hypot(q.pos[1] - p.y) < 3.0,
+        "not on the road"
+    );
+    for _ in 0..600 {
+        let c = robot(&s);
+        s.set_controls(c);
+        s.step(1.0 / 120.0);
+    }
+    let v = &s.world().vehicles()[0];
+    assert!(v.forward_speed() > 5.0, "the car did not drive off");
+    assert!(v.up().z > 0.9, "the car is not upright");
+}
