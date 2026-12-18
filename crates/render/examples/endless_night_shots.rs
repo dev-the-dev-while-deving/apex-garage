@@ -466,6 +466,42 @@ fn main() {
         }
         eprintln!("postcard kinds found: {seen:?}");
     }
+    // APEX_WORLD=life: one still of each kind of roadside scene, from 45 m before it.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "life") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (c, origin) = world
+            .road
+            .continent()
+            .map(|(c, o)| (c.cities.iter().map(|k| k.pos).collect::<Vec<_>>(), o))
+            .unwrap();
+        let mut seen: Vec<apex_spec::endless::Life> = Vec::new();
+        for p in c {
+            let q = [p[0] - origin[0], p[1] - origin[1]];
+            world.road.aim(q[0], q[1]);
+            for sc in world.road.roadlife_near(q[0], q[1], 6000.0) {
+                if seen.contains(&sc.kind) {
+                    continue;
+                }
+                seen.push(sc.kind);
+                let name: &'static str = Box::leak(
+                    format!("life-{:?}", sc.kind)
+                        .to_lowercase()
+                        .into_boxed_str(),
+                );
+                aims.push((name, sc.at.pos));
+                spots.push((name, sc.at.s - 18.0));
+                let l = [-sc.at.dir[1], sc.at.dir[0]];
+                let t = [
+                    sc.at.pos[0] + l[0] * sc.side * sc.out,
+                    sc.at.pos[1] + l[1] * sc.side * sc.out,
+                ];
+                let gz = world.road.height(t[0], t[1]) as f32;
+                looks.push((name, Vec3::new(t[0] as f32, t[1] as f32, gz + 1.5)));
+            }
+        }
+        eprintln!("life kinds found: {seen:?}");
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 

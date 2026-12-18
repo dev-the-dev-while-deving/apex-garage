@@ -756,9 +756,11 @@ pub struct Endless {
 mod atlas;
 mod map;
 mod postcards;
+mod roadlife;
 pub use atlas::{street_id, LOAD_CELL, LOAD_R};
 pub use map::{Mark, MarkKind};
 pub use postcards::{Postcard, Spot, SPACING as POSTCARD_SPACING};
+pub use roadlife::{Life, Scene as LifeScene, LIFE_SPACING};
 
 /// A town street: one drivable line of the grid either side of the road through a city.
 #[derive(Clone, Debug)]

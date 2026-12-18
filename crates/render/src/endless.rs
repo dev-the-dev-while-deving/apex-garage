@@ -1225,6 +1225,8 @@ pub struct EndlessScene {
     wonders: HashMap<(i64, i64), (MeshId, Option<MeshId>)>,
     /// The postcard places in view, by road and window: solid and glowing meshes, and their lamps.
     postcards: HashMap<(i64, i64), Card>,
+    /// The roadside scenes in view, the same way.
+    life: HashMap<(i64, i64), Card>,
     /// Where the postcards were last looked for, and the road's version then.
     cards_at: ([f64; 2], u64),
     /// The road's [`Endless::version`] the chunks were built for, and the junction then waiting.
@@ -1277,6 +1279,7 @@ impl EndlessScene {
             spur_chunks: HashMap::new(),
             wonders: HashMap::new(),
             postcards: HashMap::new(),
+            life: HashMap::new(),
             cards_at: ([f64::MAX; 2], 0),
             version: 0,
             pending: None,
@@ -1716,6 +1719,32 @@ impl EndlessScene {
             let g = (!b.glow.vertices.is_empty()).then(|| self.upload(renderer, device, &b.glow));
             self.postcards.insert(c.key, (m, g, b.lamps));
         }
+        // Roadside life, near enough to matter.
+        if fresh {
+            let scenes = self.road.roadlife_near(cx, cy, VIEW);
+            let gone: Vec<(i64, i64)> = self
+                .life
+                .keys()
+                .copied()
+                .filter(|key| !scenes.iter().any(|c| c.key == *key))
+                .collect();
+            for key in gone {
+                if let Some((m, g, _)) = self.life.remove(&key) {
+                    self.free.push(m);
+                    self.free.extend(g);
+                }
+            }
+            for c in scenes {
+                if self.life.contains_key(&c.key) {
+                    continue;
+                }
+                let b = crate::roadlife::scene(&self.road, &c);
+                let m = self.upload(renderer, device, &b.lit);
+                let g =
+                    (!b.glow.vertices.is_empty()).then(|| self.upload(renderer, device, &b.glow));
+                self.life.insert(c.key, (m, g, b.lamps));
+            }
+        }
 
         // Land tiles within reach (mostly ahead), at the detail their distance from the car calls for.
         let lead = self
@@ -1829,7 +1858,7 @@ impl EndlessScene {
                     color: [1.0, 1.0, 1.0, ROAD_MATERIAL],
                 }),
         );
-        for (m, g, _) in self.postcards.values() {
+        for (m, g, _) in self.postcards.values().chain(self.life.values()) {
             out.push(item(*m));
             if let Some(g) = g {
                 out.push(DrawItem {
@@ -1868,6 +1897,7 @@ impl EndlessScene {
             .values()
             .flat_map(|c| c.lamps.iter())
             .chain(self.postcards.values().flat_map(|p| p.2.iter()))
+            .chain(self.life.values().flat_map(|p| p.2.iter()))
     }
 
     /// Height of the ground, m.
