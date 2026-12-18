@@ -824,7 +824,23 @@ const SITE_EVERY: f64 = 1300.0;
 const BENDS: f64 = 0.42;
 const BENDS_WAVE: f64 = 70.0;
 /// Height of a canyon's mesas, m.
-const MESA: f64 = 42.0;
+/// How far from the road the land's sharp shapes reach their full size, m.
+const CRISP_OFF: f64 = 130.0;
+/// Where they start to rise, m from the road: past the banks the road's own checks look at.
+const CRISP_ON: f64 = 62.0;
+
+/// [`Endless::crisp`] for a point `d` m from the nearest road (`f64::MAX` for none near).
+fn crisp_at(d: f64) -> f64 {
+    sstep(CRISP_ON, CRISP_OFF, d)
+}
+
+/// The terraces' share where the walls' is `crisp`: full from half way out.
+fn terrace_crisp(crisp: f64) -> f64 {
+    (crisp * 3.0).min(1.0)
+}
+
+/// Height of one rice terrace step, m.
+const TERRACE: f64 = 4.0;
 /// Rivers: the wavelength of the field whose zero line they follow, the field's half-width there and the channel's
 /// depth, m.
 /// How much a road at height `road` stands on a bridge over water at `level` that covers `wet` of the point:
@@ -2576,18 +2592,28 @@ impl Endless {
     /// The land's own height at `(x, y)`, before the road shapes it, m.
     pub fn land(&self, x: f64, y: f64) -> f64 {
         let (biomes, n, ridge) = self.spot(x, y);
-        let land = self.land_dry_at(x, y, &biomes[..n], ridge);
+        let land = self.land_dry_at(x, y, &biomes[..n], ridge, self.crisp(x, y));
         self.carve(x, y, &biomes[..n], land).0
+    }
+
+    /// How much of the land's sharp shapes (canyon walls, slip faces, terrace banks, gullies) stand at `(x, y)`:
+    /// none beside the road, rising to all of them [`CRISP_OFF`] m out, so the road runs on an easy floor between
+    /// them.
+    fn crisp(&self, x: f64, y: f64) -> f64 {
+        let mut d = f64::MAX;
+        self.for_each_near(x, y, CRISP_OFF, |n| d = d.min(n.d));
+        crisp_at(d)
     }
 
     /// The land at `(x, y)` before rivers and lakes are cut in, m.
     fn land_dry(&self, x: f64, y: f64) -> f64 {
         let (biomes, n, ridge) = self.spot(x, y);
-        self.land_dry_at(x, y, &biomes[..n], ridge)
+        self.land_dry_at(x, y, &biomes[..n], ridge, 1.0)
     }
 
     /// The land at `(x, y)` before rivers and lakes are cut in, given already-computed `biomes` and `ridge`, m.
-    fn land_dry_at(&self, x: f64, y: f64, biomes: &[(Biome, f64)], ridge: f64) -> f64 {
+    /// `crisp` (0 to 1, see [`Endless::crisp`]) scales the sharp shapes.
+    fn land_dry_at(&self, x: f64, y: f64, biomes: &[(Biome, f64)], ridge: f64, crisp: f64) -> f64 {
         biomes
             .iter()
             .map(|&(b, w)| {
@@ -2603,16 +2629,50 @@ impl Endless {
                 h += match b {
                     // Dunes: sharp-crested ripples.
                     Biome::Desert => d * (1.0 - noise2(sd ^ 2, x / 70.0, y / 45.0).abs() * 2.0),
-                    // Mesas: flat tops with steep (but drivable-looking) walls, rising from the canyon floor.
+                    // Canyon country: a sandy floor, talus slopes, sheer walls up to tiered mesas, and lone
+                    // spires out on the floor.
                     Biome::Canyon => {
-                        let m = noise2(sd ^ 2, x / 190.0, y / 190.0)
-                            + 0.3 * noise2(sd ^ 3, x / 60.0, y / 60.0);
-                        MESA * smooth((m + 0.2) / 0.85) + d * noise2(sd ^ 4, x / 30.0, y / 30.0)
+                        let n = fbm4(sd ^ 41, x, y, 420.0) + 0.08 * fbm4(sd ^ 42, x, y, 70.0);
+                        let talus = sstep(-0.09, 0.02, n);
+                        let wall = sstep(0.0, 0.1, n);
+                        let tier = sstep(0.16, 0.23, n);
+                        let spire =
+                            sstep(0.3, 0.315, fbm4(sd ^ 46, x, y, 50.0)) * sstep(-0.12, -0.05, n);
+                        2.0 * fbm4(sd ^ 43, x, y, 60.0)
+                            + crisp * (talus * 16.0 + wall * 52.0 + tier * 26.0 + spire * 36.0)
                     }
-                    Biome::Dunes => d * (1.0 - noise2(sd ^ 2, x / 80.0, y / 50.0).abs() * 2.0),
+                    // A sand sea: long dunes with a gentle windward back and a steep slip face, small dunes riding
+                    // across them.
+                    Biome::Dunes => {
+                        let (c, sn) = (0.5f64.cos(), 0.5f64.sin());
+                        let (u, v) = (x * c + y * sn, -x * sn + y * c);
+                        let warp = 70.0 * fbm4(sd ^ 21, x, y, 420.0) + 28.0 * (v / 110.0).sin();
+                        let f = ((u + warp) / 150.0).rem_euclid(1.0);
+                        let prof = if f < 0.78 {
+                            (f / 0.78).powf(1.6)
+                        } else {
+                            ((1.0 - f) / 0.22).powf(0.8)
+                        };
+                        let tall = 30.0 + 20.0 * fbm4(sd ^ 23, x, y, 500.0);
+                        let f2 = ((u * 0.8 + v * 0.6 + 0.6 * warp) / 38.0).rem_euclid(1.0);
+                        let small = if f2 < 0.75 {
+                            f2 / 0.75
+                        } else {
+                            (1.0 - f2) / 0.25
+                        };
+                        (prof * tall + small * 2.5 - 0.5 * tall) * (0.15 + 0.85 * crisp)
+                    }
+                    // Lava fields: old flows as lobes of rough basalt, radial gullies down the slopes, cinder.
                     Biome::Volcanic => {
-                        d * (noise2(sd ^ 2, x / 40.0, y / 40.0).abs() * 1.6
-                            + 0.6 * noise2(sd ^ 3, x / 14.0, y / 14.0))
+                        let lobe = sstep(0.05, 0.12, fbm4(sd ^ 115, x, y, 160.0)) * 3.0;
+                        let th = noise2(sd ^ 117, x / 900.0, y / 900.0) * 6.0;
+                        let gully = (1.0
+                            - (th * 22.0 + 2.5 * fbm4(sd ^ 114, x, y, 200.0)).sin().abs())
+                        .powi(4)
+                            * 10.0;
+                        crisp * (lobe - gully)
+                            + d * (noise2(sd ^ 2, x / 40.0, y / 40.0).abs() * 1.6
+                                + 0.6 * noise2(sd ^ 3, x / 14.0, y / 14.0))
                     }
                     // Craggy peaks.
                     Biome::Alpine | Biome::Pass => {
@@ -2624,6 +2684,13 @@ impl Endless {
                             + 0.4 * noise2(sd ^ 3, x / 25.0, y / 25.0))
                     }
                 };
+                // Rice terraces: the hillside cut into level steps 4 m high, each held by a short bank.
+                if b == Biome::Ghat && h > 1.0 {
+                    let t = h / TERRACE;
+                    let stepped = (t.floor() + sstep(0.0, 0.08, t.fract())) * TERRACE;
+                    // Terraces may come nearer the road than walls: their banks are short.
+                    h += (stepped - h) * terrace_crisp(crisp);
+                }
                 w * h
             })
             .sum::<f64>()
@@ -2773,7 +2840,10 @@ impl Endless {
         if sea <= 0.0 && !biomes[..n].iter().any(|b| b.0.has_water()) {
             return None;
         }
-        let land = self.land_dry_at(x, y, &biomes[..n], ridge);
+        // Water lies by the land's soft shape, so it does not hang on where the roads are; the sharp shapes only
+        // ever stand above that.
+        let crisp = 0.0;
+        let land = self.land_dry_at(x, y, &biomes[..n], ridge, crisp);
         let (bed, level, wet) = self.carve(x, y, &biomes[..n], land);
         let mut level = level?;
         // The sea lies level to its shore, like a lake.
@@ -2789,8 +2859,13 @@ impl Endless {
         if !in_lake {
             for a in 0..6 {
                 let t = a as f64 * std::f64::consts::TAU / 6.0;
-                let d =
-                    self.land_dry_at(x + 25.0 * t.cos(), y + 25.0 * t.sin(), &biomes[..n], ridge);
+                let d = self.land_dry_at(
+                    x + 25.0 * t.cos(),
+                    y + 25.0 * t.sin(),
+                    &biomes[..n],
+                    ridge,
+                    crisp,
+                );
                 level = level.min(d - 1.5);
             }
             if level <= bed + 0.05 {
@@ -3180,7 +3255,9 @@ impl Endless {
             return n.z;
         }
         let (biomes, n, ridge) = self.spot(x, y);
-        let dry = self.land_dry_at(x, y, &biomes[..n], ridge);
+        let d = near.iter().map(|n| n.d).fold(f64::MAX, f64::min);
+        let crisp = if d < CRISP_ON { 0.0 } else { self.crisp(x, y) };
+        let dry = self.land_dry_at(x, y, &biomes[..n], ridge, crisp);
         let (land, _, _) = self.carve(x, y, &biomes[..n], dry);
         // Beside a bridge the land keeps its own shape (the river's banks, the water): the ground falls away just
         // past the kerb instead of rising to the road on an embankment.
@@ -3228,7 +3305,7 @@ impl Endless {
         const E: f64 = 0.05;
         let land = |px: f64, py: f64| {
             let (biomes, n, ridge) = self.spot(px, py);
-            let dry = self.land_dry_at(px, py, &biomes[..n], ridge);
+            let dry = self.land_dry_at(px, py, &biomes[..n], ridge, self.crisp(px, py));
             self.carve(px, py, &biomes[..n], dry).0
         };
         let h = land(x, y);
@@ -3351,6 +3428,23 @@ fn wrap(mut a: f64) -> f64 {
         a += std::f64::consts::TAU;
     }
     a
+}
+
+/// Cubic smoothstep from `a` to `b` (either way round).
+fn sstep(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Four octaves of [`noise2`], one big bump every `scale` m, about -0.5 to 0.5.
+fn fbm4(seed: u64, x: f64, y: f64, scale: f64) -> f64 {
+    let (mut sum, mut amp, mut f) = (0.0, 0.5, 1.0 / scale);
+    for k in 0..4u64 {
+        sum += amp * noise2(seed.wrapping_add(k * 977), x * f, y * f);
+        amp *= 0.5;
+        f *= 2.03;
+    }
+    sum
 }
 
 /// Quintic smoothstep: continuous slope and curvature, so the road's curvature has no jumps.

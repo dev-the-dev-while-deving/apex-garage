@@ -22,6 +22,7 @@ pub mod postcards;
 pub mod props;
 pub mod renderer;
 pub mod roadlife;
+pub mod roadside;
 pub mod rules;
 pub mod scene;
 pub mod street;

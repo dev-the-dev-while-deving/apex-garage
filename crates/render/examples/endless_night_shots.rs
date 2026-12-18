@@ -545,12 +545,56 @@ fn main() {
             }
         }
     }
+    // APEX_WORLD=lands: the designed island's sharp lands (canyon, dunes, rice terraces, lava fields), each from
+    // the road nearest the land's middle.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "lands") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let origin = world.road.continent().map(|c| c.1).unwrap();
+        for (name, x, y) in [
+            ("land-canyon", 146.0, 92.0),
+            ("land-dunes", 136.0, 128.0),
+            ("land-terraces", 190.0, 62.0),
+            ("land-volcanic", 198.0, 118.0),
+        ] {
+            let p = apex_spec::island::to_continent(x, y);
+            aims.push((name, [p[0] - origin[0], p[1] - origin[1]]));
+            spots.push((name, 0.0));
+        }
+    }
+    // APEX_AT=x,y (world m): one shot from the road nearest that point.
+    if let Ok(at) = std::env::var("APEX_AT") {
+        let v: Vec<f64> = at.split(',').filter_map(|t| t.parse().ok()).collect();
+        if v.len() == 2 {
+            world = EndlessScene::world(seed);
+            spots.clear();
+            aims.push(("at", [v[0], v[1]]));
+            spots.push(("at", 0.0));
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 
-    for (name, s) in spots {
-        if let Some((_, q)) = aims.iter().find(|a| a.0 == name) {
-            world.road.aim(q[0], q[1]);
+    for (name, mut s) in spots {
+        if let Some((_, at)) = aims.iter().find(|a| a.0 == name) {
+            world.road.aim(at[0], at[1]);
+            // A spot at 0 m means "the road nearest this point" (lands, APEX_AT); others keep their distance.
+            if s == 0.0 {
+                let Some(found) = world.road.locate(at[0], at[1], 30_000.0) else {
+                    eprintln!("{name}: no road near");
+                    continue;
+                };
+                let pts = world.road.line().points();
+                let (lo, hi) = (pts.front().unwrap().s, pts.back().unwrap().s);
+                s = found.clamp(lo + 150.0, hi - 150.0);
+                if let Some(q) = world.road.at(s) {
+                    eprintln!(
+                        "{name}: {:?} at {:?}",
+                        world.road.biome(q.pos[0], q.pos[1]),
+                        q.pos
+                    );
+                }
+            }
         }
         let Some(p) = world.road.at(s) else {
             eprintln!("{name}: road not loaded at {s}");

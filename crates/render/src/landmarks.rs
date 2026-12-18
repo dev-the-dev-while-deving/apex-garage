@@ -107,7 +107,8 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData, glow:
         return;
     }
     milestones(e, pts, m);
-    poles(e, pts, m);
+    let tops = poles(e, pts, m);
+    crate::roadside::roadside(e, k, pts, &tops, m);
     let h = hash(e.seed() ^ 0x1A4D, k);
     let mid = pts[pts.len() / 2];
     let biome = e.biome(mid.pos[0], mid.pos[1]);
@@ -183,8 +184,11 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData, glow:
 
 /// Kilometre stones on the ghats: white, with a rounded yellow top, every kilometre on the left verge.
 /// Telegraph poles along country roads, one side, every 40 m or so; none in cities, on bridges or in cuttings.
-fn poles(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
+/// Returns each pole's place along the road, the top of it (where the wires hang) and the way across the road.
+fn poles(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) -> Vec<(f64, Vec3, Vec3)> {
     const EVERY: f64 = 40.0;
+    let mut tops = Vec::new();
+    let tall = Prop::Pole.size().z - 0.5;
     let side = if e.seed() & 8 == 0 { 1.0 } else { -1.0 };
     for p in &pts[..pts.len() - 1] {
         if (p.s / EVERY).fract() * EVERY >= STEP {
@@ -210,7 +214,13 @@ fn poles(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
             1.0,
             [0.8; 3],
         );
+        tops.push((
+            p.s,
+            Vec3::new(x as f32, y as f32, ground as f32 - 0.2 + tall),
+            Vec3::new(left[0] as f32, left[1] as f32, 0.0),
+        ));
     }
+    tops
 }
 
 fn milestones(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {

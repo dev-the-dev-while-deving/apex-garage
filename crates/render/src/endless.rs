@@ -166,13 +166,20 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
             shade(c, 0.95 + 0.06 * n)
         }
         Biome::Ghat => {
-            // Monsoon-green terraces, red laterite where the hillside is cut steep.
-            let c = if steep > 0.45 {
+            // Rice terraces: flooded paddies (sky-grey water) and green rice on the level steps, dark grass
+            // banks between them, red laterite where the hillside is cut steep.
+            // Terrace treads lie at whole steps of 4 m; anything between is a bank.
+            let between = (z / 4.0).rem_euclid(1.0);
+            let c = if steep > 0.6 {
                 [0.62, 0.30, 0.18]
-            } else if (z / 2.5).floor() as i64 % 2 == 0 {
-                [0.27, 0.55, 0.21]
+            } else if steep > 0.22 || (0.2..0.9).contains(&between) {
+                [0.20, 0.32, 0.12]
+            } else if n > 0.62 {
+                [0.42, 0.52, 0.50]
+            } else if stripe {
+                [0.40, 0.60, 0.20]
             } else {
-                [0.22, 0.47, 0.17]
+                [0.34, 0.54, 0.16]
             };
             shade(c, 0.93 + 0.09 * n)
         }
@@ -196,12 +203,20 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
             shade(c, 0.94 + 0.06 * n)
         }
         Biome::Dunes => {
-            let c = if stripe {
-                [0.93, 0.76, 0.50]
+            // Pale crests and windward backs, the slip faces in shadowed ochre.
+            let sand = if z > 12.0 {
+                [0.90, 0.70, 0.45]
             } else {
-                [0.86, 0.66, 0.40]
+                [0.80, 0.58, 0.35]
             };
-            shade(c, 0.9 + 0.12 * n)
+            let c = if steep > 0.45 {
+                [0.62, 0.40, 0.23]
+            } else if stripe {
+                sand.map(|v| v * 1.04)
+            } else {
+                sand
+            };
+            shade(c, 0.93 + 0.1 * n)
         }
         Biome::SaltFlat => {
             // Cracked white salt crust in hexagon-ish plates.
@@ -213,13 +228,17 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
             shade(c, 0.96 + 0.04 * n)
         }
         Biome::Volcanic => {
-            // Black basalt and rust-red cinder (the glowing lava flows are laid by the tile).
-            let c = if steep > 0.5 {
-                [0.10, 0.09, 0.09]
-            } else if n > 0.6 {
+            // Black basalt low down, grey ash higher up, a rust-red rim near the top; rust cinder patches.
+            let c = if steep > 0.6 {
+                [0.10, 0.08, 0.08]
+            } else if z > 300.0 {
+                [0.42, 0.22, 0.14]
+            } else if z > 120.0 || n > 0.7 {
+                [0.34, 0.30, 0.28]
+            } else if n > 0.55 {
                 [0.22, 0.12, 0.10]
             } else {
-                [0.16, 0.15, 0.15]
+                [0.12, 0.11, 0.10]
             };
             shade(c, 0.92 + 0.1 * n)
         }
@@ -254,15 +273,26 @@ fn land_colour(b: Biome, z: f64, steep: f64, n: f64, stripe: bool) -> [f32; 3] {
             shade(c, 0.95 + 0.06 * n)
         }
         Biome::Canyon => {
-            // Banded red rock on the walls, pale sand on the floor and the mesa tops.
+            // Strata on the walls: bands 7 m thick, each its own rock, streaked dark with desert varnish. Sand on
+            // the floor, broken talus below the walls, pale caprock on the mesa tops.
+            const STRATA: [[f32; 3]; 6] = [
+                [0.56, 0.22, 0.12],
+                [0.70, 0.33, 0.18],
+                [0.62, 0.27, 0.15],
+                [0.80, 0.50, 0.33],
+                [0.66, 0.30, 0.16],
+                [0.86, 0.66, 0.46],
+            ];
             let c = if steep > 0.3 {
-                if (z / 4.0).floor() as i64 % 2 == 0 {
-                    [0.70, 0.33, 0.19]
-                } else {
-                    [0.79, 0.46, 0.28]
-                }
+                let band = STRATA[((z + 1.5 * n) / 7.0).floor().rem_euclid(6.0) as usize];
+                let varnish = if n > 0.7 { 0.78 } else { 1.0 };
+                band.map(|v| v * varnish)
+            } else if steep > 0.2 {
+                [0.58, 0.32, 0.19]
+            } else if z > 60.0 {
+                [0.84, 0.70, 0.52]
             } else {
-                [0.82, 0.55, 0.35]
+                [0.72, 0.49, 0.30]
             };
             shade(c, 0.95 + 0.07 * n)
         }
@@ -287,9 +317,9 @@ pub fn tint(b: Biome, v: u8) -> [f32; 3] {
         (Biome::Pass, 1) => [1.3, 1.3, 1.4],
         (Biome::Pass, _) => [0.75, 0.75, 0.85],
         (Biome::Canyon, 1) => [0.8, 0.8, 1.25],
-        (Biome::Canyon, _) => [1.1, 1.2, 0.85],
+        (Biome::Canyon, _) => [1.05, 0.95, 0.9],
         (Biome::Dunes, 1) => [1.05, 1.3, 1.6],
-        (Biome::Dunes, _) => [0.32, 0.33, 0.4],
+        (Biome::Dunes, _) => [1.08, 0.96, 0.82],
         (Biome::SaltFlat, 1) => [1.0, 0.82, 0.86],
         (Biome::SaltFlat, _) => [0.78, 0.86, 0.95],
         (Biome::Volcanic, 1) => [2.0, 2.1, 2.2],
@@ -1973,8 +2003,8 @@ pub fn biome_range(b: Biome) -> [f32; 4] {
         Biome::Ghat => [0.16, 0.0, 0.0, 0.6],
         // The highest, most jagged and snowiest.
         Biome::Pass => [0.3, 1.0, 0.0, 1.0],
-        // Tall flat-topped mesas.
-        Biome::Canyon => [0.12, 0.0, 1.0, 0.25],
+        // None: the canyon's own mesas stand all round, and painted ones above the haze looked to float.
+        Biome::Canyon => [0.0, 0.0, 0.0, 0.0],
         // Dark hills behind the towers.
         Biome::City => [0.05, 0.2, 0.0, 0.5],
         Biome::Dunes => [0.04, 0.0, 0.3, 0.2],
