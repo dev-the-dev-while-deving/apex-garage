@@ -2054,7 +2054,7 @@ fn lands_list() -> Vec<Land> {
                     sstep(0.5, 1.0, h) * sstep(4.0, 2.0, h)
                 }),
                 sc(
-                    &"kq-nature-countryside-low-poly-3d-models/palm_tree",
+                    "kq-nature-countryside-low-poly-3d-models/palm_tree",
                     10.0,
                     1.2,
                     |h, _, x, _| sstep(2.0, 4.0, h) * sstep(-260.0, -60.0, x),
@@ -3364,7 +3364,7 @@ fn land_shots(
         }
         // The scatter: a jittered 1 m grid per model, kept where the land's rule rolls under its density.
         let mut props = MeshData::default();
-        let mut rng = Rng(0x9e37_79b9 ^ land.name.len() as u32 * 7919);
+        let mut rng = Rng(0x9e37_79b9 ^ (land.name.len() as u32 * 7919));
         let mut model = |lib: &Lib, key: &str, want: f32| -> (MeshData, f32) {
             models
                 .entry(key.to_string())
