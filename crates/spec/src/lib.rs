@@ -11,6 +11,7 @@ pub mod endless;
 pub mod gore;
 mod model;
 pub mod puddles;
+pub mod region;
 mod terrain;
 mod track;
 pub mod tunnel;

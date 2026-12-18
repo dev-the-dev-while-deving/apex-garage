@@ -68,7 +68,7 @@ pub enum Lights {
 }
 
 /// A float in 0..1 from a seed and a salt.
-fn roll(seed: u64, salt: u64) -> f64 {
+pub(crate) fn roll(seed: u64, salt: u64) -> f64 {
     let mut h = seed ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     h ^= h >> 33;
     h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
@@ -155,6 +155,8 @@ pub struct Continent {
     pub mass: Vec<u32>,
     pub cities: Vec<City>,
     pub highways: Vec<Highway>,
+    /// Cells from each cell to the nearest highway (capped at 255).
+    pub to_highway: Vec<u8>,
 }
 
 #[inline]
@@ -194,7 +196,7 @@ fn fbm(seed: u64, x: f64, y: f64, octaves: u32) -> f64 {
 
 /// Min-heap entry over an f32 key.
 #[derive(PartialEq)]
-struct Low(f32, usize);
+pub(crate) struct Low(pub f32, pub usize);
 impl Eq for Low {}
 impl PartialOrd for Low {
     fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
@@ -220,7 +222,7 @@ const SYL: [&[&str]; 3] = [
 ];
 
 /// A city name from the seed's own syllables.
-fn name(seed: u64, k: u64) -> String {
+pub(crate) fn name(seed: u64, k: u64) -> String {
     let pick = |part: usize, salt: u64| {
         let l = SYL[part];
         l[(roll(seed ^ 0x4E41_4D45, k * 17 + salt) * l.len() as f64) as usize % l.len()]
@@ -569,6 +571,31 @@ impl Continent {
             }
         }
 
+        // How far every cell is from a highway, for siting towns and lanes.
+        let mut to_highway = vec![u8::MAX; n];
+        let mut queue = std::collections::VecDeque::new();
+        for h in &highways {
+            for &(x, y) in &h.cells {
+                let i = idx(x as usize, y as usize);
+                if to_highway[i] != 0 {
+                    to_highway[i] = 0;
+                    queue.push_back(i);
+                }
+            }
+        }
+        while let Some(i) = queue.pop_front() {
+            let d = to_highway[i];
+            if d == u8::MAX - 1 {
+                continue;
+            }
+            for (j, _) in neighbours(i) {
+                if to_highway[j] == u8::MAX {
+                    to_highway[j] = d + 1;
+                    queue.push_back(j);
+                }
+            }
+        }
+
         Continent {
             genome: g,
             height,
@@ -581,7 +608,56 @@ impl Continent {
             mass,
             cities,
             highways,
+            to_highway,
         }
+    }
+
+    /// The cell under a point (m from the map's corner), clamped to the map.
+    pub fn cell_at(&self, x: f64, y: f64) -> usize {
+        let cx = ((x / CELL) as isize).clamp(0, N as isize - 1) as usize;
+        let cy = ((y / CELL) as isize).clamp(0, N as isize - 1) as usize;
+        idx(cx, cy)
+    }
+
+    /// What covers the ground at a point.
+    pub fn ground_at(&self, x: f64, y: f64) -> Ground {
+        // The coast follows the smooth height, not the cells' edges.
+        let g = self.ground[self.cell_at(x, y)];
+        let h = self.height_at(x, y);
+        match g {
+            Ground::Sea if h > 0.0 => self.ground[self.nearest_land(x, y)],
+            Ground::Land(_) if h <= 0.0 => Ground::Sea,
+            _ => g,
+        }
+    }
+
+    /// The land cell nearest a point, or its own cell if no land is next to it.
+    fn nearest_land(&self, x: f64, y: f64) -> usize {
+        let i = self.cell_at(x, y);
+        neighbours(i)
+            .filter(|&(j, _)| matches!(self.ground[j], Ground::Land(_)))
+            .min_by(|a, b| {
+                let d = |j: usize| {
+                    let (cx, cy) = (((j % N) as f64 + 0.5) * CELL, ((j / N) as f64 + 0.5) * CELL);
+                    (cx - x).hypot(cy - y)
+                };
+                d(a.0).total_cmp(&d(b.0))
+            })
+            .map_or(i, |(j, _)| j)
+    }
+
+    /// Height of the coarse land at a point, m, smoothly between cell middles.
+    pub fn height_at(&self, x: f64, y: f64) -> f64 {
+        let (fx, fy) = (
+            (x / CELL - 0.5).clamp(0.0, N as f64 - 1.001),
+            (y / CELL - 0.5).clamp(0.0, N as f64 - 1.001),
+        );
+        let (ix, iy) = (fx as usize, fy as usize);
+        let (tx, ty) = (fx - ix as f64, fy - iy as f64);
+        let h = |x: usize, y: usize| self.height[idx(x, y)] as f64;
+        let a = h(ix, iy) + (h(ix + 1, iy) - h(ix, iy)) * tx;
+        let b = h(ix, iy + 1) + (h(ix + 1, iy + 1) - h(ix, iy + 1)) * tx;
+        a + (b - a) * ty
     }
 
     pub fn at(&self, x: usize, y: usize) -> Ground {
