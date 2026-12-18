@@ -15,3 +15,10 @@ CC0 needs no credit; we credit Kenney (kenney.nl) anyway.
 Terrain attribution to show in the game's credits if these tiles ship: "Terrain: Mapzen / AWS Terrain Tiles. Europe
 terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers. SRTM and
 GMTED2010 terrain data courtesy of the U.S. Geological Survey." Full list: github.com/tilezen/joerd/blob/master/docs/attribution.md
+
+## In the game
+
+`crates/render/assets/props.bin` holds 39 of these models, baked by `asset_shots bake` (list in that example's
+`PROPS`): countryside models from kayquer's "nature-countryside-low-poly-3d-models" (CC0), city cars and street
+furniture from KayKit City Builder Bits (CC0), containers, ships, tug and buoy from Kenney's Watercraft Kit (CC0).
+Sources and commits: `LIBRARY.md`.
