@@ -41,7 +41,7 @@ fn main() {
         }
     }
     let mut out = std::io::stdout().lock();
-    write!(out, "P6 {W} {W} 255\n").unwrap();
+    writeln!(out, "P6 {W} {W} 255").unwrap();
     for p in px {
         out.write_all(&p).unwrap();
     }
