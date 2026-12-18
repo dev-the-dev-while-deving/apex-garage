@@ -28,7 +28,33 @@ struct Globals {
     liveries: array<Livery, 16>,
     hdr: vec4f,                  // x = emissive gain (1 without HDR), y = clock, s (wraps hourly), z = rain
     wave: vec4f,                 // the wave square round the car: xy = corner (world m), z = size m, w = 1 when on
+    mist: vec4f,                 // valley mist: x = floor height, y = density at the floor, z = thinning height
 };
+
+// How much valley mist lies between the camera and `world` (0 to 1): the mist's density falls off as
+// exp(-(z - floor) / thin) above its floor (full below it), integrated along the straight line.
+fn mist_amount(world: vec3f) -> f32 {
+    if (g.mist.y <= 0.0) {
+        return 0.0;
+    }
+    let t = max(g.mist.z, 0.5);
+    let z0 = max(g.camera_pos.z - g.mist.x, 0.0) / t;
+    let z1 = max(world.z - g.mist.x, 0.0) / t;
+    let d = length(world - g.camera_pos.xyz);
+    var avg = exp(-z0);
+    if (abs(z1 - z0) > 0.01) {
+        avg = (exp(-z0) - exp(-z1)) / (z1 - z0);
+    }
+    // Clear round the car, so it lies out across the valley rather than in your face.
+    let near = smoothstep(30.0, 220.0, d);
+    return clamp(1.0 - exp(-g.mist.y * max(d - 30.0, 0.0) * min(avg, 1.0)), 0.0, 0.85) * near;
+}
+
+// The mist's colour: a pale blue-grey, as bright as the light, tinted towards the fog's.
+fn mist_colour() -> vec3f {
+    let lum = clamp(dot(g.sun_color.rgb, vec3f(0.33)) + 0.25, 0.35, 1.0);
+    return mix(g.fog.rgb, vec3f(0.6, 0.65, 0.74) * lum, 0.65);
+}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
@@ -504,7 +530,7 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
         // traced reflections by a 0.62-long normal.
         let w = water_surface(i);
         let fog = clamp(1.0 - exp(-g.fog.w * length(g.camera_pos.xyz - i.world)), 0.0, 1.0);
-        let wc = mix(w.c, g.fog.rgb, fog);
+        let wc = mix(mix(w.c, g.fog.rgb, fog), mist_colour(), mist_amount(i.world));
         let wd = u32(clamp(i.view_z / g.camera_pos.w, 0.0, 1.0) * 65535.0);
         var wo: FOut;
         wo.color = vec4f(clamp(wc, vec3f(0.0), vec3f(64.0)), f32(wd >> 8u) / 255.0);
@@ -829,6 +855,7 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> FOut {
     if (!showroom) {
         let fog = clamp(1.0 - exp(-g.fog.w * dist), 0.0, 1.0);
         c = mix(c, g.fog.rgb, fog);
+        c = mix(c, mist_colour(), mist_amount(i.world));
     }
 
     // Encode linear view-space Z into 16 bits across both targets' alpha channels.

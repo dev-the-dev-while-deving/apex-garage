@@ -1960,6 +1960,55 @@ impl EndlessScene {
             .sum()
     }
 
+    /// Valley mist where the car is (see [`crate::scene::Scene::mist`]): it pools in low ground and over water,
+    /// in the lands that hold it, thickest in the hours round dawn (`night` 0 day to 1 full night) and lifting in
+    /// rain. None on flat land, where the car would only sit in it.
+    pub fn mist(&self, night: f32, rain: f32) -> [f32; 4] {
+        let Some(p) = self.road.at(self.s) else {
+            return [0.0; 4];
+        };
+        let (x, y) = (p.pos[0], p.pos[1]);
+        let mut lo = f64::MAX;
+        let mut hi = f64::MIN;
+        let mut wet = 0.0f64;
+        for k in 0..12 {
+            let a = k as f64 * std::f64::consts::TAU / 12.0;
+            for r in [250.0, 600.0] {
+                let (qx, qy) = (x + r * a.cos(), y + r * a.sin());
+                let h = self.road.height(qx, qy);
+                lo = lo.min(h);
+                hi = hi.max(h);
+                if self.road.water(qx, qy).is_some_and(|w| w >= h) {
+                    wet += 1.0 / 24.0;
+                }
+            }
+        }
+        let relief = ((hi - lo) as f32 - 12.0).clamp(0.0, 60.0) / 60.0;
+        let damp: f32 = self
+            .road
+            .biomes(x, y)
+            .iter()
+            .map(|(b, w)| {
+                *w as f32
+                    * match b {
+                        Biome::Marsh | Biome::Forest | Biome::Ghat => 1.0,
+                        Biome::Meadow | Biome::Vineyard | Biome::Alpine => 0.8,
+                        Biome::Pass | Biome::Tundra => 0.5,
+                        Biome::City | Biome::Volcanic => 0.25,
+                        _ => 0.0,
+                    }
+            })
+            .sum();
+        let pooled = relief.max(wet as f32 * 0.8);
+        // Strongest in the grey before dawn and the blue after dusk, faint at full night, none by day.
+        let hour = (night * 1.6).min(1.0) * (1.0 - 0.45 * ((night - 0.65) / 0.35).clamp(0.0, 1.0));
+        let density = 0.05 * damp * pooled.sqrt() * hour * (1.0 - rain).max(0.0);
+        if density < 1e-4 {
+            return [0.0; 4];
+        }
+        [lo as f32 + 8.0, density, 10.0 + 14.0 * relief, 0.0]
+    }
+
     /// The far ranges where the car is, blended across biome borders.
     pub fn range(&self) -> [f32; 4] {
         let Some(p) = self.road.at(self.s) else {

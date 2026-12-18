@@ -82,6 +82,8 @@ struct Globals {
     hdr: [f32; 4],
     /// The wave square round the car (see [`crate::waves::Waves::window`]).
     wave: [f32; 4],
+    /// Valley mist (see [`crate::scene::Scene::mist`]).
+    mist: [f32; 4],
 }
 
 #[repr(C)]
@@ -1713,6 +1715,7 @@ impl Renderer {
                 0.0,
             ],
             wave: self.waves.window(),
+            mist: if scene.showroom { [0.0; 4] } else { scene.mist },
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 

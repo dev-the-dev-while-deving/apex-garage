@@ -1546,6 +1546,9 @@ impl World {
             // Far mountain ranges on the endless road's horizon (none on circuits).
             range: self.endless.as_ref().map_or([0.0; 4], |e| e.range()),
             sky_glow: self.endless.as_ref().map_or(0.0, |e| e.sky_glow()),
+            mist: self.endless.as_ref().map_or([0.0; 4], |e| {
+                e.mist(self.atmosphere.night, self.atmosphere.rain)
+            }),
             wave_centre: self
                 .water_near
                 .1

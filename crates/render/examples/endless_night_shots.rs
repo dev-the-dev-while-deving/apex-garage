@@ -644,6 +644,11 @@ fn main() {
                 street_lights: street::nearest_lights(&lamps, camera.eye + fwd * 30.0, atmo.street),
                 range: world.range(),
                 sky_glow: world.sky_glow(),
+                mist: if std::env::var("APEX_MIST").is_ok_and(|v| v == "0") {
+                    [0.0; 4]
+                } else {
+                    world.mist(atmo.night, atmo.rain)
+                },
                 ..Default::default()
             }
         };

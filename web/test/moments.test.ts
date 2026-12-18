@@ -11,7 +11,7 @@ test('moments are rare, suit the land and sky, and are the same for the same wor
   };
   assert.equal(momentAt(42, 0, 11, 'clear'), null, 'never in the first stretch');
   const meadow = count(0, 'clear');
-  assert.ok(meadow > 50 && meadow < 160, `meadow ${meadow}`);
+  assert.ok(meadow > 200 && meadow < 360, `meadow ${meadow}`);
   assert.ok(count(11, 'clear') > meadow, 'the cold lands have the northern lights too');
   assert.equal(count(0, 'fog'), 0);
   for (let i = 1; i < 200; i++) {

@@ -1928,7 +1928,7 @@ function showDawn(s: Float32Array) {
   drawMap($('dawn-map') as HTMLCanvasElement);
   drawTree($('dawn-tree') as HTMLCanvasElement);
   const seen = [...new Set(tonightMoments)].map((k) => MOMENT_NAMES[k]);
-  txt('dawn-moments', seen.length ? `RARE MOMENTS TONIGHT · ${seen.join(', ')}` : 'NO RARE MOMENTS TONIGHT · THEY COME ROUND ONE STRETCH IN TEN OR SO');
+  txt('dawn-moments', seen.length ? `RARE MOMENTS TONIGHT · ${seen.join(', ')}` : 'NO RARE MOMENTS TONIGHT · THEY COME ROUND ONE STRETCH IN FOUR OR SO');
   txt('dawn-world', endlessSeed === null ? '' : `WORLD ${worldCode(endlessSeed)}`);
   txt('dawn-lesson-title', card.lesson.title);
   txt('dawn-fact', card.lesson.fact);
