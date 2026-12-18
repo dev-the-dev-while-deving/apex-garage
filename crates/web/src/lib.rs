@@ -1252,7 +1252,8 @@ impl World {
             }
         }
         self.endless = seed.map(|seed| {
-            let mut scene = EndlessScene::new(seed);
+            // The open world: the seed's continent, its roads loaded round the car.
+            let mut scene = EndlessScene::world(seed);
             // Junctions wait for the driver: the page calls `choose_fork` once the car is on a leg.
             scene.road.set_auto(false);
             scene
@@ -2705,7 +2706,7 @@ impl WorldWorker {
     #[wasm_bindgen(constructor)]
     pub fn new(seed: u32) -> WorldWorker {
         WorldWorker {
-            builder: apex_render::endless::WorldBuilder::new(seed as u64),
+            builder: apex_render::endless::WorldBuilder::world(seed as u64),
         }
     }
 

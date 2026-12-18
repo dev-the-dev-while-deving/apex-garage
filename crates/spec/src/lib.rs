@@ -6,10 +6,13 @@
 //! the unit players upload. Tracks have their own format (`apex-track/0.1`). See `docs/spec-format.md`.
 
 pub mod city;
+pub mod continent;
 pub mod endless;
 pub mod gore;
 mod model;
+pub mod network;
 pub mod puddles;
+pub mod region;
 mod terrain;
 mod track;
 pub mod tunnel;

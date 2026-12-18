@@ -361,6 +361,17 @@ fn main() {
             s += 20.0;
         }
     }
+    // APEX_WORLD=1: the open world instead, from the start out of the first city along the road driven.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "1") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (start, heading) = world.road.start().unwrap();
+        let back = (start.dir[1].atan2(start.dir[0]) - heading).cos() < 0.0;
+        for (k, d) in [0.0, 400.0, 1200.0, 2500.0, 4000.0].iter().enumerate() {
+            let name: &'static str = Box::leak(format!("world-{k}").into_boxed_str());
+            spots.push((name, if back { start.s - d } else { start.s + d }));
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 

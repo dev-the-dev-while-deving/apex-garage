@@ -20,7 +20,7 @@ import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './l
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
 import { MusicPanel, type PlayerView } from './player.ts';
-import { dailySeed, worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { worldCode, worldFromUrl, worldLink } from './world-code.ts';
 import { drawRunCard } from './run-card.ts';
 import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
@@ -492,7 +492,7 @@ async function boot() {
         game = g;
         configureRenderer(g);
         $('backend-tag').textContent = `V1.0 · ${g.backend()} · ${g.hdr()}`;
-        if (!failed && !workerError) text.textContent = 'Building tonight\'s road…';
+        if (!failed && !workerError) text.textContent = 'Building the world…';
         return g;
       },
       startWorkers,
@@ -907,7 +907,6 @@ function startEndless() {
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
   endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
-  dailyRun = endlessSeed === dailySeed(new Date());
   nightNear = 0;
   nightBestStreak = 0;
   roadKind = -1;
@@ -1027,7 +1026,6 @@ let nightBestStreak = 0;
 /// The last dawn card's distance and average speed, for the run card.
 let dawnNumbers = { km: 0, kmh: 0 };
 /// Whether tonight is the day's shared road (TONIGHT'S ROAD on the title screen).
-let dailyRun = false;
 
 /// The flow meter: fill the bar and call out each near miss.
 function updateFlowHud() {
@@ -2479,13 +2477,6 @@ for (const b of all('[data-action]')) {
   });
 }
 $('drive').onclick = () => startEndless();
-// The day's shared road: the same world for everyone today, built fresh rather than the one behind the menu.
-$('daily').onclick = () => curtain(() => {
-  sharedWorld = dailySeed(new Date());
-  titleRoad = null;
-  startEndless();
-});
-$('daily').title = `One world for everyone today: ${worldCode(dailySeed(new Date()))}`;
 
 /// Copy a link to this world, so a friend can drive the same land and roads.
 /// The run card (run-card.ts): tonight summed up in one picture, shared where the browser can, else saved.
@@ -2507,7 +2498,6 @@ function shareRunCard(button: HTMLElement) {
     code: worldCode(seed),
     link: worldLink(location.origin, location.pathname, seed),
     date: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase(),
-    daily: dailyRun,
   }, map);
   canvas.toBlob((blob) => {
     if (!blob) return;
