@@ -20,6 +20,7 @@ pub mod mesh;
 pub mod places;
 pub mod props;
 pub mod renderer;
+pub mod roadside;
 pub mod rules;
 pub mod scene;
 pub mod street;

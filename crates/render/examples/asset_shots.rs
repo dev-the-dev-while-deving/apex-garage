@@ -1807,6 +1807,12 @@ const PROPS: &[(&str, &str, f32, bool)] = &[
     ("bus", "kq-kit-cidade-lowpoly/onibus", 1.0, true),
     ("locomotive", "kenney-train/train-locomotive-a", 1.0, true),
     ("wagon", "kenney-train/train-carriage-box", 1.0, true),
+    (
+        "fuel-station",
+        "kq-retro-town-buildings-low-poly-3d/fuel_station",
+        1.0,
+        false,
+    ),
 ];
 
 /// Bake [`PROPS`] from the library folder into `out`: per model its name, vertex and index counts, positions in
