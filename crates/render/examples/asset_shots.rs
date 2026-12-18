@@ -1834,11 +1834,11 @@ fn bake(lib: &Path, out: &Path) {
             for a in 0..3 {
                 b.extend_from_slice(&((p[a] * 100.0).round() as i16).to_le_bytes());
             }
-            for a in 0..3 {
-                b.push(((v.normal[a] * 127.0).round() as i8) as u8);
+            for n in v.normal {
+                b.push(((n * 127.0).round() as i8) as u8);
             }
-            for a in 0..3 {
-                b.push(((v.color[a].clamp(0.0, 2.0) / 2.0).sqrt() * 255.0).round() as u8);
+            for c in v.color {
+                b.push(((c.clamp(0.0, 2.0) / 2.0).sqrt() * 255.0).round() as u8);
             }
         }
         for i in &m.indices {
