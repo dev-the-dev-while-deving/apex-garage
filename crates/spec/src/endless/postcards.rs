@@ -90,20 +90,18 @@ impl Postcard {
 
     /// The postcards a kind of land can hold, picked between by the window's hash.
     fn of(b: Biome) -> &'static [Postcard] {
+        use Postcard::*;
         match b {
-            Biome::Canyon => &[Postcard::RockArch, Postcard::RockArch, Postcard::Diner],
-            Biome::Desert => &[Postcard::Diner, Postcard::RockArch],
-            Biome::Dunes | Biome::SaltFlat => &[Postcard::Diner],
-            Biome::Volcanic => &[Postcard::LavaBridge],
-            Biome::Vineyard => &[Postcard::Lanterns, Postcard::Aqueduct],
-            Biome::Meadow => &[Postcard::Lanterns, Postcard::Turbines, Postcard::Aqueduct],
-            Biome::Marsh => &[Postcard::Turbines],
-            Biome::Forest => &[Postcard::Canopy, Postcard::Gates],
-            Biome::Ghat => &[Postcard::Gates],
-            Biome::Pass | Biome::Alpine | Biome::Tundra => {
-                &[Postcard::SnowShed, Postcard::Turbines]
-            }
-            Biome::City => &[Postcard::NeonGate],
+            Biome::Canyon | Biome::Desert => &[RockArch, Diner, Turbines],
+            Biome::Dunes | Biome::SaltFlat => &[Diner, Turbines, RockArch],
+            Biome::Volcanic => &[LavaBridge, Diner, LavaBridge],
+            Biome::Vineyard => &[Lanterns, Aqueduct, Turbines, Gates],
+            Biome::Meadow => &[Lanterns, Turbines, Aqueduct, Canopy],
+            Biome::Marsh => &[Turbines, Lanterns, Aqueduct],
+            Biome::Forest => &[Canopy, Gates, Lanterns, Turbines],
+            Biome::Ghat => &[Gates, Canopy, Lanterns],
+            Biome::Pass | Biome::Alpine | Biome::Tundra => &[SnowShed, Turbines, Gates],
+            Biome::City => &[NeonGate],
         }
     }
 }
@@ -188,7 +186,7 @@ impl Endless {
         if !self.biome(p.pos[0], p.pos[1]).eq(&Biome::City) {
             for side in [1.0, -1.0] {
                 if sea(at(side, 40.0)) > 0.0 {
-                    break;
+                    continue;
                 }
                 if let Some(k) = (1..=20).find(|k| sea(at(side, 40.0 + *k as f64 * 20.0)) > 0.5) {
                     let out = (40.0 + k as f64 * 20.0 - 35.0).max(28.0);
@@ -204,7 +202,17 @@ impl Endless {
         }
         let b = self.biome(p.pos[0], p.pos[1]);
         let pick = Postcard::of(b);
-        let kind = pick[((h >> 32) % pick.len() as u64) as usize];
+        // Turn through the land's kinds window by window, from a start set by the 3 km square, so neighbours
+        // along a road differ. Cities get a gate only now and then.
+        let cell = hash(
+            self.seed() ^ 0xCA7D,
+            (p.pos[0] / 3000.0).floor() as i64,
+            (p.pos[1] / 3000.0).floor() as i64,
+        );
+        let kind = pick[((cell % 97) as i64 + n).rem_euclid(pick.len() as i64) as usize];
+        if kind == Postcard::NeonGate && !(h >> 44).is_multiple_of(3) {
+            return None;
+        }
         if kind.spans_road() && (p.hairpin || p.curvature.abs() > 1.0 / 220.0 || p.bridge > 0.05) {
             return None;
         }
