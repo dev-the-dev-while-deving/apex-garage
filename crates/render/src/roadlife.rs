@@ -199,7 +199,7 @@ pub fn scene(e: &Endless, s: &LifeScene) -> Built {
             }
             Life::Herd => {
                 let sheep = h & 3 == 0;
-                let n = 5 + (h % 5) as u64;
+                let n = 5 + h % 5;
                 for i in 0..n {
                     let (x, y) = ((unit(h, i) - 0.5) * 34.0, (unit(h, i + 20) - 0.3) * 18.0);
                     let col = if sheep {
