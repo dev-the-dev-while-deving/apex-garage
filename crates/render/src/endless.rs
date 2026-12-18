@@ -1220,6 +1220,10 @@ pub struct EndlessScene {
     spur_chunks: HashMap<(i64, u64), Chunk>,
     /// The wonders in view, by region: solid and glowing meshes.
     wonders: HashMap<(i64, i64), (MeshId, Option<MeshId>)>,
+    /// The postcard places in view, by road and window: solid and glowing meshes, and their lamps.
+    postcards: HashMap<(i64, i64), (MeshId, Option<MeshId>, Vec<StreetLamp>)>,
+    /// Where the postcards were last looked for, and the road's version then.
+    cards_at: ([f64; 2], u64),
     /// The road's [`Endless::version`] the chunks were built for, and the junction then waiting.
     version: u64,
     pending: Option<apex_spec::endless::Junction>,
@@ -1269,6 +1273,8 @@ impl EndlessScene {
             chunks: HashMap::new(),
             spur_chunks: HashMap::new(),
             wonders: HashMap::new(),
+            postcards: HashMap::new(),
+            cards_at: ([f64::MAX; 2], 0),
             version: 0,
             pending: None,
             free: Vec::new(),
@@ -1677,6 +1683,37 @@ impl EndlessScene {
             self.wonders.insert(d.region, (m, g));
         }
 
+        // The postcard places in view (open world only).
+        let fresh = self.cards_at.1 != self.road.version()
+            || (self.cards_at.0[0] - cx).hypot(self.cards_at.0[1] - cy) > 60.0;
+        let cards = if fresh {
+            self.cards_at = ([cx, cy], self.road.version());
+            self.road.postcards_near(cx, cy, VIEW + 300.0)
+        } else {
+            Vec::new()
+        };
+        let gone: Vec<(i64, i64)> = self
+            .postcards
+            .keys()
+            .copied()
+            .filter(|key| fresh && !cards.iter().any(|c| c.key == *key))
+            .collect();
+        for key in gone {
+            if let Some((m, g, _)) = self.postcards.remove(&key) {
+                self.free.push(m);
+                self.free.extend(g);
+            }
+        }
+        for c in cards {
+            if self.postcards.contains_key(&c.key) {
+                continue;
+            }
+            let b = crate::postcards::postcard(&self.road, &c);
+            let m = self.upload(renderer, device, &b.lit);
+            let g = (!b.glow.vertices.is_empty()).then(|| self.upload(renderer, device, &b.glow));
+            self.postcards.insert(c.key, (m, g, b.lamps));
+        }
+
         // Land tiles within reach (mostly ahead), at the detail their distance from the car calls for.
         let lead = self
             .road
@@ -1789,6 +1826,16 @@ impl EndlessScene {
                     color: [1.0, 1.0, 1.0, ROAD_MATERIAL],
                 }),
         );
+        for (m, g, _) in self.postcards.values() {
+            out.push(item(*m));
+            if let Some(g) = g {
+                out.push(DrawItem {
+                    mesh: *g,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, 0.0],
+                });
+            }
+        }
         for (m, g) in self.wonders.values() {
             out.push(item(*m));
             if let Some(g) = g {
@@ -1814,7 +1861,10 @@ impl EndlessScene {
 
     /// The streetlights, neon signs and tunnel lamps of the road built so far.
     pub fn lamps(&self) -> impl Iterator<Item = &StreetLamp> {
-        self.chunks.values().flat_map(|c| c.lamps.iter())
+        self.chunks
+            .values()
+            .flat_map(|c| c.lamps.iter())
+            .chain(self.postcards.values().flat_map(|p| p.2.iter()))
     }
 
     /// Height of the ground, m.
