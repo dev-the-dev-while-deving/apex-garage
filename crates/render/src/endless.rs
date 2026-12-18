@@ -1,9 +1,10 @@
 //! Drawing Endless mode: the generated land in square tiles around the car, and the road in chunks, built as the
 //! car drives and recycled once they fall out of view.
 //!
-//! Performance: each tile is one mesh (its trees baked in), so the whole view is about a hundred draw calls.
-//! Tiles near the car use a 4 m grid, further ones 8 m and 16 m, with skirts hanging down from their edges so the
-//! seams between detail levels never show sky. Only a couple of tiles are built per frame, nearest first.
+//! Performance: each tile is one mesh (its trees baked in), so the whole view is about a hundred and fifty draw
+//! calls. Land reaches about 1.3 km ahead and 450 m behind. Tiles near the car use a 4 m grid, further ones 8, 16
+//! and 32 m, with skirts hanging down from their edges so the seams between detail levels never show sky. Gaps
+//! are built before finer detail, nearest the way the car is heading first, off the page's thread.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,14 +12,22 @@ use apex_spec::endless::{Biome, Endless, RoadKind, RoadPoint, EDGE, KERB_WIDTH, 
 use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::MeshData;
+use crate::props::Prop;
 use crate::scene::{DrawItem, MeshId};
 use crate::street::StreetLamp;
 use crate::Renderer;
 
 /// Side of a land tile, m.
 pub const TILE: f64 = 128.0;
-/// How far around the car land is drawn, m (the camera sees 800 m, fog hides the edge).
+/// How far round the car land is drawn to the sides and behind, m.
 pub const VIEW: f64 = 700.0;
+/// Land is drawn mostly ahead, where the car is going: round a point [`LEAD`] m up the road, out to [`LEAD_R`] m
+/// (so about 1.3 km ahead and 600 m to each side), and round the car itself out to [`BEHIND`] m.
+pub const LEAD: f64 = 500.0;
+pub const LEAD_R: f64 = 800.0;
+pub const BEHIND: f64 = 450.0;
+/// How far ahead of the car the road is generated for the land and drawn, m.
+pub const AHEAD: f64 = LEAD + LEAD_R + TILE;
 /// How far past the last chunk in view the road is generated, so the places along it are known, m.
 const PLACES_AHEAD: f64 = 1100.0;
 /// Road samples per road chunk.
@@ -42,21 +51,76 @@ fn cell_keep(d: f64, had: Option<f64>) -> f64 {
     }
 }
 
+/// Where land is wanted: round the car (sides and behind) and round a point up the road (ahead).
+#[derive(Clone, Copy, Default)]
+struct Reach {
+    car: [f64; 2],
+    lead: [f64; 2],
+}
+
+impl Reach {
+    /// How far a tile is outside the land wanted, m (0 or less: inside).
+    fn outside(&self, ix: i32, iy: i32) -> f64 {
+        let (x, y) = ((ix as f64 + 0.5) * TILE, (iy as f64 + 0.5) * TILE);
+        let car = (x - self.car[0]).hypot(y - self.car[1]) - BEHIND;
+        let lead = (x - self.lead[0]).hypot(y - self.lead[1]) - LEAD_R;
+        car.min(lead)
+    }
+
+    /// The tiles that may be in reach.
+    fn tiles(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let lo = [
+            self.car[0].min(self.lead[0]) - LEAD_R.max(BEHIND),
+            self.car[1].min(self.lead[1]) - LEAD_R.max(BEHIND),
+        ];
+        let hi = [
+            self.car[0].max(self.lead[0]) + LEAD_R.max(BEHIND),
+            self.car[1].max(self.lead[1]) + LEAD_R.max(BEHIND),
+        ];
+        let (x0, x1) = ((lo[0] / TILE).floor() as i32, (hi[0] / TILE).floor() as i32);
+        let (y0, y1) = ((lo[1] / TILE).floor() as i32, (hi[1] / TILE).floor() as i32);
+        (y0..=y1)
+            .flat_map(move |iy| (x0..=x1).map(move |ix| (ix, iy)))
+            .filter(|&(ix, iy)| self.outside(ix, iy) <= 0.0)
+    }
+}
+
+/// The chunks of `line` with a sample within `reach` of `(x, y)`.
+fn chunks_near(line: &apex_spec::endless::Line, x: f64, y: f64, reach: f64) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    let r2 = reach * reach;
+    for p in line.points().iter().step_by(8) {
+        if (p.pos[0] - x).powi(2) + (p.pos[1] - y).powi(2) < r2 {
+            let k = (p.s / STEP).round() as u64 / CHUNK as u64;
+            if out.last() != Some(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out.dedup();
+    out
+}
+
 /// The road chunks drawn for a car `s` metres along the road: from a view behind to well ahead.
 fn chunk_range(s: f64) -> (u64, u64) {
     let lo = ((s - VIEW).max(0.0) / STEP) as u64 / CHUNK as u64;
-    let hi = ((s + 1.6 * VIEW) / STEP) as u64 / CHUNK as u64;
+    let hi = ((s + LEAD + LEAD_R) / STEP) as u64 / CHUNK as u64;
     (lo, hi)
 }
 
 /// Grid spacing for a tile whose centre is `d` metres from the car.
 fn cell_for(d: f64) -> f64 {
-    if d < 220.0 {
+    // Each step to finer detail happens far enough out that the change is a pixel or two at the game's
+    // resolution, where it would show as land popping nearer in.
+    if d < 260.0 {
         4.0
-    } else if d < 420.0 {
+    } else if d < 500.0 {
         8.0
-    } else {
+    } else if d < 820.0 {
         16.0
+    } else {
+        // The far land, near the fog: its shape against the sky is what shows.
+        32.0
     }
 }
 
@@ -372,9 +436,27 @@ pub fn land_tile_parts(e: &Endless, ix: i32, iy: i32, cell: f64) -> (MeshData, M
                 .chain(e.water_raw(cx, cy).map(|w| w.0))
                 .reduce(f64::max);
             if let Some(top) = top {
-                // Never over the road itself, which a bridge carries over (or, rarely, runs a little under) it.
-                if lo < top && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() {
-                    let z = levels.map(|l| l.unwrap_or(top) as f32);
+                // Never over a road (placement rule: water never lies on a road). Anywhere over the cell, the
+                // corners, edge middles and middle, a road within reach must stand clear above the water, as a
+                // bridge does; and the water is never drawn across the road's own strip.
+                let road_clear = || {
+                    let probe = |a: f32, b: f32| c[0] + (c[1] - c[0]) * a + (c[3] - c[0]) * b;
+                    [0.0f32, 0.5, 1.0].iter().all(|&a| {
+                        [0.0f32, 0.5, 1.0].iter().all(|&b| {
+                            let q = probe(a, b);
+                            // Probes are half a cell apart: reach far enough that no road slips between.
+                            e.road_near(q.x as f64, q.y as f64, EDGE + 0.75 * cell)
+                                .is_none_or(|(_, rz)| rz > top + 0.3)
+                        })
+                    })
+                };
+                if lo < top && e.distance_to_road(cx, cy, EDGE + 1.0).is_none() && road_clear() {
+                    // A dry corner never holds the sheet above its own ground (it showed as water standing on a
+                    // slope): it dips just under the bank there, so the shoreline falls inside the cell.
+                    let z = [0, 1, 2, 3].map(|k| match levels[k] {
+                        Some(l) => l as f32,
+                        None => (top as f32).min(c[k].z - 0.3),
+                    });
                     let flat = [0, 1, 2, 3].map(|k| Vec3::new(c[k].x, c[k].y, z[k]));
                     let [fx, fy] = e.water_flow(cx, cy).map(|v| v as f32);
                     let code = [0, 1, 2, 3]
@@ -470,6 +552,14 @@ fn cover(e: &Endless, k: u64, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut
                     let Some(z) = land(off) else { continue };
                     let at = base + left * side * (EDGE as f32 + off);
                     let shade = 0.8 + next() * 0.4;
+                    // Rule: nothing on a road (a hairpin's other leg, a junction's other leg).
+                    let reach = EDGE + 0.6;
+                    if [-0.5f32, 0.0, 0.5].iter().any(|&f| {
+                        let q = at + dir * (span * f);
+                        e.distance_to_road(q.x as f64, q.y as f64, reach).is_some()
+                    }) {
+                        continue;
+                    }
                     m.push_box(
                         Vec3::new(span - 0.6, 0.7, 1.1),
                         Quat::from_rotation_z(dir.y.atan2(dir.x)),
@@ -491,6 +581,12 @@ fn cover(e: &Endless, k: u64, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut
                 let Some(z) = land(off) else { continue };
                 let at = base + left * side * (EDGE as f32 + off) + dir * ((next() - 0.5) * span);
                 let h = tall * (0.6 + next() * 0.8);
+                // The shared lookups above are coarse: check this tuft itself keeps off every road.
+                if e.distance_to_road(at.x as f64, at.y as f64, EDGE + 0.2 + h as f64 * 0.4)
+                    .is_some()
+                {
+                    continue;
+                }
                 let flower = biome == Biome::Meadow && next() < 0.06;
                 let tip = if flower {
                     [[0.95, 0.92, 0.80], [0.95, 0.80, 0.25], [0.70, 0.50, 0.85]]
@@ -572,6 +668,10 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         .unwrap_or(0);
     let cone = MeshData::cone(6);
     let cube = MeshData::unit_box();
+    // A prop standing at `p`, turned and scaled.
+    let stand = |p: Vec3, yaw: f32, scale: f32| {
+        Mat4::from_scale_rotation_translation(Vec3::splat(scale), Quat::from_rotation_z(yaw), p)
+    };
     let put = |m: &mut MeshData, mesh: &MeshData, t: Mat4, col: [f32; 3], tn: [f32; 3]| {
         let col = [0, 1, 2].map(|a| (col[a] * tn[a]).min(1.0));
         let start = m.vertices.len();
@@ -602,46 +702,43 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         let p = Vec3::new(x as f32, y as f32, h as f32);
         match biome {
             Biome::Ghat => {
-                // A broadleaf tree: trunk and a wide, flat-topped canopy.
-                let height = 6.0 + r1 * 7.0;
-                let spread = height * (0.45 + r2 * 0.2);
-                let shade = 0.75 + r2 * 0.35;
+                // A tropical tree or a big broadleaf.
+                let height = 7.0 + r1 * 7.0;
+                let (prop, tall) = if r2 < 0.6 {
+                    (Prop::Tropical, 11.8)
+                } else {
+                    (Prop::BroadleafLarge, 8.4)
+                };
+                let shade = 0.8 + r2 * 0.3;
                 put(
                     m,
-                    &cube,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(0.6, 0.6, height * 0.6),
-                        Quat::IDENTITY,
-                        p + Vec3::Z * height * 0.3,
-                    ),
-                    [0.36, 0.25, 0.17],
-                );
-                put(
-                    m,
-                    &cube,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(spread, spread * 0.85, height * 0.35),
-                        Quat::from_rotation_z(r1 * 3.0),
-                        p + Vec3::Z * height * 0.78,
-                    ),
-                    [0.13, 0.38, 0.14].map(|c| c * shade),
+                    prop.mesh(),
+                    stand(p, r1 * 9.0, height / tall),
+                    [shade; 3],
                 );
             }
             Biome::Desert | Biome::Canyon | Biome::Pass
                 if biome != Biome::Pass || h > 60.0 || r1 < 0.5 =>
             {
-                // A weathered rock.
-                let s = 1.5 + r1 * 3.0;
-                let t = Mat4::from_scale_rotation_translation(
-                    Vec3::new(s * 1.4, s, s * 0.8),
-                    Quat::from_rotation_z(r2 * 3.0),
-                    p + Vec3::Z * s * 0.25,
-                );
-                let col = match biome {
-                    Biome::Pass => [0.48, 0.47, 0.48],
-                    _ => [0.66, 0.38, 0.24],
+                // A weathered rock, a cactus in the desert, now and then a sandstone stack in the canyons.
+                let (prop, s) = match biome {
+                    Biome::Desert if r1 < 0.35 => (Prop::Cactus, 0.8 + r2 * 0.6),
+                    Biome::Canyon if r1 < 0.06 => (Prop::Sandstone, 0.6 + r2 * 0.5),
+                    Biome::Pass if h > 120.0 => (Prop::RockSnowy, 1.0 + r1 * 1.8),
+                    _ if r1 < 0.5 => (Prop::RockLarge, 0.4 + r1 * 0.9),
+                    _ => (Prop::Rock, 1.0 + r1 * 1.8),
                 };
-                put(m, &cube, t, col);
+                let col = match (biome, prop) {
+                    (_, Prop::Cactus) => [1.0; 3],
+                    (Biome::Pass, _) => [0.85; 3],
+                    _ => [1.15, 0.78, 0.6],
+                };
+                put(
+                    m,
+                    prop.mesh(),
+                    stand(p - Vec3::Z * 0.2 * s, r2 * 9.0, s),
+                    col,
+                );
             }
             Biome::Volcanic | Biome::Dunes => {
                 // Basalt spires (and the odd dark rock in the sand).
@@ -668,37 +765,32 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
                 );
             }
             Biome::Tundra => {
-                // Stunted dark spruce, frosted.
+                // Stunted spruce, frosted.
                 let height = 3.0 + r1 * 4.0;
                 put(
                     m,
-                    &cone,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(height * 0.4, height * 0.4, height),
-                        Quat::IDENTITY,
-                        p,
-                    ),
-                    [0.12, 0.2, 0.18].map(|c| c * (0.8 + r2 * 0.4)),
+                    Prop::PineSnowy.mesh(),
+                    stand(p, r2 * 9.0, height / 9.7),
+                    [0.8 + r2 * 0.4; 3],
                 );
             }
             Biome::Marsh => {
-                // A clump of reeds, the odd one tall with a dark seed head; never standing in open water.
+                // A clump of reeds, never standing in open water; now and then a bush.
                 if e.water(x, y).is_some() {
                     continue;
                 }
-                for i in 0..5 {
-                    let a = (r1 * 6.0 + i as f32 * 1.3).sin();
-                    let b = (r2 * 6.0 + i as f32 * 2.1).cos();
-                    let tall = 1.4 + (i as f32 * 0.37 + r1).fract() * 1.6;
+                if r1 < 0.2 {
+                    put(m, Prop::Bush.mesh(), stand(p, r2 * 9.0, 0.8 + r2), [0.9; 3]);
+                    continue;
+                }
+                for i in 0..4 {
+                    let a = r1 * 6.0 + i as f32 * 1.6;
+                    let off = Vec3::new(a.cos(), a.sin(), 0.0) * (0.6 + r2);
                     put(
                         m,
-                        &cube,
-                        Mat4::from_scale_rotation_translation(
-                            Vec3::new(0.12, 0.12, tall),
-                            Quat::IDENTITY,
-                            p + Vec3::new(a * 1.2, b * 1.2, tall * 0.5),
-                        ),
-                        [0.48, 0.46, 0.22],
+                        Prop::Reeds.mesh(),
+                        stand(p + off, a, 0.9 + (i as f32 * 0.37 + r1).fract() * 0.8),
+                        [1.0; 3],
                     );
                 }
             }
@@ -718,65 +810,32 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
             }
             Biome::Alpine if h > 40.0 => {}
             _ => {
-                let tall = if matches!(biome, Biome::Alpine | Biome::Pass) {
-                    1.6
-                } else {
-                    1.0
-                };
-                let height = (5.0 + r1 * 6.0) * tall;
-                let radius = height * (0.35 + r2 * 0.15) / tall;
+                let alpine = matches!(biome, Biome::Alpine | Biome::Pass);
+                let height = (5.0 + r1 * 6.0) * if alpine { 1.6 } else { 1.0 };
                 let shade = 0.8 + r2 * 0.3;
-                let green = if matches!(biome, Biome::Alpine | Biome::Pass) {
-                    [0.10, 0.30, 0.18]
-                } else {
-                    [0.16, 0.42, 0.2]
-                };
-                put(
-                    m,
-                    &cube,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(0.5, 0.5, height * 0.3),
-                        Quat::IDENTITY,
-                        p + Vec3::Z * height * 0.15,
-                    ),
-                    [0.4, 0.28, 0.18],
-                );
-                if tall > 1.0 || biome == Biome::Forest && r1 < 0.5 {
-                    // A conifer in three tiers, each a little turned, so the outline is ragged, not a cone.
-                    for t in 0..3 {
-                        let f = t as f32 / 3.0;
-                        put(
-                            m,
-                            &cone,
-                            Mat4::from_scale_rotation_translation(
-                                Vec3::new(radius * 2.0, radius * 2.0, height * 0.5)
-                                    * (1.0 - f * 0.3),
-                                Quat::from_rotation_z(r2 * 7.0 + t as f32),
-                                p + Vec3::Z * height * (0.18 + f * 0.3),
-                            ),
-                            green.map(|c| c * shade * (0.9 + f * 0.2)),
-                        );
-                    }
-                } else {
-                    // A broadleaf: a cluster of leafy masses round the top of the trunk.
-                    for t in 0..4 {
-                        let a = r1 * 9.0 + t as f32 * 1.7;
-                        let off = Vec3::new(a.cos(), a.sin(), 0.0) * radius * 0.45;
-                        let s = radius * (0.95 - t as f32 * 0.12);
-                        put(
-                            m,
-                            &cube,
-                            Mat4::from_scale_rotation_translation(
-                                Vec3::new(s * 1.3, s * 1.2, s * 0.9),
-                                Quat::from_rotation_z(a)
-                                    * Quat::from_rotation_x(0.3 * (t as f32 - 1.5)),
-                                p + off * (t.min(3) as f32 / 3.0)
-                                    + Vec3::Z * height * (0.55 + 0.12 * t as f32),
-                            ),
-                            green.map(|c| c * shade * (0.85 + 0.1 * t as f32)),
-                        );
-                    }
+                let conifer = alpine || biome == Biome::Forest && r1 < 0.5;
+                // Now and then a bush instead, in the open country.
+                if !conifer && r2 < 0.15 {
+                    put(
+                        m,
+                        Prop::Bush.mesh(),
+                        stand(p, r1 * 9.0, 0.8 + r1),
+                        [shade; 3],
+                    );
+                    continue;
                 }
+                let (prop, tall) = match (conifer, r2 < 0.5) {
+                    (true, true) => (Prop::PineTall, 13.4),
+                    (true, false) => (Prop::Pine, 10.6),
+                    (false, true) => (Prop::Broadleaf, 8.1),
+                    (false, false) => (Prop::BroadleafLarge, 8.4),
+                };
+                let col = if alpine {
+                    [0.75 * shade, 0.9 * shade, 0.85 * shade]
+                } else {
+                    [shade; 3]
+                };
+                put(m, prop.mesh(), stand(p, r1 * 9.0 + r2, height / tall), col);
             }
         }
     }
@@ -960,8 +1019,18 @@ fn road_kind_code(kind: RoadKind) -> f32 {
 
 /// Parapet blocks on the drop-off side of mountain roads (ghats and passes), painted in alternating yellow and
 /// white as on Indian ghat roads. Only scenery: the physics does not know about them.
-pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut MeshData) {
+///
+/// `own` is the road these samples are on (as [`Endless::nearest`] numbers them): nothing is set down on another
+/// road's asphalt, as where the two legs of a junction still overlap.
+pub fn roadside(
+    e: &Endless,
+    own: usize,
+    pts: &[RoadPoint],
+    tunnels: &[(f64, f64)],
+    m: &mut MeshData,
+) {
     const OUT: f64 = EDGE + 0.9;
+    let free = |x: f64, y: f64| !crate::gore::on_other_road(e, own, x, y, -1.0);
     let cube = MeshData::unit_box();
     for (i, p) in pts.iter().enumerate().step_by(2) {
         // The city has pavements and the tunnels walls instead.
@@ -971,7 +1040,7 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
         let left = [-p.dir[1], p.dir[0]];
         // Over a river or lake the road is a bridge: a girder down each side and a parapet on top.
         if e.bridge(p) {
-            bridge_span(p, m);
+            bridge_span(p, &free, m);
             continue;
         }
         let mountain =
@@ -983,7 +1052,7 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
             // Round the outside of a hairpin too, as on real ghats.
             let outside_pin = p.hairpin && side * p.curvature < 0.0;
             if !mountain || (at(14.0) > p.z - 3.0 && !outside_pin) {
-                marker_post(e, p, side, m);
+                marker_post(e, p, side, &free, m);
                 continue;
             }
             let k = (p.s / STEP).round() as i64 + i as i64;
@@ -997,6 +1066,9 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
                 (p.pos[1] + left[1] * OUT * side) as f32,
                 p.z as f32 + 0.22,
             );
+            if !free(pos.x as f64, pos.y as f64) {
+                continue;
+            }
             let t = Mat4::from_scale_rotation_translation(
                 Vec3::new(1.1, 0.3, 0.45),
                 Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32),
@@ -1016,7 +1088,7 @@ pub fn roadside(e: &Endless, pts: &[RoadPoint], tunnels: &[(f64, f64)], m: &mut 
 }
 
 /// Two samples' worth of bridge at `p`: girders under the deck's edges and parapets along them.
-fn bridge_span(p: &RoadPoint, m: &mut MeshData) {
+fn bridge_span(p: &RoadPoint, free: &dyn Fn(f64, f64) -> bool, m: &mut MeshData) {
     let cube = MeshData::unit_box();
     let left = [-p.dir[1], p.dir[0]];
     let yaw = Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32);
@@ -1028,6 +1100,9 @@ fn bridge_span(p: &RoadPoint, m: &mut MeshData) {
             (p.pos[1] + left[1] * o) as f32,
             p.z as f32,
         );
+        if !free(at.x as f64, at.y as f64) {
+            continue;
+        }
         for (size, dz, col) in [
             ([len, 0.6, 1.6], -1.6, [0.35, 0.34, 0.33]),
             ([len, 0.35, 0.9], 0.0, [0.62, 0.60, 0.56]),
@@ -1069,7 +1144,13 @@ const POST_EVERY: f64 = 20.0;
 /// A white marker post with a reflector beside the road every [`POST_EVERY`] m, as on country roads. Posts
 /// passing at a steady rhythm are one of the clearest cues of speed: at 100 km/h about one and a half go by a
 /// second, at 200 km/h about three. Only scenery: the physics does not know about them.
-fn marker_post(e: &Endless, p: &RoadPoint, side: f64, m: &mut MeshData) {
+fn marker_post(
+    e: &Endless,
+    p: &RoadPoint,
+    side: f64,
+    free: &dyn Fn(f64, f64) -> bool,
+    m: &mut MeshData,
+) {
     let k = (p.s / STEP).round() as i64;
     if k.rem_euclid((POST_EVERY / STEP) as i64) != 0 {
         return;
@@ -1080,6 +1161,9 @@ fn marker_post(e: &Endless, p: &RoadPoint, side: f64, m: &mut MeshData) {
         p.pos[0] + left[0] * OUT * side,
         p.pos[1] + left[1] * OUT * side,
     );
+    if !free(x, y) {
+        return;
+    }
     let ground = e.land(x, y).min(p.z + 0.5).max(p.z - 1.5) as f32;
     let yaw = Quat::from_rotation_z(p.dir[1].atan2(p.dir[0]) as f32);
     let cube = MeshData::unit_box();
@@ -1150,6 +1234,8 @@ pub struct EndlessScene {
     remote: Option<Remote>,
     /// Where the car was at the last update: x, y and distance along the road.
     car: [f64; 3],
+    /// The land wanted round the car then.
+    reach: Reach,
 }
 
 /// Build jobs handed to a [`WorldBuilder`] on another thread: those not yet sent, and those sent and not back.
@@ -1160,12 +1246,25 @@ struct Remote {
 }
 
 /// How many build jobs may be out at once: enough to keep a worker busy, few enough that the nearest go first.
-const IN_FLIGHT: usize = 12;
+const IN_FLIGHT: usize = 24;
+/// Sorts finer detail for land already there after every gap.
+const GAP_FIRST: f64 = 1e6;
+/// How far either side of the road a junction's decision can change the land, m.
+const REDO_REACH: f64 = 260.0;
 
 impl EndlessScene {
     pub fn new(seed: u64) -> Self {
+        Self::on(Endless::new(seed))
+    }
+
+    /// The open world of `seed` (see [`Endless::world`]).
+    pub fn world(seed: u64) -> Self {
+        Self::on(Endless::world(seed))
+    }
+
+    fn on(road: Endless) -> Self {
         Self {
-            road: Endless::new(seed),
+            road,
             tiles: HashMap::new(),
             chunks: HashMap::new(),
             spur_chunks: HashMap::new(),
@@ -1178,6 +1277,7 @@ impl EndlessScene {
             forks: Vec::new(),
             remote: None,
             car: [0.0; 3],
+            reach: Reach::default(),
         }
     }
 
@@ -1244,11 +1344,10 @@ impl EndlessScene {
 
     /// Whether a job's place is still in view and not built yet at that detail.
     fn wanted(&self, job: Job) -> bool {
-        let [cx, cy, s] = self.car;
+        let s = self.car[2];
         match job {
             Job::Tile { ix, iy, cell } => {
-                let d = ((ix as f64 + 0.5) * TILE - cx).hypot((iy as f64 + 0.5) * TILE - cy);
-                d <= VIEW + TILE
+                self.reach.outside(ix, iy) <= TILE
                     && self
                         .tiles
                         .get(&(ix, iy))
@@ -1259,8 +1358,7 @@ impl EndlessScene {
                 (lo..=hi).contains(&k) && !self.chunks.contains_key(&k)
             }
             Job::Spur { id, k } => {
-                !self.spur_chunks.contains_key(&(id, k))
-                    && self.road.spurs().any(|sp| sp.1.id == id)
+                !self.spur_chunks.contains_key(&(id, k)) && branch_line(&self.road, id).is_some()
             }
         }
     }
@@ -1279,7 +1377,7 @@ impl EndlessScene {
         }
         let built = match job {
             Job::Chunk(k) => build_chunk(&mut self.road, k),
-            Job::Spur { id, k } => build_spur(&self.road, id, k),
+            Job::Spur { id, k } => build_road(&mut self.road, id, k),
             Job::Tile { ix, iy, cell } => Some(build_tile(&self.road, ix, iy, cell)),
         };
         if let Some(b) = built {
@@ -1375,13 +1473,21 @@ impl EndlessScene {
         more: &mut dyn FnMut() -> bool,
     ) -> usize {
         let (cx, cy) = (car.x as f64, car.y as f64);
+        // The open world: load the roads round the car and drive the nearest (its distances are its own).
+        let main_before = self.road.main_id();
+        self.road.aim(cx, cy);
+        if self.road.main_id() != main_before {
+            if let Some(s) = self.road.locate(cx, cy, 1e5) {
+                self.s = s;
+            }
+        }
         if let Some(s) = self.road.locate_near(cx, cy, 300.0, self.s) {
             self.s = s;
         }
         self.car = [cx, cy, self.s];
         // Road for blending the land up to the far edge of the view, and kept well behind.
-        self.road.ensure_x(cx + VIEW + TILE + 100.0);
-        self.road.ensure(self.s + 1.6 * VIEW);
+        self.road.ensure_x(cx + AHEAD + 100.0);
+        self.road.ensure(self.s + AHEAD);
         self.road.trim(self.s - 2500.0);
 
         // A junction was decided: the road past it is the other leg now, and places past it are known. Rebuild
@@ -1417,9 +1523,25 @@ impl EndlessScene {
                         self.free.extend(c.glow);
                     }
                 }
-                for (&(ix, iy), t) in self.tiles.iter_mut() {
-                    let d = ((ix as f64 + 0.5) * TILE - cx).hypot((iy as f64 + 0.5) * TILE - cy);
-                    if d > 300.0 {
+                // Only the land beside the road from the split on can have changed (the leg taken is the road now,
+                // and the road past where both legs stopped is new): rebuild those tiles, keep the rest.
+                let mut redo = HashSet::new();
+                let mut at = j.s - 250.0;
+                while let Some(p) = self.road.at(at) {
+                    let r = REDO_REACH;
+                    for iy in ((p.pos[1] - r) / TILE).floor() as i32
+                        ..=((p.pos[1] + r) / TILE).floor() as i32
+                    {
+                        for ix in ((p.pos[0] - r) / TILE).floor() as i32
+                            ..=((p.pos[0] + r) / TILE).floor() as i32
+                        {
+                            redo.insert((ix, iy));
+                        }
+                    }
+                    at += 32.0;
+                }
+                for (k, t) in self.tiles.iter_mut() {
+                    if redo.contains(k) {
                         t.cell = -1.0;
                     }
                 }
@@ -1449,6 +1571,10 @@ impl EndlessScene {
         self.road
             .ensure(((hi + 1) * CHUNK as u64) as f64 * STEP + PLACES_AHEAD);
         for k in lo..=hi {
+            // The open world draws every road alike, below.
+            if self.road.is_world() {
+                break;
+            }
             if self.chunks.contains_key(&k) || k * (CHUNK as u64) < first {
                 continue;
             }
@@ -1470,6 +1596,32 @@ impl EndlessScene {
                     continue;
                 }
                 wanted.push((j.id, k));
+            }
+        }
+        // The open world's roads (the one driven too): the chunks of each within view of the car.
+        if self.road.is_world() {
+            let main = self.road.main_id().map(|id| (id, self.road.line()));
+            for (id, line) in main
+                .into_iter()
+                .chain(self.road.streets().map(|(id, l, _)| (id, l)))
+            {
+                for k in chunks_near(line, cx, cy, VIEW.max(LEAD + LEAD_R)) {
+                    wanted.push((id, k));
+                }
+            }
+        }
+        // The town streets, a chunk at a time like the branches.
+        for (id, line, _) in self.road.streets() {
+            if self.road.is_world() {
+                break;
+            }
+            let s0 = line.points().front().map_or(0.0, |p| p.s);
+            for k in lo..=hi {
+                let (a, b) = (k as f64 * span, (k + 1) as f64 * span);
+                if b < s0 || a > line.end_s() {
+                    continue;
+                }
+                wanted.push((id, k));
             }
         }
         let stale: Vec<(i64, u64)> = self
@@ -1525,16 +1677,23 @@ impl EndlessScene {
             self.wonders.insert(d.region, (m, g));
         }
 
-        // Land tiles within view, at the detail their distance calls for.
-        let r = (VIEW / TILE).ceil() as i32 + 1;
-        let (tx, ty) = ((cx / TILE).floor() as i32, (cy / TILE).floor() as i32);
+        // Land tiles within reach (mostly ahead), at the detail their distance from the car calls for.
+        let lead = self
+            .road
+            .at(self.s + LEAD)
+            .map_or([cx, cy], |p| [p.pos[0], p.pos[1]]);
+        self.reach = Reach {
+            car: [cx, cy],
+            lead,
+        };
+        let reach = self.reach;
         let centre =
             |ix: i32, iy: i32| ((ix as f64 + 0.5) * TILE - cx).hypot((iy as f64 + 0.5) * TILE - cy);
         let gone: Vec<(i32, i32)> = self
             .tiles
             .keys()
             .copied()
-            .filter(|&(ix, iy)| centre(ix, iy) > VIEW + TILE)
+            .filter(|&(ix, iy)| reach.outside(ix, iy) > TILE)
             .collect();
         for k in gone {
             if let Some(t) = self.tiles.remove(&k) {
@@ -1542,27 +1701,27 @@ impl EndlessScene {
                 self.free.extend(t.glow);
             }
         }
-        // Nearest first, measured from a little up the road, so the land the car is heading into comes first.
+        // Gaps first (land not there at all), nearest the way the car is heading first; then finer detail for
+        // land already there, nearest the car first.
         let ahead = self
             .road
             .at(self.s + TILE)
             .map_or([cx, cy], |p| [p.pos[0], p.pos[1]]);
         let mut want: Vec<(f64, i32, i32, f64)> = Vec::new();
-        for iy in ty - r..=ty + r {
-            for ix in tx - r..=tx + r {
-                let d = centre(ix, iy);
-                if d > VIEW + TILE * 0.7 {
-                    continue;
-                }
-                let had = self.tiles.get(&(ix, iy)).map(|t| t.cell);
-                let cell = cell_keep(d, had);
-                if had == Some(cell) {
-                    continue;
-                }
-                let near = ((ix as f64 + 0.5) * TILE - ahead[0])
-                    .hypot((iy as f64 + 0.5) * TILE - ahead[1]);
-                want.push((near.min(d), ix, iy, cell));
+        for (ix, iy) in reach.tiles() {
+            let d = centre(ix, iy);
+            let had = self.tiles.get(&(ix, iy)).map(|t| t.cell);
+            let cell = cell_keep(d, had);
+            if had == Some(cell) {
+                continue;
             }
+            let near =
+                ((ix as f64 + 0.5) * TILE - ahead[0]).hypot((iy as f64 + 0.5) * TILE - ahead[1]);
+            let key = match had {
+                None => near.min(d),
+                Some(_) => GAP_FIRST + d,
+            };
+            want.push((key, ix, iy, cell));
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut built = 0;
@@ -1882,7 +2041,8 @@ fn build_chunk(road: &mut Endless, k: u64) -> Option<Built> {
     let mut b = Built::new(Job::Chunk(k), road.version());
     let (surface, mut mesh) = road_mesh(&pts);
     b.road = surface;
-    roadside(road, &pts, &tunnels, &mut mesh);
+    crate::gore::clip_paint(road, 0, &mut mesh);
+    roadside(road, 0, &pts, &tunnels, &mut mesh);
     crate::landmarks::landmarks(road, k, &pts, &mut mesh, &mut b.glow);
     crate::places::places(road, &pts, &tunnels, &mut mesh);
     cover(road, k, &pts, &tunnels, &mut mesh);
@@ -1902,8 +2062,43 @@ fn build_chunk(road: &mut Endless, k: u64) -> Option<Built> {
 }
 
 /// Build chunk `k` of the branch road at junction `id`.
+/// The line of branch road or town street `id`, its number (as [`Endless::nearest`] counts lines) and how far
+/// below the road it leaves it is drawn, m.
+fn branch_line(road: &Endless, id: i64) -> Option<(&apex_spec::endless::Line, usize, f64)> {
+    if road.main_id() == Some(id) {
+        return Some((road.line(), 0, 0.0));
+    }
+    if let Some(i) = road.spurs().position(|sp| sp.1.id == id) {
+        let (line, _, _) = road.spurs().nth(i)?;
+        return Some((line, 1 + i, 0.03));
+    }
+    let (_, line, cross) = road.streets().find(|st| st.0 == id)?;
+    // Streets along the road sit a hair below those across it, so the two never fight where they cross.
+    Some((line, road.street_line(id)?, if cross { 0.03 } else { 0.05 }))
+}
+
+/// Build chunk `k` of branch road, town street or (in the open world) road `id`. Every road of the open world is
+/// built in full, roadside, places and cities included, just as the road driven is.
+pub fn build_road(road: &mut Endless, id: i64, k: u64) -> Option<Built> {
+    if !road.is_world() {
+        return build_spur(road, id, k);
+    }
+    let was = road.main_id();
+    if !road.swap_main(id) {
+        return None;
+    }
+    let built = build_chunk(road, k).map(|mut b| {
+        b.job = Job::Spur { id, k };
+        b
+    });
+    if let Some(w) = was {
+        road.swap_main(w);
+    }
+    built
+}
+
 fn build_spur(road: &Endless, id: i64, k: u64) -> Option<Built> {
-    let (line, _, _) = road.spurs().find(|sp| sp.1.id == id)?;
+    let (line, own, below) = branch_line(road, id)?;
     let mut pts: Vec<RoadPoint> = (0..=CHUNK)
         .filter_map(|i| line.at((k * CHUNK as u64 + i as u64) as f64 * STEP))
         .collect();
@@ -1912,13 +2107,23 @@ fn build_spur(road: &Endless, id: i64, k: u64) -> Option<Built> {
     }
     // A hair below the road it leaves, so the two never fight where they overlap at the split.
     for p in &mut pts {
-        p.z -= 0.03;
+        p.z -= below;
     }
     let mut b = Built::new(Job::Spur { id, k }, road.version());
-    let (surface, mut mesh) = road_mesh(&pts);
+    let (surface, mut paint) = road_mesh(&pts);
     b.road = surface;
-    roadside(road, &pts, &[], &mut mesh);
-    b.mesh = mesh;
+    crate::gore::clip_paint(road, own, &mut paint);
+    let mut mesh = MeshData::default();
+    roadside(road, own, &pts, &[], &mut mesh);
+    // The divider between this leg and the road's.
+    if let Some(g) = road.gores().find(|g| g.junction.id == id) {
+        let (s0, s1) = (pts[0].s, pts[pts.len() - 1].s);
+        let mut glow = MeshData::default();
+        crate::gore::draw(g, s0, s1, &mut paint, &mut mesh, &mut glow);
+        b.glow = glow;
+    }
+    paint.append(&mesh, Mat4::IDENTITY);
+    b.mesh = paint;
     Some(b)
 }
 
@@ -1943,14 +2148,31 @@ impl WorldBuilder {
         Self { road, applied: 0 }
     }
 
+    /// A builder for the open world of `seed`.
+    pub fn world(seed: u64) -> Self {
+        Self {
+            road: Endless::world(seed),
+            applied: 0,
+        }
+    }
+
     /// Build `job` as the scene would with the car at `car` (`[x, y, s]`), after the junctions `forks` decided
     /// on the page (all of them so far, in order). None when it cannot be built (yet), or the forks don't match.
     pub fn build(&mut self, job: Job, forks: &[(i64, bool)], car: [f64; 3]) -> Option<Built> {
-        let [cx, _, s] = car;
+        let [cx, cy, s] = car;
+        if self.road.is_world() {
+            // The open world holds the roads round the car: the same as the page's, given the same car.
+            self.road.aim(cx, cy);
+            return match job {
+                Job::Chunk(_) => None,
+                Job::Spur { id, k } => build_road(&mut self.road, id, k),
+                Job::Tile { ix, iy, cell } => Some(build_tile(&self.road, ix, iy, cell)),
+            };
+        }
         // Generate what the scene had, taking each junction the page took as the road reaches it.
         loop {
-            self.road.ensure_x(cx + VIEW + TILE + 100.0);
-            self.road.ensure(s + 1.6 * VIEW);
+            self.road.ensure_x(cx + AHEAD + 100.0);
+            self.road.ensure(s + AHEAD);
             if let Job::Chunk(k) = job {
                 self.road
                     .ensure(((k + 1) * CHUNK as u64) as f64 * STEP + PLACES_AHEAD);
@@ -1977,6 +2199,63 @@ impl WorldBuilder {
     }
 }
 
+/// Builds a seed's world for `length` m as the game does, taking each junction's branch when `pick(id)` says so,
+/// and checks everything built against the placement rules (see [`crate::rules`]).
+pub fn scan_world(
+    seed: u64,
+    length: f64,
+    pick: impl Fn(i64) -> bool,
+) -> Vec<crate::rules::Violation> {
+    use crate::rules;
+    let mut road = Endless::new(seed);
+    road.set_auto(false);
+    let mut s = 0.0;
+    while s < length {
+        s += 100.0;
+        road.ensure(s + PLACES_AHEAD + AHEAD);
+        if let Some(j) = road.junction() {
+            road.take(j.id, pick(j.id));
+        }
+    }
+    road.ensure_x(road.at(length).map_or(0.0, |p| p.pos[0]) + AHEAD + 100.0);
+    let mut out = Vec::new();
+    let last = (length / STEP) as u64 / CHUNK as u64;
+    for k in 1..last {
+        if let Some(b) = build_chunk(&mut road, k) {
+            rules::check_built(&road, &b, &mut out);
+        }
+        rules::buildings_on_road(&road, k, &mut out);
+    }
+    let spurs: Vec<(i64, f64, f64)> = road
+        .spurs()
+        .map(|(l, j, _)| (j.id, j.s, l.end_s()))
+        .collect();
+    let streets: Vec<(i64, f64, f64)> = road
+        .streets()
+        .map(|(id, l, _)| (id, l.points().front().map_or(0.0, |p| p.s), l.end_s()))
+        .collect();
+    for (id, s0, s1) in spurs.into_iter().chain(streets) {
+        let (k0, k1) = (
+            (s0 / STEP) as u64 / CHUNK as u64,
+            (s1 / STEP) as u64 / CHUNK as u64,
+        );
+        for k in k0..=k1 {
+            if let Some(b) = build_spur(&road, id, k) {
+                rules::check_built(&road, &b, &mut out);
+            }
+        }
+    }
+    for (ix, iy) in rules::tiles_along(&road, 0.0, length, 40.0) {
+        for cell in [4, 16] {
+            let b = build_tile(&road, ix, iy, cell);
+            rules::check_built(&road, &b, &mut out);
+        }
+    }
+    rules::road_in_water(&road, &mut out);
+    rules::junctions_without_divider(&road, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1998,10 +2277,10 @@ mod tests {
         }
         assert_eq!(forks.len(), 1, "no junction in 40 km");
         let s = s + 600.0;
-        page.ensure(s + 1.6 * VIEW);
+        page.ensure(s + AHEAD);
         let p = page.at(s).unwrap();
         let car = [p.pos[0], p.pos[1], s];
-        page.ensure_x(car[0] + VIEW + TILE + 100.0);
+        page.ensure_x(car[0] + AHEAD + 100.0);
         let k = (s / STEP) as u64 / CHUNK as u64;
         let (ix, iy) = (
             (car[0] / TILE).floor() as i32,
@@ -2021,6 +2300,25 @@ mod tests {
             assert_eq!(Built::decode(&b.encode()), Some(b.clone()));
         }
         assert!(Built::decode(&[1, 2, 3]).is_none());
+    }
+
+    #[test]
+    fn placement_rules_hold_across_seeds() {
+        // Everything the world builder makes for a stretch of each seed, junctions taken both ways, checked
+        // against the placement rules: nothing on a road, no water on a road, buildings off the roads, a divider
+        // at every junction. Seed 3 had grass and a level crossing's rails standing on its roads, seed 1 a lake
+        // over its road; both have junctions early on. (`examples/rule_scan` scans many more, longer.)
+        for (seed, km) in [(1u64, 7.0), (3, 6.5)] {
+            for pick in [true, false] {
+                let v = scan_world(seed, km * 1000.0, |id| (id % 2 == 0) == pick);
+                assert!(
+                    v.is_empty(),
+                    "seed {seed}: {} rule breaks, first {:?}",
+                    v.len(),
+                    v.first()
+                );
+            }
+        }
     }
 
     #[test]

@@ -129,7 +129,7 @@ struct PostUniform {
     /// 1 = fully), z = lowest exposure, w = highest exposure.
     exposure: [f32; 4],
     /// HDR: x = 1 with an HDR scene, y = tone-map knee (below it colours pass unchanged), z = raindrops on the lens
-    /// (0 = none), w unused.
+    /// (0 = none), w = speed blur at the edges of the view (0 = off).
     hdr: [f32; 4],
     /// God rays: x = sun/moon shaft strength (0 = off), y = taps towards the sun, z = air thickness for lamp light
     /// (0 = off), w = how many streetlights scatter.
@@ -472,6 +472,8 @@ pub struct Renderer {
     shadow_ranges_scratch: Vec<(MeshId, u32, u32)>,
     targets: Option<Targets>,
     film: crate::film::Film,
+    /// Speed blur at the edges of the view (0 = off, 1 = full; see [`Renderer::set_speed_blur`]).
+    speed_blur: f32,
     prev_view_proj: Option<Mat4>,
     box_mesh: MeshId,
     wheel_mesh: MeshId,
@@ -1048,6 +1050,7 @@ impl Renderer {
             shadow_ranges_scratch: Vec::new(),
             targets: None,
             film: crate::film::Film::OFF,
+            speed_blur: 0.0,
             prev_view_proj: None,
             box_mesh: MeshId(0),
             wheel_mesh: MeshId(0),
@@ -1429,6 +1432,12 @@ impl Renderer {
         }
     }
 
+    /// Speed blur for the next frames: the sides of the view smear outwards from the middle, as at real speed,
+    /// while the middle (the road ahead and the car) stays sharp. 0 = off, 1 = full.
+    pub fn set_speed_blur(&mut self, amount: f32) {
+        self.speed_blur = amount.clamp(0.0, 1.0);
+    }
+
     /// Draw a frame into `target`, a `width` x `height` texture of the renderer's output format.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
@@ -1671,7 +1680,7 @@ impl Renderer {
                 } else {
                     0.0
                 },
-                0.0,
+                if scene.showroom { 0.0 } else { self.speed_blur },
             ],
             shafts: if scene.showroom || self.trace_level == 0 || style.shafts <= 0.0 {
                 [0.0; 4]
@@ -1902,7 +1911,11 @@ impl Renderer {
             pass.set_bind_group(0, &self.shadow_bind, &[]);
             pass.set_vertex_buffer(1, self.shadow_instances.slice(..));
             for &(mesh, start, end) in &self.shadow_ranges_scratch {
-                if let Some(m) = self.meshes[mesh.0 as usize].as_ref() {
+                // An empty mesh (a short town street can give one) has no buffer to bind.
+                if let Some(m) = self.meshes[mesh.0 as usize]
+                    .as_ref()
+                    .filter(|m| m.count > 0)
+                {
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
                     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.count, 0, start..end);
@@ -1966,7 +1979,11 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for &(mesh, start, end) in &self.ranges_scratch {
-                if let Some(m) = self.meshes[mesh.0 as usize].as_ref() {
+                // An empty mesh (a short town street can give one) has no buffer to bind.
+                if let Some(m) = self.meshes[mesh.0 as usize]
+                    .as_ref()
+                    .filter(|m| m.count > 0)
+                {
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
                     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.count, 0, start..end);

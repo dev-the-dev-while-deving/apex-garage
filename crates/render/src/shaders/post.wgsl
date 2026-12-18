@@ -33,7 +33,8 @@ struct Post {
     trace: vec4f,
     // Auto exposure: x = key, y = adaptation (0 = fixed exposure 1), z = lowest, w = highest exposure.
     exposure: vec4f,
-    // x = 1 with an HDR scene (tone map on), y = tone-map knee, z = raindrops on the lens (0 = none).
+    // x = 1 with an HDR scene (tone map on), y = tone-map knee, z = raindrops on the lens (0 = none), w = speed blur
+    // at the edges of the view (0 = off).
     hdr: vec4f,
     // God rays: x = sun (or moon) shaft strength (0 = off), y = taps towards the sun, z = how thick the air is for
     // the lamps' light (0 = off), w = how many streetlights scatter.
@@ -635,6 +636,45 @@ fn motion_blur(pc: vec2i, frag: vec2f, d: f32, c: vec3f) -> vec3f {
     return sum / 6.0;
 }
 
+// Speed blur: at speed the sides of the view smear outwards from the point the road runs to, the way the eye
+// loses the roadside at real speed, while the middle (the road ahead and the car) stays sharp. Taps gather inwards
+// along the line to that point, and the glow of lights is smeared with them, so lamps and signs at the edges
+// streak past.
+fn speed_blur(pc: vec2i, frag: vec2f, uv: vec2f, c: vec3f, amount: f32) -> vec3f {
+    let size = vec2f(p.info.y, p.info.z);
+    // Where the road runs to: far ahead along the camera's level heading (z is up), projected onto the screen.
+    let mid = p.inv_view_proj * vec4f(0.0, 0.0, 1.0, 1.0);
+    let fwd = mid.xyz / mid.w - p.camera_pos.xyz;
+    let level = normalize(vec3f(fwd.xy, 0.0) + vec3f(0.0, 0.0, 1e-4));
+    let far = p.view_proj * vec4f(p.camera_pos.xyz + level * 2000.0, 1.0);
+    var vp = size * 0.5;
+    if (far.w > 0.0) {
+        vp = clamp(vec2f((far.x / far.w * 0.5 + 0.5) * size.x, (0.5 - far.y / far.w * 0.5) * size.y), vec2f(0.0), size);
+    }
+    let off = frag - vp;
+    // An oval that is wider than tall: the sides blur most, the car below the middle stays sharp.
+    let r = length(vec2f(off.x, off.y * 1.6)) / size.y;
+    let edge = smoothstep(0.2, 0.8, r);
+    let len = amount * edge * size.y * 0.075;
+    if (len < 0.75) {
+        return c;
+    }
+    let dir = -normalize(off + vec2f(1e-3, 0.0));
+    // Only the scene itself is smeared: what this pixel had added on top (bloom, haze, reflections, outlines) is
+    // kept as the difference from its plain colour, so there is no seam where the blur begins.
+    let base = scene_at(pc);
+    var sum = base;
+    var glow = vec3f(0.0);
+    let taps = 8;
+    for (var k = 1; k <= taps; k++) {
+        let t = f32(k) / f32(taps);
+        let q = frag + dir * len * t;
+        sum += scene_at(vec2i(floor(q)));
+        glow += textureSampleLevel(bloom_tex, bloom_smp, q / size, 0.0).rgb * (1.0 - t);
+    }
+    return max(c + sum / f32(taps + 1) - base + glow * (0.06 * amount * edge), vec3f(0.0));
+}
+
 // Depth of field: a small disc blur that grows away from the focus distance (far more than near). Taps much
 // nearer than this pixel are left out, so a sharp car doesn't bleed into the blurred land behind it.
 fn depth_of_field(pc: vec2i, d: f32, c: vec3f) -> vec3f {
@@ -944,6 +984,11 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     }
     if (p.night.y > 0.0) {
         c = max(c + light_trail(frag.xy, select(dc_raw, 60.0, is_sky), uv) * p.night.y, vec3f(0.0));
+    }
+
+    // Speed blur at the edges of the view, before the film look and the palette (so it snaps to the palette too).
+    if (p.hdr.w > 0.0) {
+        c = speed_blur(pc, frag.xy, uv, c, p.hdr.w);
     }
 
     // Film look: blur, flare and grade before the palette, so they snap to its colours like everything else.

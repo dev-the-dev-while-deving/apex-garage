@@ -8,6 +8,7 @@ use apex_spec::city::{District, Lot, LotKind};
 use apex_spec::endless::{Biome, Endless, RoadPoint, ROAD_WIDTH, STEP};
 
 use crate::mesh::MeshData;
+use crate::props::Prop;
 use crate::scene::{DrawItem, MeshId};
 use crate::street::StreetLamp;
 
@@ -54,6 +55,7 @@ const PAVE: f32 = apex_spec::city::PAVE as f32;
 
 /// The street itself, both sides: pavements, streetlights and a row of buildings with lit windows, shopfronts,
 /// neon signs (which also light the street) and beacons on the towers.
+#[allow(clippy::too_many_arguments)]
 fn streets(
     points: &[[f64; 5]],
     step: f64,
@@ -62,6 +64,7 @@ fn streets(
     lots: &[Lot],
     put: &mut Put,
     lamps: &mut Vec<StreetLamp>,
+    mut props: Option<&mut Props>,
 ) {
     let hw = half_width as f32;
     let pave = PAVE;
@@ -107,6 +110,26 @@ fn streets(
                     [0.22, 0.22, 0.24, 1.0],
                 );
             }
+            if let Some(pr) = props.as_deref_mut() {
+                // Model street furniture: a dumpster, a bench, a hydrant at the kerb, a crossing light.
+                let back = p + left * side * (hw + pave - 1.0) + f * 4.0;
+                let face = yaw
+                    + if side > 0.0 {
+                        0.0
+                    } else {
+                        std::f32::consts::PI
+                    };
+                match (rng.next() * 6.0) as i32 {
+                    0 => pr.put(Prop::Dumpster, back, face, 0.9, [1.0; 3]),
+                    1 => pr.put(Prop::Bench, back, face, 1.0, [1.0; 3]),
+                    2 => pr.put(Prop::Hydrant, kerb + f * 3.0, yaw, 0.8, [1.0; 3]),
+                    3 if j % 4 == 0 => {
+                        pr.put(Prop::TrafficLight, kerb + f * 5.0, face, 1.0, [1.0; 3])
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             match (rng.next() * 4.0) as i32 {
                 0 => put(
                     p + left * side * (hw + pave - 1.0) + f * 4.0 + Vec3::Z * 0.65,
@@ -146,7 +169,7 @@ fn streets(
     // Buildings: the footprints come from `lots` (shared with the physics); the dressing is decided here.
     for lot in lots {
         if lot.kind != LotKind::Building {
-            dress(lot, rng, put);
+            dress(lot, rng, put, props.as_deref_mut());
             continue;
         }
         {
@@ -400,7 +423,7 @@ const CONTAINERS: [[f32; 3]; 6] = [
 
 /// A harbour lot or an overpass pillar: container stacks (each box with its ribs and doors), a warehouse with a
 /// lit loading door, or a concrete column.
-fn dress(lot: &Lot, rng: &mut Rng, put: &mut Put) {
+fn dress(lot: &Lot, rng: &mut Rng, put: &mut Put, props: Option<&mut Props>) {
     let v2 = |a: [f64; 2]| Vec3::new(a[0] as f32, a[1] as f32, 0.0);
     let (f, out, c) = (v2(lot.along), v2(lot.out), v2(lot.centre));
     let yaw = f.y.atan2(f.x);
@@ -411,6 +434,31 @@ fn dress(lot: &Lot, rng: &mut Rng, put: &mut Put) {
         lot.base as f32,
     );
     match lot.kind {
+        LotKind::Containers if props.is_some() => {
+            // Model containers, two 20 ft boxes to each 40 ft slot, in stacks that step down at the row ends.
+            let pr = props.unwrap();
+            let rows = (d / 2.44).round().max(1.0) as i32;
+            let high = (tall / 2.59).round().max(1.0) as i32;
+            let kinds = [Prop::ContainerA, Prop::ContainerB, Prop::ContainerC];
+            for r in 0..rows {
+                let row = c + out * (-d * 0.5 + 1.22 + r as f32 * 2.44);
+                let top = (high - (rng.next() * 2.0) as i32).max(1);
+                for h in 0..top {
+                    for half in [-3.03f32, 3.03] {
+                        let kind = kinds[(rng.next() * 3.0) as usize % 3];
+                        let col = CONTAINERS[(rng.next() * 6.0) as usize % 6];
+                        let tint = [0.5 + col[0] * 0.7, 0.5 + col[1] * 0.7, 0.5 + col[2] * 0.7];
+                        pr.put(
+                            kind,
+                            row + f * half + Vec3::Z * (z + h as f32 * 2.42),
+                            yaw,
+                            0.99,
+                            tint,
+                        );
+                    }
+                }
+            }
+        }
         LotKind::Containers => {
             let rows = (d / 2.44).round().max(1.0) as i32;
             let high = (tall / 2.59).round().max(1.0) as i32;
@@ -574,6 +622,7 @@ pub fn build(points: &[[f64; 5]], step: f64, half_width: f64, seed: u64, boxes: 
         &lots,
         &mut put,
         &mut city.lamps,
+        None,
     );
     city.items = items;
 
@@ -683,7 +732,15 @@ pub fn endless(
         .collect();
     // The buildings (shared with the physics, so cars hit them).
     let lots = apex_spec::city::endless_lots(e, k, pts);
+    // Nothing of this street's own stands on another road (the town streets crossing it).
+    let off_streets = |x: f32, y: f32, r: f64| {
+        e.distance_to_road_except(0, x as f64, y as f64, ROAD_WIDTH / 2.0 + r)
+            .is_none()
+    };
     let mut put = |at: Vec3, size: Vec3, yaw: f32, color: [f32; 4]| {
+        if !off_streets(at.x, at.y, 0.5 * size.x.max(size.y).min(6.0) as f64 + 0.3) {
+            return;
+        }
         let m = if color[3] == 0.0 {
             &mut *glow
         } else {
@@ -698,6 +755,11 @@ pub fn endless(
     };
     let mut rng = Rng(crate::landmarks::hash(e.seed() ^ 0xC17E, k) | 1);
     let mut street_lamps = Vec::new();
+    let mut props_mesh = MeshData::default();
+    let mut props = Props {
+        m: &mut props_mesh,
+        ok: &|x, y, r| off_streets(x, y, r),
+    };
     streets(
         &points,
         STEP,
@@ -706,11 +768,15 @@ pub fn endless(
         &lots,
         &mut put,
         &mut street_lamps,
+        Some(&mut props),
     );
+    parked_cars(&points, &lots, &mut rng, &mut props);
+    ships(e, pts, &mut rng, &mut props);
     // Streetlights only where the street is open (a tunnel lights itself).
     lamps.extend(street_lamps.into_iter().filter(|l| {
-        e.locate(l.head.x as f64, l.head.y as f64, 12.0)
-            .is_none_or(|s| tunnels.iter().all(|&(a, b)| s < a - 10.0 || s > b + 10.0))
+        off_streets(l.foot.x, l.foot.y, 0.6)
+            && e.locate(l.head.x as f64, l.head.y as f64, 12.0)
+                .is_none_or(|s| tunnels.iter().all(|&(a, b)| s < a - 10.0 || s > b + 10.0))
     }));
 
     // An overpass knot: decks crossing over the road and each other at angles, on the pillars from `lots`.
@@ -854,6 +920,141 @@ pub fn endless(
                     yaw,
                     [1.0, 0.15, 0.12, 0.0],
                 );
+            }
+        }
+    }
+    lit.append(&props_mesh, Mat4::IDENTITY);
+}
+
+/// Where model props go in a city: the mesh, and a test that a spot `r` m round is clear of the other streets.
+pub(crate) struct Props<'a> {
+    pub m: &'a mut MeshData,
+    pub ok: &'a dyn Fn(f32, f32, f64) -> bool,
+}
+
+impl Props<'_> {
+    fn put(&mut self, prop: Prop, at: Vec3, yaw: f32, scale: f32, tint: [f32; 3]) {
+        let r = (prop.size().x.max(prop.size().y) * scale * 0.5).min(6.0) as f64;
+        if (self.ok)(at.x, at.y, r) {
+            prop.put(self.m, at, yaw, scale, tint);
+        }
+    }
+}
+
+/// Whether `(x, y)` is inside a lot's footprint (grown by `pad` m).
+fn in_lot(lots: &[Lot], x: f32, y: f32, pad: f32) -> bool {
+    lots.iter().any(|l| {
+        let d = Vec3::new(x - l.centre[0] as f32, y - l.centre[1] as f32, 0.0);
+        let a = d.x * l.along[0] as f32 + d.y * l.along[1] as f32;
+        let o = d.x * l.out[0] as f32 + d.y * l.out[1] as f32;
+        a.abs() < l.width as f32 * 0.5 + pad && o.abs() < l.depth as f32 * 0.5 + pad
+    })
+}
+
+/// Paint colours for parked cars (night-faded): white, black, silver, red, blue, dark green.
+const PAINT: [[f32; 3]; 6] = [
+    [1.0, 1.0, 1.0],
+    [0.35, 0.35, 0.38],
+    [0.8, 0.82, 0.86],
+    [1.1, 0.5, 0.45],
+    [0.55, 0.7, 1.1],
+    [0.55, 0.8, 0.6],
+];
+
+/// Cars parked off the street, in the gaps between the buildings behind the pavement (never on the road, which
+/// the physics keeps clear).
+fn parked_cars(points: &[[f64; 5]], lots: &[Lot], rng: &mut Rng, props: &mut Props) {
+    let hw = (ROAD_WIDTH / 2.0) as f32;
+    let every = (7.0 / STEP).round().max(1.0) as usize;
+    for i in (0..points.len()).step_by(every) {
+        let q = points[i];
+        let p = Vec3::new(q[0] as f32, q[1] as f32, q[2] as f32);
+        let f = Vec3::new(q[3] as f32, q[4] as f32, 0.0).normalize_or(Vec3::X);
+        let left = Vec3::new(-f.y, f.x, 0.0);
+        for side in [-1.0f32, 1.0] {
+            if rng.next() < 0.55 {
+                continue;
+            }
+            let at = p + left * side * (hw + PAVE + 3.2);
+            if in_lot(lots, at.x, at.y, 1.2) {
+                continue;
+            }
+            let kind = match (rng.next() * 8.0) as i32 {
+                0 => Prop::CarTaxi,
+                1 | 2 => Prop::CarHatch,
+                3 | 4 => Prop::CarWagon,
+                _ => Prop::CarSedan,
+            };
+            let tint = if kind == Prop::CarTaxi {
+                [1.0; 3]
+            } else {
+                PAINT[(rng.next() * 6.0) as usize % 6]
+            };
+            // Nose in, at a slight angle, as people park.
+            let out = left * side;
+            let yaw = out.y.atan2(out.x) + rng.range(-0.12, 0.12);
+            props.put(kind, at - Vec3::Z * 0.05, yaw, 1.0, tint);
+        }
+    }
+}
+
+/// Ships off a city on the coast: a cargo ship moored out in deep water now and then, a tug, buoys.
+fn ships(e: &Endless, pts: &[RoadPoint], rng: &mut Rng, props: &mut Props) {
+    let sea = |x: f32, y: f32| {
+        e.water(x as f64, y as f64).is_some_and(|w| w < -0.9) && e.height(x as f64, y as f64) < -4.0
+    };
+    for side in [-1.0f32, 1.0] {
+        let q = pts[(rng.next() * (pts.len() - 1) as f32) as usize];
+        let f = Vec3::new(q.dir[0] as f32, q.dir[1] as f32, 0.0);
+        let out = Vec3::new(-f.y, f.x, 0.0) * side;
+        let p = Vec3::new(q.pos[0] as f32, q.pos[1] as f32, 0.0);
+        // The first deep water out from the road, then room for the ship beyond it.
+        let Some(shore) = (4..16)
+            .map(|k| k as f32 * 20.0)
+            .find(|&d| sea((p + out * d).x, (p + out * d).y))
+        else {
+            continue;
+        };
+        let at = p + out * (shore + 30.0);
+        let ends = [
+            at + f * 30.0,
+            at - f * 30.0,
+            at + out * 14.0,
+            at - out * 14.0,
+        ];
+        let yaw = f.y.atan2(f.x);
+        // About one stretch of coast in five has a ship; never close to another road (a causeway).
+        if rng.next() < 0.2
+            && ends.iter().all(|c| sea(c.x, c.y))
+            && e.distance_to_road(at.x as f64, at.y as f64, 45.0).is_none()
+        {
+            let kind = if rng.next() < 0.5 {
+                Prop::ShipCargo
+            } else {
+                Prop::ShipCargoB
+            };
+            props.put(
+                kind,
+                at - Vec3::Z * 4.0,
+                yaw + rng.range(-0.1, 0.1),
+                1.0,
+                [0.8; 3],
+            );
+        }
+        let tug = p + out * (shore + 6.0) + f * rng.range(-60.0, 60.0);
+        if sea(tug.x, tug.y) && rng.next() < 0.15 {
+            props.put(
+                Prop::Tug,
+                tug - Vec3::Z * 2.0,
+                rng.range(0.0, 6.3),
+                1.0,
+                [0.85; 3],
+            );
+        }
+        for k in 0..(rng.next() * 3.0) as i32 {
+            let b = p + out * (shore + 4.0) + f * (k as f32 * 45.0 - 45.0);
+            if sea(b.x, b.y) {
+                props.put(Prop::Buoy, b - Vec3::Z * 1.6, 0.0, 1.2, [1.0; 3]);
             }
         }
     }

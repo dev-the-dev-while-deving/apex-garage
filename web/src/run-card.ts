@@ -12,8 +12,6 @@ export interface RunCard {
   code: string;
   link: string;
   date: string;
-  /// Whether this was the day's shared road (see world-code.ts's `dailySeed`).
-  daily: boolean;
 }
 
 /// The big numbers on the card, as `[label, value]`.
@@ -55,7 +53,7 @@ export function drawRunCard(c: RunCard, map: HTMLCanvasElement | null): HTMLCanv
   g.textBaseline = 'top';
   g.fillStyle = '#ff4d6d';
   g.font = font(22);
-  g.fillText(c.daily ? `TONIGHT'S ROAD · ${c.date}` : `NIGHT ${c.night} · ${c.date}`, pad, 70);
+  g.fillText(`NIGHT ${c.night} · ${c.date}`, pad, 70);
   g.fillStyle = '#ffffff';
   g.font = font(64);
   g.fillText('NIGHT RUN', pad, 118);

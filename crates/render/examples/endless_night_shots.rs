@@ -45,7 +45,32 @@ fn main() {
     if std::env::var("APEX_SHAFTS").is_ok_and(|v| v == "0") {
         style.shafts = 0.0;
     }
+    // APEX_SPEED=300 (km/h): shoot the chase view as the game frames it at that speed, with its wider field of view
+    // and the speed blur at the sides (as crates/web's camera_fx works them out at default camera effects).
+    let speed_kmh = std::env::var("APEX_SPEED")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok());
+    let (fov_scale, blur, pull, drop) = match speed_kmh {
+        Some(k) => {
+            let v = k / 3.6;
+            let fast = (v / 70.0).clamp(0.0, 1.0);
+            let top = ((v - 70.0) / 19.0).clamp(0.0, 1.0);
+            // APEX_SPEED_FX=0: the view as it was before the speed stretch and blur, for before/after stills.
+            let old = std::env::var("APEX_SPEED_FX").is_ok_and(|v| v == "0");
+            let kick = 0.3 * fast.powf(1.4)
+                + if old {
+                    0.0
+                } else {
+                    0.15 * top * top * (3.0 - 2.0 * top)
+                };
+            let s = ((v - 33.0) / 50.0).clamp(0.0, 1.0);
+            let blur = if old { 0.0 } else { s * s * (3.0 - 2.0 * s) };
+            (1.0 + 0.6 * kick, blur, 3.5 * fast.powf(1.5), 0.45 * fast)
+        }
+        None => (1.0, 0.0, 0.0, 0.0),
+    };
     let mut gpu = Headless::new().expect("no GPU adapter found");
+    gpu.renderer.set_speed_blur(blur);
     let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
     let boxes = gpu.renderer.box_mesh();
     let mut traffic = traffic::TrafficView::new(&mut gpu.renderer, &gpu.device);
@@ -174,6 +199,9 @@ fn main() {
             spots.push(("fork-far", j.s - 230.0));
             spots.push(("fork", j.s - 165.0));
             spots.push(("fork-split", j.s + 20.0));
+            // The divider: the painted gore opening ahead, then right up to the island's nose.
+            spots.push(("fork-gore", j.s + 60.0));
+            spots.push(("fork-nose", j.s + 85.0));
         }
     }
     // `kit` as the fifth argument: the first few chunks whose landmarks glow (lit hamlets, wind farms, masts).
@@ -333,6 +361,49 @@ fn main() {
             s += 20.0;
         }
     }
+    // APEX_WORLD=1: the open world instead, from the start out of the first city along the road driven.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "1") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (start, heading) = world.road.start().unwrap();
+        let back = (start.dir[1].atan2(start.dir[0]) - heading).cos() < 0.0;
+        for (k, d) in [0.0, 400.0, 1200.0, 2500.0, 4000.0].iter().enumerate() {
+            let name: &'static str = Box::leak(format!("world-{k}").into_boxed_str());
+            spots.push((name, if back { start.s - d } else { start.s + d }));
+        }
+    }
+    // APEX_WORLD=beach: the open world's shore instead, from the first stretches of road with the sea alongside,
+    // looking out over the beach.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "beach") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (start, _) = world.road.start().unwrap();
+        let mut last = f64::MIN;
+        for i in -3000..3000 {
+            let s = start.s + i as f64 * 2.0;
+            let Some(p) = world.road.at(s) else { continue };
+            if s - last < 1500.0 || world.road.sea(p.pos[0], p.pos[1]) > 0.0 {
+                continue;
+            }
+            let l = [-p.dir[1], p.dir[0]];
+            for side in [1.0, -1.0] {
+                let at = |d: f64| [p.pos[0] + l[0] * d * side, p.pos[1] + l[1] * d * side];
+                let (a, b) = (at(70.0), at(400.0));
+                if world.road.sea(a[0], a[1]) < 0.3 && world.road.sea(b[0], b[1]) > 0.7 {
+                    let name: &'static str =
+                        Box::leak(format!("beach-{}", spots.len()).into_boxed_str());
+                    spots.push((name, s));
+                    let t = at(200.0);
+                    looks.push((name, Vec3::new(t[0] as f32, t[1] as f32, -1.0)));
+                    last = s;
+                    break;
+                }
+            }
+            if spots.len() >= 4 {
+                break;
+            }
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 
@@ -405,6 +476,10 @@ fn main() {
                             let e = at + flat * 0.6;
                             let ground = world.road.height(e.x as f64, e.y as f64) as f32;
                             Vec3::new(e.x, e.y, (ground + 2.0).max(t.z + 2.5))
+                        } else if name.starts_with("beach") {
+                            // Over the road's sea side, high enough to clear what stands by it.
+                            let flat = Vec3::new(t.x - at.x, t.y - at.y, 0.0).normalize();
+                            at + flat * 30.0 + Vec3::Z * 22.0
                         } else {
                             at - to * 25.0 + Vec3::Z * 12.0
                         },
@@ -442,7 +517,10 @@ fn main() {
                     target: at + fwd * 40.0,
                     ..Camera::chase(at, fwd, 7.5, 2.4)
                 },
-                _ => Camera::chase(at, fwd, 7.5, 2.4),
+                _ => Camera {
+                    fov_scale,
+                    ..Camera::chase(at, fwd, 7.5 + pull, 2.4 - drop)
+                },
             };
             let mut items = car_items(&dims, &pose, &CarLook::default(), &meshes);
             world.items(&mut items);

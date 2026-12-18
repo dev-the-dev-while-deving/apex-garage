@@ -20,12 +20,13 @@ import { NightMeter, physicsTopic, physicsLesson, type NightMeasures } from './l
 import { OwnMusic, BESIDE_ENGINE } from './own-music.ts';
 import { LiveRadio, STATIONS, station, credit, setPlaylists, playlists, handleFrom, loadPlaylists } from './live-radio.ts';
 import { MusicPanel, type PlayerView } from './player.ts';
-import { dailySeed, worldCode, worldFromUrl, worldLink } from './world-code.ts';
+import { worldCode, worldFromUrl, worldLink } from './world-code.ts';
 import { drawRunCard } from './run-card.ts';
 import { readFork, readPicked, forkSign, lateral, takesRight, record, fitter, REGION_COLOURS, ANNOUNCE_M, type Fork, type MapPoint, type Taken } from './forks.ts';
 import { setupSheet, pick, changes, partsFor, readSetup, figures, downforceKg, type Setup } from './garage.ts';
+import { GaragePerfCache, isPerfCancelled } from './garage-perf.ts';
 import { worldStart, worldPump, worldStats } from './world-build.ts';
-import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, weatherFade, type Sky } from './journey.ts';
+import { skyFor, advanceNight, chapterAt, clockText, nightDone, NIGHT_START, type Sky } from './journey.ts';
 import { SpeedLines } from './speed-fx.ts';
 import { Moments, momentAt, STRETCH_M, MOMENT_NAMES, type MomentKind } from './moments.ts';
 import { treeLayout } from './tree.ts';
@@ -33,14 +34,21 @@ import { tyreVoice, roadVoice, limitCue, shiftOf } from './drive-feel.ts';
 import { TouchControls, buzz, type TouchSteer } from './touch.ts';
 import { type Assists, modeAssists } from './assists.ts';
 import { notify, watchNetwork } from './notice.ts';
-import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, TANK_L, LOW_L, LIMP_THROTTLE, BIOMES } from './roadside.ts';
+import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, LOW_L, LIMP_THROTTLE } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
-import { readWonders, landAreas, nearestUnfound, markFound, parseFound, arrowTo, hint, wonderKey, FOUND_M, HINT_M, KINDS, type WonderAt } from './wonders.ts';
+import { runBoot } from './boot.ts';
+import { paintMap, placeLabels, readMarks, spanText, toMap, fromMap, pickPlace, zoomStep, MAP_PX, SPANS, type MapSource, type View, type Place, type Label } from './world-map.ts';
+import { readRuns, drawMini, goalLine, MINI_PX, MINI_M, type Run, type LandGrid } from './minimap.ts';
+import { readWonders, landAreas, markFound, parseFound, wonderKey, FOUND_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
 
 // Initialize Vercel Web Analytics
 inject();
 watchNetwork();
+
+// Activate the preloaded Google Fonts stylesheet without render-blocking HTML parse or violating CSP.
+const fontsLink = document.getElementById('fonts-css') as HTMLLinkElement | null;
+if (fontsLink && fontsLink.rel !== 'stylesheet') fontsLink.rel = 'stylesheet';
 
 // ---------- Small helpers ----------
 
@@ -48,12 +56,6 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const all = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) =>
   Array.from(root.querySelectorAll(sel)) as T[];
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
-function fmtTime(s: number): string {
-  if (!(s >= 0)) return '-';
-  const m = Math.floor(s / 60);
-  const rest = s - m * 60;
-  return `${m}:${rest.toFixed(2).padStart(5, '0')}`;
-}
 
 // ---------- Modal dialog focus trap & restoration ----------
 
@@ -164,10 +166,6 @@ const flowHud = new FlowHud({
   call: $('flow-call'),
 });
 const hudDeltaEl = $('hud-delta');
-const hudAssistsEl = $('hud-assists');
-const asAbsEl = $('as-abs');
-const asTcEl = $('as-tc');
-const asEscEl = $('as-esc');
 const hudMessageEl = $('hud-message');
 const hudDraftEl = $('hud-draft');
 const hudErsEl = $('hud-ers');
@@ -448,38 +446,66 @@ canvas.addEventListener('webglcontextrestored', () => {
   })();
 });
 
+let workerError: Error | null = null;
+
+function clearPendingCarRequests(err: Error) {
+  garagePerf.cancelPending();
+  for (const w of carWaiting.values()) w.fail(err);
+  carWaiting.clear();
+}
+
+function startWorkers() {
+  workerError = null;
+  worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = onWorker;
+  worker.onerror = (e) => {
+    const err = new Error(`the physics worker stopped: ${e.message || 'unknown error'}`);
+    workerError = err;
+    clearPendingCarRequests(err);
+    fail(err.message);
+  };
+  soundWorker = new Worker(new URL('./sound-worker.js', import.meta.url), { type: 'module' });
+  soundWorker.onmessage = (e) => {
+    if (e.data.error) console.warn('engine sound bake failed:', e.data.error);
+    else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
+  };
+  soundWorker.onerror = (e) => {
+    console.warn('sound worker failed:', e.message || e);
+    bakedFor = null;
+  };
+}
+
 async function boot() {
   const text = $('loading-text');
+  let failed = false;
   try {
-    await init();
-    updateViewSize();
-    text.textContent = 'Starting the graphics…';
-    try {
-      game = await Game.create(canvas);
-    } catch (e) {
-      throw new StartError('graphics', e);
-    }
-    configureRenderer(game);
-    $('backend-tag').textContent = `V1.0 · ${game.backend()} · ${game.hdr()}`;
-    worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = onWorker;
-    worker.onerror = (e) => {
-      const err = new Error(`the physics worker stopped: ${e.message || 'unknown error'}`);
-      for (const w of carWaiting.values()) w.fail(err);
-      carWaiting.clear();
-      fail(err.message);
-    };
-    soundWorker = new Worker(new URL('./sound-worker.js', import.meta.url), { type: 'module' });
-    soundWorker.onmessage = (e) => {
-      if (e.data.error) console.warn('engine sound bake failed:', e.data.error);
-      else if (e.data.id === bakeSeq) audio.setBank(e.data.data as Float32Array);
-    };
-    soundWorker.onerror = (e) => {
-      console.warn('sound worker failed:', e.message || e);
-      bakedFor = null;
-    };
-    text.textContent = 'Building tonight\'s road…';
-    await loadCar();
+    await runBoot({
+      initRenderer: async () => {
+        await init();
+        updateViewSize();
+        if (!failed && !workerError) text.textContent = 'Starting the graphics…';
+        let g: Game;
+        try {
+          g = await Game.create(canvas);
+        } catch (e) {
+          throw new StartError('graphics', e);
+        }
+        game = g;
+        configureRenderer(g);
+        $('backend-tag').textContent = `V1.0 · ${g.backend()} · ${g.hdr()}`;
+        if (!failed && !workerError) text.textContent = 'Building the world…';
+        return g;
+      },
+      startWorkers,
+      loadCar,
+      applyVehicle: (g, v) => {
+        g.set_vehicle(v);
+      },
+      clearPending: (err) => {
+        failed = true;
+        clearPendingCarRequests(err);
+      },
+    });
     // The title screen is the start of tonight's road, built behind the menu.
     prepareTitle();
     show('title');
@@ -536,23 +562,29 @@ function workerCall(op: string, a = '', b = ''): Promise<string> {
 }
 
 /// The one car in the game for now: the F1 car (Dev, 2026-12-11). The player's own designed car replaces it later.
-async function loadCar() {
+async function loadCar(): Promise<string> {
   try {
     const cars = JSON.parse(await workerCall('cars')) as { id: string; name?: string }[];
     const f1 = cars.find((c) => c.id.startsWith('f1'));
     if (!f1) throw new Error('no F1 car in the stock cars');
-    baseVehicle = JSON.stringify(f1);
+    const nextBase = JSON.stringify(f1);
+    if (nextBase !== baseVehicle) {
+      baseVehicle = nextBase;
+      garagePerf.clear();
+    }
     vehicle = baseVehicle;
     try {
       setupFiles = JSON.parse(await workerCall('upgrades', f1.id)) as Record<string, unknown>[];
       vehicle = await buildSetup(drivenSetup);
     } catch (e) {
+      if (workerError) throw workerError;
       console.warn('could not load the setup sheet:', e);
     }
-    $('car-name').textContent = 'F1 CAR';
-    game?.set_vehicle(vehicle);
+    return vehicle;
   } catch (e) {
+    if (workerError) throw workerError;
     console.warn('could not load the F1 car, driving the standard car:', e);
+    return '';
   }
 }
 
@@ -568,6 +600,8 @@ function onWorker(e: MessageEvent) {
   if (m.type === 'state') {
     state = m.state as Float32Array;
     if (m.traffic) { lastTraffic = m.traffic as Float32Array; game?.set_traffic(lastTraffic); }
+    // Cows, rockfall or a train just set up on the road ahead.
+    if (m.news && endlessSeed !== null) flash(m.news as string, 3500);
   } else if (m.type === 'garage') {
     const w = carWaiting.get(m.id);
     carWaiting.delete(m.id);
@@ -611,7 +645,9 @@ window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement && e.target.type === 'range' && k !== 'Escape') return;
   if (inInput) return;
   if (screen === 'pause' && (isOpen($('explorer')) || isOpen($('album')))) {
-    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB') { e.preventDefault(); closePausePanel(); }
+    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB' || k === 'KeyM') { e.preventDefault(); closePausePanel(); }
+    if (isOpen($('explorer')) && (k === 'Equal' || k === 'NumpadAdd')) zoomMap(-1);
+    if (isOpen($('explorer')) && (k === 'Minus' || k === 'NumpadSubtract')) zoomMap(1);
     return;
   }
   if (screen === 'hud' || screen === 'pause') {
@@ -632,9 +668,10 @@ window.addEventListener('keydown', (e) => {
       if (k === 'KeyV') cycleView();
       if (k === 'KeyR') resetCar();
 
-      if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
+      if (endlessSeed !== null && k === 'KeyM') { e.preventDefault(); openMapFromDrive(); return; }
+      if (MUSIC && endlessSeed !== null && k === 'Period') tapeDeck.press('next');
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
-      if (!MUSIC && endlessSeed !== null && k === 'KeyM') musicNext();
+      if (!MUSIC && endlessSeed !== null && k === 'Period') musicNext();
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
       if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
       if (endlessSeed !== null && k === 'KeyB') showAlbum(!isOpen($('album')));
@@ -792,15 +829,22 @@ let endlessRecordShown = false;
 let endlessBiome = 0;
 /// `Biome::City`'s index in `Biome::ALL`, where the street echoes.
 const CITY_BIOME = 7;
+/// Road driven after entering a land before another land counts as entered, m.
+const LAND_SETTLE = 400;
+/// Road over which a land's own sky turns from clear to overcast or back, m.
+const CLOUD_ROLL = 700;
 /// Biomes crossed this run, in order, and the next distance milestone to announce, m.
 let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
 /// The endless run's sky: the clock and the distance it was last moved at, the weather now and the weather it is
 /// rolling in over (since `changedAt`), and the water on the road sent to the physics.
-const journey = { hour: NIGHT_START, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0, tickAt: 0, chapter: '', dawnShown: false, driven: 0,
+const journey = { hour: NIGHT_START, road: 0, odo: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0, tickAt: 0, chapter: '', dawnShown: false, driven: 0,
   /** Seconds of the run (not paused), the clock the weather drifts on; the rain and mist where the car is (eased);
    *  when the weather was last sampled and last announced. */
-  t: 0, rain: 0, fog: 0, sampledAt: 0, toldAt: -1e9 };
+  t: 0, rain: 0, fog: 0, sampledAt: 0, toldAt: -1e9,
+  /** How overcast the land's own sky is (0 clear to 1 cloudy), eased over the road driven; the road distance it
+   *  was last eased at; and where the car last entered a new land (a border is not re-crossed within 400 m). */
+  cloud: 0, cloudAt: 0, landAt: -1e9 };
 /// Postcards stamped on endless runs (all runs, this browser), and the run's roadside stops, fuel and checkpoints.
 let postcards = new Set<string>(loadArray<unknown>('apex.postcards').filter((k): k is string => typeof k === 'string'));
 let roadside = new Roadside(postcards);
@@ -818,8 +862,6 @@ let titleRoad: { seed: number; traffic: number; at: number } | null = null;
 let sharedWorld = worldFromUrl(location.search);
 /// The glide from the title orbit to the chase camera, while it runs.
 let gliding: { from: Orbit; at: number } | null = null;
-/// The sim's clock when this run began: a run carried on from the title screen started its clock there.
-let runClockFrom = 0;
 
 function prepareTitle() {
   if (!worker) return;
@@ -864,18 +906,17 @@ function startEndless() {
   finished = false;
   paused = false;
   racing = true;
+  waypoint = null;
   governor.reset();
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
   if (settings.sound) void audio.start();
   endlessSeed = fromTitle && titleRoad ? titleRoad.seed : sharedWorld ?? (Math.random() * 0xffffffff) >>> 0;
-  dailyRun = endlessSeed === dailySeed(new Date());
   nightNear = 0;
   nightBestStreak = 0;
   roadKind = -1;
   // A shared world is driven once; NEW ROAD after it rolls a fresh one.
   sharedWorld = null;
-  runClockFrom = fromTitle && state ? state[S.simTime] : 0;
   if (fromTitle && titleRoad && state) {
     gliding = { from: titleOrbit(carHeading(state), (performance.now() - titleRoad.at) / 1000), at: performance.now() };
   } else {
@@ -898,9 +939,13 @@ function startEndless() {
   journey.chapter = '';
   journey.dawnShown = false;
   journey.driven = 0;
+  journey.odo = 0;
   journey.t = 0;
   journey.rain = 0;
   journey.fog = 0;
+  journey.cloud = conditions.weather === 'cloudy' ? 1 : 0;
+  journey.cloudAt = 0;
+  journey.landAt = -1e9;
   journey.sampledAt = 0;
   journey.toldAt = -1e9;
   resetForks();
@@ -926,12 +971,8 @@ function startEndless() {
   refreshPlayer();
   if (!gliding) worker.postMessage({ type: 'start', wetness: wetness(), mode, vehicle, endless: endlessSeed, traffic: settings.traffic });
   const label = mode.toUpperCase();
-  txt('hud-mode', `${label} MODE`);
-  $('p-mode').textContent = label;
   showAssistChips();
   txt('hud-delta', '');
-  txt('hud-lap-label', 'KM');
-  txt('hud-laps', '');
   $('hud-offtrack').hidden = true;
   // The run opens on its first title moment (it says what the old start banner did).
   clearTimeout(titleTimer);
@@ -956,8 +997,7 @@ function startEndless() {
 function toggleCinema(on = !cinema.on) {
   const ok = game?.set_cinematic(on, endlessSeed ?? 1) ?? false;
   cinema.set(ok);
-  const b = $('film-btn');
-  b.setAttribute('aria-pressed', String(ok));
+  $('film-btn').setAttribute('aria-pressed', String(ok));
 }
 
 /// A title moment: the region's name fades in and the music swells under it.
@@ -992,7 +1032,6 @@ let nightBestStreak = 0;
 /// The last dawn card's distance and average speed, for the run card.
 let dawnNumbers = { km: 0, kmh: 0 };
 /// Whether tonight is the day's shared road (TONIGHT'S ROAD on the title screen).
-let dailyRun = false;
 
 /// The flow meter: fill the bar and call out each near miss.
 function updateFlowHud() {
@@ -1006,20 +1045,20 @@ function updateFlowHud() {
 
 function updateEndlessHud(s: Float32Array) {
   updateFlowHud();
-  const km = Math.max(0, s[S.road]) / 1000;
+  const km = journey.odo / 1000;
   txt('hud-lap', km.toFixed(km < 10 ? 2 : 1));
-  txt('hud-time', fmtTime(Math.max(0, s[S.simTime] - runClockFrom)));
   const furthest = s[S.furthest];
   if (furthest > endlessBest) {
     endlessBest = furthest;
     if (!endlessRecordShown) { endlessRecordShown = true; flash('NEW RECORD! KEEP GOING', 2500); }
     endlessBestSaver.markDirty(endlessBest);
   }
-  txt('hud-best', `FURTHEST ${(endlessBest / 1000).toFixed(1)} KM`);
   const biome = game?.endless_biome() ?? -1;
   let flashed = true;
-  if (biome >= 0 && biome !== endlessBiome) {
+  // A new land, once the car is properly into it: driving along a border never flips the sky back and forth.
+  if (biome >= 0 && biome !== endlessBiome && s[S.road] - journey.landAt > LAND_SETTLE) {
     endlessBiome = biome;
+    journey.landAt = s[S.road];
     endlessTrail.push(biome);
     // Each land's own sky (clear or overcast); rain and mist are places of their own (Endless::weather_at).
     const sky = cloudOnly(skyFor(endlessSeed ?? 0, endlessTrail.length - 1, biome, conditions.weather));
@@ -1030,7 +1069,7 @@ function updateEndlessHud(s: Float32Array) {
     }
     journey.sky = sky;
     regionTitle(biome, news.replace(' · ', ''));
-  } else if (s[S.road] >= endlessMilestone) {
+  } else if (journey.odo >= endlessMilestone) {
     flash(`${endlessMilestone / 1000} KM · KEEP GOING`, 2000);
     endlessMilestone += 5000;
   } else {
@@ -1088,6 +1127,10 @@ function resetForks() {
   lastCar = null;
   wondersNear = [];
   $('hud-wonder').hidden = true;
+  $('hud-goal').hidden = true;
+  ($('minimap') as HTMLCanvasElement).hidden = true;
+  miniGrid = null;
+  miniRuns = [];
   route = [];
   taken = [];
   tonightMoments = [];
@@ -1167,111 +1210,280 @@ function updateWonders(s: Float32Array) {
   const now = performance.now();
   if (now - wondersAt > 500) {
     wondersAt = now;
-    wondersNear = readWonders(game.endless_wonders(x, y, HINT_M));
+    wondersNear = readWonders(game.endless_wonders(x, y, GOAL_M));
   }
   const world = worldCode(endlessSeed);
-  const box = $('hud-wonder');
-  const near = nearestUnfound(wondersNear, found, world, x, y);
+  // The goal: the nearest wonder not yet found, named, with the minimap's pip on it. Reaching it finds it and the
+  // next one becomes the goal.
+  // A waypoint set on the map comes first: the goal line and the minimap's pip point to it until it is reached.
+  if (waypoint) {
+    const d = Math.hypot(waypoint.x - x, waypoint.y - y);
+    if (d <= WAYPOINT_M) {
+      flash(`ARRIVED · ${waypoint.name}`, 4000);
+      waypoint = null;
+    } else {
+      const goalEl = $('hud-goal');
+      goalEl.hidden = guideRun !== null;
+      txt('hud-goal', goalLine(waypoint.name, d));
+      updateMinimap(x, y, [waypoint.x - x, waypoint.y - y], now);
+      return;
+    }
+  }
+  const near = nearestGoal(wondersNear, world, x, y);
   if (near && near.d <= FOUND_M) {
     const { newKind } = markFound(found, world, near.w);
     saveValue('apex.wonders', found);
     const name = Game.wonder_name(near.w.kind).toUpperCase();
-    flash(newKind ? `NEW WONDER · ${name} · ${found.kinds.length} OF ${KINDS}` : `FOUND · ${name}`, 4000);
-    box.hidden = true;
+    flash(newKind ? `REACHED · ${name} · ${found.kinds.length} OF ${KINDS}` : `REACHED · ${name}`, 4000);
     return;
   }
-  // Not while the first drives' controls guide is up: on a phone on its side the two land on top of each other.
-  box.hidden = !near || guideRun !== null;
-  if (near) txt('hud-wonder', hint(near.d, arrowTo(mapHeading, near.w.x - x, near.w.y - y)));
+  const goalEl = $('hud-goal');
+  goalEl.hidden = !near || guideRun !== null;
+  if (near) txt('hud-goal', goalLine(Game.wonder_name(near.w.kind).toUpperCase(), near.d));
+  updateMinimap(x, y, near ? [near.w.x - x, near.w.y - y] : null, now);
 }
 
-/// The explorer map: the lands around the car, tonight's route and junctions, and the wonders (found ones by
-/// name, the rest as question marks).
+/// How far ahead a wonder can be the goal, m.
+const GOAL_M = 6000;
+
+function nearestGoal(list: readonly WonderAt[], world: string, x: number, y: number): { w: WonderAt; d: number } | null {
+  let best: { w: WonderAt; d: number } | null = null;
+  for (const w of list) {
+    if (found.places.includes(wonderKey(world, w))) continue;
+    const d = Math.hypot(w.x - x, w.y - y);
+    if (d <= GOAL_M && (!best || d < best.d)) best = { w, d };
+  }
+  return best;
+}
+
+// ---------- Minimap (minimap.ts) ----------
+let miniGrid: LandGrid | null = null;
+let miniRuns: Run[] = [];
+let miniRunsAt = -1e9;
+let miniImg: ImageData | null = null;
+/// The land grid round the car: cells of MINI_GRID_CELL m, refreshed once the car is MINI_GRID_MOVE m from its middle.
+const MINI_GRID_N = 48;
+const MINI_GRID_CELL = 25;
+const MINI_GRID_MOVE = 150;
+
+function updateMinimap(x: number, y: number, goal: [number, number] | null, now: number) {
+  const canvas = $('minimap') as HTMLCanvasElement;
+  if (!game) return;
+  canvas.hidden = guideRun !== null;
+  if (canvas.hidden) return;
+  if (!miniGrid || Math.hypot(x - miniGrid.x, y - miniGrid.y) > MINI_GRID_MOVE) {
+    miniGrid = { x, y, cell: MINI_GRID_CELL, n: MINI_GRID_N, land: game.endless_land_map(x, y, MINI_GRID_CELL, MINI_GRID_N) };
+  }
+  if (now - miniRunsAt > 300) {
+    miniRunsAt = now;
+    miniRuns = readRuns(game.endless_roads_near(x, y, (MINI_PX / 2) * MINI_M * 1.5, 8));
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  miniImg ??= ctx.createImageData(MINI_PX, MINI_PX);
+  drawMini(ctx, miniImg, mapHeading, [x, y], miniGrid, miniRuns, goal);
+}
+
+/// The world map (M, Tab or MAP in the pause menu): the continent in the pixel look, centred on the car until
+/// dragged, zoomable from the streets round the car out to the whole continent (world-map.ts). Wonders show as
+/// question marks (found ones by name) when zoomed in.
+const mapView: View = { cx: 0, cy: 0, span: SPANS[1] };
+let mapFollow = true;
+let mapPaint: { key: string; small: HTMLCanvasElement; labels: Label[]; places: Place[] } | null = null;
+/// The place picked on the map (click), and the waypoint the goal line and minimap point to.
+let mapPick: Place | null = null;
+let waypoint: Place | null = null;
+/// How close counts as having reached the waypoint, m.
+const WAYPOINT_M = 150;
+const mapSource: MapSource = {
+  pixels: (x, y, span, n) => game!.world_map_pixels(x, y, span, n),
+  marks: (x, y, span) => readMarks(game!.world_map_marks(x, y, span), game!.world_map_names(x, y, span)),
+  roads: (x, y, r) => readRuns(game!.endless_roads_near(x, y, r, Math.max(8, r / 150))),
+};
 function drawExplorer(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx || !game || !lastCar || endlessSeed === null) return;
   const { width: w, height: h } = canvas;
-  const span = 9000;
-  const n = 90;
-  const [cx, cy] = lastCar;
-  const land = game.endless_land_map(cx, cy, span / n, n);
-  const px = w / n;
+  const [carX, carY] = lastCar;
+  if (mapFollow) {
+    // The widest view shows the whole continent, so it sits on the continent's middle.
+    const mid = mapView.span >= SPANS[SPANS.length - 1] ? game.world_map_middle() : [];
+    [mapView.cx, mapView.cy] = mid.length ? [mid[0], mid[1]] : [carX, carY];
+  }
+  const { cx, cy, span } = mapView;
+  // Repaint the pixel image only when the view moves (it is the slow part); the car and labels draw every time.
+  const key = `${Math.round(cx / (span / MAP_PX))},${Math.round(cy / (span / MAP_PX))},${span}`;
+  if (!mapPaint || mapPaint.key !== key) {
+    const { rgba, labels, places } = paintMap(mapSource, mapView);
+    const small = mapPaint?.small ?? document.createElement('canvas');
+    small.width = MAP_PX; small.height = MAP_PX;
+    small.getContext('2d')!.putImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, MAP_PX, MAP_PX), 0, 0);
+    mapPaint = { key, small, labels: placeLabels(labels, w), places };
+  }
+  ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, w, h);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      ctx.fillStyle = REGION_COLOURS[land[j * n + i]] ?? '#333';
-      ctx.globalAlpha = 0.28;
-      // North (+y) is up.
-      ctx.fillRect(i * px, h - (j + 1) * px, px + 0.5, px + 0.5);
-    }
-  }
-  ctx.globalAlpha = 1;
-  // Name each area of land at its middle (big enough ones only).
-  ctx.font = '10px monospace';
+  ctx.drawImage(mapPaint.small, 0, 0, w, h);
   ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  for (const a of landAreas(land, n)) {
-    if (a.cells < 120) continue;
-    ctx.fillText(Game.biome_name(a.biome).toUpperCase(), (a.i + 0.5) * px, h - (a.j + 0.5) * px);
+  for (const l of mapPaint.labels) {
+    ctx.font = l.big ? 'bold 12px monospace' : '10px monospace';
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillText(l.text, l.x * w + 1, l.y * h - 6);
+    ctx.fillStyle = l.big ? '#ffd9a0' : 'rgba(255,255,255,0.8)';
+    ctx.fillText(l.text, l.x * w, l.y * h - 7);
   }
-  const at = (x: number, y: number): [number, number] => [w / 2 + ((x - cx) / span) * w, h / 2 - ((y - cy) / span) * h];
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  for (let i = 1; i < route.length; i++) {
-    const [ax, ay] = at(route[i - 1].x, route[i - 1].y);
-    const [bx, by] = at(route[i].x, route[i].y);
-    ctx.strokeStyle = REGION_COLOURS[route[i].biome] ?? '#ccc';
-    ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(bx, by);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 2;
-  for (const t of taken) {
-    const [x, y] = at(t.x, t.y);
-    ctx.beginPath();
-    ctx.arc(x, y, 6, 0, Math.PI * 2);
-    ctx.stroke();
-  }
+  const at = (x: number, y: number) => toMap(cx, cy, span, w, x, y);
   const world = worldCode(endlessSeed);
-  ctx.font = 'bold 15px monospace';
-  for (const wd of readWonders(game.endless_wonders(cx, cy, span * 0.75))) {
-    const [x, y] = at(wd.x, wd.y);
-    if (x < 0 || y < 0 || x > w || y > h) continue;
-    const got = found.places.includes(wonderKey(world, wd));
-    ctx.fillStyle = got ? '#ffd27a' : '#ffffff';
-    ctx.fillText(got ? '◆' : '?', x, y + 5);
-    if (got) {
-      ctx.font = '10px monospace';
-      ctx.fillText(Game.wonder_name(wd.kind).toUpperCase(), x, y + 18);
-      ctx.font = 'bold 15px monospace';
+  if (span <= 15000) {
+    ctx.font = 'bold 15px monospace';
+    for (const wd of readWonders(game.endless_wonders(carX, carY, span))) {
+      const [x, y] = at(wd.x, wd.y);
+      if (x < 0 || y < 0 || x > w || y > h) continue;
+      const got = found.places.includes(wonderKey(world, wd));
+      ctx.fillStyle = got ? '#ffd27a' : '#ffffff';
+      ctx.fillText(got ? '◆' : '?', x, y + 5);
     }
   }
-  // The car, pointing the way it is going.
+  // The waypoint (a line straight to it from the car) and the picked place.
+  if (waypoint) {
+    const [wx, wy] = at(waypoint.x, waypoint.y);
+    const [ax0, ay0] = at(carX, carY);
+    ctx.strokeStyle = 'rgba(255,138,76,0.8)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath(); ctx.moveTo(ax0, ay0); ctx.lineTo(wx, wy); ctx.stroke();
+    ctx.setLineDash([]);
+    diamond(ctx, wx, wy, 8, '#ff8a4c');
+  }
+  if (mapPick) {
+    const [qx, qy] = at(mapPick.x, mapPick.y);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(Math.round(qx) - 9, Math.round(qy) - 9, 18, 18);
+  }
+  // The car, pointing the way it is going (on the rim when it is off the map).
+  const [ax, ay] = at(carX, carY);
+  const [px, py] = [Math.min(w - 8, Math.max(8, ax)), Math.min(h - 8, Math.max(8, ay))];
   ctx.save();
-  ctx.translate(w / 2, h / 2);
+  ctx.translate(px, py);
   ctx.rotate(-mapHeading);
   ctx.fillStyle = '#ff8a4c';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(9, 0);
-  ctx.lineTo(-6, 5);
-  ctx.lineTo(-6, -5);
+  ctx.moveTo(10, 0);
+  ctx.lineTo(-7, 6);
+  ctx.lineTo(-7, -6);
   ctx.closePath();
+  ctx.stroke();
   ctx.fill();
   ctx.restore();
-  txt('map-count', `WONDERS ${found.kinds.length} OF ${KINDS} KINDS · ${found.places.filter((p) => p.startsWith(world + ':')).length} IN THIS WORLD`);
+  txt('map-count', `${spanText(span)} ACROSS · WONDERS ${found.places.filter((p) => p.startsWith(world + ':')).length} FOUND`);
+}
+
+function diamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, fill: string) {
+  ctx.fillStyle = fill;
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fill();
+}
+
+/// Show the picked place under the map with what can be done there.
+function showPick() {
+  const bar = $('map-pick');
+  bar.hidden = !mapPick;
+  if (!mapPick || !lastCar) return;
+  const d = Math.hypot(mapPick.x - lastCar[0], mapPick.y - lastCar[1]);
+  txt('map-pick-name', `${mapPick.name} · ${mapPick.kind} · ${d < 1000 ? Math.round(d) + ' M' : (d / 1000).toFixed(d < 10000 ? 1 : 0) + ' KM'}`);
+  const same = waypoint && waypoint.x === mapPick.x && waypoint.y === mapPick.y;
+  txt('map-route', same ? 'CLEAR ROUTE' : 'SET ROUTE');
+  // Fast travel goes to places (they have roads); a pin is only for a route.
+  ($('map-travel') as HTMLButtonElement).hidden = mapPick.kind === 'SPOT';
+}
+
+/// Fast travel: the car moves to the road nearest the picked place, the map closes and the drive goes on there.
+function travelTo(p: Place) {
+  if (!worker) return;
+  worker.postMessage({ type: 'travel', x: p.x, y: p.y });
+  if (waypoint && waypoint.x === p.x && waypoint.y === p.y) waypoint = null;
+  mapPick = null;
+  closePausePanel();
+  if (screen === 'pause') togglePause();
+  flash(`WELCOME TO ${p.name}`, 3000);
+}
+
+function zoomMap(dir: number) {
+  mapView.span = zoomStep(mapView.span, dir);
+  drawExplorer($('explorer-map') as HTMLCanvasElement);
+}
+{
+  const canvas = $('explorer-map') as HTMLCanvasElement;
+  let drag: { x: number; y: number; cx: number; cy: number } | null = null;
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoomMap(e.deltaY > 0 ? 1 : -1); }, { passive: false });
+  canvas.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, cx: mapView.cx, cy: mapView.cy };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const r = canvas.getBoundingClientRect();
+    const k = mapView.span / r.width;
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 3) return;
+    mapFollow = false;
+    mapView.cx = drag.cx - (e.clientX - drag.x) * k;
+    mapView.cy = drag.cy + (e.clientY - drag.y) * k;
+    drawExplorer(canvas);
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    const moved = drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) >= 3;
+    drag = null;
+    if (moved || !mapPaint) return;
+    // A click: pick the place under it (a name within 14 px), or else a pin on that spot.
+    const r = canvas.getBoundingClientRect();
+    const [x, y] = fromMap(mapView, r.width, e.clientX - r.left, e.clientY - r.top);
+    const reach = (14 / r.width) * mapView.span;
+    mapPick = pickPlace(mapPaint.places, x, y, reach) ?? { x, y, name: 'PIN', kind: 'SPOT' };
+    showPick();
+    drawExplorer(canvas);
+  });
+  $('map-route').onclick = () => {
+    if (!mapPick) return;
+    const same = waypoint && waypoint.x === mapPick.x && waypoint.y === mapPick.y;
+    waypoint = same ? null : mapPick;
+    showPick();
+    drawExplorer(canvas);
+  };
+  $('map-travel').onclick = () => { if (mapPick) travelTo(mapPick); };
+  $('map-in').onclick = () => zoomMap(-1);
+  $('map-out').onclick = () => zoomMap(1);
+  $('map-here').onclick = () => { mapFollow = true; drawExplorer(canvas); };
 }
 
 let explorerTimer = 0;
+/// Whether M opened the map from the drive and paused it (closing it then drives on).
+let mapPaused = false;
 function showExplorer(on: boolean) {
   const el = $('explorer');
   if (on) fadeShow(el); else fadeHide(el);
   clearInterval(explorerTimer);
   if (on) {
+    mapFollow = true;
+    mapPick = null;
+    showPick();
     drawExplorer($('explorer-map') as HTMLCanvasElement);
     explorerTimer = window.setInterval(() => drawExplorer($('explorer-map') as HTMLCanvasElement), 1000);
   }
+}
+/// M while driving: pause and open the map. M again (or Esc) closes it and drives on.
+function openMapFromDrive() {
+  if (screen !== 'hud' || endlessSeed === null) return;
+  togglePause();
+  if ((screen as string) !== 'pause') return;
+  mapPaused = true;
+  pausePanel('explorer');
 }
 $('explorer-close').onclick = () => closePausePanel();
 
@@ -1287,6 +1499,10 @@ function pausePanel(which: 'explorer' | 'album') {
 function closePausePanel() {
   showExplorer(false);
   showAlbum(false);
+  if (mapPaused) {
+    mapPaused = false;
+    if (screen === 'pause') { togglePause(); return; }
+  }
   if (screen === 'pause') {
     fadeShow($('pause'));
     pushDialog($('pause'), $('pause').querySelector<HTMLElement>('.primary'));
@@ -1411,8 +1627,12 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
   if (said.stamp) saveValue('apex.postcards', [...postcards]);
   const fuel = roadside.fuel;
   const ahead = roadside.ahead(road, Kind.Fuel);
-  txt('hud-delta', `FUEL ${fuel.toFixed(1)} L${ahead !== null && fuel < TANK_L * 0.6 ? ` · STATION ${(ahead / 1000).toFixed(1)} KM` : ''}${roadside.checkpoints > 0 ? ` · CP ${roadside.checkpoints}` : ''}`);
-  setClass(hudDeltaEl, fuel < LOW_L ? 'warn small' : 'good small');
+  // Fuel stays off the screen until it starts to matter (or while the tank fills at a station).
+  const filling = fuel > lastFuel + 1e-4;
+  lastFuel = fuel;
+  setHidden(hudDeltaEl, !(fuel < FUEL_SHOW_L || filling));
+  txt('hud-delta', `FUEL ${fuel.toFixed(1)} L${ahead !== null && !filling ? ` · STATION ${(ahead / 1000).toFixed(1)} KM` : ''}`);
+  setClass(hudDeltaEl, fuel < LOW_L ? 'warn small' : 'small');
   // Stopped at a stall, viewpoint or village: the camera swings slowly round the car and the view.
   if (roadside.panning && !cinema.on) {
     game.set_camera_rig(4, 0, 2.2 + roadside.panT * 0.16, 0.18, 13);
@@ -1448,6 +1668,8 @@ function updateJourney(s: Float32Array) {
   const step = journey.tickAt ? Math.min((now - journey.tickAt) / 1000, 0.1) : 0;
   journey.tickAt = now;
   journey.road = Math.max(0, s[S.road]);
+  // The trip's distance, m: in the open world each road keeps its own distances, so they don't add up to a trip.
+  if (!paused) journey.odo += (Math.abs(s[S.speed]) / 3.6) * step;
   if (!paused && Math.abs(s[S.speed]) > 10 && !nightDone(journey.hour)) {
     journey.hour = advanceNight(journey.hour, step);
     journey.driven += step;
@@ -1476,16 +1698,18 @@ function updateJourney(s: Float32Array) {
       journey.wet = w[2];
     }
   }
-  let fading = journey.was !== journey.sky ? weatherFade(now - journey.changedAt) : 0;
-  let [sky, was] = [journey.sky, journey.was];
-  const storm = Math.max(journey.rain, journey.fog);
-  if (storm > 0.02) {
-    // Inside a storm or mist bank: its weather over the land's own sky, by how deep in it the car is.
-    was = journey.sky;
-    sky = journey.rain >= journey.fog ? 'rain' : 'fog';
-    fading = 1 - storm;
-  }
-  game?.set_sky(journey.hour, sky, was, fading);
+  // The land's own sky eases over the road driven (not a fixed time), so it changes as smoothly at any speed.
+  const rolled = Math.max(0, journey.road - journey.cloudAt);
+  journey.cloudAt = journey.road;
+  const cloudy = journey.sky === 'cloudy' ? 1 : 0;
+  journey.cloud += Math.sign(cloudy - journey.cloud) * Math.min(Math.abs(cloudy - journey.cloud), rolled / CLOUD_ROLL);
+  // Rain and mist (which may come together) over that sky, each by how deep in it the car is.
+  const storm = Math.min(1, Math.max(journey.rain, journey.fog));
+  const wet = journey.rain + journey.fog;
+  const [rainShare, fogShare] = wet > 1e-4 ? [storm * journey.rain / wet, storm * journey.fog / wet] : [0, 0];
+  const calm = 1 - storm;
+  game?.set_sky_mix(journey.hour, calm * (1 - journey.cloud), calm * journey.cloud, rainShare, fogShare);
+
   if (now - journey.lastAt < 250) return;
   journey.lastAt = now;
   worker?.postMessage({ type: 'wetness', value: journey.wet });
@@ -1515,12 +1739,6 @@ let messageUntil = 0;
 const assists = (): Assists => modeAssists(mode);
 
 function showAssistChips() {
-  const a = assists();
-  setHidden(hudAssistsEl, !(a.abs || a.traction_control || a.stability_control));
-  setHidden(asAbsEl, !a.abs);
-  setHidden(asTcEl, !a.traction_control);
-  setHidden(asEscEl, !a.stability_control);
-  setClass(asEscEl, 'chip on');
   // Fun mode shifts for you; the others get gear buttons above the pedals.
   touch.showShift(mode !== 'fun');
   touch.release();
@@ -1548,7 +1766,7 @@ let setupFiles: Record<string, unknown>[] = [];
 let drivenSetup: Setup = readSetup(loadObject<object>('apex.setup', {}));
 let garageSetup: Setup = {};
 let garageSeq = 0;
-let drivenPerf: Record<string, number> | null = null;
+const garagePerf = new GaragePerfCache();
 
 /// The car built from the base file and a setup's upgrade files.
 async function buildSetup(setup: Setup): Promise<string> {
@@ -1564,7 +1782,6 @@ async function buildSetup(setup: Setup): Promise<string> {
 
 function openGarage() {
   garageSetup = { ...drivenSetup };
-  drivenPerf = null;
   renderGarage();
   show('garage');
 }
@@ -1595,7 +1812,11 @@ function renderGarage() {
       b.setAttribute('role', 'radio');
       b.setAttribute('aria-checked', String(o.id === chosen));
       b.textContent = o.name.toUpperCase();
-      b.onclick = () => { garageSetup = pick(drivenSetup, g.group, o.id); renderGarage(); };
+      b.onclick = () => {
+        if (o.id === chosen) return;
+        garageSetup = pick(drivenSetup, g.group, o.id);
+        renderGarage();
+      };
       chips.append(b);
     }
     const desc = document.createElement('p');
@@ -1611,23 +1832,26 @@ function renderGarage() {
 /// The before/after figures for the change being tried (the physics drives both cars on a test strip).
 async function testStrip(changed: string[]) {
   const seq = ++garageSeq;
+  garagePerf.cancelPending();
   const out = $('garage-figures');
   txt('garage-test-title', changed.length ? `TEST STRIP · ${optionName(changed[0], garageSetup[changed[0]] ?? '').toUpperCase() || 'BACK TO STANDARD'}` : 'TEST STRIP · THE CAR AS YOU DROVE IT');
   out.textContent = 'TESTING...';
   try {
-    const sheet = async (setup: Setup) => {
+    const baseKey = baseVehicle || vehicle;
+    const sheet = (setup: Setup) => garagePerf.get(baseKey, setup, async () => {
       const car = await buildSetup(setup);
       return { ...(JSON.parse(await workerCall('perf', car)) as Record<string, number>), downforce_250_kg: downforceKg(car) };
-    };
-    if (!drivenPerf) drivenPerf = await sheet(drivenSetup);
-    const after = changed.length ? await sheet(garageSetup) : drivenPerf;
+    });
+    const before = await sheet(drivenSetup);
+    if (seq !== garageSeq) return;
+    const after = changed.length ? await sheet(garageSetup) : before;
     if (seq !== garageSeq) return;
     out.replaceChildren();
     const head = document.createElement('div');
     head.className = 'garage-fig label';
     head.append(...['', 'LAST NIGHT', changed.length ? 'WITH THE CHANGE' : ''].map((t) => Object.assign(document.createElement('span'), { textContent: t })));
     out.append(head);
-    for (const f of figures(drivenPerf, after)) {
+    for (const f of figures(before, after)) {
       const row = document.createElement('div');
       row.className = 'garage-fig';
       const a = Object.assign(document.createElement('span'), { textContent: changed.length ? f.after : '' });
@@ -1636,11 +1860,13 @@ async function testStrip(changed: string[]) {
       out.append(row);
     }
   } catch (e) {
-    if (seq === garageSeq) out.textContent = `The test strip failed: ${e instanceof Error ? e.message : String(e)}`;
+    if (seq === garageSeq && !isPerfCancelled(e)) out.textContent = `The test strip failed: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 
 async function driveFromGarage() {
+  garageSeq += 1;
+  garagePerf.cancelPending();
   const changed = changes(drivenSetup, garageSetup);
   saveValue('apex.setup.change', changed.length ? optionName(changed[0], garageSetup[changed[0]] ?? '') || 'Back to standard' : '');
   drivenSetup = { ...garageSetup };
@@ -1650,8 +1876,16 @@ async function driveFromGarage() {
   startEndless();
 }
 
-$('garage-drive').onclick = () => curtain(driveFromGarage);
-$('garage-back').onclick = () => show('dawn');
+$('garage-drive').onclick = () => {
+  garageSeq += 1;
+  garagePerf.cancelPending();
+  curtain(driveFromGarage);
+};
+$('garage-back').onclick = () => {
+  garageSeq += 1;
+  garagePerf.cancelPending();
+  show('dawn');
+};
 
 /// Sunrise: stop the night, add it up, and show the dawn card (dawn.ts).
 function showDawn(s: Float32Array) {
@@ -1816,7 +2050,11 @@ function stopGuide() {
   $('hud-guide').hidden = true;
 }
 
+/// Messages over the middle of the drive are gone (Dev: keep the screen clear): what they said shows on the HUD's
+/// goal line, the map and the pause menu instead. Kept as a no-op so callers stay simple.
+const FLASH_OFF = true;
 function flash(text: string, ms: number) {
+  if (FLASH_OFF) return;
   if (isOpen(hudMessageEl) && hudMessageEl.textContent !== text) {
     // A new message over an old one: play its entrance again.
     hudMessageEl.classList.remove('again');
@@ -1840,10 +2078,12 @@ const rpmBars: HTMLElement[] = [];
     rpmBars.push(b);
   }
 }
-const tyreEls = all('#hud-tyres i');
 const el = (tag: string, cls = '', text = ''): HTMLElement => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; return e; };
 
 let hudTick = 0;
+/// The fuel line shows below this, L, and while the tank fills.
+const FUEL_SHOW_L = 8;
+let lastFuel = 0;
 
 function updateHud(s: Float32Array, now: number) {
   const speed = settings.mph ? s[S.speed] * 0.621371 : s[S.speed];
@@ -1860,54 +2100,31 @@ function updateHud(s: Float32Array, now: number) {
       b.className = `${i < lit ? 'on' : ''} ${zone}`;
     });
   }
-  txt('hud-rpm-text', `${Math.round(rpm / 50) * 50} RPM`);
 
   updateEndlessHud(s);
   updateGuide(s, now);
 
   // Every few frames is plenty for the rest.
   if (++hudTick % 6) return;
-  const l100 = s[S.l100];
-  txt('hud-fuel', l100 > 0 && l100 < 200 ? `${l100.toFixed(1)} L/100` : '-');
-  tyreEls.forEach((el, i) => {
-    const g = s[S.grip + i];
-    setClass(el, g > 1.0 ? 'over' : g > 0.8 ? 'hi' : '');
-  });
-  // Slipstream: how much drag the vehicle ahead is taking away. Brakes: cold carbon bites less, overcooked
-  // brakes fade (both from the physics).
+  // Only what needs the driver's attention right now: a tow, brakes that are fading, a battery running dry.
   const draft = s[S.draft] ?? 0;
   setHidden(hudDraftEl, !(draft > 0.05));
   if (draft > 0.05) txt('hud-draft', `SLIPSTREAM -${Math.round(draft * 100)}% DRAG`);
-  const bite = s[S.brakeBite] ?? 1;
-  // The hybrid store: shown while it is not full, lit while it runs out.
   const store = s[S.store];
-  setHidden(hudErsEl, !(store >= 0 && store < 0.98));
-  if (store >= 0 && store < 0.98) {
-    txt('hud-ers', store < 0.05 ? 'BATTERY EMPTY -120 KW' : `BATTERY ${Math.round(store * 100)}%`);
-    setClass(hudErsEl, `chip ${store < 0.05 ? 'active' : ''}`);
-  }
-  setHidden(hudBrakesEl, !(bite < 0.97));
-  if (bite < 0.97) {
-    txt('hud-brakes', s[S.brakeTemp] > 500 ? 'BRAKES FADING' : 'BRAKES COLD');
-    setClass(hudBrakesEl, `chip ${s[S.brakeTemp] > 500 ? 'active' : ''}`);
-  }
-  if (hudHidden.get(hudAssistsEl) !== true) {
-    setClass(asAbsEl, `chip ${s[S.abs] > 0.5 ? 'active' : 'on'}`);
-    setClass(asTcEl, `chip ${s[S.tc] > 0.5 ? 'active' : 'on'}`);
-  }
+  const lowStore = store >= 0 && store < 0.2;
+  setHidden(hudErsEl, !lowStore);
+  if (lowStore) txt('hud-ers', store < 0.05 ? 'BATTERY EMPTY' : `BATTERY ${Math.round(store * 100)}%`);
+  setHidden(hudBrakesEl, !((s[S.brakeBite] ?? 1) < 0.97 && s[S.brakeTemp] > 500));
   if (now > messageUntil) fadeHide(hudMessageEl);
 }
 
 function fillPause() {
   if (!state) return;
   const s = state;
-  $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
+  $('p-lap').textContent = `${(journey.odo / 1000).toFixed(2)} KM`;
   $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
-  const kinds = new Set(endlessTrail).size;
-  $('p-biomes').textContent = `${endlessTrail.length} crossed · ${kinds} of ${BIOMES.length} kinds`;
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
-  $('p-fuel').textContent = `${s[S.fuel].toFixed(2)} L`;
   $('p-world').textContent = endlessSeed === null ? '-' : worldCode(endlessSeed);
   drawMap($('p-map') as HTMLCanvasElement);
 }
@@ -1917,7 +2134,7 @@ function fillPause() {
 const KEYMAP: Record<string, [string, string][]> = {
   keyboard: [['THROTTLE', 'W / UP'], ['BRAKE', 'S / DOWN'], ['STEER', 'A D / LEFT RIGHT'], ['HANDBRAKE', 'SPACE'],
     ['SHIFT UP', 'E'], ['SHIFT DOWN', 'Q'], ['CLUTCH (HOLD)', 'C'], ['CAMERA', 'V'], ['BACK ON TRACK', 'R'],
-    ['NEXT SONG', 'M'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['MAP', 'TAB'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
+    ['NEXT SONG', '.'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['MAP', 'M'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
   gamepad: [['THROTTLE', 'RIGHT TRIGGER'], ['BRAKE', 'LEFT TRIGGER'], ['STEER', 'LEFT STICK'], ['HANDBRAKE', 'A'],
     ['SHIFT UP', 'RIGHT BUMPER'], ['SHIFT DOWN', 'LEFT BUMPER'], ['CLUTCH (HOLD)', 'X'], ['CAMERA', 'Y'],
     ['PAUSE', 'START']],
@@ -2390,6 +2607,7 @@ for (const b of all('[data-action]')) {
       case 'restart': curtain(() => startEndless()); break;
       case 'quit': curtain(() => quit()); break;
       case 'photo': enterPhoto(); break;
+      case 'film': togglePause(); toggleCinema(); break;
       case 'map': pausePanel('explorer'); break;
       case 'album': pausePanel('album'); break;
       case 'unstick': resetCar(); togglePause(); break;
@@ -2402,13 +2620,6 @@ for (const b of all('[data-action]')) {
   });
 }
 $('drive').onclick = () => startEndless();
-// The day's shared road: the same world for everyone today, built fresh rather than the one behind the menu.
-$('daily').onclick = () => curtain(() => {
-  sharedWorld = dailySeed(new Date());
-  titleRoad = null;
-  startEndless();
-});
-$('daily-hint').textContent = `ONE WORLD FOR EVERYONE TODAY · ${worldCode(dailySeed(new Date()))}`;
 
 /// Copy a link to this world, so a friend can drive the same land and roads.
 /// The run card (run-card.ts): tonight summed up in one picture, shared where the browser can, else saved.
@@ -2430,7 +2641,6 @@ function shareRunCard(button: HTMLElement) {
     code: worldCode(seed),
     link: worldLink(location.origin, location.pathname, seed),
     date: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase(),
-    daily: dailyRun,
   }, map);
   canvas.toBlob((blob) => {
     if (!blob) return;
@@ -2490,7 +2700,6 @@ function showSettingsTab(tab: string) {
 for (const b of all<HTMLElement>('[role="tab"][data-stab]')) b.onclick = () => showSettingsTab(b.dataset.stab!);
 wireTablist($('s-tablist'), (tab) => showSettingsTab(tab.dataset.stab!));
 $('pause-btn').onclick = togglePause;
-$('film-btn').onclick = () => toggleCinema();
 
 // ---------- Frame loop ----------
 

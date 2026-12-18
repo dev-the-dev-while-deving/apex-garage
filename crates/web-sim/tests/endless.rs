@@ -50,6 +50,7 @@ fn robot_drives_kilometres_of_endless_road() {
     let mut s = Session::new_endless(spec, 2024, Mode::Realistic).unwrap();
     // The road alone: this robot doesn't look out for traffic.
     s.traffic_mut().unwrap().density = 0.0;
+    s.events_mut().unwrap().on = false;
     let start = s.road_distance().unwrap();
     let mut off = 0;
     let mut steps = 0;
@@ -327,4 +328,117 @@ fn a_car_in_the_river_is_never_thrown_out_and_a_reset_restarts_its_engine() {
         );
     }
     assert!(tried >= 4, "only {tried} rivers found");
+}
+
+#[test]
+fn rocks_on_the_road_stop_the_car_and_traffic_waits_for_cows() {
+    use apex_web_sim::events::{COW, ROCK};
+    use apex_web_sim::traffic::Kind;
+    let spec = apex_spec::parse_vehicle(apex_web_sim::STOCK_CARS[6]).unwrap();
+    let mut s = Session::new_endless(spec, 7, Mode::Fun).unwrap();
+    let at = s.road_distance().unwrap();
+    s.traffic_mut().unwrap().cars.clear();
+    s.traffic_mut().unwrap().density = 0.0001;
+    let e = s.events_mut().unwrap();
+    e.things.clear();
+    // A rock in the car's lane (the road's right), a cow in the oncoming lane ahead of a lorry.
+    e.place(ROCK, at + 50.0, -2.3);
+    e.place(COW, at + 160.0, 2.3);
+    s.traffic_mut()
+        .unwrap()
+        .place(at + 230.0, -1.0, Kind::Truck, 14.0);
+    let p = s.road_point(at).unwrap();
+    let left = [-p.dir[1], p.dir[0]];
+    s.world_mut().place_vehicle(
+        apex_sim::VehicleId(0),
+        p.pos[0] - left[0] * 2.3,
+        p.pos[1] - left[1] * 2.3,
+        p.dir[1].atan2(p.dir[0]),
+    );
+    s.set_controls(Controls {
+        throttle: 1.0,
+        ..Default::default()
+    });
+    let mut fastest = 0.0f64;
+    for _ in 0..600 {
+        s.step(0.01);
+        fastest = fastest.max(s.world().vehicles()[0].forward_speed());
+    }
+    let v = &s.world().vehicles()[0];
+    assert!(v.body.pos.is_finite());
+    let now = s.road_distance().unwrap();
+    assert!(
+        now < at + 50.0,
+        "drove through the rock: at {:.1} m",
+        now - at
+    );
+    assert!(fastest > 8.0, "never got going ({fastest:.1} m/s)");
+    // The lorry stops short of the cow and waits.
+    for _ in 0..1500 {
+        s.step(0.01);
+    }
+    let lorry = s
+        .traffic()
+        .unwrap()
+        .cars
+        .iter()
+        .find(|c| c.kind == Kind::Truck)
+        .copied()
+        .unwrap();
+    assert!(
+        lorry.s > at + 160.0 + 5.0,
+        "lorry at {:.1} m past the cow",
+        at + 160.0 - lorry.s
+    );
+    assert!(
+        lorry.speed < 0.5,
+        "lorry still moving at {:.1} m/s",
+        lorry.speed
+    );
+}
+
+/// Fast travel from the map: the car lands on a road at the far city, upright and still, and drives off there.
+#[test]
+fn fast_travel_lands_on_a_road_at_the_far_city() {
+    let spec = apex_spec::parse_vehicle(MX5).unwrap();
+    let mut s = Session::new_world(spec, 7, Mode::Fun).unwrap();
+    let (x, y) = {
+        let e = apex_spec::endless::Endless::world(7);
+        let (c, o) = e.continent().unwrap();
+        let far = c
+            .cities
+            .iter()
+            .max_by(|a, b| {
+                let d = |p: [f64; 2]| (p[0] - o[0]).hypot(p[1] - o[1]);
+                d(a.pos).total_cmp(&d(b.pos))
+            })
+            .unwrap();
+        (far.pos[0] - o[0], far.pos[1] - o[1])
+    };
+    assert!(
+        x.hypot(y) > 100_000.0,
+        "the far city is only {} m off",
+        x.hypot(y)
+    );
+    assert!(s.travel(x, y));
+    let p = s.world().vehicles()[0].body.pos;
+    assert!(
+        (p.x - x).hypot(p.y - y) < 5_000.0,
+        "landed {} m from the city",
+        (p.x - x).hypot(p.y - y)
+    );
+    let at = s.road_distance().unwrap();
+    let q = s.road_point(at).unwrap();
+    assert!(
+        (q.pos[0] - p.x).hypot(q.pos[1] - p.y) < 3.0,
+        "not on the road"
+    );
+    for _ in 0..600 {
+        let c = robot(&s);
+        s.set_controls(c);
+        s.step(1.0 / 120.0);
+    }
+    let v = &s.world().vehicles()[0];
+    assert!(v.forward_speed() > 5.0, "the car did not drive off");
+    assert!(v.up().z > 0.9, "the car is not upright");
 }
