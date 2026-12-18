@@ -6,6 +6,7 @@
 use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::MeshData;
+use crate::props::Prop;
 use crate::scene::{DrawItem, MeshId};
 use crate::Renderer;
 
@@ -49,6 +50,44 @@ fn wheels(m: &mut MeshData, xs: &[f32], half_track: f32, r: f32) {
 }
 
 /// The mesh for a kind in a paint, in its own frame: x forward, y left, z up, origin on the ground.
+/// The library model for a kind and paint, with the width (m) it is drawn at; the length always matches the
+/// physics footprint. Kinds without one (rickshaw, cow, rock) stay built from boxes.
+fn model(kind: usize, paint: usize) -> Option<(Prop, f32)> {
+    use Prop::*;
+    Some(match kind {
+        0 => (
+            [
+                CarHatch, CarSedan, CarWagon, CarSuv, CarHatch, CarSedan, CarTaxi, CarWagon,
+            ][paint % 8],
+            1.8,
+        ),
+        1 => (Van, 2.0),
+        2 => (Lorry, 2.4),
+        3 => (Bus, 2.5),
+        7 => (Locomotive, 3.0),
+        8 => (Wagon, 3.0),
+        _ => return None,
+    })
+}
+
+/// A library vehicle stretched to `length` and `width`, turned to run along +x, coloured towards `paint`.
+fn model_mesh(prop: Prop, length: f32, width: f32, paint: [f32; 3]) -> MeshData {
+    let size = prop.size();
+    let k = width / size.y;
+    // The library's vehicles face -x; traffic faces +x.
+    let t = Mat4::from_rotation_z(std::f32::consts::PI)
+        * Mat4::from_scale(Vec3::new(length / size.x, k, k));
+    // The taxi keeps its yellow; others lean towards their paint.
+    let tint = if prop == Prop::CarTaxi {
+        [1.0; 3]
+    } else {
+        paint.map(|c| 0.55 + 0.6 * c)
+    };
+    let mut m = MeshData::default();
+    m.append_tinted(prop.mesh(), t, tint);
+    m
+}
+
 pub fn vehicle_mesh(kind: usize, paint: [f32; 3]) -> MeshData {
     let mut m = MeshData::default();
     let b = |m: &mut MeshData, size: [f32; 3], at: [f32; 3], col: [f32; 3]| {
@@ -243,7 +282,13 @@ impl TrafficView {
     pub fn new(renderer: &mut Renderer, device: &wgpu::Device) -> Self {
         let meshes = (0..KINDS)
             .flat_map(|k| (0..PAINTS).map(move |p| (k, p)))
-            .map(|(k, p)| renderer.add_mesh(device, &vehicle_mesh(k, PAINT[p])))
+            .map(|(k, p)| {
+                let mesh = match model(k, p) {
+                    Some((prop, width)) => model_mesh(prop, HALF_LENGTH[k] * 2.0, width, PAINT[p]),
+                    None => vehicle_mesh(k, PAINT[p]),
+                };
+                renderer.add_mesh(device, &mesh)
+            })
             .collect();
         let lamps = renderer.add_mesh(device, &lamps_mesh(-0.5));
         let heads = renderer.add_mesh(device, &lamps_mesh(0.5));

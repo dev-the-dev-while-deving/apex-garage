@@ -1801,6 +1801,12 @@ const PROPS: &[(&str, &str, f32, bool)] = &[
     ("ship-cargo-b", "kenney-watercraft/ship-cargo-b", 5.0, true),
     ("tug", "kenney-watercraft/boat-tug-a", 3.0, true),
     ("buoy", "kenney-watercraft/buoy", 1.0, false),
+    ("car-suv", "kenney-car/suv", 1.0, true),
+    ("van", "kenney-car/delivery", 1.0, true),
+    ("lorry", "kenney-car/delivery-flat", 1.0, true),
+    ("bus", "kq-kit-cidade-lowpoly/onibus", 1.0, true),
+    ("locomotive", "kenney-train/train-locomotive-a", 1.0, true),
+    ("wagon", "kenney-train/train-carriage-box", 1.0, true),
 ];
 
 /// Bake [`PROPS`] from the library folder into `out`: per model its name, vertex and index counts, positions in
@@ -1891,6 +1897,16 @@ fn main() {
         harbour(&mut gpu, &mut lib, &car, boxes, &out);
         return;
     }
+    if what == "lands" {
+        let mut lib = Lib {
+            root: PathBuf::from(args.get(2).expect("lands needs the library folder")),
+            meshes: HashMap::new(),
+        };
+        let only = args.get(3).map(String::as_str).filter(|s| *s != "all");
+        let night = args.get(4).is_some_and(|s| s == "night");
+        land_shots(&mut gpu, &mut lib, &car, &out, only, night);
+        return;
+    }
     if what == "library" {
         let lib = PathBuf::from(args.get(2).expect("library needs a folder of packs"));
         library(&mut gpu, boxes, &lib, &out);
@@ -1911,3 +1927,1675 @@ fn main() {
         alps(&mut gpu, &kit, &root, &out);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The new world's lands, one still each: a 1.6 km square of ground shaped and coloured for that land, a road
+// through it, and the library's models scattered by the land's own rules. A first look at every terrain before the
+// designed island is built from them.
+
+/// Smooth value noise, about -1 to 1, one bump every `1.0` of input.
+fn vnoise(seed: u32, x: f32, y: f32) -> f32 {
+    let h = |i: i32, j: i32| {
+        let mut v =
+            (i as u32).wrapping_mul(0x8da6_b343) ^ (j as u32).wrapping_mul(0xd816_3841) ^ seed;
+        v ^= v >> 13;
+        v = v.wrapping_mul(0x2c1b_3c6d);
+        v ^= v >> 16;
+        (v % 10_000) as f32 / 5_000.0 - 1.0
+    };
+    let (i, j) = (x.floor() as i32, y.floor() as i32);
+    let (fx, fy) = (x - x.floor(), y - y.floor());
+    let (u, v) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let a = h(i, j) + (h(i + 1, j) - h(i, j)) * u;
+    let b = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * u;
+    a + (b - a) * v
+}
+
+/// Four octaves of [`vnoise`] at `scale` metres.
+fn fbm(seed: u32, x: f32, y: f32, scale: f32) -> f32 {
+    let mut sum = 0.0;
+    let (mut amp, mut f) = (0.5, 1.0 / scale);
+    for k in 0..4 {
+        sum += amp * vnoise(seed.wrapping_add(k * 977), x * f, y * f);
+        amp *= 0.5;
+        f *= 2.03;
+    }
+    sum
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+fn sstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// What a land scatters: a model ("pack/name"), its height in metres (with a random spread of +-25%), how many
+/// per hectare where the rule lets them stand, and the rule (ground height, slope 0 flat to 1 sheer, x, y) giving
+/// 0 to 1.
+type Rule = Box<dyn Fn(f32, f32, f32, f32) -> f32>;
+struct Scatter {
+    key: &'static str,
+    height: f32,
+    per_ha: f32,
+    rule: Rule,
+}
+
+fn sc(
+    key: &'static str,
+    height: f32,
+    per_ha: f32,
+    rule: impl Fn(f32, f32, f32, f32) -> f32 + 'static,
+) -> Scatter {
+    Scatter {
+        key,
+        height,
+        per_ha,
+        rule: Box::new(rule),
+    }
+}
+
+/// One land: its ground (height, then colour from height, slope, x, y), its water (level at x, y, if any), the
+/// road's kind (0 asphalt, 2 lane, 3 gravel, 4 cobbles), what grows and stands on it, single models placed by
+/// hand, and the clock of its still.
+struct Land {
+    name: &'static str,
+    height: Box<dyn Fn(f32, f32) -> f32>,
+    color: Box<dyn Fn(f32, f32, f32, f32) -> [f32; 3]>,
+    water: Option<Box<dyn Fn(f32, f32) -> f32>>,
+    road_kind: f32,
+    road_x: Box<dyn Fn(f32) -> f32>,
+    scatter: Vec<Scatter>,
+    placed: Vec<(&'static str, f32, Vec3, f32)>,
+    lava: bool,
+    clock: f32,
+}
+
+fn lands_list() -> Vec<Land> {
+    let flat_road = |_: f32| 0.0f32;
+    let sand = [0.78, 0.67, 0.46];
+    let wet_sand = [0.55, 0.46, 0.33];
+    let grass = [0.2, 0.32, 0.1];
+    let dry_grass = [0.5, 0.48, 0.24];
+    let rock = [0.33, 0.31, 0.29];
+    let snow = [0.88, 0.9, 0.95];
+    vec![
+        // A long sand beach: the coast road behind a dune line, palms and beach huts, sail boats off shore.
+        Land {
+            name: "beach",
+            height: Box::new(|x, y| {
+                let shore = 60.0 + 35.0 * vnoise(3, 0.0, y / 260.0);
+                let beach = (shore - x) * 0.035;
+                let dunes =
+                    sstep(shore - 40.0, shore - 140.0, x) * (3.0 + 2.5 * fbm(4, x, y, 40.0));
+                let hills = sstep(-150.0, -500.0, x) * (25.0 + 30.0 * fbm(5, x, y, 300.0));
+                beach.max(-6.0) + dunes + hills
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                let mut c = mix3(wet_sand, sand, sstep(0.0, 0.6, h));
+                c = mix3(
+                    c,
+                    mix3(dry_grass, grass, 0.5 + 0.5 * fbm(6, x, y, 30.0)),
+                    sstep(2.5, 5.0, h) * sstep(10.0, -60.0, x),
+                );
+                c = mix3(c, rock, sstep(0.35, 0.6, slope));
+                let ripple = 0.03 * (y * 0.9 + 3.0 * vnoise(7, x / 6.0, y / 6.0)).sin();
+                c.map(|v| v * (1.0 + ripple))
+            }),
+            water: Some(Box::new(|_, _| 0.0)),
+            road_kind: 0.0,
+            road_x: Box::new(|y| -35.0 + 18.0 * (y / 230.0).sin()),
+            scatter: vec![
+                sc("kenney-nature/tree_palmTall", 11.0, 1.6, |h, _, x, _| {
+                    sstep(0.6, 1.2, h) * sstep(-120.0, -20.0, x)
+                }),
+                sc("kenney-nature/tree_palmBend", 9.0, 1.0, |h, _, _, _| {
+                    sstep(0.5, 1.0, h) * sstep(4.0, 2.0, h)
+                }),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/palm_tree",
+                    10.0,
+                    1.2,
+                    |h, _, x, _| sstep(2.0, 4.0, h) * sstep(-260.0, -60.0, x),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/grass_tuft_dry",
+                    0.8,
+                    30.0,
+                    |h, _, _, _| sstep(1.5, 3.0, h),
+                ),
+                sc("kenney-survival/rock-sand-a", 1.2, 0.6, |h, _, _, _| {
+                    sstep(0.2, 0.6, h) * sstep(3.0, 1.0, h)
+                }),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/broadleaf_tree",
+                    9.0,
+                    3.0,
+                    |h, s, _, _| sstep(8.0, 14.0, h) * sstep(0.4, 0.2, s),
+                ),
+            ],
+            placed: vec![
+                (
+                    "kq-nature-countryside-low-poly-3d-models/thatched_hut",
+                    5.0,
+                    Vec3::new(40.0, 120.0, 0.0),
+                    0.4,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/thatched_hut",
+                    5.0,
+                    Vec3::new(52.0, 160.0, 0.0),
+                    -0.3,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/stilt_lookout_post",
+                    7.0,
+                    Vec3::new(70.0, 230.0, 0.0),
+                    0.0,
+                ),
+                (
+                    "kenney-watercraft/boat-sail-a",
+                    9.0,
+                    Vec3::new(260.0, 300.0, 0.0),
+                    1.2,
+                ),
+                (
+                    "kenney-watercraft/boat-sail-b",
+                    8.0,
+                    Vec3::new(420.0, 520.0, 0.0),
+                    2.0,
+                ),
+                (
+                    "kenney-watercraft/boat-fishing-small",
+                    4.0,
+                    Vec3::new(160.0, 180.0, 0.0),
+                    0.6,
+                ),
+                (
+                    "kenney-watercraft/buoy",
+                    1.5,
+                    Vec3::new(120.0, 260.0, 0.0),
+                    0.0,
+                ),
+                (
+                    "kenney-watercraft/buoy-flag",
+                    2.0,
+                    Vec3::new(130.0, 330.0, 0.0),
+                    0.0,
+                ),
+            ],
+            lava: false,
+            clock: 18.7,
+        },
+        // Sea cliffs: a grass headland 40 m up, a sheer rock face down to the sea, a stone ruin on the edge.
+        Land {
+            name: "cliffs",
+            height: Box::new(|x, y| {
+                let edge =
+                    90.0 + 50.0 * fbm(11, 0.0, y, 300.0) + 12.0 * vnoise(12, x / 30.0, y / 30.0);
+                let top = 42.0 + 8.0 * fbm(13, x, y, 200.0);
+                let drop = sstep(edge, edge + 18.0, x);
+                top * (1.0 - drop) + (-8.0) * drop
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                let mut c = mix3(grass, [0.28, 0.36, 0.12], 0.5 + 0.5 * fbm(14, x, y, 25.0));
+                let band = 0.06 * (h * 0.8).sin();
+                c = mix3(c, rock.map(|v| v * (1.0 + band)), sstep(0.3, 0.5, slope));
+                mix3(c, wet_sand, sstep(3.0, 0.5, h))
+            }),
+            water: Some(Box::new(|_, _| 0.0)),
+            road_kind: 0.0,
+            road_x: Box::new(|y| 10.0 + 22.0 * (y / 190.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/grass_tuft_green",
+                    0.7,
+                    25.0,
+                    |h, s, _, _| sstep(30.0, 36.0, h) * sstep(0.3, 0.1, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/bush_green",
+                    1.4,
+                    2.0,
+                    |h, s, _, _| sstep(30.0, 36.0, h) * sstep(0.3, 0.1, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/rock",
+                    1.6,
+                    1.2,
+                    |h, _, _, _| sstep(30.0, 36.0, h),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/dead_tree",
+                    6.0,
+                    0.15,
+                    |h, _, x, _| sstep(30.0, 36.0, h) * sstep(-200.0, 0.0, x),
+                ),
+            ],
+            placed: vec![
+                (
+                    "kq-nature-countryside-low-poly-3d-models/stone_ruin",
+                    7.0,
+                    Vec3::new(70.0, 160.0, 0.0),
+                    0.3,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/stone_shelter",
+                    4.0,
+                    Vec3::new(-60.0, 260.0, 0.0),
+                    1.1,
+                ),
+                (
+                    "kenney-watercraft/ship-small",
+                    12.0,
+                    Vec3::new(420.0, 520.0, 0.0),
+                    0.9,
+                ),
+            ],
+            lava: false,
+            clock: 18.9,
+        },
+        // The sand sea: rows of tall dunes, each with a long gentle windward back and a steep slip face, smaller
+        // ripples riding across them, the road threading the flat corridors between with sand drifting over it.
+        Land {
+            name: "dunes",
+            height: Box::new(|x, y| {
+                let (c, s) = (0.5f32.cos(), 0.5f32.sin());
+                let (u, v) = (x * c + y * s, -x * s + y * c);
+                let warp = 70.0 * fbm(21, x, y, 420.0) + 28.0 * (v / 110.0).sin();
+                let f = ((u + warp) / 150.0).rem_euclid(1.0);
+                let prof = if f < 0.78 {
+                    (f / 0.78).powf(1.6)
+                } else {
+                    ((1.0 - f) / 0.22).powf(0.8)
+                };
+                let tall = 30.0 + 20.0 * fbm(23, x, y, 500.0);
+                let f2 = ((u * 0.8 + v * 0.6 + 0.6 * warp) / 38.0).rem_euclid(1.0);
+                let small = if f2 < 0.75 {
+                    f2 / 0.75
+                } else {
+                    (1.0 - f2) / 0.25
+                };
+                let corridor = sstep(20.0, 70.0, (x - 30.0 * (y / 260.0).sin()).abs());
+                (prof * tall + small * 2.5) * (0.12 + 0.88 * corridor) + 1.5 * fbm(22, x, y, 200.0)
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                let sand = mix3([0.8, 0.56, 0.33], [0.9, 0.7, 0.45], sstep(0.0, 26.0, h));
+                let (c, s) = (0.5f32.cos(), 0.5f32.sin());
+                let u = x * c + y * s;
+                let ripple = 0.035 * (u * 2.2 + 3.0 * vnoise(23, x / 9.0, y / 9.0)).sin();
+                let lee = mix3(sand, [0.62, 0.38, 0.22], sstep(0.3, 0.55, slope));
+                lee.map(|v| v * (1.0 + ripple * (1.0 - slope)))
+            }),
+            water: None,
+            road_kind: 0.0,
+            road_x: Box::new(|y| 30.0 * (y / 260.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/bush_dry",
+                    0.9,
+                    1.0,
+                    |h, s, _, _| sstep(4.0, 1.5, h) * sstep(0.2, 0.05, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/grass_tuft_dry",
+                    0.6,
+                    4.0,
+                    |h, s, _, _| sstep(3.0, 1.0, h) * sstep(0.2, 0.05, s),
+                ),
+            ],
+            placed: vec![],
+            lava: false,
+            clock: 18.3,
+        },
+        // Salt flats: dead flat white crust cracked into plates, a ring of bare mountains far off.
+        Land {
+            name: "salt-flats",
+            height: Box::new(|x, y| {
+                let r = (x * x + (y - 300.0) * (y - 300.0)).sqrt();
+                0.15 * fbm(31, x, y, 60.0)
+                    + sstep(650.0, 1100.0, r) * (60.0 + 90.0 * fbm(32, x, y, 260.0))
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                // Plate cracks: where two cells of a jittered 9 m grid meet.
+                let (gx, gy) = (
+                    x / 9.0 + 0.4 * vnoise(33, x / 5.0, y / 5.0),
+                    y / 9.0 + 0.4 * vnoise(34, x / 5.0, y / 5.0),
+                );
+                let edge = (gx - gx.round()).abs().min((gy - gy.round()).abs());
+                let crust = mix3(
+                    [0.93, 0.92, 0.88],
+                    [0.82, 0.8, 0.76],
+                    0.5 + 0.5 * fbm(35, x, y, 50.0),
+                );
+                let mut c = mix3([0.62, 0.6, 0.56], crust, sstep(0.0, 0.06, edge));
+                c = mix3(c, [0.46, 0.38, 0.32], sstep(2.0, 12.0, h));
+                mix3(c, rock, sstep(0.3, 0.5, slope))
+            }),
+            water: None,
+            road_kind: 0.0,
+            road_x: Box::new(flat_road),
+            scatter: vec![sc("kenney-survival/rock-flat", 0.4, 0.05, |h, _, _, _| {
+                sstep(1.0, 0.2, h)
+            })],
+            placed: vec![(
+                "kq-nature-countryside-low-poly-3d-models/finish_gantry",
+                8.0,
+                Vec3::new(0.0, 380.0, 0.0),
+                FRAC_PI_2,
+            )],
+            lava: false,
+            clock: 18.6,
+        },
+        // Red canyon country: flat-topped mesas and buttes standing on scree aprons, their sheer walls striped in
+        // red, salmon and cream rock, the road on the sandy floor between them past a lone fuel stop.
+        Land {
+            name: "canyon",
+            height: Box::new(|x, y| {
+                let road = (x - 25.0 * (y / 300.0).sin()).abs();
+                let n = fbm(41, x, y, 420.0) + 0.08 * fbm(42, x, y, 70.0)
+                    - 0.3 * sstep(230.0, 70.0, road);
+                let talus = sstep(-0.07, 0.02, n);
+                let wall = sstep(0.02, 0.06, n);
+                let tier = sstep(0.17, 0.2, n);
+                // Pinnacles out on the floor.
+                let sp = fbm(46, x, y, 50.0);
+                let spire =
+                    sstep(0.3, 0.315, sp) * sstep(-0.12, -0.05, n) * sstep(60.0, 120.0, road);
+                1.5 + 2.0 * fbm(43, x, y, 60.0)
+                    + talus * 20.0
+                    + wall * 70.0
+                    + tier * 34.0
+                    + spire * 45.0
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                let floor = mix3(
+                    [0.66, 0.42, 0.25],
+                    [0.76, 0.55, 0.34],
+                    0.5 + 0.5 * fbm(44, x, y, 25.0),
+                );
+                let talus = mix3(
+                    [0.6, 0.34, 0.2],
+                    [0.5, 0.28, 0.17],
+                    0.5 + 0.5 * vnoise(47, x / 3.0, y / 3.0),
+                );
+                // Strata: bands a few metres thick, each its own rock, bent a little.
+                let k = ((h + 1.5 * vnoise(45, x / 60.0, y / 60.0)) / 7.0).floor() as i32;
+                let strata = [
+                    [0.56, 0.22, 0.12],
+                    [0.7, 0.33, 0.18],
+                    [0.62, 0.27, 0.15],
+                    [0.8, 0.5, 0.33],
+                    [0.66, 0.3, 0.16],
+                    [0.86, 0.66, 0.46],
+                ][k.rem_euclid(6) as usize];
+                // Desert varnish: dark streaks down the walls.
+                let streak = sstep(0.3, 0.6, vnoise(48, x / 6.0, y / 6.0)) * 0.22;
+                let wall = strata.map(|v| v * (1.0 - streak));
+                let cap = mix3(
+                    [0.84, 0.7, 0.52],
+                    [0.72, 0.58, 0.4],
+                    0.5 + 0.5 * fbm(49, x, y, 30.0),
+                );
+                let ground = if h > 60.0 {
+                    cap
+                } else if h > 5.0 {
+                    talus
+                } else {
+                    floor
+                };
+                mix3(ground, wall, sstep(0.45, 0.7, slope))
+            }),
+            water: None,
+            road_kind: 0.0,
+            road_x: Box::new(|y| 25.0 * (y / 300.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/bush_dry",
+                    0.9,
+                    6.0,
+                    |h, s, _, _| sstep(6.0, 3.0, h) * sstep(0.2, 0.08, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/cactus",
+                    2.5,
+                    0.4,
+                    |h, s, _, _| sstep(6.0, 3.0, h) * sstep(0.2, 0.08, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/rock",
+                    1.4,
+                    4.0,
+                    |h, s, _, _| sstep(4.0, 8.0, h) * sstep(0.6, 0.3, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/rock_large",
+                    3.0,
+                    0.8,
+                    |h, s, _, _| sstep(4.0, 8.0, h) * sstep(0.6, 0.3, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/bush_dry",
+                    0.8,
+                    3.0,
+                    |h, s, _, _| sstep(80.0, 90.0, h) * sstep(0.15, 0.05, s),
+                ),
+            ],
+            placed: vec![],
+            lava: false,
+            clock: 18.4,
+        },
+        // Pine forest round a lake: rolling hills under close pines, a cabin and a jetty on the shore.
+        Land {
+            name: "forest-lake",
+            height: Box::new(|x, y| {
+                let lake = sstep(
+                    260.0,
+                    120.0,
+                    ((x - 230.0).powi(2) + (y - 300.0).powi(2)).sqrt()
+                        + 60.0 * fbm(51, x, y, 120.0),
+                );
+                14.0 + 22.0 * fbm(52, x, y, 260.0) - lake * 18.0
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                let floor = mix3(
+                    [0.1, 0.16, 0.07],
+                    [0.2, 0.24, 0.1],
+                    0.5 + 0.5 * fbm(53, x, y, 20.0),
+                );
+                let c = mix3(floor, rock, sstep(0.4, 0.6, slope));
+                mix3(
+                    c,
+                    [0.36, 0.32, 0.22],
+                    sstep(3.0, 0.8, h - 0.0) * sstep(-2.0, 0.5, h),
+                )
+            }),
+            water: Some(Box::new(|_, _| 2.0)),
+            road_kind: 2.0,
+            road_x: Box::new(|y| -10.0 + 30.0 * (y / 210.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/pine_tree",
+                    14.0,
+                    28.0,
+                    |h, s, _, _| sstep(3.5, 5.0, h) * sstep(0.45, 0.3, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/pine_tree_tall",
+                    22.0,
+                    14.0,
+                    |h, s, _, _| sstep(5.0, 8.0, h) * sstep(0.45, 0.3, s),
+                ),
+                sc("kenney-nature/tree_pineRoundC", 12.0, 8.0, |h, _, _, _| {
+                    sstep(3.5, 5.0, h)
+                }),
+                sc("kenney-nature/log", 1.0, 0.6, |h, _, _, _| {
+                    sstep(3.0, 4.0, h)
+                }),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/reeds",
+                    1.6,
+                    30.0,
+                    |h, _, _, _| sstep(1.2, 2.2, h) * sstep(3.2, 2.4, h),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/rock_large",
+                    2.5,
+                    0.5,
+                    |_, _, _, _| 1.0,
+                ),
+            ],
+            placed: vec![
+                (
+                    "kq-nature-countryside-low-poly-3d-models/country_cabin",
+                    6.0,
+                    Vec3::new(70.0, 210.0, 0.0),
+                    0.8,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/pond_with_pier",
+                    3.0,
+                    Vec3::new(110.0, 230.0, 0.0),
+                    0.8,
+                ),
+                (
+                    "kenney-nature/canoe",
+                    1.0,
+                    Vec3::new(150.0, 260.0, 0.0),
+                    0.3,
+                ),
+            ],
+            lava: false,
+            clock: 18.8,
+        },
+        // A high mountain pass: snow fields and bare rock either side of the climbing road, snowy pines below.
+        Land {
+            name: "snow-pass",
+            height: Box::new(|x, y| {
+                let valley = (x - 20.0 * (y / 240.0).sin()).abs();
+                let ridge = sstep(30.0, 420.0, valley) * (260.0 + 160.0 * fbm(61, x, y, 380.0));
+                let jag = (1.0 - fbm(62, x, y, 120.0).abs() * 2.0).max(0.0)
+                    * 60.0
+                    * sstep(80.0, 300.0, valley);
+                y * 0.06 + ridge + jag + 4.0 * fbm(63, x, y, 50.0)
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                let lo = mix3(
+                    [0.3, 0.32, 0.2],
+                    [0.42, 0.4, 0.32],
+                    0.5 + 0.5 * fbm(64, x, y, 30.0),
+                );
+                let c = mix3(
+                    lo,
+                    snow,
+                    sstep(30.0, 55.0, h) - (slope - 0.45) * 3.0 + 0.3 * fbm(65, x, y, 40.0),
+                );
+                mix3(c, rock.map(|v| v * 1.1), sstep(0.5, 0.7, slope))
+            }),
+            water: None,
+            road_kind: 0.0,
+            road_x: Box::new(|y| 20.0 * (y / 240.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/pine_tree_snowy",
+                    12.0,
+                    6.0,
+                    |h, s, _, _| sstep(80.0, 40.0, h) * sstep(0.45, 0.3, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/rock_snowy",
+                    2.5,
+                    1.0,
+                    |_, s, _, _| sstep(0.5, 0.3, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/bush_snowy",
+                    1.2,
+                    2.0,
+                    |h, s, _, _| sstep(60.0, 30.0, h) * sstep(0.4, 0.2, s),
+                ),
+            ],
+            placed: vec![
+                (
+                    "kq-nature-countryside-low-poly-3d-models/mountain_cabin_snowy",
+                    7.0,
+                    Vec3::new(-40.0, 260.0, 0.0),
+                    2.6,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/stone_shelter_snowy",
+                    4.0,
+                    Vec3::new(45.0, 420.0, 0.0),
+                    0.4,
+                ),
+            ],
+            lava: false,
+            clock: 18.4,
+        },
+        // Wine country: rolling hills combed with vine rows, cypress lines, a farmhouse on the crest.
+        Land {
+            name: "vineyards",
+            height: Box::new(|x, y| {
+                30.0 * fbm(71, x, y, 420.0) + 8.0 * fbm(72, x, y, 120.0) + 20.0
+            }),
+            color: Box::new(move |_, slope, x, y| {
+                let plot = vnoise(73, x / 110.0, y / 110.0);
+                let ang = plot * 1.5;
+                let across = x * ang.cos() + y * ang.sin();
+                let row = (across / 2.6 * std::f32::consts::TAU).sin();
+                let vines = mix3([0.42, 0.3, 0.18], [0.24, 0.34, 0.1], sstep(-0.1, 0.5, row));
+                let meadow = mix3(dry_grass, grass, 0.5 + 0.5 * fbm(74, x, y, 40.0));
+                mix3(
+                    mix3(
+                        vines,
+                        meadow,
+                        sstep(
+                            0.25,
+                            0.4,
+                            plot.abs() * 0.5 + 0.5 * fbm(75, x, y, 90.0).abs(),
+                        ),
+                    ),
+                    rock,
+                    sstep(0.45, 0.7, slope),
+                )
+            }),
+            water: None,
+            road_kind: 2.0,
+            road_x: Box::new(|y| 26.0 * (y / 170.0).sin()),
+            scatter: vec![
+                sc("kenney-nature/tree_cone_dark", 12.0, 0.8, |_, s, _, _| {
+                    sstep(0.3, 0.15, s)
+                }),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/broadleaf_tree_large",
+                    11.0,
+                    0.3,
+                    |_, _, _, _| 1.0,
+                ),
+            ],
+            placed: vec![
+                (
+                    "kq-nature-countryside-low-poly-3d-models/small_farmhouse",
+                    7.0,
+                    Vec3::new(-70.0, 230.0, 0.0),
+                    0.5,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/weathered_barn",
+                    7.0,
+                    Vec3::new(-95.0, 270.0, 0.0),
+                    2.0,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/farm_windmill",
+                    12.0,
+                    Vec3::new(80.0, 380.0, 0.0),
+                    0.0,
+                ),
+            ],
+            lava: false,
+            clock: 18.7,
+        },
+        // Farmland: a patchwork of wheat, green crops and ploughed fields, hedgerow trees, barns and silos.
+        Land {
+            name: "farmland",
+            height: Box::new(|x, y| 6.0 * fbm(81, x, y, 500.0) + 1.0 * fbm(82, x, y, 80.0)),
+            color: Box::new(move |_, _, x, y| {
+                let (fx, fy) = ((x / 120.0).floor(), (y / 90.0).floor());
+                let pick = vnoise(83, fx * 7.3 + 0.5, fy * 3.1 + 0.5);
+                let (ex, ey) = ((x / 120.0).fract().abs(), (y / 90.0).fract().abs());
+                let hedge = ex.min(1.0 - ex) * 120.0 < 2.0 || ey.min(1.0 - ey) * 90.0 < 2.0;
+                let rows = (if pick > 0.0 { x } else { y } * 2.4).sin();
+                let field = if pick > 0.35 {
+                    mix3([0.78, 0.62, 0.28], [0.7, 0.55, 0.22], 0.5 + 0.5 * rows)
+                } else if pick > -0.2 {
+                    mix3([0.22, 0.38, 0.12], [0.3, 0.44, 0.16], 0.5 + 0.5 * rows)
+                } else if pick > -0.5 {
+                    mix3([0.35, 0.24, 0.15], [0.42, 0.3, 0.19], 0.5 + 0.5 * rows)
+                } else {
+                    mix3(grass, dry_grass, 0.3)
+                };
+                if hedge {
+                    [0.12, 0.2, 0.07]
+                } else {
+                    field
+                }
+            }),
+            water: None,
+            road_kind: 2.0,
+            road_x: Box::new(|y| 4.0 * (y / 300.0).sin()),
+            scatter: vec![sc(
+                "kq-nature-countryside-low-poly-3d-models/broadleaf_tree",
+                9.0,
+                1.2,
+                |_, _, x, y| {
+                    let (ex, ey) = ((x / 120.0).fract().abs(), (y / 90.0).fract().abs());
+                    if ex.min(1.0 - ex) * 120.0 < 3.0 || ey.min(1.0 - ey) * 90.0 < 3.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                },
+            )],
+            placed: vec![
+                (
+                    "kq-nature-countryside-low-poly-3d-models/barn",
+                    9.0,
+                    Vec3::new(-60.0, 150.0, 0.0),
+                    0.0,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/grain_silos_pair",
+                    16.0,
+                    Vec3::new(-85.0, 175.0, 0.0),
+                    0.0,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/small_farmhouse_blue",
+                    7.0,
+                    Vec3::new(55.0, 300.0, 0.0),
+                    1.6,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/farm_windmill",
+                    12.0,
+                    Vec3::new(70.0, 330.0, 0.0),
+                    0.0,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/wooden_water_tower",
+                    10.0,
+                    Vec3::new(-50.0, 420.0, 0.0),
+                    0.0,
+                ),
+            ],
+            lava: false,
+            clock: 18.6,
+        },
+        // Jungle: steep green hills buried in broadleaf trees, palms and banana plants, a waterfall off the cliff.
+        Land {
+            name: "jungle",
+            height: Box::new(|x, y| {
+                let valley = (x - 30.0 * (y / 200.0).sin()).abs();
+                sstep(20.0, 260.0, valley) * (90.0 + 70.0 * fbm(91, x, y, 220.0))
+                    + 6.0 * fbm(92, x, y, 60.0)
+            }),
+            color: Box::new(move |_, slope, x, y| {
+                let c = mix3(
+                    [0.08, 0.22, 0.06],
+                    [0.16, 0.3, 0.08],
+                    0.5 + 0.5 * fbm(93, x, y, 18.0),
+                );
+                mix3(c, [0.32, 0.22, 0.14], sstep(0.55, 0.75, slope))
+            }),
+            water: None,
+            road_kind: 0.0,
+            road_x: Box::new(|y| 30.0 * (y / 200.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/tropical_tree",
+                    16.0,
+                    18.0,
+                    |_, s, _, _| sstep(0.65, 0.4, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/cecropia_tree",
+                    18.0,
+                    8.0,
+                    |_, s, _, _| sstep(0.65, 0.4, s),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/buriti_palm",
+                    15.0,
+                    4.0,
+                    |_, _, _, _| 1.0,
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/banana_plant",
+                    3.0,
+                    25.0,
+                    |_, _, _, _| 1.0,
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/yellow_ipe_tree",
+                    12.0,
+                    1.0,
+                    |_, _, _, _| 1.0,
+                ),
+            ],
+            placed: vec![(
+                "kq-nature-countryside-low-poly-3d-models/waterfall",
+                30.0,
+                Vec3::new(-150.0, 380.0, 0.0),
+                0.2,
+            )],
+            lava: false,
+            clock: 18.8,
+        },
+        // Rice terraces: a whole hillside cut into curving steps that follow its contours, each a flooded paddy
+        // mirroring the sky behind a thin earth bank, a village of huts at the foot, the lane along the bottom.
+        Land {
+            name: "rice-terraces",
+            height: Box::new(|x, y| {
+                let hill = rice_hill(x, y);
+                let t = hill / 4.0;
+                if hill < 1.0 {
+                    hill
+                } else {
+                    (t.floor() + sstep(0.92, 1.0, t.fract())) * 4.0
+                }
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                let rice = mix3(
+                    [0.34, 0.54, 0.16],
+                    [0.5, 0.64, 0.22],
+                    0.5 + 0.5 * fbm(103, x, y, 12.0),
+                );
+                let bank = [0.3, 0.36, 0.16];
+                let c = mix3(rice, bank, sstep(0.2, 0.45, slope));
+                mix3(
+                    c,
+                    mix3(
+                        [0.2, 0.34, 0.1],
+                        [0.3, 0.42, 0.14],
+                        0.5 + 0.5 * fbm(105, x, y, 20.0),
+                    ),
+                    sstep(1.0, 0.2, h),
+                )
+            }),
+            water: Some(Box::new(|x, y| {
+                // Most paddies stand flooded 30 cm deep, some planted out green.
+                let hill = rice_hill(x, y);
+                if hill < 4.0
+                    || fbm(
+                        104,
+                        (hill / 4.0).floor() * 37.0,
+                        (y / 140.0).floor() * 51.0,
+                        1.0,
+                    ) > 0.3
+                {
+                    return f32::MIN;
+                }
+                (hill / 4.0).floor() * 4.0 + 0.3
+            })),
+            road_kind: 2.0,
+            road_x: Box::new(|y| 30.0 + 10.0 * (y / 200.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/palm_tree",
+                    10.0,
+                    0.5,
+                    |h, s, _, _| sstep(0.3, 0.15, s) * sstep(2.0, 0.5, h),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/banana_plant",
+                    3.0,
+                    3.0,
+                    |h, s, _, _| sstep(0.3, 0.15, s) * sstep(2.0, 0.5, h),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/tropical_tree",
+                    14.0,
+                    6.0,
+                    |h, _, _, _| sstep(150.0, 170.0, h),
+                ),
+            ],
+            placed: vec![
+                (
+                    "kq-nature-countryside-low-poly-3d-models/thatched_hut",
+                    5.0,
+                    Vec3::new(55.0, 140.0, 0.0),
+                    0.2,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/thatched_hut",
+                    5.0,
+                    Vec3::new(62.0, 175.0, 0.0),
+                    1.4,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/thatched_hut",
+                    5.0,
+                    Vec3::new(52.0, 210.0, 0.0),
+                    2.6,
+                ),
+                (
+                    "kq-nature-countryside-low-poly-3d-models/stilt_lookout_post",
+                    7.0,
+                    Vec3::new(70.0, 240.0, 0.0),
+                    0.0,
+                ),
+            ],
+            lava: false,
+            clock: 18.6,
+        },
+        // The volcano: a tall concave cone scored by gullies, its crater glowing, fresh lava running down its sides
+        // in braided channels over black flows of old basalt, ash grey up high, the road skirting its foot.
+        Land {
+            name: "volcano",
+            height: Box::new(|x, y| {
+                let (dx, dy) = (x - 560.0, y - 760.0);
+                let r = dx.hypot(dy);
+                let th = dy.atan2(dx);
+                let cone = (1.0 - r / 620.0).max(0.0).powf(1.7) * 480.0;
+                let crater = sstep(120.0, 70.0, r) * 85.0;
+                let gully = (1.0 - (th * 22.0 + 2.5 * fbm(114, x, y, 200.0)).sin().abs()).powi(4)
+                    * sstep(600.0, 260.0, r)
+                    * sstep(80.0, 200.0, r)
+                    * 16.0;
+                // Old flows: lobes of rough basalt a few metres proud of the plain.
+                let lobe = sstep(0.05, 0.12, fbm(115, x, y, 160.0)) * 3.0 * sstep(450.0, 800.0, r);
+                cone - crater - gully
+                    + lobe
+                    + 1.5 * fbm(111, x, y, 20.0)
+                    + 4.0 * fbm(112, x, y, 150.0)
+            }),
+            color: Box::new(move |h, slope, x, y| {
+                let basalt = mix3(
+                    [0.06, 0.05, 0.05],
+                    [0.14, 0.12, 0.11],
+                    0.5 + 0.5 * fbm(113, x, y, 8.0),
+                );
+                let ash = mix3(
+                    [0.3, 0.27, 0.25],
+                    [0.4, 0.35, 0.31],
+                    0.5 + 0.5 * fbm(116, x, y, 40.0),
+                );
+                let rim = [0.42, 0.2, 0.12];
+                let c = mix3(basalt, ash, sstep(150.0, 320.0, h));
+                let c = mix3(c, rim, sstep(430.0, 470.0, h));
+                mix3(c, [0.2, 0.12, 0.1], sstep(0.6, 0.85, slope) * 0.5)
+            }),
+            water: None,
+            road_kind: 0.0,
+            road_x: Box::new(|y| -60.0 + 40.0 * (y / 260.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/dead_tree",
+                    6.0,
+                    0.4,
+                    |h, _, _, _| sstep(40.0, 10.0, h),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/rock_large",
+                    2.5,
+                    0.8,
+                    |h, _, _, _| sstep(100.0, 20.0, h),
+                ),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/grass_tuft_dry",
+                    0.6,
+                    4.0,
+                    |h, _, _, _| sstep(30.0, 5.0, h),
+                ),
+            ],
+            placed: vec![(
+                "kq-retro-town-buildings-low-poly-3d/observation_tower",
+                12.0,
+                Vec3::new(-80.0, 420.0, 0.0),
+                0.3,
+            )],
+            lava: true,
+            clock: 19.3,
+        },
+        // The delta: flat reed beds threaded with channels, the road on a low causeway, boats in the water.
+        Land {
+            name: "delta",
+            height: Box::new(|x, y| {
+                let ch = (fbm(121, x, y, 160.0) + 0.3 * fbm(122, x, y, 40.0)).abs();
+                1.2 * sstep(0.03, 0.14, ch) + 0.4 * fbm(123, x, y, 30.0) - 1.0 * sstep(0.1, 0.0, ch)
+            }),
+            color: Box::new(move |h, _, x, y| {
+                let reed = mix3(
+                    [0.34, 0.36, 0.16],
+                    [0.46, 0.44, 0.2],
+                    0.5 + 0.5 * fbm(124, x, y, 10.0),
+                );
+                mix3([0.26, 0.24, 0.16], reed, sstep(0.3, 0.9, h))
+            }),
+            water: Some(Box::new(|_, _| 0.5)),
+            road_kind: 0.0,
+            road_x: Box::new(|y| 8.0 * (y / 400.0).sin()),
+            scatter: vec![
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/reeds",
+                    1.8,
+                    90.0,
+                    |h, _, _, _| sstep(0.6, 0.9, h),
+                ),
+                sc("kenney-nature/lily_large", 0.3, 4.0, |h, _, _, _| {
+                    sstep(0.4, 0.2, h)
+                }),
+                sc(
+                    "kq-nature-countryside-low-poly-3d-models/broadleaf_tree",
+                    8.0,
+                    0.4,
+                    |h, _, _, _| sstep(1.0, 1.4, h),
+                ),
+            ],
+            placed: vec![
+                (
+                    "kq-nature-countryside-low-poly-3d-models/stilt_lookout_post",
+                    8.0,
+                    Vec3::new(50.0, 200.0, 0.0),
+                    0.0,
+                ),
+                (
+                    "kenney-watercraft/boat-row-small",
+                    1.2,
+                    Vec3::new(-40.0, 150.0, 0.0),
+                    0.7,
+                ),
+                (
+                    "kenney-watercraft/boat-fishing-small",
+                    4.0,
+                    Vec3::new(90.0, 300.0, 0.0),
+                    2.2,
+                ),
+            ],
+            lava: false,
+            clock: 18.9,
+        },
+    ]
+}
+
+/// The terraced hill: rising west of the lane, its contours swinging round spurs and hollows.
+fn rice_hill(x: f32, y: f32) -> f32 {
+    let base =
+        (-x + 10.0 + 70.0 * fbm(101, x, y, 260.0) + 25.0 * (y / 90.0).sin()).clamp(0.0, 500.0);
+    base * 0.34 + 8.0 * fbm(102, x, y, 200.0) * sstep(0.0, 60.0, base)
+}
+
+/// The land's still: ground, water, road, models, car, from above and behind the car.
+fn land_shots(
+    gpu: &mut Headless,
+    lib: &mut Lib,
+    car: &Car,
+    out: &Path,
+    only: Option<&str>,
+    night: bool,
+) {
+    let mut models: HashMap<String, (MeshData, f32)> = HashMap::new();
+    for land in lands_list() {
+        if only.is_some_and(|o| o != land.name) {
+            continue;
+        }
+        let (half, cell) = (800.0f32, 2.0f32);
+        let g = (2.0 * half / cell) as usize + 1;
+        let road_x = &land.road_x;
+        // The road's height: the land under its line, smoothed along it.
+        let road_z = |y: f32| {
+            let mut s = 0.0;
+            for k in -6..=6 {
+                let yy = y + k as f32 * 12.0;
+                s += (land.height)(road_x(yy), yy);
+            }
+            let z = s / 13.0;
+            match &land.water {
+                Some(w) => z.max(w(road_x(y), y) + 0.6),
+                None => z,
+            }
+        };
+        // A roadside fuel stop on a levelled pad, where the land has room for one.
+        let station = (!matches!(
+            land.name,
+            "jungle" | "snow-pass" | "rice-terraces" | "forest-lake" | "cliffs"
+        ))
+        .then(|| Vec3::new(road_x(230.0) + 36.0, 230.0, road_z(230.0)));
+        let ground = |x: f32, y: f32| {
+            let d = (x - road_x(y)).abs();
+            let h = (land.height)(x, y);
+            let t = sstep(7.0, 22.0, d);
+            let g = road_z(y) - 0.12 + (h - road_z(y) + 0.12) * t;
+            match station {
+                Some(st) => {
+                    let k = sstep(44.0, 30.0, (x - st.x).hypot(y - st.y));
+                    g + (st.z - 0.1 - g) * k
+                }
+                None => g,
+            }
+        };
+        let mut hgt = vec![0f32; g * g];
+        for j in 0..g {
+            for i in 0..g {
+                hgt[j * g + i] = ground(i as f32 * cell - half, j as f32 * cell - half);
+            }
+        }
+        let at = |i: usize, j: usize| hgt[j.min(g - 1) * g + i.min(g - 1)];
+        let mut mesh = MeshData::default();
+        let mut water = MeshData::default();
+        for j in 0..g {
+            for i in 0..g {
+                let (x, y) = (i as f32 * cell - half, j as f32 * cell - half);
+                let dx = (at(i + 1, j) - at(i.saturating_sub(1), j)) / (2.0 * cell);
+                let dy = (at(i, j + 1) - at(i, j.saturating_sub(1))) / (2.0 * cell);
+                let nrm = Vec3::new(-dx, -dy, 1.0).normalize();
+                let h = at(i, j);
+                mesh.vertices.push(Vertex {
+                    pos: [x, y, h],
+                    normal: nrm.to_array(),
+                    color: (land.color)(h, 1.0 - nrm.z * nrm.z, x, y),
+                });
+            }
+        }
+        for j in 0..g - 1 {
+            for i in 0..g - 1 {
+                let a = (j * g + i) as u32;
+                let (b, c, d) = (a + 1, a + g as u32 + 1, a + g as u32);
+                mesh.indices.extend([a, b, c, a, c, d]);
+                if let Some(w) = &land.water {
+                    // One level per cell, taken at its middle, so a cell never slants across two pools.
+                    let k = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                    let pts = k.map(|(i, j)| {
+                        Vec3::new(i as f32 * cell - half, j as f32 * cell - half, at(i, j))
+                    });
+                    let level = w(pts[0].x + cell * 0.5, pts[0].y + cell * 0.5);
+                    let lo = pts.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+                    if level > -1e6 && lo < level {
+                        let flat = pts.map(|p| Vec3::new(p.x, p.y, level));
+                        let code = pts.map(|p| {
+                            [
+                                apex_render::endless::WATER_CODE + (level - p.z).clamp(-4.0, 4.0),
+                                0.0,
+                                0.0,
+                            ]
+                        });
+                        water.quad_colored(flat, code);
+                    }
+                }
+            }
+        }
+        // Lava: a glowing lake in the crater and braided flows running down from its rim, unlit; kept off the road.
+        let mut glow = MeshData::default();
+        if land.lava {
+            let flows = [
+                (-2.3f32, 560.0f32),
+                (-2.9, 470.0),
+                (2.6, 520.0),
+                (-1.6, 500.0),
+                (2.0, 380.0),
+            ];
+            for j in 0..g - 1 {
+                for i in 0..g - 1 {
+                    let (x, y) = (
+                        i as f32 * cell - half + cell * 0.5,
+                        j as f32 * cell - half + cell * 0.5,
+                    );
+                    if (x - road_x(y)).abs() < 60.0 {
+                        continue;
+                    }
+                    let (dx, dy) = (x - 560.0, y - 760.0);
+                    let r = dx.hypot(dy);
+                    let th = dy.atan2(dx);
+                    let mut heat = if r < 62.0 {
+                        1.0 - 0.4 * (r / 62.0)
+                    } else {
+                        0.0
+                    };
+                    for (k, &(a, len)) in flows.iter().enumerate() {
+                        if !(95.0..len).contains(&r) {
+                            continue;
+                        }
+                        let wander = 0.32 * fbm(140 + k as u32, x, y, 260.0)
+                            + 0.06 * fbm(150 + k as u32, x, y, 40.0);
+                        let mut d = th - a - wander;
+                        d = (d + PI).rem_euclid(2.0 * PI) - PI;
+                        let dist = d.abs() * r;
+                        let width = 3.0 + r * 0.014;
+                        // Braids: the channel splits round crusted islands.
+                        let braid = sstep(0.06, 0.1, fbm(160 + k as u32, x, y, 25.0).abs());
+                        if dist < width {
+                            let h = (1.0 - dist / width) * (1.0 - sstep(len * 0.7, len, r)) * braid;
+                            heat = heat.max(h);
+                        }
+                    }
+                    if heat > 0.05 {
+                        let k = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                        let pts = k.map(|(i, j)| {
+                            Vec3::new(
+                                i as f32 * cell - half,
+                                j as f32 * cell - half,
+                                at(i, j) + 0.15,
+                            )
+                        });
+                        glow.quad(pts, [1.0, 0.36, 0.07].map(|v| v * (0.35 + 0.85 * heat)));
+                    }
+                }
+            }
+        }
+        // The road: 8 m of surface in the road material, a dashed centre line, edge lines.
+        let mut road = MeshData::default();
+        let mut marks = MeshData::default();
+        let step = 4.0;
+        let mut y = -half;
+        while y < half - step {
+            let (x0, x1) = (road_x(y), road_x(y + step));
+            let (z0, z1) = (road_z(y), road_z(y + step));
+            let dir = Vec3::new(x1 - x0, step, 0.0).normalize();
+            let l = Vec3::new(-dir.y, dir.x, 0.0);
+            let (p0, p1) = (Vec3::new(x0, y, z0), Vec3::new(x1, y + step, z1));
+            let col = |across: f32| {
+                [
+                    0.5 + 0.5 * dir.x,
+                    0.5 + 0.5 * dir.y,
+                    (land.road_kind + 0.98 * across) / 6.0,
+                ]
+            };
+            let w = if land.road_kind >= 2.0 { 3.2 } else { 4.0 };
+            road.quad_colored(
+                [p0 + l * w, p0 - l * w, p1 - l * w, p1 + l * w],
+                [col(0.0), col(1.0), col(1.0), col(0.0)],
+            );
+            if land.road_kind < 2.0 {
+                let up = Vec3::Z * 0.02;
+                if (y / step) as i32 % 3 == 0 {
+                    marks.quad(
+                        [
+                            p0 + l * 0.08 + up,
+                            p0 - l * 0.08 + up,
+                            p1 - l * 0.08 + up,
+                            p1 + l * 0.08 + up,
+                        ],
+                        [0.8, 0.78, 0.7],
+                    );
+                }
+                for s in [-1.0f32, 1.0] {
+                    let (a, b) = (l * s * (w - 0.35), l * s * (w - 0.2));
+                    marks.quad(
+                        [p0 + a + up, p0 + b + up, p1 + b + up, p1 + a + up].map(|v| v),
+                        [0.8, 0.78, 0.7],
+                    );
+                }
+            }
+            y += step;
+        }
+        // Roadside infrastructure: marker posts, power lines on wooden poles, guard rails where the land falls
+        // away or the road bends hard, route signs, and the fuel stop with its forecourt lights.
+        let mut infra: Vec<(&str, f32, Vec3, f32)> = Vec::new();
+        let mut lamps: Vec<StreetLamp> = Vec::new();
+        let w = if land.road_kind >= 2.0 { 3.2 } else { 4.0 };
+        let frame = |y: f32| {
+            let dir = Vec3::new(road_x(y + 2.0) - road_x(y - 2.0), 4.0, 0.0).normalize();
+            (
+                Vec3::new(road_x(y), y, road_z(y)),
+                dir,
+                Vec3::new(-dir.y, dir.x, 0.0),
+            )
+        };
+        let mut y = -half + 20.0;
+        while y < half - 20.0 {
+            let (p, dir, l) = frame(y);
+            let k = (y / 2.0).round() as i32;
+            // Marker posts every 50 m, white with a black band and an amber reflector facing the traffic.
+            if k % 25 == 0 {
+                for sd in [-1.0f32, 1.0] {
+                    let q = p + l * sd * (w + 1.3);
+                    let gz = ground(q.x, q.y);
+                    cube(
+                        &mut marks,
+                        Vec3::new(q.x, q.y, gz + 0.5),
+                        Vec3::new(0.12, 0.12, 1.0),
+                        [0.85, 0.85, 0.82],
+                    );
+                    cube(
+                        &mut marks,
+                        Vec3::new(q.x, q.y, gz + 0.88),
+                        Vec3::new(0.13, 0.13, 0.16),
+                        [0.05, 0.05, 0.05],
+                    );
+                    cube(
+                        &mut marks,
+                        Vec3::new(q.x, q.y, gz + 0.75) - dir * sd * 0.07,
+                        Vec3::new(0.08, 0.02, 0.12),
+                        [1.0, 0.55, 0.1],
+                    );
+                }
+            }
+            // Guard rails: where the ground beside the road drops or climbs steeply, or the bend is tight.
+            let bend = (road_x(y + 20.0) - 2.0 * road_x(y) + road_x(y - 20.0)).abs();
+            for sd in [-1.0f32, 1.0] {
+                let q = p + l * sd * (w + 3.0);
+                let drop = (ground(q.x + l.x * sd * 6.0, q.y + l.y * sd * 6.0) - p.z).abs();
+                let outside =
+                    (road_x(y + 20.0) - 2.0 * road_x(y) + road_x(y - 20.0)) * sd * l.x < 0.0;
+                if drop > 3.0 || (bend > 1.2 && outside) {
+                    let (p1, _, l1) = frame(y + 2.0);
+                    let (a, b) = (p + l * sd * (w + 0.9), p1 + l1 * sd * (w + 0.9));
+                    let grey = [0.62, 0.64, 0.66];
+                    let up0 = Vec3::Z * 0.55;
+                    let up1 = Vec3::Z * 0.85;
+                    marks.quad([a + up0, b + up0, b + up1, a + up1], grey);
+                    marks.quad([b + up0, a + up0, a + up1, b + up1], grey);
+                    if k % 2 == 0 {
+                        cube(
+                            &mut marks,
+                            a + Vec3::Z * 0.4,
+                            Vec3::new(0.12, 0.12, 0.8),
+                            [0.4, 0.4, 0.42],
+                        );
+                    }
+                }
+            }
+            // Power line: a wooden pole every 50 m on the left, three wires sagging between them.
+            if k % 25 == 12 {
+                let q = p + l * (w + 6.5);
+                infra.push((
+                    "kq-nature-countryside-low-poly-3d-models/wooden_utility_pole",
+                    9.5,
+                    Vec3::new(q.x, q.y, 0.0),
+                    dir.y.atan2(dir.x),
+                ));
+                let (p2, _, l2) = frame(y + 50.0);
+                let q2 = p2 + l2 * (w + 6.5);
+                let (z1, z2) = (ground(q.x, q.y) + 8.9, ground(q2.x, q2.y) + 8.9);
+                for off in [-0.8f32, 0.0, 0.8] {
+                    let side = l * off;
+                    let mut last = Vec3::new(q.x, q.y, z1) + side;
+                    for n in 1..=8 {
+                        let t = n as f32 / 8.0;
+                        let pt = Vec3::new(
+                            q.x + (q2.x - q.x) * t,
+                            q.y + (q2.y - q.y) * t,
+                            z1 + (z2 - z1) * t - 1.1 * (4.0 * t * (1.0 - t)),
+                        ) + l2 * off * t
+                            + side * (1.0 - t);
+                        let thick = Vec3::Z * 0.05;
+                        marks.quad(
+                            [last - thick, pt - thick, pt + thick, last + thick],
+                            [0.08, 0.08, 0.08],
+                        );
+                        marks.quad(
+                            [pt - thick, last - thick, last + thick, pt + thick],
+                            [0.08, 0.08, 0.08],
+                        );
+                        last = pt;
+                    }
+                }
+            }
+            // Route signs every 400 m on the right: a green board on two posts.
+            if k % 200 == 60 {
+                let q = p - l * (w + 2.5);
+                let gz = ground(q.x, q.y);
+                for o in [-1.1f32, 1.1] {
+                    cube(
+                        &mut marks,
+                        Vec3::new(q.x, q.y, gz + 1.4)
+                            + l * o * 0.0
+                            + Vec3::new(dir.y, -dir.x, 0.0) * 0.0
+                            + l.cross(Vec3::Z) * 0.0
+                            + dir.cross(Vec3::Z) * o,
+                        Vec3::new(0.1, 0.1, 2.8),
+                        [0.55, 0.56, 0.58],
+                    );
+                }
+                let board = Vec3::new(q.x, q.y, gz + 2.6) - dir * 0.08;
+                let along = dir.cross(Vec3::Z);
+                let (hw, hh) = (1.5f32, 0.7f32);
+                let c = [
+                    board - along * hw - Vec3::Z * hh,
+                    board + along * hw - Vec3::Z * hh,
+                    board + along * hw + Vec3::Z * hh,
+                    board - along * hw + Vec3::Z * hh,
+                ];
+                marks.quad(c, [0.06, 0.36, 0.2]);
+                marks.quad([c[1], c[0], c[3], c[2]], [0.4, 0.42, 0.44]);
+                let inner = |f: f32, z: f32| board - dir * 0.02 + along * f + Vec3::Z * z;
+                for (z0, len) in [(0.25f32, 1.1f32), (-0.15, 0.8)] {
+                    marks.quad(
+                        [
+                            inner(-len, z0 - 0.07),
+                            inner(len, z0 - 0.07),
+                            inner(len, z0 + 0.07),
+                            inner(-len, z0 + 0.07),
+                        ],
+                        [0.9, 0.9, 0.88],
+                    );
+                }
+            }
+            y += 2.0;
+        }
+        if let Some(st) = station {
+            let face = -FRAC_PI_2;
+            let kq = "kq-retro-town-buildings-low-poly-3d";
+            infra.push((
+                Box::leak(format!("{kq}/fuel_station").into_boxed_str()),
+                -1.0,
+                st + Vec3::new(8.0, 0.0, 0.0),
+                face,
+            ));
+            infra.push((
+                Box::leak(format!("{kq}/parked_car").into_boxed_str()),
+                -1.0,
+                st + Vec3::new(-4.0, -14.0, 0.0),
+                0.3,
+            ));
+            infra.push((
+                Box::leak(format!("{kq}/parked_car_light").into_boxed_str()),
+                -1.0,
+                st + Vec3::new(-2.0, 16.0, 0.0),
+                1.9,
+            ));
+            infra.push((
+                Box::leak(format!("{kq}/street_light").into_boxed_str()),
+                -1.0,
+                st + Vec3::new(-14.0, -10.0, 0.0),
+                0.0,
+            ));
+            infra.push((
+                Box::leak(format!("{kq}/street_light").into_boxed_str()),
+                -1.0,
+                st + Vec3::new(-14.0, 10.0, 0.0),
+                0.0,
+            ));
+            // The forecourt: a concrete apron out to the road.
+            let gz = st.z - 0.05;
+            let (a, b) = (
+                Vec3::new(road_x(st.y) + w, st.y - 24.0, gz),
+                Vec3::new(st.x + 20.0, st.y + 24.0, gz),
+            );
+            marks.quad(
+                [a, Vec3::new(b.x, a.y, gz), b, Vec3::new(a.x, b.y, gz)],
+                [0.32, 0.32, 0.33],
+            );
+            for o in [-10.0f32, 10.0] {
+                lamps.push(lamp_at(st + Vec3::new(-14.0, o, 7.5)));
+            }
+        }
+        // The scatter: a jittered 1 m grid per model, kept where the land's rule rolls under its density.
+        let mut props = MeshData::default();
+        let mut rng = Rng(0x9e37_79b9 ^ (land.name.len() as u32 * 7919));
+        let mut model = |lib: &Lib, key: &str, want: f32| -> (MeshData, f32) {
+            models
+                .entry(key.to_string())
+                .or_insert_with(|| {
+                    let m = load_model(&lib.find(key));
+                    let (lo, _) = bounds(&m);
+                    (m, lo.z)
+                })
+                .clone()
+                .pipe(|(m, lo)| {
+                    let (_, hi) = bounds(&m);
+                    let s = if want < 0.0 {
+                        -want
+                    } else {
+                        want / (hi.z - lo).max(0.01)
+                    };
+                    (m, s)
+                })
+        };
+        let near = 600.0f32;
+        for s in &land.scatter {
+            let (m, scale) = model(lib, s.key, s.height);
+            let lo = bounds(&m).0.z;
+            let spacing = (10_000.0 / s.per_ha).sqrt();
+            let n = (2.0 * near / spacing) as i32;
+            for a in 0..n {
+                for b in 0..n {
+                    let x = -near + (a as f32 + rng.next()) * spacing;
+                    let y = -near * 0.5 + (b as f32 + rng.next()) * spacing * 0.75 + 200.0;
+                    if (x - road_x(y)).abs() < 9.0
+                        || station.is_some_and(|st| (x - st.x).hypot(y - st.y) < 40.0)
+                    {
+                        continue;
+                    }
+                    let (i, j) = (((x + half) / cell) as usize, ((y + half) / cell) as usize);
+                    let h = at(i, j);
+                    let dx = (at(i + 1, j) - at(i.saturating_sub(1), j)) / (2.0 * cell);
+                    let dy = (at(i, j + 1) - at(i, j.saturating_sub(1))) / (2.0 * cell);
+                    let nz2 = 1.0 / (1.0 + dx * dx + dy * dy);
+                    if let Some(w) = &land.water {
+                        if h < w(x, y) - 0.2 && !s.key.contains("lily") && !s.key.contains("reeds")
+                        {
+                            continue;
+                        }
+                    }
+                    if rng.next() > (s.rule)(h, 1.0 - nz2, x, y) {
+                        continue;
+                    }
+                    let k = scale * (0.75 + 0.5 * rng.next());
+                    props.append(
+                        &m,
+                        Mat4::from_scale_rotation_translation(
+                            Vec3::splat(k),
+                            Quat::from_rotation_z(rng.next() * std::f32::consts::TAU),
+                            Vec3::new(x, y, h - lo * k - 0.1),
+                        ),
+                    );
+                }
+            }
+        }
+        for (key, want, p, turn) in land.placed.iter().chain(infra.iter()) {
+            let (m, scale) = model(lib, key, *want);
+            let lo = bounds(&m).0.z;
+            let (i, j) = (
+                ((p.x + half) / cell) as usize,
+                ((p.y + half) / cell) as usize,
+            );
+            let mut z = at(i, j);
+            if let Some(w) = &land.water {
+                if key.contains("watercraft") {
+                    z = w(p.x, p.y);
+                }
+            }
+            props.append(
+                &m,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::splat(scale),
+                    Quat::from_rotation_z(*turn),
+                    Vec3::new(p.x, p.y, z - lo * scale),
+                ),
+            );
+        }
+        let ids = [&mesh, &water, &glow, &road, &marks, &props].map(|m| {
+            if m.indices.is_empty() {
+                None
+            } else {
+                Some(gpu.renderer.add_mesh(&gpu.device, m))
+            }
+        });
+        let alpha = [1.0, 0.0, 0.0, apex_render::endless::ROAD_MATERIAL, 1.0, 1.0];
+        let mut items: Vec<DrawItem> = ids
+            .iter()
+            .zip(alpha)
+            .filter_map(|(id, a)| {
+                id.map(|mesh| DrawItem {
+                    mesh,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, a],
+                })
+            })
+            .collect();
+        let cy = 0.0;
+        let car_at = Vec3::new(road_x(cy) - 1.8, cy, road_z(cy) + 0.02);
+        let ahead = Vec3::new(road_x(cy + 10.0) - road_x(cy), 10.0, 0.0).normalize();
+        let heading = ahead.y.atan2(ahead.x);
+        car.items(car_at, heading, &mut items);
+        let clock = if night { None } else { Some(land.clock) };
+        let (mut style, atmo) = look(clock);
+        style.fog_density *= 0.25;
+        let left = Vec3::new(-ahead.y, ahead.x, 0.0);
+        // Turn the wide view towards what the land is about: the sea, the cliff face, the terraced hill.
+        let (yaw, lift) = match land.name {
+            "beach" => (-0.75, 0.0),
+            "cliffs" => (-0.9, 0.0),
+            "rice-terraces" => (1.1, 25.0),
+            "forest-lake" => (-0.55, 40.0),
+            "volcano" => (-0.75, 25.0),
+            "dunes" => (0.0, 14.0),
+            _ => (0.0, 0.0),
+        };
+        let views = [
+            (
+                "wide",
+                Camera {
+                    eye: car_at - ahead * 30.0 + left * 6.0 + Vec3::Z * (22.0 + lift),
+                    target: car_at + (Quat::from_rotation_z(yaw) * ahead) * 160.0 + Vec3::Z * 2.0,
+                    near: 0.5,
+                    far: 6000.0,
+                    fov_scale: 1.0,
+                },
+            ),
+            ("chase", Camera::chase(car_at, ahead, 7.5, 2.4)),
+        ];
+        // Cliffs from the sea, so the face shows.
+        let mut views = views.to_vec();
+        if land.name == "cliffs" {
+            views.push((
+                "from-sea",
+                Camera {
+                    eye: Vec3::new(420.0, -120.0, 18.0),
+                    target: Vec3::new(90.0, 120.0, 22.0),
+                    near: 0.5,
+                    far: 6000.0,
+                    fov_scale: 1.0,
+                },
+            ));
+        }
+        for (view, camera) in views {
+            let scene = Scene {
+                camera,
+                items: items.clone(),
+                atmosphere: atmo,
+                lamp: car.lamp(car_at, heading, &atmo),
+                street_lights: street::nearest_lights(&lamps, camera.target, atmo.street.max(1.0)),
+                ..Default::default()
+            };
+            let (w, h) = (1920, 1080);
+            gpu.render(w, h, &scene, &style);
+            let (px, _) = gpu.render(w, h, &scene, &style);
+            let tag = if night { "-night" } else { "" };
+            save(out, &format!("land-{}-{view}{tag}", land.name), &px, w, h);
+        }
+        eprintln!(
+            "{}: {} ground tris, {} model tris",
+            land.name,
+            mesh.indices.len() / 3,
+            props.indices.len() / 3
+        );
+    }
+}
+
+/// A box `size` across, its middle at `c`, into `m`.
+fn cube(m: &mut MeshData, c: Vec3, size: Vec3, color: [f32; 3]) {
+    let h = size * 0.5;
+    let p = |x: f32, y: f32, z: f32| c + Vec3::new(x * h.x, y * h.y, z * h.z);
+    m.quad(
+        [
+            p(-1., -1., 1.),
+            p(1., -1., 1.),
+            p(1., 1., 1.),
+            p(-1., 1., 1.),
+        ],
+        color,
+    );
+    m.quad(
+        [
+            p(-1., -1., -1.),
+            p(1., -1., -1.),
+            p(1., -1., 1.),
+            p(-1., -1., 1.),
+        ],
+        color,
+    );
+    m.quad(
+        [
+            p(1., 1., -1.),
+            p(-1., 1., -1.),
+            p(-1., 1., 1.),
+            p(1., 1., 1.),
+        ],
+        color,
+    );
+    m.quad(
+        [
+            p(1., -1., -1.),
+            p(1., 1., -1.),
+            p(1., 1., 1.),
+            p(1., -1., 1.),
+        ],
+        color,
+    );
+    m.quad(
+        [
+            p(-1., 1., -1.),
+            p(-1., -1., -1.),
+            p(-1., -1., 1.),
+            p(-1., 1., 1.),
+        ],
+        color,
+    );
+}
+
+trait Pipe: Sized {
+    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
+        f(self)
+    }
+}
+impl<T> Pipe for T {}

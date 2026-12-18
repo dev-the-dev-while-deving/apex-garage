@@ -54,10 +54,16 @@ pub enum Prop {
     ShipCargoB,
     Tug,
     Buoy,
+    CarSuv,
+    Van,
+    Lorry,
+    Bus,
+    Locomotive,
+    Wagon,
 }
 
 /// The names the bake gives each prop, in [`Prop`] order.
-const NAMES: [&str; 39] = [
+const NAMES: [&str; 45] = [
     "pine",
     "pine-tall",
     "pine-snowy",
@@ -97,6 +103,12 @@ const NAMES: [&str; 39] = [
     "ship-cargo-b",
     "tug",
     "buoy",
+    "car-suv",
+    "van",
+    "lorry",
+    "bus",
+    "locomotive",
+    "wagon",
 ];
 
 static BAKED: &[u8] = include_bytes!("../assets/props.bin");
