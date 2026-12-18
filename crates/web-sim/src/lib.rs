@@ -220,6 +220,11 @@ impl SimCore {
         self.session.reset_to_track();
     }
 
+    /// The open world: fast travel to the road nearest `(x, y)`, m. False when there is none.
+    pub fn travel(&mut self, x: f64, y: f64) -> bool {
+        self.session.travel(x, y)
+    }
+
     /// Endless mode: decide junction `id`, taking its right-hand branch if `branch`.
     pub fn choose_fork(&mut self, id: i32, branch: bool) -> bool {
         self.session.choose_fork(id as i64, branch)

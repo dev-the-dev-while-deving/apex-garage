@@ -117,13 +117,18 @@
   <div class="explorer box" id="explorer" hidden aria-label="World map">
     <span class="h2">MAP <span class="small" id="map-count"></span></span>
     <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The map of this world: lands, sea, rivers, highways, cities and towns, and where you are"></canvas>
+    <div class="map-pick" id="map-pick" hidden>
+      <span class="map-pick-name" id="map-pick-name"></span>
+      <button class="btn" id="map-route">SET ROUTE</button>
+      <button class="btn" id="map-travel">TRAVEL</button>
+    </div>
     <div class="map-tools">
       <button class="btn" id="map-out" aria-label="Zoom out">−</button>
       <button class="btn" id="map-in" aria-label="Zoom in">+</button>
       <button class="btn" id="map-here">YOU</button>
       <button class="btn" id="explorer-close">CLOSE</button>
     </div>
-    <span class="small">Scroll or + − to zoom, drag to look around. ? is a wonder to find.</span>
+    <span class="small">Scroll or + − to zoom, drag to look around, click a place to route or travel there.</span>
   </div>
   <div class="album box" id="album" hidden aria-label="Postcard album">
     <span class="h2">POSTCARDS <span class="small" id="album-count"></span></span>

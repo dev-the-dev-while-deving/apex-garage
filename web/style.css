@@ -828,7 +828,12 @@ body.cine .guide { opacity: 0; }
 }
 
 /* The world map (M): crisp pixels, zoom buttons in a row. */
-.explorer-map { image-rendering: pixelated; cursor: grab; touch-action: none; width: min(100%, calc(92vh - 140px)); align-self: center; }
+.explorer-map { image-rendering: pixelated; cursor: grab; touch-action: none; width: min(100%, calc(92vh - 190px)); align-self: center; }
 .map-tools { display: flex; gap: 8px; }
 .map-tools .btn { flex: 1; }
 .map-tools #map-out, .map-tools #map-in { flex: 0 0 52px; }
+.map-pick { display: flex; gap: 8px; align-items: center; }
+.map-pick[hidden] { display: none; }
+.map-pick-name { flex: 1; font-size: 12px; color: #ffd9a0; }
+/* No messages over the middle of the drive (Dev 2026-12-18): banners, region titles, flow calls, wonder notes. */
+.hud-tm, .cine-title, .flow-call, .hud-wonder { display: none !important; }
