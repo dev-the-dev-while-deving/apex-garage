@@ -2050,7 +2050,11 @@ function stopGuide() {
   $('hud-guide').hidden = true;
 }
 
+/// Messages over the middle of the drive are gone (Dev: keep the screen clear): what they said shows on the HUD's
+/// goal line, the map and the pause menu instead. Kept as a no-op so callers stay simple.
+const FLASH_OFF = true;
 function flash(text: string, ms: number) {
+  if (FLASH_OFF) return;
   if (isOpen(hudMessageEl) && hudMessageEl.textContent !== text) {
     // A new message over an old one: play its entrance again.
     hudMessageEl.classList.remove('again');
