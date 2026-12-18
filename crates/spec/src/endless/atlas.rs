@@ -59,9 +59,10 @@ pub fn street_id(id: RoadId) -> i64 {
 }
 
 impl Endless {
-    /// The open world of `seed`: the continent's roads and lands, the drive starting at its first city.
+    /// The open world: the designed island (the same for every seed; the seed still varies traffic and the small
+    /// things), its roads and lands, the drive starting in its first city.
     pub fn world(seed: u64) -> Self {
-        let continent = Continent::new(seed);
+        let continent = Continent::island();
         let origin = crate::region::home(&continent);
         let mut e = Self::new_bare(seed);
         e.atlas = Some(Box::new(Atlas {
@@ -417,7 +418,7 @@ impl Endless {
     /// How much of `(x, y)` is sea, 0 to 1: 1 off the coast, easing to 0 up the beach. The coast follows the
     /// continent's smooth height where it crosses 0, wobbled a little so it is not drawn with a ruler. 0 outside
     /// the open world.
-    pub(super) fn sea(&self, x: f64, y: f64) -> f64 {
+    pub fn sea(&self, x: f64, y: f64) -> f64 {
         let Some(a) = self.atlas.as_ref() else {
             return 0.0;
         };
@@ -464,7 +465,8 @@ impl Endless {
         let c = &a.continent;
         let p = self.site(i, j);
         let (x, y) = (a.origin[0] + p[0], a.origin[1] + p[1]);
-        for city in &c.cities {
+        // Only the island's cities and its old town are built up; the other places are towns of their own land.
+        for city in c.cities.iter().filter(|c| c.size >= 2) {
             let r = CITY_R + if city.size >= 3 { 1000.0 } else { 0.0 };
             if (city.pos[0] - x).hypot(city.pos[1] - y) < r {
                 return Some(Biome::City);

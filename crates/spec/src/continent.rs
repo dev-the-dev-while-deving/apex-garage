@@ -117,6 +117,14 @@ pub enum Ground {
     Land(Biome),
 }
 
+/// A designed world's own lands (one per cell) and cities, in place of the ones its climate would give.
+pub(crate) struct Design {
+    pub lands: Vec<Biome>,
+    /// Cells that hold lakes (a design draws its own; hollows then only hold rivers).
+    pub lakes: Vec<bool>,
+    pub cities: Vec<City>,
+}
+
 /// A city of the continent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct City {
@@ -184,7 +192,7 @@ fn neighbours(i: usize) -> impl Iterator<Item = (usize, f32)> {
     })
 }
 
-fn fbm(seed: u64, x: f64, y: f64, octaves: u32) -> f64 {
+pub(crate) fn fbm(seed: u64, x: f64, y: f64, octaves: u32) -> f64 {
     let (mut s, mut a, mut f) = (0.0, 0.5, 1.0);
     for o in 0..octaves {
         s += a * noise2(seed.wrapping_add(o as u64 * 7919), x * f, y * f);
@@ -277,6 +285,14 @@ impl Continent {
                 }
             })
             .collect();
+        Self::finish(g, height, None)
+    }
+
+    /// Everything after the height map: water, climate, rivers, ground, cities and highways. A `design` fixes the
+    /// ground's lands and the cities instead of reading them from the climate.
+    pub(crate) fn finish(g: Genome, height: Vec<f32>, design: Option<Design>) -> Self {
+        let s = g.seed;
+        let n = N * N;
         let sea = |i: usize| height[i] <= 0.0;
 
         // Water: fill every hollow to its spill point (priority flood from the sea), then send each cell's water to
@@ -373,6 +389,13 @@ impl Continent {
                 if sea(i) {
                     return Ground::Sea;
                 }
+                if let Some(d) = &design {
+                    return if d.lakes[i] {
+                        Ground::Lake
+                    } else {
+                        Ground::Land(d.lands[i])
+                    };
+                }
                 // Only deep hollows hold lakes; shallow ones the river runs through.
                 if filled[i] - height[i] > (g.peak_m * 0.04) as f32 {
                     return Ground::Lake;
@@ -467,6 +490,10 @@ impl Continent {
             .collect();
         cand.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut cities: Vec<City> = Vec::new();
+        if let Some(d) = &design {
+            cities = d.cities.clone();
+            cand.clear();
+        }
         for (_, i) in cand {
             let (x, y) = (i % N, i / N);
             if cities.iter().all(|c| {
