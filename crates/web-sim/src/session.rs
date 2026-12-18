@@ -495,8 +495,9 @@ impl Session {
                 _ => return false,
             };
             let room = (0.25 * (hi - lo)).min(80.0);
-            let back = s > hi - room;
             let s = s.clamp(lo + room, hi - room);
+            // Face the longer way on: towards the nearer end the car would meet a dead end within a few seconds.
+            let back = hi - s < s - lo;
             run.s = s;
             run.furthest = s;
             r.at(s).map(|c| (c, back))

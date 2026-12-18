@@ -1056,9 +1056,11 @@ function updateEndlessHud(s: Float32Array) {
   const biome = game?.endless_biome() ?? -1;
   let flashed = true;
   // A new land, once the car is properly into it: driving along a border never flips the sky back and forth.
-  if (biome >= 0 && biome !== endlessBiome && s[S.road] - journey.landAt > LAND_SETTLE) {
+  // Measured on the trip odometer: distances along the road start again on each road of the open world (and
+  // after fast travel), so a land met on a new road would otherwise wait until that road passed the old mark.
+  if (biome >= 0 && biome !== endlessBiome && journey.odo - journey.landAt > LAND_SETTLE) {
     endlessBiome = biome;
-    journey.landAt = s[S.road];
+    journey.landAt = journey.odo;
     endlessTrail.push(biome);
     // Each land's own sky (clear or overcast); rain and mist are places of their own (Endless::weather_at).
     const sky = cloudOnly(skyFor(endlessSeed ?? 0, endlessTrail.length - 1, biome, conditions.weather));
@@ -1410,6 +1412,8 @@ function travelTo(p: Place) {
   worker.postMessage({ type: 'travel', x: p.x, y: p.y });
   if (waypoint && waypoint.x === p.x && waypoint.y === p.y) waypoint = null;
   mapPick = null;
+  // The land there shows (sky, title, sound) as soon as the car arrives.
+  journey.landAt = -1e9;
   closePausePanel();
   if (screen === 'pause') togglePause();
   flash(`WELCOME TO ${p.name}`, 3000);
@@ -2906,6 +2910,8 @@ function aimRig() {
 if (new URLSearchParams(location.search).has('test')) {
   (window as unknown as { apexTest: object }).apexTest = {
     world: () => ({ ...worldStats }),
+    travel: (x: number, y: number) => travelTo({ x, y, name: 'TEST', kind: 'CITY' } as Place),
+    land: () => ({ road: state ? state[S.road] : 0, odo: journey.odo, shown: endlessBiome, now: game?.endless_biome() ?? -1, landAt: journey.landAt }),
     vehicle: () => vehicle,
     feel: () => {
       if (!state) return null;
