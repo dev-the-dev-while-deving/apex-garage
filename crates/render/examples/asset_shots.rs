@@ -18,36 +18,67 @@ use apex_render::*;
 use glam::{Mat4, Quat, Vec3};
 
 // ---------------------------------------------------------------------------------------------------------------
-// A small glTF binary (.glb) reader: positions, normals, indices, node transforms, and colour from the material's
-// base colour times its texture sampled at each vertex (Kenney models colour faces from one palette image, so a
+// A small glTF reader (.glb, or .gltf with its .bin beside it): positions, normals, indices, node transforms, and a
+// colour per vertex from the material's base colour times the vertex colour (COLOR_0) times the base colour texture
+// sampled at the vertex (palette-textured kits such as Kenney's and KayKit's colour faces from one image, so a
 // per-vertex sample is exact). Our renderer draws vertex colours, not textures.
 
-struct Glb {
+struct Gltf {
     json: serde_json::Value,
-    bin: Vec<u8>,
+    buffers: Vec<Vec<u8>>,
+    dir: PathBuf,
 }
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
-impl Glb {
+impl Gltf {
     fn open(path: &Path) -> Self {
         let b = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(&b[0..4], b"glTF", "{} is not a .glb", path.display());
-        let jlen = u32_at(&b, 12) as usize;
-        let json: serde_json::Value = serde_json::from_slice(&b[20..20 + jlen]).unwrap();
-        let bo = 20 + jlen;
-        let bin = if bo + 8 <= b.len() {
-            let blen = u32_at(&b, bo) as usize;
-            b[bo + 8..bo + 8 + blen].to_vec()
+        let dir = path.parent().unwrap().to_path_buf();
+        let (json, glb_bin): (serde_json::Value, Option<Vec<u8>>) = if &b[0..4] == b"glTF" {
+            let jlen = u32_at(&b, 12) as usize;
+            let json = serde_json::from_slice(&b[20..20 + jlen]).unwrap();
+            let bo = 20 + jlen;
+            let bin = (bo + 8 <= b.len()).then(|| {
+                let blen = u32_at(&b, bo) as usize;
+                b[bo + 8..bo + 8 + blen].to_vec()
+            });
+            (json, bin)
         } else {
-            Vec::new()
+            (serde_json::from_slice(&b).unwrap(), None)
         };
-        Self { json, bin }
+        let mut glb_bin = glb_bin;
+        let buffers = json["buffers"]
+            .as_array()
+            .map(|bs| {
+                bs.iter()
+                    .map(|buf| match buf["uri"].as_str() {
+                        Some(uri) if !uri.starts_with("data:") => {
+                            std::fs::read(dir.join(uri)).unwrap_or_default()
+                        }
+                        _ => glb_bin.take().unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { json, buffers, dir }
     }
 
-    /// An accessor's values as floats, `n` components per element.
+    fn view(&self, idx: usize) -> (&[u8], usize, Option<usize>) {
+        let v = &self.json["bufferViews"][idx];
+        let buf = &self.buffers[v["buffer"].as_u64().unwrap_or(0) as usize];
+        let off = v["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let len = v["byteLength"].as_u64().unwrap_or(0) as usize;
+        (
+            &buf[off.min(buf.len())..(off + len).min(buf.len())],
+            off,
+            v["byteStride"].as_u64().map(|s| s as usize),
+        )
+    }
+
+    /// An accessor's values as floats (normalised integers scaled to 0-1), `n` components per element.
     fn floats(&self, idx: usize) -> (Vec<f32>, usize) {
         let a = &self.json["accessors"][idx];
         let count = a["count"].as_u64().unwrap() as usize;
@@ -66,32 +97,47 @@ impl Glb {
             _ => 1,
         };
         let norm = a["normalized"].as_bool().unwrap_or(false);
-        let v = &self.json["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
-        let off = v["byteOffset"].as_u64().unwrap_or(0) as usize
-            + a["byteOffset"].as_u64().unwrap_or(0) as usize;
-        let stride = v["byteStride"]
-            .as_u64()
-            .map(|s| s as usize)
-            .unwrap_or(n * size);
+        let Some(vi) = a["bufferView"].as_u64() else {
+            return (vec![0.0; count * n], n);
+        };
+        let (bytes, _, stride) = self.view(vi as usize);
+        let off = a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = stride.unwrap_or(n * size);
         let mut out = Vec::with_capacity(count * n);
         for i in 0..count {
             for k in 0..n {
                 let o = off + i * stride + k * size;
                 let x = match ct {
-                    5126 => f32::from_le_bytes(self.bin[o..o + 4].try_into().unwrap()),
-                    5125 => u32_at(&self.bin, o) as f32,
+                    5126 => f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()),
+                    5125 => u32_at(bytes, o) as f32,
                     5123 => {
-                        let u = u16::from_le_bytes([self.bin[o], self.bin[o + 1]]) as f32;
+                        let u = u16::from_le_bytes([bytes[o], bytes[o + 1]]) as f32;
                         if norm {
                             u / 65535.0
                         } else {
                             u
                         }
                     }
+                    5122 => {
+                        let u = i16::from_le_bytes([bytes[o], bytes[o + 1]]) as f32;
+                        if norm {
+                            (u / 32767.0).max(-1.0)
+                        } else {
+                            u
+                        }
+                    }
                     5121 => {
-                        let u = self.bin[o] as f32;
+                        let u = bytes[o] as f32;
                         if norm {
                             u / 255.0
+                        } else {
+                            u
+                        }
+                    }
+                    5120 => {
+                        let u = bytes[o] as i8 as f32;
+                        if norm {
+                            (u / 127.0).max(-1.0)
                         } else {
                             u
                         }
@@ -105,21 +151,24 @@ impl Glb {
     }
 
     fn indices(&self, idx: usize) -> Vec<u32> {
-        let a = &self.json["accessors"][idx];
-        let count = a["count"].as_u64().unwrap() as usize;
-        let ct = a["componentType"].as_u64().unwrap();
-        let v = &self.json["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
-        let off = v["byteOffset"].as_u64().unwrap_or(0) as usize
-            + a["byteOffset"].as_u64().unwrap_or(0) as usize;
-        (0..count)
-            .map(|i| match ct {
-                5125 => u32_at(&self.bin, off + i * 4),
-                5123 => {
-                    u16::from_le_bytes([self.bin[off + i * 2], self.bin[off + i * 2 + 1]]) as u32
-                }
-                _ => self.bin[off + i] as u32,
-            })
-            .collect()
+        self.floats(idx).0.into_iter().map(|x| x as u32).collect()
+    }
+
+    /// The image a texture shows, from a file beside the model or from inside the binary.
+    fn texture(&self, tex: usize) -> Option<image::RgbaImage> {
+        let src = self.json["textures"][tex]["source"].as_u64()?;
+        let img = &self.json["images"][src as usize];
+        let bytes = if let Some(uri) = img["uri"].as_str() {
+            let uri = uri.replace("%20", " ");
+            let name = Path::new(&uri).file_name()?;
+            std::fs::read(self.dir.join(&uri))
+                .or_else(|_| std::fs::read(self.dir.join("Textures").join(name)))
+                .or_else(|_| std::fs::read(self.dir.join(name)))
+                .ok()?
+        } else {
+            self.view(img["bufferView"].as_u64()? as usize).0.to_vec()
+        };
+        image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8())
     }
 }
 
@@ -143,7 +192,7 @@ fn node_matrix(n: &serde_json::Value) -> Mat4 {
     )
 }
 
-/// sRGB palette value to the linear colour our shaders light.
+/// sRGB texel to the linear colour our shaders light.
 fn lin(c: u8) -> f32 {
     let c = c as f32 / 255.0;
     if c <= 0.04045 {
@@ -153,18 +202,18 @@ fn lin(c: u8) -> f32 {
     }
 }
 
-/// A .glb as one mesh in our Z-up metres (glTF is Y-up), its texture (if any) read from `palette`.
-fn load_model(path: &Path, palette: &image::RgbaImage) -> MeshData {
-    let g = Glb::open(path);
+/// A glTF model as one mesh in our Z-up frame (glTF is Y-up), in the model's own units.
+fn load_model(path: &Path) -> MeshData {
+    let g = Gltf::open(path);
     let y_up_to_z_up = Mat4::from_rotation_x(FRAC_PI_2);
+    let mut textures: HashMap<usize, Option<image::RgbaImage>> = HashMap::new();
     let mut out = MeshData::default();
     let scene = g.json["scene"].as_u64().unwrap_or(0) as usize;
-    let mut stack: Vec<(usize, Mat4)> = g.json["scenes"][scene]["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| (n.as_u64().unwrap() as usize, y_up_to_z_up))
-        .collect();
+    let roots: Vec<usize> = match g.json["scenes"][scene]["nodes"].as_array() {
+        Some(a) => a.iter().map(|n| n.as_u64().unwrap() as usize).collect(),
+        None => (0..g.json["nodes"].as_array().map_or(0, |a| a.len())).collect(),
+    };
+    let mut stack: Vec<(usize, Mat4)> = roots.into_iter().map(|n| (n, y_up_to_z_up)).collect();
     while let Some((ni, parent)) = stack.pop() {
         let node = &g.json["nodes"][ni];
         let m = parent * node_matrix(node);
@@ -175,14 +224,18 @@ fn load_model(path: &Path, palette: &image::RgbaImage) -> MeshData {
             continue;
         };
         let nm = Mat4::from_mat3(glam::Mat3::from_mat4(m).inverse().transpose());
+        let flip = glam::Mat3::from_mat4(m).determinant() < 0.0;
         for prim in g.json["meshes"][mi as usize]["primitives"]
             .as_array()
             .unwrap()
         {
+            if prim["mode"].as_u64().unwrap_or(4) != 4 {
+                continue; // triangles only
+            }
             let at = &prim["attributes"];
             let (pos, _) = g.floats(at["POSITION"].as_u64().unwrap() as usize);
             let nrm = at["NORMAL"].as_u64().map(|i| g.floats(i as usize).0);
-            let uv = at["TEXCOORD_0"].as_u64().map(|i| g.floats(i as usize).0);
+            let col = at["COLOR_0"].as_u64().map(|i| g.floats(i as usize));
             let mat = prim["material"]
                 .as_u64()
                 .map(|i| &g.json["materials"][i as usize]);
@@ -194,7 +247,24 @@ fn load_model(path: &Path, palette: &image::RgbaImage) -> MeshData {
                     [v[0], v[1], v[2], v[3]]
                 })
                 .unwrap_or([1.0; 4]);
-            let textured = pbr.is_some_and(|p| p["baseColorTexture"].is_object());
+            let emissive: [f32; 3] = mat
+                .and_then(|m| m["emissiveFactor"].as_array())
+                .map(|a| {
+                    let v: Vec<f32> = a.iter().map(|x| x.as_f64().unwrap() as f32).collect();
+                    [v[0], v[1], v[2]]
+                })
+                .unwrap_or([0.0; 3]);
+            let tex = pbr
+                .and_then(|p| p["baseColorTexture"]["index"].as_u64())
+                .map(|t| t as usize);
+            let uv_set = pbr
+                .and_then(|p| p["baseColorTexture"]["texCoord"].as_u64())
+                .unwrap_or(0);
+            let uv = at[format!("TEXCOORD_{uv_set}")]
+                .as_u64()
+                .map(|i| g.floats(i as usize).0);
+            let image =
+                tex.and_then(|t| textures.entry(t).or_insert_with(|| g.texture(t)).as_ref());
             let count = pos.len() / 3;
             let first = out.vertices.len() as u32;
             for i in 0..count {
@@ -207,17 +277,40 @@ fn load_model(path: &Path, palette: &image::RgbaImage) -> MeshData {
                     })
                     .unwrap_or(Vec3::Z);
                 let mut c = [base[0], base[1], base[2]];
-                if let (true, Some(uv)) = (textured, uv.as_ref()) {
-                    let (w, h) = palette.dimensions();
+                if let Some((cv, k)) = col.as_ref() {
+                    // Vertex colours here carry baked shading for unlit retro renderers; our renderer lights them
+                    // again, so lift them part way back.
+                    for j in 0..3 {
+                        c[j] *= cv[k * i + j].max(0.0).powf(0.6);
+                    }
+                }
+                // A small tiling texture (detail such as wood grain or brick) can't be sampled per vertex: its UVs
+                // run across whole faces. Use its average colour instead. Big images are palettes: sample them.
+                if let Some(img) = image.filter(|i| i.width() < 256) {
+                    let n = (img.width() * img.height()).max(1) as f32;
+                    let mut m = [0f32; 3];
+                    for px in img.pixels() {
+                        for j in 0..3 {
+                            m[j] += lin(px[j]) / n;
+                        }
+                    }
+                    for j in 0..3 {
+                        c[j] *= m[j];
+                    }
+                } else if let (Some(img), Some(uv)) = (image, uv.as_ref()) {
+                    let (w, h) = img.dimensions();
                     let u = uv[2 * i].rem_euclid(1.0);
                     let v = uv[2 * i + 1].rem_euclid(1.0);
-                    let px = palette.get_pixel(
+                    let px = img.get_pixel(
                         ((u * w as f32) as u32).min(w - 1),
                         ((v * h as f32) as u32).min(h - 1),
                     );
-                    for k in 0..3 {
-                        c[k] *= lin(px[k]);
+                    for j in 0..3 {
+                        c[j] *= lin(px[j]);
                     }
+                }
+                for j in 0..3 {
+                    c[j] = (c[j] + emissive[j]).min(4.0);
                 }
                 out.vertices.push(Vertex {
                     pos: p.to_array(),
@@ -225,12 +318,16 @@ fn load_model(path: &Path, palette: &image::RgbaImage) -> MeshData {
                     color: c,
                 });
             }
-            match prim["indices"].as_u64() {
-                Some(ix) => out
-                    .indices
-                    .extend(g.indices(ix as usize).into_iter().map(|i| first + i)),
-                None => out.indices.extend(first..first + count as u32),
+            let mut idx: Vec<u32> = match prim["indices"].as_u64() {
+                Some(ix) => g.indices(ix as usize),
+                None => (0..count as u32).collect(),
+            };
+            if flip {
+                for t in idx.chunks_mut(3) {
+                    t.swap(1, 2);
+                }
             }
+            out.indices.extend(idx.into_iter().map(|i| first + i));
         }
     }
     out
@@ -258,7 +355,6 @@ impl Kit {
         let mut order = Vec::new();
         for (dir, scale) in [("city", 14.0f32), ("racing", 2.0), ("nature", 2.0)] {
             let d = root.join("kenney").join(dir);
-            let palette = image::open(d.join("colormap.png")).unwrap().to_rgba8();
             let mut files: Vec<PathBuf> = std::fs::read_dir(&d)
                 .unwrap()
                 .map(|e| e.unwrap().path())
@@ -268,10 +364,7 @@ impl Kit {
             for f in files {
                 let name = f.file_stem().unwrap().to_string_lossy().to_string();
                 let mut mesh = MeshData::default();
-                mesh.append(
-                    &load_model(&f, &palette),
-                    Mat4::from_scale(Vec3::splat(scale)),
-                );
+                mesh.append(&load_model(&f), Mat4::from_scale(Vec3::splat(scale)));
                 let (lo, hi) = bounds(&mesh);
                 let id = gpu.renderer.add_mesh(&gpu.device, &mesh);
                 eprintln!("{dir}/{name}: {} tris", mesh.indices.len() / 3);
@@ -804,6 +897,726 @@ fn alps(gpu: &mut Headless, kit: &Kit, root: &Path, out: &Path) {
     }
 }
 
+/// Every model under `lib` (one folder per pack, searched all the way down): a thumbnail each in the day look, in
+/// `<out>/<pack>/`, and a line per model in `<out>/sizes.tsv` (pack, model, triangles, size x y z in the model's units).
+fn library(gpu: &mut Headless, boxes: MeshId, lib: &Path, out: &Path) {
+    let (style, atmo) = atmosphere::apply(
+        &StyleDials::preset("arcade").unwrap(),
+        &Conditions::new(None, Weather::Clear),
+    );
+    let mut tsv = String::new();
+    let mut packs: Vec<PathBuf> = std::fs::read_dir(lib)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
+    packs.sort();
+    for pack in packs {
+        let pname = pack.file_name().unwrap().to_string_lossy().to_string();
+        let mut files = Vec::new();
+        let mut dirs = vec![pack.clone()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|e| e == "glb" || e == "gltf") {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        std::fs::create_dir_all(out.join(&pname)).unwrap();
+        for f in files {
+            let rel = f.strip_prefix(&pack).unwrap().with_extension("");
+            let name = rel.to_string_lossy().replace('/', "~");
+            let mesh = std::panic::catch_unwind(|| load_model(&f));
+            let Ok(mesh) = mesh else {
+                eprintln!("skip {pname}/{name}: could not read");
+                continue;
+            };
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            let (lo, hi) = bounds(&mesh);
+            let size = hi - lo;
+            tsv += &format!(
+                "{pname}\t{name}\t{}\t{:.3}\t{:.3}\t{:.3}\n",
+                mesh.indices.len() / 3,
+                size.x,
+                size.y,
+                size.z
+            );
+            let id = gpu.renderer.add_mesh(&gpu.device, &mesh);
+            let c = (lo + hi) * 0.5;
+            let r = ((hi - lo).length() * 0.5).max(1e-3);
+            // Shoot at a standard size: scale the model so its bounding sphere is 3 m across.
+            let k = 1.5 / r;
+            let items = vec![
+                ground(
+                    boxes,
+                    Vec3::new(0.0, 0.0, (lo.z - c.z) * k),
+                    40.0,
+                    [0.16, 0.17, 0.18],
+                ),
+                DrawItem {
+                    mesh: id,
+                    model: Mat4::from_scale_rotation_translation(
+                        Vec3::splat(k),
+                        Quat::IDENTITY,
+                        -c * k,
+                    ),
+                    color: [1.0; 4],
+                },
+            ];
+            let dir3 = Vec3::new(-1.0, -1.25, 0.85).normalize();
+            let scene = Scene {
+                camera: Camera {
+                    eye: dir3 * 1.5 * 2.6,
+                    target: Vec3::ZERO,
+                    near: 0.05,
+                    far: 200.0,
+                    fov_scale: 1.0,
+                },
+                items,
+                atmosphere: atmo,
+                ..Default::default()
+            };
+            let (w, h) = (384, 240);
+            let (px, _) = gpu.render(w, h, &scene, &style);
+            image::save_buffer(
+                out.join(&pname).join(format!("{name}.png")),
+                &px,
+                w,
+                h,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        eprintln!("pack {pname} done");
+        std::fs::write(out.join("sizes.tsv"), &tsv).unwrap();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Night scenes built from the wider library (`library` folder of packs): a downtown avenue, a country road with a
+// level crossing and a tunnel, and a container harbour.
+
+struct Lib {
+    root: PathBuf,
+    meshes: HashMap<String, MeshId>,
+}
+
+impl Lib {
+    /// A model by "pack/name" (the file stem), scaled to metres.
+    fn get(&mut self, gpu: &mut Headless, key: &str, scale: f32) -> MeshId {
+        let k = format!("{key}@{scale}");
+        if let Some(id) = self.meshes.get(&k) {
+            return *id;
+        }
+        let (pack, name) = key.split_once('/').unwrap();
+        let dir = self.root.join(pack);
+        let mut found = None;
+        let mut dirs = vec![dir];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.file_stem().is_some_and(|s| s == name)
+                    && p.extension().is_some_and(|e| e == "glb" || e == "gltf")
+                {
+                    found = Some(p);
+                }
+            }
+        }
+        let f = found.unwrap_or_else(|| panic!("no model {key}"));
+        let mut mesh = MeshData::default();
+        mesh.append(&load_model(&f), Mat4::from_scale(Vec3::splat(scale)));
+        let id = gpu.renderer.add_mesh(&gpu.device, &mesh);
+        self.meshes.insert(k, id);
+        id
+    }
+
+    fn put(
+        &mut self,
+        gpu: &mut Headless,
+        key: &str,
+        scale: f32,
+        at: Vec3,
+        turn: f32,
+        out: &mut Vec<DrawItem>,
+    ) {
+        let mesh = self.get(gpu, key, scale);
+        out.push(DrawItem {
+            mesh,
+            model: Mat4::from_rotation_translation(Quat::from_rotation_z(turn), at),
+            color: [1.0; 4],
+        });
+    }
+}
+
+fn slab(boxes: MeshId, centre: Vec3, size: Vec3, color: [f32; 3]) -> DrawItem {
+    DrawItem {
+        mesh: boxes,
+        model: Mat4::from_scale_rotation_translation(
+            size,
+            Quat::IDENTITY,
+            centre - Vec3::Z * size.z * 0.5,
+        ),
+        color: [color[0], color[1], color[2], 1.0],
+    }
+}
+
+struct Rng(u32);
+impl Rng {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 % 100_000) as f32 / 100_000.0
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shoot(
+    gpu: &mut Headless,
+    out: &Path,
+    name: &str,
+    items: &[DrawItem],
+    lamps: &[StreetLamp],
+    car: &Car,
+    car_at: Vec3,
+    heading: f32,
+    camera: Camera,
+    fog: f32,
+) {
+    let (mut style, atmo) = look(None);
+    style.fog_density *= fog;
+    let scene = Scene {
+        camera,
+        items: items.to_vec(),
+        atmosphere: atmo,
+        lamp: car.lamp(car_at, heading, &atmo),
+        street_lights: street::nearest_lights(lamps, camera.target, atmo.street.max(1.0)),
+        ..Default::default()
+    };
+    let (w, h) = (1920, 1080);
+    gpu.render(w, h, &scene, &style);
+    let (px, _) = gpu.render(w, h, &scene, &style);
+    save(out, name, &px, w, h);
+}
+
+fn chase_cams(car_at: Vec3, fwd: Vec3) -> [(&'static str, Camera); 3] {
+    let left = Vec3::new(-fwd.y, fwd.x, 0.0);
+    [
+        ("chase", Camera::chase(car_at, fwd, 7.5, 2.4)),
+        (
+            "low",
+            Camera {
+                eye: car_at + fwd * 6.0 + left * 3.0 + Vec3::Z * 0.6,
+                target: car_at - fwd * 4.0 + Vec3::Z,
+                ..Camera::chase(car_at, fwd, 7.5, 2.4)
+            },
+        ),
+        (
+            "high",
+            Camera {
+                eye: car_at - fwd * 40.0 + left * 2.0 + Vec3::Z * 34.0,
+                target: car_at + fwd * 50.0,
+                ..Camera::chase(car_at, fwd, 7.5, 2.4)
+            },
+        ),
+    ]
+}
+
+/// Downtown at night: Kenney commercial towers both sides of a four-lane avenue, lamp posts, KayKit traffic and
+/// traffic lights, retro-urban barriers and dumpsters.
+fn avenue(gpu: &mut Headless, lib: &mut Lib, car: &Car, boxes: MeshId, out: &Path) {
+    let mut items = vec![slab(
+        boxes,
+        Vec3::new(0.0, 150.0, 0.0),
+        Vec3::new(600.0, 800.0, 0.3),
+        [0.09, 0.09, 0.1],
+    )];
+    items.push(slab(
+        boxes,
+        Vec3::new(0.0, 150.0, 0.02),
+        Vec3::new(16.0, 800.0, 0.3),
+        [0.05, 0.05, 0.055],
+    ));
+    for x in [-9.5f32, 9.5] {
+        items.push(slab(
+            boxes,
+            Vec3::new(x, 150.0, 0.18),
+            Vec3::new(3.0, 800.0, 0.3),
+            [0.2, 0.2, 0.21],
+        ));
+    }
+    // Lane dashes.
+    for k in 0..60 {
+        let y = -60.0 + k as f32 * 8.0;
+        items.push(slab(
+            boxes,
+            Vec3::new(0.0, y, 0.04),
+            Vec3::new(0.18, 3.0, 0.05),
+            [0.7, 0.62, 0.35],
+        ));
+    }
+    let towers = [
+        "building-a",
+        "building-b",
+        "building-d",
+        "building-f",
+        "building-g",
+        "building-h",
+        "building-i",
+        "building-l",
+        "building-m",
+        "building-skyscraper-a",
+        "building-skyscraper-b",
+        "building-skyscraper-c",
+        "building-skyscraper-d",
+        "building-skyscraper-e",
+        "building-n",
+    ];
+    let mut rng = Rng(99);
+    let mut lamps = Vec::new();
+    for side in [-1.0f32, 1.0] {
+        let mut y = -80.0;
+        while y < 420.0 {
+            let t = towers[(rng.next() * towers.len() as f32) as usize % towers.len()];
+            let mesh = lib.get(gpu, &format!("kenney-city-commercial/{t}"), 11.0);
+            let _ = mesh;
+            // Fronts face -y in our frame at turn 0; face the avenue.
+            let turn = if side < 0.0 { -FRAC_PI_2 } else { FRAC_PI_2 };
+            lib.put(
+                gpu,
+                &format!("kenney-city-commercial/{t}"),
+                11.0,
+                Vec3::new(side * 22.0, y, 0.3),
+                turn,
+                &mut items,
+            );
+            y += 17.0 + rng.next() * 6.0;
+        }
+        let mut y = -60.0;
+        while y < 400.0 {
+            lib.put(
+                gpu,
+                "kenney-city-roads/light-curved",
+                10.0,
+                Vec3::new(side * 8.6, y, 0.3),
+                if side < 0.0 { 0.0 } else { PI },
+                &mut items,
+            );
+            lamps.push(lamp_at(Vec3::new(side * 6.6, y, 6.6)));
+            y += 24.0;
+        }
+    }
+    // Parked and passing traffic, kerbside clutter.
+    let cars = [
+        "car_sedan",
+        "car_taxi",
+        "car_hatchback",
+        "car_police",
+        "car_stationwagon",
+    ];
+    for k in 0..22 {
+        let y = -30.0 + k as f32 * 17.0 + rng.next() * 5.0;
+        let (x, turn) = match k % 3 {
+            0 => (6.3, 0.0),
+            1 => (-6.3, PI),
+            _ => (-2.4, PI),
+        };
+        if (y - 40.0).abs() < 15.0 && x > 0.0 {
+            continue;
+        }
+        let c = cars[(rng.next() * cars.len() as f32) as usize % cars.len()];
+        lib.put(
+            gpu,
+            &format!("kaykit-city/{c}"),
+            4.8,
+            Vec3::new(x, y, 0.05),
+            turn,
+            &mut items,
+        );
+    }
+    for y in [70.0f32, 190.0, 310.0] {
+        lib.put(
+            gpu,
+            "kaykit-city/trafficlight_C",
+            5.5,
+            Vec3::new(8.4, y, 0.3),
+            FRAC_PI_2,
+            &mut items,
+        );
+        lib.put(
+            gpu,
+            "kaykit-city/trafficlight_C",
+            5.5,
+            Vec3::new(-8.4, y + 3.0, 0.3),
+            -FRAC_PI_2,
+            &mut items,
+        );
+    }
+    for k in 0..14 {
+        let y = -20.0 + k as f32 * 29.0;
+        let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+        let what = [
+            "kenney-retro-urban/detail-dumpster-closed",
+            "kaykit-city/firehydrant",
+            "kenney-retro-urban/detail-barrier-strong-type-a",
+            "kaykit-city/bench",
+        ][k % 4];
+        let sc = if what.starts_with("kaykit") { 4.8 } else { 3.0 };
+        lib.put(
+            gpu,
+            what,
+            sc,
+            Vec3::new(side * 10.4, y, 0.33),
+            if side > 0.0 { FRAC_PI_2 } else { -FRAC_PI_2 },
+            &mut items,
+        );
+    }
+    let heading = FRAC_PI_2;
+    let car_at = Vec3::new(2.4, 30.0, 0.05);
+    car.items(car_at, heading, &mut items);
+    for (cam, camera) in chase_cams(car_at, Vec3::Y) {
+        shoot(
+            gpu,
+            out,
+            &format!("scene-avenue-{cam}"),
+            &items,
+            &lamps,
+            car,
+            car_at,
+            heading,
+            camera,
+            0.6,
+        );
+    }
+}
+
+/// A country road at night: pines and rocks, telegraph poles, a farmhouse, a level crossing and a rock tunnel ahead
+/// (the retro rally packs, in metres already).
+fn country(gpu: &mut Headless, lib: &mut Lib, car: &Car, boxes: MeshId, out: &Path) {
+    let n = "kq-nature-countryside-low-poly-3d-models";
+    let mut items = vec![slab(
+        boxes,
+        Vec3::new(0.0, 150.0, 0.0),
+        Vec3::new(900.0, 900.0, 0.3),
+        [0.07, 0.1, 0.05],
+    )];
+    items.push(slab(
+        boxes,
+        Vec3::new(0.0, 100.0, 0.03),
+        Vec3::new(8.0, 420.0, 0.3),
+        [0.06, 0.06, 0.065],
+    ));
+    for k in 0..50 {
+        let y = -100.0 + k as f32 * 9.0;
+        items.push(slab(
+            boxes,
+            Vec3::new(0.0, y, 0.05),
+            Vec3::new(0.15, 3.5, 0.05),
+            [0.75, 0.7, 0.5],
+        ));
+    }
+    let mut rng = Rng(4242);
+    let trees = [
+        "pine_tree",
+        "pine_tree_tall",
+        "pine_tree",
+        "broadleaf_tree",
+        "dead_tree",
+        "parana_pine_araucaria",
+    ];
+    for _ in 0..420 {
+        let side = if rng.next() < 0.5 { -1.0 } else { 1.0 };
+        let x = side * (9.0 + rng.next().powf(0.7) * 160.0);
+        let y = -120.0 + rng.next() * 430.0;
+        if (y - 70.0).abs() < 8.0 || (y > 145.0 && x.abs() < 30.0) {
+            continue;
+        }
+        let t = trees[(rng.next() * trees.len() as f32) as usize % trees.len()];
+        lib.put(
+            gpu,
+            &format!("{n}/{t}"),
+            0.8 + rng.next() * 0.5,
+            Vec3::new(x, y, 0.0),
+            rng.next() * std::f32::consts::TAU,
+            &mut items,
+        );
+    }
+    for _ in 0..60 {
+        let side = if rng.next() < 0.5 { -1.0 } else { 1.0 };
+        let r = if rng.next() < 0.3 {
+            "rock_large"
+        } else {
+            "rock"
+        };
+        lib.put(
+            gpu,
+            &format!("{n}/{r}"),
+            1.0 + rng.next(),
+            Vec3::new(
+                side * (6.5 + rng.next() * 40.0),
+                -100.0 + rng.next() * 240.0,
+                0.0,
+            ),
+            rng.next() * std::f32::consts::TAU,
+            &mut items,
+        );
+    }
+    let mut y = -100.0;
+    while y < 140.0 {
+        lib.put(
+            gpu,
+            &format!("{n}/telegraph_pole"),
+            1.0,
+            Vec3::new(-7.0, y, 0.0),
+            FRAC_PI_2,
+            &mut items,
+        );
+        y += 35.0;
+    }
+    // Railway across the road at y = 70, signals each side.
+    for k in -12..=12 {
+        lib.put(
+            gpu,
+            &format!("{n}/railway_track_wooden_sleepers"),
+            1.0,
+            Vec3::new(k as f32 * 6.2, 70.0, 0.06),
+            FRAC_PI_2,
+            &mut items,
+        );
+    }
+    lib.put(
+        gpu,
+        &format!("{n}/level_crossing_signal"),
+        1.0,
+        Vec3::new(5.5, 64.0, 0.0),
+        0.0,
+        &mut items,
+    );
+    lib.put(
+        gpu,
+        &format!("{n}/level_crossing_signal"),
+        1.0,
+        Vec3::new(-5.5, 76.0, 0.0),
+        PI,
+        &mut items,
+    );
+    lib.put(
+        gpu,
+        &format!("{n}/small_farmhouse"),
+        1.0,
+        Vec3::new(22.0, 30.0, 0.0),
+        FRAC_PI_2,
+        &mut items,
+    );
+    lib.put(
+        gpu,
+        &format!("{n}/grain_silos_pair"),
+        1.0,
+        Vec3::new(30.0, 45.0, 0.0),
+        0.0,
+        &mut items,
+    );
+    lib.put(
+        gpu,
+        &format!("{n}/farm_gate"),
+        1.0,
+        Vec3::new(9.5, 30.0, 0.0),
+        FRAC_PI_2,
+        &mut items,
+    );
+    lib.put(
+        gpu,
+        &format!("{n}/sign_narrow_bridge"),
+        1.0,
+        Vec3::new(5.2, 110.0, 0.0),
+        0.0,
+        &mut items,
+    );
+    // A rock cliff with the tunnel mouth.
+    lib.put(
+        gpu,
+        &format!("{n}/tunnel_portal"),
+        1.0,
+        Vec3::new(0.0, 160.0, 0.0),
+        0.0,
+        &mut items,
+    );
+    for k in 1..6 {
+        for side in [-1.0f32, 1.0] {
+            lib.put(
+                gpu,
+                &format!("{n}/rock_large"),
+                4.0 + k as f32 * 0.6,
+                Vec3::new(side * (14.0 + k as f32 * 9.0), 168.0 + k as f32 * 2.0, -1.0),
+                k as f32,
+                &mut items,
+            );
+        }
+    }
+    let lamps = vec![
+        StreetLamp {
+            foot: Vec3::new(18.0, 30.0, 0.0),
+            head: Vec3::new(18.0, 30.0, 3.0),
+            color: [1.0, 0.75, 0.45],
+            reach: 14.0,
+        },
+        StreetLamp {
+            foot: Vec3::new(5.5, 64.0, 0.0),
+            head: Vec3::new(5.5, 64.0, 3.6),
+            color: [1.0, 0.15, 0.1],
+            reach: 10.0,
+        },
+        StreetLamp {
+            foot: Vec3::new(-5.5, 76.0, 0.0),
+            head: Vec3::new(-5.5, 76.0, 3.6),
+            color: [1.0, 0.15, 0.1],
+            reach: 10.0,
+        },
+    ];
+    let heading = FRAC_PI_2;
+    let car_at = Vec3::new(1.8, 40.0, 0.05);
+    car.items(car_at, heading, &mut items);
+    for (cam, camera) in chase_cams(car_at, Vec3::Y) {
+        shoot(
+            gpu,
+            out,
+            &format!("scene-country-{cam}"),
+            &items,
+            &lamps,
+            car,
+            car_at,
+            heading,
+            camera,
+            0.5,
+        );
+    }
+}
+
+/// A container harbour: quay, stacked containers, cranes-for-now as industrial blocks, ships alongside.
+fn harbour(gpu: &mut Headless, lib: &mut Lib, car: &Car, boxes: MeshId, out: &Path) {
+    let w = "kenney-watercraft";
+    let mut items = vec![slab(
+        boxes,
+        Vec3::new(-150.0, 100.0, -2.0),
+        Vec3::new(300.0, 900.0, 0.3),
+        [0.02, 0.04, 0.07],
+    )];
+    items.push(slab(
+        boxes,
+        Vec3::new(60.0, 100.0, 0.0),
+        Vec3::new(120.0, 900.0, 2.3),
+        [0.12, 0.12, 0.13],
+    ));
+    items.push(slab(
+        boxes,
+        Vec3::new(14.0, 100.0, 0.02),
+        Vec3::new(9.0, 900.0, 0.3),
+        [0.05, 0.05, 0.055],
+    ));
+    let mut rng = Rng(77);
+    let mut lamps = Vec::new();
+    // Container stacks between the road and the back of the quay.
+    for i in 0..8 {
+        for j in 0..14 {
+            let h = (rng.next() * 4.0) as i32;
+            let x = 28.0 + i as f32 * 7.5;
+            let y = -40.0 + j as f32 * 16.0;
+            for k in 0..h {
+                let c = [
+                    "cargo-container-a",
+                    "cargo-container-b",
+                    "cargo-container-c",
+                ][(rng.next() * 3.0) as usize % 3];
+                lib.put(
+                    gpu,
+                    &format!("{w}/{c}"),
+                    2.2,
+                    Vec3::new(x, y, k as f32 * 2.43),
+                    0.0,
+                    &mut items,
+                );
+            }
+        }
+    }
+    // Ships moored along the quay edge (x = 0), bows north.
+    let ships = [
+        "ship-cargo-a",
+        "ship-large",
+        "ship-cargo-b",
+        "ship-ocean-liner-small",
+    ];
+    for (k, s) in ships.iter().enumerate() {
+        lib.put(
+            gpu,
+            &format!("{w}/{s}"),
+            5.0,
+            Vec3::new(-14.0, -20.0 + k as f32 * 95.0, -2.0),
+            PI,
+            &mut items,
+        );
+    }
+    for k in 0..6 {
+        lib.put(
+            gpu,
+            &format!("{w}/boat-tug-a"),
+            3.0,
+            Vec3::new(-50.0 - k as f32 * 9.0, 60.0 + k as f32 * 40.0, -2.0),
+            2.4 + k as f32,
+            &mut items,
+        );
+    }
+    let mut y = -60.0;
+    while y < 400.0 {
+        lib.put(
+            gpu,
+            "kenney-city-roads/light-square-double",
+            12.0,
+            Vec3::new(20.5, y, 0.0),
+            0.0,
+            &mut items,
+        );
+        lamps.push(lamp_at(Vec3::new(17.8, y, 7.2)));
+        lamps.push(lamp_at(Vec3::new(23.2, y, 7.2)));
+        y += 30.0;
+    }
+    for k in 0..6 {
+        let t = ["truck-green-cargo", "truck-grey-cargo"][k % 2];
+        lib.put(
+            gpu,
+            &format!("kenney-retro-urban/{t}"),
+            3.0,
+            Vec3::new(17.0, 75.0 + k as f32 * 45.0, 0.0),
+            FRAC_PI_2,
+            &mut items,
+        );
+    }
+    let heading = FRAC_PI_2;
+    let car_at = Vec3::new(12.0, 40.0, 0.05);
+    car.items(car_at, heading, &mut items);
+    for (cam, camera) in chase_cams(car_at, Vec3::Y) {
+        shoot(
+            gpu,
+            out,
+            &format!("scene-harbour-{cam}"),
+            &items,
+            &lamps,
+            car,
+            car_at,
+            heading,
+            camera,
+            0.6,
+        );
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(args.first().map(String::as_str).unwrap_or("asset-shots"));
@@ -821,6 +1634,21 @@ fn main() {
     let dims = CarDims::from_spec(&spec).unwrap();
     let meshes = CarMeshes::new(&mut gpu.renderer, &gpu.device, &dims);
     let car = Car { dims, meshes };
+    if what == "scenes" {
+        let mut lib = Lib {
+            root: PathBuf::from(args.get(2).expect("scenes needs the library folder")),
+            meshes: HashMap::new(),
+        };
+        avenue(&mut gpu, &mut lib, &car, boxes, &out);
+        country(&mut gpu, &mut lib, &car, boxes, &out);
+        harbour(&mut gpu, &mut lib, &car, boxes, &out);
+        return;
+    }
+    if what == "library" {
+        let lib = PathBuf::from(args.get(2).expect("library needs a folder of packs"));
+        library(&mut gpu, boxes, &lib, &out);
+        return;
+    }
     let all = what == "all";
     if all || what == "gallery" {
         gallery(&mut gpu, &kit, boxes, &out);
