@@ -18,6 +18,7 @@ pub mod landmarks;
 pub mod livery;
 pub mod mesh;
 pub mod places;
+pub mod props;
 pub mod renderer;
 pub mod rules;
 pub mod scene;

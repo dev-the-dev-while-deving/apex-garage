@@ -11,6 +11,7 @@ use glam::{Quat, Vec3};
 
 use crate::landmarks::{hash, unit, Kit, DARK, STONE, TIMBER, WHITE};
 use crate::mesh::MeshData;
+use crate::props::Prop;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Roof {
@@ -231,6 +232,32 @@ pub fn hamlet(e: &Endless, mid: &RoadPoint, h: u64, m: &mut MeshData, glow: &mut
             cube: MeshData::unit_box(),
         };
         house(&mut k, &mut g, &st, hi);
+    }
+    // Farm country: a barn and sometimes a silo or water tank out behind the houses.
+    if matches!(
+        b,
+        Biome::Meadow | Biome::Vineyard | Biome::Marsh | Biome::Forest
+    ) && unit(h, 31) < 0.6
+    {
+        let along = (unit(h, 32) as f64 - 0.5) * 30.0;
+        let away = away0 + 38.0;
+        let (x, y) = (
+            mid.pos[0] + mid.dir[0] * along + left[0] * away,
+            mid.pos[1] + mid.dir[1] * along + left[1] * away,
+        );
+        if clear(e, x, y, 8.0) {
+            let ground = lowest(e, x, y, 5.0);
+            if (ground - mid.z).abs() < 8.0 {
+                let yaw = facing(left) * Quat::from_rotation_z((unit(h, 33) - 0.5) * 0.6);
+                let at = Vec3::new(x as f32, y as f32, ground as f32 - 0.2);
+                Prop::Barn.put(m, at, yaw.to_euler(glam::EulerRot::ZYX).0, 1.0, [1.0; 3]);
+                let extra = [Prop::Silo, Prop::WaterTower, Prop::Windmill][(h >> 20) as usize % 3];
+                let side = yaw * Vec3::X * 10.5;
+                if unit(h, 34) < 0.6 && clear(e, x + side.x as f64, y + side.y as f64, 4.0) {
+                    extra.put(m, at + side, unit(h, 35) * 6.0, 1.0, [1.0; 3]);
+                }
+            }
+        }
     }
 }
 

@@ -12,6 +12,7 @@ use apex_spec::endless::{Biome, Endless, RoadKind, RoadPoint, EDGE, KERB_WIDTH, 
 use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::MeshData;
+use crate::props::Prop;
 use crate::scene::{DrawItem, MeshId};
 use crate::street::StreetLamp;
 use crate::Renderer;
@@ -667,6 +668,10 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         .unwrap_or(0);
     let cone = MeshData::cone(6);
     let cube = MeshData::unit_box();
+    // A prop standing at `p`, turned and scaled.
+    let stand = |p: Vec3, yaw: f32, scale: f32| {
+        Mat4::from_scale_rotation_translation(Vec3::splat(scale), Quat::from_rotation_z(yaw), p)
+    };
     let put = |m: &mut MeshData, mesh: &MeshData, t: Mat4, col: [f32; 3], tn: [f32; 3]| {
         let col = [0, 1, 2].map(|a| (col[a] * tn[a]).min(1.0));
         let start = m.vertices.len();
@@ -697,46 +702,43 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
         let p = Vec3::new(x as f32, y as f32, h as f32);
         match biome {
             Biome::Ghat => {
-                // A broadleaf tree: trunk and a wide, flat-topped canopy.
-                let height = 6.0 + r1 * 7.0;
-                let spread = height * (0.45 + r2 * 0.2);
-                let shade = 0.75 + r2 * 0.35;
+                // A tropical tree or a big broadleaf.
+                let height = 7.0 + r1 * 7.0;
+                let (prop, tall) = if r2 < 0.6 {
+                    (Prop::Tropical, 11.8)
+                } else {
+                    (Prop::BroadleafLarge, 8.4)
+                };
+                let shade = 0.8 + r2 * 0.3;
                 put(
                     m,
-                    &cube,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(0.6, 0.6, height * 0.6),
-                        Quat::IDENTITY,
-                        p + Vec3::Z * height * 0.3,
-                    ),
-                    [0.36, 0.25, 0.17],
-                );
-                put(
-                    m,
-                    &cube,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(spread, spread * 0.85, height * 0.35),
-                        Quat::from_rotation_z(r1 * 3.0),
-                        p + Vec3::Z * height * 0.78,
-                    ),
-                    [0.13, 0.38, 0.14].map(|c| c * shade),
+                    prop.mesh(),
+                    stand(p, r1 * 9.0, height / tall),
+                    [shade; 3],
                 );
             }
             Biome::Desert | Biome::Canyon | Biome::Pass
                 if biome != Biome::Pass || h > 60.0 || r1 < 0.5 =>
             {
-                // A weathered rock.
-                let s = 1.5 + r1 * 3.0;
-                let t = Mat4::from_scale_rotation_translation(
-                    Vec3::new(s * 1.4, s, s * 0.8),
-                    Quat::from_rotation_z(r2 * 3.0),
-                    p + Vec3::Z * s * 0.25,
-                );
-                let col = match biome {
-                    Biome::Pass => [0.48, 0.47, 0.48],
-                    _ => [0.66, 0.38, 0.24],
+                // A weathered rock, a cactus in the desert, now and then a sandstone stack in the canyons.
+                let (prop, s) = match biome {
+                    Biome::Desert if r1 < 0.35 => (Prop::Cactus, 0.8 + r2 * 0.6),
+                    Biome::Canyon if r1 < 0.06 => (Prop::Sandstone, 0.6 + r2 * 0.5),
+                    Biome::Pass if h > 120.0 => (Prop::RockSnowy, 1.0 + r1 * 1.8),
+                    _ if r1 < 0.5 => (Prop::RockLarge, 0.4 + r1 * 0.9),
+                    _ => (Prop::Rock, 1.0 + r1 * 1.8),
                 };
-                put(m, &cube, t, col);
+                let col = match (biome, prop) {
+                    (_, Prop::Cactus) => [1.0; 3],
+                    (Biome::Pass, _) => [0.85; 3],
+                    _ => [1.15, 0.78, 0.6],
+                };
+                put(
+                    m,
+                    prop.mesh(),
+                    stand(p - Vec3::Z * 0.2 * s, r2 * 9.0, s),
+                    col,
+                );
             }
             Biome::Volcanic | Biome::Dunes => {
                 // Basalt spires (and the odd dark rock in the sand).
@@ -763,37 +765,32 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
                 );
             }
             Biome::Tundra => {
-                // Stunted dark spruce, frosted.
+                // Stunted spruce, frosted.
                 let height = 3.0 + r1 * 4.0;
                 put(
                     m,
-                    &cone,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(height * 0.4, height * 0.4, height),
-                        Quat::IDENTITY,
-                        p,
-                    ),
-                    [0.12, 0.2, 0.18].map(|c| c * (0.8 + r2 * 0.4)),
+                    Prop::PineSnowy.mesh(),
+                    stand(p, r2 * 9.0, height / 9.7),
+                    [0.8 + r2 * 0.4; 3],
                 );
             }
             Biome::Marsh => {
-                // A clump of reeds, the odd one tall with a dark seed head; never standing in open water.
+                // A clump of reeds, never standing in open water; now and then a bush.
                 if e.water(x, y).is_some() {
                     continue;
                 }
-                for i in 0..5 {
-                    let a = (r1 * 6.0 + i as f32 * 1.3).sin();
-                    let b = (r2 * 6.0 + i as f32 * 2.1).cos();
-                    let tall = 1.4 + (i as f32 * 0.37 + r1).fract() * 1.6;
+                if r1 < 0.2 {
+                    put(m, Prop::Bush.mesh(), stand(p, r2 * 9.0, 0.8 + r2), [0.9; 3]);
+                    continue;
+                }
+                for i in 0..4 {
+                    let a = r1 * 6.0 + i as f32 * 1.6;
+                    let off = Vec3::new(a.cos(), a.sin(), 0.0) * (0.6 + r2);
                     put(
                         m,
-                        &cube,
-                        Mat4::from_scale_rotation_translation(
-                            Vec3::new(0.12, 0.12, tall),
-                            Quat::IDENTITY,
-                            p + Vec3::new(a * 1.2, b * 1.2, tall * 0.5),
-                        ),
-                        [0.48, 0.46, 0.22],
+                        Prop::Reeds.mesh(),
+                        stand(p + off, a, 0.9 + (i as f32 * 0.37 + r1).fract() * 0.8),
+                        [1.0; 3],
                     );
                 }
             }
@@ -813,65 +810,32 @@ fn trees(e: &Endless, ix: i32, iy: i32, m: &mut MeshData) {
             }
             Biome::Alpine if h > 40.0 => {}
             _ => {
-                let tall = if matches!(biome, Biome::Alpine | Biome::Pass) {
-                    1.6
-                } else {
-                    1.0
-                };
-                let height = (5.0 + r1 * 6.0) * tall;
-                let radius = height * (0.35 + r2 * 0.15) / tall;
+                let alpine = matches!(biome, Biome::Alpine | Biome::Pass);
+                let height = (5.0 + r1 * 6.0) * if alpine { 1.6 } else { 1.0 };
                 let shade = 0.8 + r2 * 0.3;
-                let green = if matches!(biome, Biome::Alpine | Biome::Pass) {
-                    [0.10, 0.30, 0.18]
-                } else {
-                    [0.16, 0.42, 0.2]
-                };
-                put(
-                    m,
-                    &cube,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::new(0.5, 0.5, height * 0.3),
-                        Quat::IDENTITY,
-                        p + Vec3::Z * height * 0.15,
-                    ),
-                    [0.4, 0.28, 0.18],
-                );
-                if tall > 1.0 || biome == Biome::Forest && r1 < 0.5 {
-                    // A conifer in three tiers, each a little turned, so the outline is ragged, not a cone.
-                    for t in 0..3 {
-                        let f = t as f32 / 3.0;
-                        put(
-                            m,
-                            &cone,
-                            Mat4::from_scale_rotation_translation(
-                                Vec3::new(radius * 2.0, radius * 2.0, height * 0.5)
-                                    * (1.0 - f * 0.3),
-                                Quat::from_rotation_z(r2 * 7.0 + t as f32),
-                                p + Vec3::Z * height * (0.18 + f * 0.3),
-                            ),
-                            green.map(|c| c * shade * (0.9 + f * 0.2)),
-                        );
-                    }
-                } else {
-                    // A broadleaf: a cluster of leafy masses round the top of the trunk.
-                    for t in 0..4 {
-                        let a = r1 * 9.0 + t as f32 * 1.7;
-                        let off = Vec3::new(a.cos(), a.sin(), 0.0) * radius * 0.45;
-                        let s = radius * (0.95 - t as f32 * 0.12);
-                        put(
-                            m,
-                            &cube,
-                            Mat4::from_scale_rotation_translation(
-                                Vec3::new(s * 1.3, s * 1.2, s * 0.9),
-                                Quat::from_rotation_z(a)
-                                    * Quat::from_rotation_x(0.3 * (t as f32 - 1.5)),
-                                p + off * (t.min(3) as f32 / 3.0)
-                                    + Vec3::Z * height * (0.55 + 0.12 * t as f32),
-                            ),
-                            green.map(|c| c * shade * (0.85 + 0.1 * t as f32)),
-                        );
-                    }
+                let conifer = alpine || biome == Biome::Forest && r1 < 0.5;
+                // Now and then a bush instead, in the open country.
+                if !conifer && r2 < 0.15 {
+                    put(
+                        m,
+                        Prop::Bush.mesh(),
+                        stand(p, r1 * 9.0, 0.8 + r1),
+                        [shade; 3],
+                    );
+                    continue;
                 }
+                let (prop, tall) = match (conifer, r2 < 0.5) {
+                    (true, true) => (Prop::PineTall, 13.4),
+                    (true, false) => (Prop::Pine, 10.6),
+                    (false, true) => (Prop::Broadleaf, 8.1),
+                    (false, false) => (Prop::BroadleafLarge, 8.4),
+                };
+                let col = if alpine {
+                    [0.75 * shade, 0.9 * shade, 0.85 * shade]
+                } else {
+                    [shade; 3]
+                };
+                put(m, prop.mesh(), stand(p, r1 * 9.0 + r2, height / tall), col);
             }
         }
     }
