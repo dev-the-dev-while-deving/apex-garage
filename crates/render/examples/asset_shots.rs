@@ -3542,19 +3542,31 @@ fn land_shots(
             match land.name {
                 "cliffs" => views.push((
                     "postcard",
-                    shot(road(40.0) + Vec3::new(-30.0, 0.0, 28.0), Vec3::new(160.0, 260.0, 20.0)),
+                    shot(
+                        road(40.0) + Vec3::new(-30.0, 0.0, 28.0),
+                        Vec3::new(160.0, 260.0, 20.0),
+                    ),
                 )),
                 "canyon" => views.push((
                     "postcard",
-                    shot(road(70.0) + Vec3::new(4.0, 0.0, 3.0), road(150.0) + Vec3::Z * 12.0),
+                    shot(
+                        road(70.0) + Vec3::new(4.0, 0.0, 3.0),
+                        road(150.0) + Vec3::Z * 12.0,
+                    ),
                 )),
                 "vineyards" => views.push((
                     "postcard",
-                    shot(road(95.0) + Vec3::new(5.0, 0.0, 4.5), road(190.0) + Vec3::new(-30.0, 0.0, 9.0)),
+                    shot(
+                        road(95.0) + Vec3::new(5.0, 0.0, 4.5),
+                        road(190.0) + Vec3::new(-30.0, 0.0, 9.0),
+                    ),
                 )),
                 "volcano" => views.push((
                     "postcard",
-                    shot(road(150.0) + Vec3::new(-62.0, -66.0, 16.0), Vec3::new(560.0, 760.0, 150.0)),
+                    shot(
+                        road(150.0) + Vec3::new(-62.0, -66.0, 16.0),
+                        Vec3::new(560.0, 760.0, 150.0),
+                    ),
                 )),
                 _ => {}
             }
@@ -3670,13 +3682,37 @@ fn postcard(
             for r in 0..rings {
                 let t = r as f32 / rings as f32;
                 let wd = 4.4 - 1.8 * t;
-                let col = if (r / 2) % 2 == 0 { [0.92, 0.9, 0.86] } else { [0.7, 0.12, 0.1] };
-                cube(marks, Vec3::new(x, y, z0 + 1.0 + r as f32 * 2.0), Vec3::new(wd, wd, 2.0), col);
+                let col = if (r / 2) % 2 == 0 {
+                    [0.92, 0.9, 0.86]
+                } else {
+                    [0.7, 0.12, 0.1]
+                };
+                cube(
+                    marks,
+                    Vec3::new(x, y, z0 + 1.0 + r as f32 * 2.0),
+                    Vec3::new(wd, wd, 2.0),
+                    col,
+                );
             }
             let top = z0 + 1.0 + rings as f32 * 2.0;
-            cube(marks, Vec3::new(x, y, top), Vec3::new(4.2, 4.2, 0.4), [0.15, 0.15, 0.16]);
-            cube(glow, Vec3::new(x, y, top + 1.6), Vec3::new(2.4, 2.4, 2.6), [1.6, 1.35, 0.8]);
-            cube(marks, Vec3::new(x, y, top + 3.3), Vec3::new(2.8, 2.8, 0.8), [0.12, 0.12, 0.13]);
+            cube(
+                marks,
+                Vec3::new(x, y, top),
+                Vec3::new(4.2, 4.2, 0.4),
+                [0.15, 0.15, 0.16],
+            );
+            cube(
+                glow,
+                Vec3::new(x, y, top + 1.6),
+                Vec3::new(2.4, 2.4, 2.6),
+                [1.6, 1.35, 0.8],
+            );
+            cube(
+                marks,
+                Vec3::new(x, y, top + 3.3),
+                Vec3::new(2.8, 2.8, 0.8),
+                [0.12, 0.12, 0.13],
+            );
             lamps.push(StreetLamp {
                 foot: Vec3::new(x, y, z0),
                 head: Vec3::new(x, y, top + 1.6),
@@ -3691,18 +3727,48 @@ fn postcard(
                 let far = head + dir * len;
                 for up in [side, Vec3::Z] {
                     glow.quad_colored(
-                        [head - up * 0.9, head + up * 0.9, far + up * wide, far - up * wide],
-                        [warm([1.0, 0.85, 0.55], k), warm([1.0, 0.85, 0.55], k), [0.04, 0.035, 0.08], [0.04, 0.035, 0.08]],
+                        [
+                            head - up * 0.9,
+                            head + up * 0.9,
+                            far + up * wide,
+                            far - up * wide,
+                        ],
+                        [
+                            warm([1.0, 0.85, 0.55], k),
+                            warm([1.0, 0.85, 0.55], k),
+                            [0.04, 0.035, 0.08],
+                            [0.04, 0.035, 0.08],
+                        ],
                     );
                     glow.quad_colored(
-                        [head + up * 0.9, head - up * 0.9, far - up * wide, far + up * wide],
-                        [warm([1.0, 0.85, 0.55], k), warm([1.0, 0.85, 0.55], k), [0.04, 0.035, 0.08], [0.04, 0.035, 0.08]],
+                        [
+                            head + up * 0.9,
+                            head - up * 0.9,
+                            far - up * wide,
+                            far + up * wide,
+                        ],
+                        [
+                            warm([1.0, 0.85, 0.55], k),
+                            warm([1.0, 0.85, 0.55], k),
+                            [0.04, 0.035, 0.08],
+                            [0.04, 0.035, 0.08],
+                        ],
                     );
                 }
             }
-            infra.push(("kq-nature-countryside-low-poly-3d-models/stone_shelter", 4.5, Vec3::new(x - 14.0, y - 8.0, 0.0), 0.4));
+            infra.push((
+                "kq-nature-countryside-low-poly-3d-models/stone_shelter",
+                4.5,
+                Vec3::new(x - 14.0, y - 8.0, 0.0),
+                0.4,
+            ));
             for (dx, dy) in [(-10.0f32, -2.0f32), (-6.0, 6.0)] {
-                cube(glow, Vec3::new(x + dx, y + dy, z0 + 1.2), Vec3::new(0.8, 0.1, 0.6), [1.2, 0.8, 0.4]);
+                cube(
+                    glow,
+                    Vec3::new(x + dx, y + dy, z0 + 1.2),
+                    Vec3::new(0.8, 0.1, 0.6),
+                    [1.2, 0.8, 0.4],
+                );
             }
         }
         "canyon" => {
@@ -3721,21 +3787,40 @@ fn postcard(
             }
             for s in [-1.0f32, 1.0] {
                 for k in 0..4 {
-                    let p = c + Vec3::new(s * (r_in + thick * 0.5 + k as f32 * 2.5), 0.0, -2.0 + k as f32);
-                    cube(marks, p, Vec3::new(thick + 3.0, 14.0, 8.0), [0.62, 0.33, 0.18]);
+                    let p = c + Vec3::new(
+                        s * (r_in + thick * 0.5 + k as f32 * 2.5),
+                        0.0,
+                        -2.0 + k as f32,
+                    );
+                    cube(
+                        marks,
+                        p,
+                        Vec3::new(thick + 3.0, 14.0, 8.0),
+                        [0.62, 0.33, 0.18],
+                    );
                 }
             }
         }
         "vineyards" => {
             // String lights over the road between poles, warm bulbs of a few colours.
-            let bulbs = [[1.4, 0.95, 0.45], [1.3, 0.5, 0.3], [0.6, 1.0, 0.6], [1.2, 1.1, 0.7]];
+            let bulbs = [
+                [1.4, 0.95, 0.45],
+                [1.3, 0.5, 0.3],
+                [0.6, 1.0, 0.6],
+                [1.2, 1.1, 0.7],
+            ];
             let mut y = 110.0f32;
             let mut k = 0usize;
             while y < 260.0 {
                 let p = road(y);
                 let (a, b) = (p + Vec3::new(-7.5, 0.0, 0.0), p + Vec3::new(7.5, 0.0, 0.0));
                 for q in [a, b] {
-                    cube(marks, q + Vec3::Z * 3.2, Vec3::new(0.18, 0.18, 6.4), [0.25, 0.2, 0.15]);
+                    cube(
+                        marks,
+                        q + Vec3::Z * 3.2,
+                        Vec3::new(0.18, 0.18, 6.4),
+                        [0.25, 0.2, 0.15],
+                    );
                 }
                 for n in 0..=14 {
                     let t = n as f32 / 14.0;
@@ -3747,14 +3832,29 @@ fn postcard(
             }
             for y in [130.0f32, 190.0, 240.0] {
                 let p = road(y);
-                lamps.push(StreetLamp { foot: p, head: p + Vec3::Z * 6.0, color: [1.0, 0.75, 0.45], reach: street::LAMP_REACH * 1.6 });
+                lamps.push(StreetLamp {
+                    foot: p,
+                    head: p + Vec3::Z * 6.0,
+                    color: [1.0, 0.75, 0.45],
+                    reach: street::LAMP_REACH * 1.6,
+                });
             }
             // Market stalls along the left side, each with a lit counter.
             let kq = "kq-retro-town-buildings-low-poly-3d";
             for (i, y) in [125.0f32, 150.0, 175.0, 215.0].into_iter().enumerate() {
                 let p = road(y) + Vec3::new(-14.0, 0.0, 0.0);
-                infra.push((Box::leak(format!("{kq}/service_tent").into_boxed_str()), 3.6, Vec3::new(p.x, p.y, 0.0), FRAC_PI_2));
-                cube(glow, p + Vec3::new(2.5, 0.0, 1.2), Vec3::new(0.3, 3.0, 0.5), bulbs[i % 4]);
+                infra.push((
+                    Box::leak(format!("{kq}/service_tent").into_boxed_str()),
+                    3.6,
+                    Vec3::new(p.x, p.y, 0.0),
+                    FRAC_PI_2,
+                ));
+                cube(
+                    glow,
+                    p + Vec3::new(2.5, 0.0, 1.2),
+                    Vec3::new(0.3, 3.0, 0.5),
+                    bulbs[i % 4],
+                );
             }
             // The big wheel: rim, spokes and lit cabins, standing in the field beyond the stalls.
             let (cx, cy) = (road(205.0).x - 48.0, 205.0f32);
@@ -3764,7 +3864,11 @@ fn postcard(
                 for leg in [-1.0f32, 1.0] {
                     for n in 0..8 {
                         let t = n as f32 / 8.0;
-                        let p = Vec3::new(cx + leg * 7.0 * (1.0 - t), cy + s * 2.0, gz + (hub - gz) * t);
+                        let p = Vec3::new(
+                            cx + leg * 7.0 * (1.0 - t),
+                            cy + s * 2.0,
+                            gz + (hub - gz) * t,
+                        );
                         cube(marks, p, Vec3::new(0.5, 0.5, 2.6), [0.5, 0.52, 0.55]);
                     }
                 }
@@ -3773,17 +3877,46 @@ fn postcard(
             for i in 0..segs {
                 let a = i as f32 / segs as f32 * std::f32::consts::TAU;
                 let p = Vec3::new(cx + rad * a.cos(), cy, hub + rad * a.sin());
-                cube(glow, p, Vec3::new(0.9, 0.35, 0.9), if i % 2 == 0 { [1.5, 0.4, 0.6] } else { [0.5, 0.9, 1.5] });
+                cube(
+                    glow,
+                    p,
+                    Vec3::new(0.9, 0.35, 0.9),
+                    if i % 2 == 0 {
+                        [1.5, 0.4, 0.6]
+                    } else {
+                        [0.5, 0.9, 1.5]
+                    },
+                );
                 if i % 5 == 0 {
                     for n in 1..8 {
                         let t = n as f32 / 8.0;
-                        cube(marks, Vec3::new(cx + rad * t * a.cos(), cy, hub + rad * t * a.sin()), Vec3::splat(0.35), [0.6, 0.62, 0.65]);
+                        cube(
+                            marks,
+                            Vec3::new(cx + rad * t * a.cos(), cy, hub + rad * t * a.sin()),
+                            Vec3::splat(0.35),
+                            [0.6, 0.62, 0.65],
+                        );
                     }
-                    cube(glow, p - Vec3::Z * 1.6, Vec3::new(1.4, 1.2, 1.4), [1.3, 1.0, 0.55]);
+                    cube(
+                        glow,
+                        p - Vec3::Z * 1.6,
+                        Vec3::new(1.4, 1.2, 1.4),
+                        [1.3, 1.0, 0.55],
+                    );
                 }
             }
-            cube(glow, Vec3::new(cx, cy, hub), Vec3::splat(1.2), [1.6, 1.4, 1.0]);
-            lamps.push(StreetLamp { foot: Vec3::new(cx, cy, gz), head: Vec3::new(cx, cy, hub), color: [1.0, 0.55, 0.7], reach: street::LAMP_REACH * 3.0 });
+            cube(
+                glow,
+                Vec3::new(cx, cy, hub),
+                Vec3::splat(1.2),
+                [1.6, 1.4, 1.0],
+            );
+            lamps.push(StreetLamp {
+                foot: Vec3::new(cx, cy, gz),
+                head: Vec3::new(cx, cy, hub),
+                color: [1.0, 0.55, 0.7],
+                reach: street::LAMP_REACH * 3.0,
+            });
         }
         "volcano" => {
             // A lava river crossing under the road, wandering across the plain, and a stone bridge over it.
@@ -3795,10 +3928,19 @@ fn postcard(
                 let rx = road(y0).x;
                 if (x - rx).abs() > 9.0 {
                     let wd = 4.0 + 1.5 * (x / 41.0).sin();
-                    for (a, b, k) in [(-wd, wd, 1.0f32), (-wd * 1.8, -wd, 0.35), (wd, wd * 1.8, 0.35)] {
+                    for (a, b, k) in [
+                        (-wd, wd, 1.0f32),
+                        (-wd * 1.8, -wd, 0.35),
+                        (wd, wd * 1.8, 0.35),
+                    ] {
                         let p = |xx: f32, yy: f32| Vec3::new(xx, yy, ground(xx, yy) + 0.2);
                         glow.quad(
-                            [p(x, y0 + a), p(x + 3.0, y1 + a), p(x + 3.0, y1 + b), p(x, y0 + b)],
+                            [
+                                p(x, y0 + a),
+                                p(x + 3.0, y1 + a),
+                                p(x + 3.0, y1 + b),
+                                p(x, y0 + b),
+                            ],
                             warm([1.3, 0.42, 0.08], k * (0.8 + 0.3 * (x * 0.37).sin())),
                         );
                     }
@@ -3809,13 +3951,23 @@ fn postcard(
             while y < yc + 22.0 {
                 let p = road(y);
                 for s in [-1.0f32, 1.0] {
-                    cube(marks, p + Vec3::new(s * 4.6, 0.0, 0.5), Vec3::new(0.7, 2.1, 1.0), [0.2, 0.19, 0.19]);
+                    cube(
+                        marks,
+                        p + Vec3::new(s * 4.6, 0.0, 0.5),
+                        Vec3::new(0.7, 2.1, 1.0),
+                        [0.2, 0.19, 0.19],
+                    );
                 }
                 y += 2.0;
             }
             for s in [-1.0f32, 1.0] {
                 let p = road(yc + s * 22.0);
-                lamps.push(StreetLamp { foot: p, head: p + Vec3::new(5.0, 0.0, 5.0), color: SODIUM, reach: street::LAMP_REACH });
+                lamps.push(StreetLamp {
+                    foot: p,
+                    head: p + Vec3::new(5.0, 0.0, 5.0),
+                    color: SODIUM,
+                    reach: street::LAMP_REACH,
+                });
             }
         }
         _ => {}

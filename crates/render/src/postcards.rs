@@ -15,7 +15,12 @@ const RED_ROCK: [f32; 3] = [0.66, 0.34, 0.19];
 const VERMILION: [f32; 3] = [0.78, 0.16, 0.08];
 const WARM: [f32; 3] = [1.4, 0.95, 0.45];
 const LAVA: [f32; 3] = [1.3, 0.42, 0.08];
-const BULBS: [[f32; 3]; 4] = [[1.4, 0.95, 0.45], [1.3, 0.45, 0.3], [0.55, 1.0, 0.6], [0.6, 0.8, 1.5]];
+const BULBS: [[f32; 3]; 4] = [
+    [1.4, 0.95, 0.45],
+    [1.3, 0.45, 0.3],
+    [0.55, 1.0, 0.6],
+    [0.6, 0.8, 1.5],
+];
 
 /// What a postcard place is made of: lit and glowing meshes, and its lamps.
 #[derive(Default)]
@@ -74,8 +79,18 @@ pub fn postcard(e: &Endless, s: &Spot) -> Built {
     let h = mix(s.key.0 as u64, s.key.1 as u64);
     let mut out = Built::default();
     {
-        let mut k = Kit { m: &mut out.lit, origin: f.origin, yaw: f.yaw, cube: MeshData::unit_box() };
-        let mut g = Kit { m: &mut out.glow, origin: f.origin, yaw: f.yaw, cube: MeshData::unit_box() };
+        let mut k = Kit {
+            m: &mut out.lit,
+            origin: f.origin,
+            yaw: f.yaw,
+            cube: MeshData::unit_box(),
+        };
+        let mut g = Kit {
+            m: &mut out.glow,
+            origin: f.origin,
+            yaw: f.yaw,
+            cube: MeshData::unit_box(),
+        };
         let side = s.side as f32;
         let out_m = s.out as f32;
         let lamps = &mut out.lamps;
@@ -96,14 +111,25 @@ pub fn postcard(e: &Endless, s: &Spot) -> Built {
     out
 }
 
-fn lighthouse(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, side: f32, out: f32) {
+fn lighthouse(
+    f: &Frame,
+    k: &mut Kit,
+    g: &mut Kit,
+    lamps: &mut Vec<StreetLamp>,
+    side: f32,
+    out: f32,
+) {
     let (x, y) = (0.0f32, side * out);
     let z0 = f.ground(x, y) - 1.0;
     let rings = 14;
     for r in 0..rings {
         let t = r as f32 / rings as f32;
         let w = 4.6 - 1.8 * t;
-        let col = if (r / 2) % 2 == 0 { WHITE } else { [0.72, 0.12, 0.1] };
+        let col = if (r / 2) % 2 == 0 {
+            WHITE
+        } else {
+            [0.72, 0.12, 0.1]
+        };
         k.block([w, w, 2.05], [x, y, z0 + r as f32 * 2.0], col);
     }
     let top = z0 + rings as f32 * 2.0;
@@ -113,7 +139,11 @@ fn lighthouse(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, 
     // The keeper's cottage, lit, at the tower's foot.
     let cz = f.ground(x - 12.0, y - side * 4.0) - 0.5;
     k.block([8.0, 5.0, 3.6], [x - 12.0, y - side * 4.0, cz], WHITE);
-    k.block([8.6, 5.6, 0.6], [x - 12.0, y - side * 4.0, cz + 3.6], [0.3, 0.22, 0.2]);
+    k.block(
+        [8.6, 5.6, 0.6],
+        [x - 12.0, y - side * 4.0, cz + 3.6],
+        [0.3, 0.22, 0.2],
+    );
     g.block([1.0, 5.2, 0.8], [x - 10.0, y - side * 4.0, cz + 1.4], WARM);
     let head = Vec3::new(x, y, top + 1.7);
     lamps.push(f.lamp(head, [1.0, 0.85, 0.55], LAMP_REACH * 2.5));
@@ -126,7 +156,10 @@ fn lighthouse(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, 
     for up in [across, Vec3::Z] {
         for flip in [1.0f32, -1.0] {
             let u = up * flip;
-            g.m.quad_colored([o - u * 0.9, o + u * 0.9, far + u * 10.0, far - u * 10.0], [bright, bright, dim, dim]);
+            g.m.quad_colored(
+                [o - u * 0.9, o + u * 0.9, far + u * 10.0, far - u * 10.0],
+                [bright, bright, dim, dim],
+            );
         }
     }
 }
@@ -141,13 +174,21 @@ fn rock_arch(f: &Frame, k: &mut Kit, h: u64) {
         let (y, z) = (rr * a.cos(), rr * a.sin() * lift);
         let band = 0.9 + 0.12 * (z * 0.7).sin();
         let deep = 10.0 + 3.0 * (a * 3.0).cos();
-        k.block([deep, thick * 0.6, thick * 0.9], [0.0, y, z - thick * 0.45], RED_ROCK.map(|v| v * band));
+        k.block(
+            [deep, thick * 0.6, thick * 0.9],
+            [0.0, y, z - thick * 0.45],
+            RED_ROCK.map(|v| v * band),
+        );
     }
     for s in [-1.0f32, 1.0] {
         for j in 0..4 {
             let y = s * (r_in + thick * 0.5 + j as f32 * 2.5);
             let z = f.ground(0.0, y).min(0.0) - 2.0;
-            k.block([14.0, thick + 3.0, 8.0 + j as f32 - z], [0.0, y, z], [0.62, 0.33, 0.18]);
+            k.block(
+                [14.0, thick + 3.0, 8.0 + j as f32 - z],
+                [0.0, y, z],
+                [0.62, 0.33, 0.18],
+            );
         }
     }
 }
@@ -156,12 +197,20 @@ fn lanterns(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, si
     for (n, x) in (-5..=5).map(|i| i as f32 * 14.0).enumerate() {
         for y in [-7.5f32, 7.5] {
             let z = f.ground(x, y);
-            k.block([0.2, 0.2, 6.6 - z.min(0.0)], [x, y, z.min(0.0)], [0.25, 0.2, 0.15]);
+            k.block(
+                [0.2, 0.2, 6.6 - z.min(0.0)],
+                [x, y, z.min(0.0)],
+                [0.25, 0.2, 0.15],
+            );
         }
         for b in 0..=14 {
             let t = b as f32 / 14.0;
             let z = 6.4 - 1.4 * 4.0 * t * (1.0 - t);
-            g.block([0.32, 0.32, 0.32], [x, -7.5 + 15.0 * t, z], BULBS[(b + n) % 4]);
+            g.block(
+                [0.32, 0.32, 0.32],
+                [x, -7.5 + 15.0 * t, z],
+                BULBS[(b + n) % 4],
+            );
         }
     }
     for x in [-50.0f32, 0.0, 50.0] {
@@ -187,7 +236,15 @@ fn lanterns(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, si
         for s in [-1.0f32, 1.0] {
             for n in 0..8 {
                 let t = n as f32 / 8.0;
-                k.block([0.5, 0.5, 2.6], [cx + leg * 7.0 * (1.0 - t), cy + s * 2.0, gz + (hub - gz) * t - 1.3], [0.5, 0.52, 0.55]);
+                k.block(
+                    [0.5, 0.5, 2.6],
+                    [
+                        cx + leg * 7.0 * (1.0 - t),
+                        cy + s * 2.0,
+                        gz + (hub - gz) * t - 1.3,
+                    ],
+                    [0.5, 0.52, 0.55],
+                );
             }
         }
     }
@@ -195,12 +252,20 @@ fn lanterns(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, si
     for i in 0..segs {
         let a = i as f32 / segs as f32 * std::f32::consts::TAU;
         let (x, z) = (cx + rad * a.cos(), hub + rad * a.sin());
-        let col = if i % 2 == 0 { [1.5, 0.4, 0.6] } else { [0.5, 0.9, 1.5] };
+        let col = if i % 2 == 0 {
+            [1.5, 0.4, 0.6]
+        } else {
+            [0.5, 0.9, 1.5]
+        };
         g.block([0.9, 0.35, 0.9], [x, cy, z - 0.45], col);
         if i % 5 == 0 {
             for n in 1..8 {
                 let t = n as f32 / 8.0;
-                k.block([0.35, 0.35, 0.35], [cx + rad * t * a.cos(), cy, hub + rad * t * a.sin()], [0.6, 0.62, 0.65]);
+                k.block(
+                    [0.35, 0.35, 0.35],
+                    [cx + rad * t * a.cos(), cy, hub + rad * t * a.sin()],
+                    [0.6, 0.62, 0.65],
+                );
             }
             g.block([1.4, 1.2, 1.4], [x, cy, z - 2.3], [1.3, 1.0, 0.55]);
         }
@@ -211,7 +276,10 @@ fn lanterns(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, si
 
 fn lava_bridge(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>) {
     // The river: a wandering glowing ribbon across the plain, passing under the road at x = 0.
-    let wob = |y: f32| 14.0 * (y / 70.0).sin() * (y.abs() / 40.0).min(1.0) + 6.0 * (y / 23.0).sin() * (y.abs() / 40.0).min(1.0);
+    let wob = |y: f32| {
+        14.0 * (y / 70.0).sin() * (y.abs() / 40.0).min(1.0)
+            + 6.0 * (y / 23.0).sin() * (y.abs() / 40.0).min(1.0)
+    };
     let mut y = -320.0f32;
     while y < 320.0 {
         let y1 = y + 3.0;
@@ -220,7 +288,15 @@ fn lava_bridge(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>)
             for (a, b, glow) in [(-w, w, 1.0f32), (-w * 1.8, -w, 0.35), (w, w * 1.8, 0.35)] {
                 let pt = |x: f32, yy: f32| f.world(Vec3::new(x, yy, f.ground(x, yy) + 0.2));
                 let c = LAVA.map(|v| v * glow * (0.8 + 0.3 * (y * 0.37).sin()));
-                g.m.quad([pt(wob(y) + a, y), pt(wob(y) + b, y), pt(wob(y1) + b, y1), pt(wob(y1) + a, y1)], c);
+                g.m.quad(
+                    [
+                        pt(wob(y) + a, y),
+                        pt(wob(y) + b, y),
+                        pt(wob(y1) + b, y1),
+                        pt(wob(y1) + a, y1),
+                    ],
+                    c,
+                );
             }
         }
         y = y1;
@@ -267,11 +343,16 @@ fn canopy(f: &Frame, k: &mut Kit, g: &mut Kit, h: u64) {
             let s = y.signum();
             let z = f.ground(x, y).min(0.0) - 1.0;
             let tall = 15.0 + 5.0 * unit(h, i * 2 + n as u64 + 40);
-            k.block([1.8, 1.8, tall - z], [x, y, z], BARK);
-            k.block([1.1, 4.0, 1.1], [x, y - s * 2.5, tall - 2.0], BARK);
-            k.block([9.0, 10.0, 4.0], [x, y - s * 3.5, tall - 1.0], LEAF);
-            k.block([7.0, 7.0, 3.0], [x + 2.0, y - s * 6.5, tall + 1.0], LEAF.map(|v| v * 1.15));
-            k.block([6.0, 6.0, 3.0], [x - 2.0, y + s * 1.0, tall + 2.5], LEAF.map(|v| v * 0.9));
+            k.block([1.6, 1.6, 6.0], [x, y, z], BARK);
+            let big = Prop::BroadleafLarge.size().z.max(1.0);
+            k.prop(
+                Prop::BroadleafLarge,
+                [x, y - s * 1.5, z + 1.0],
+                unit(h, i + 70) * 6.0,
+                tall / big,
+            );
+            k.block([1.0, 5.0, 1.0], [x, y - s * 3.0, tall * 0.65], BARK);
+            k.block([8.0, 9.0, 3.5], [x + 1.0, y - s * 6.0, tall * 0.7], LEAF);
         }
         // Fireflies in the dark between the trunks.
         for j in 0..3 {
@@ -289,8 +370,16 @@ fn snow_shed(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, s
     const CONCRETE: [f32; 3] = [0.6, 0.6, 0.58];
     let (half, wall) = (70.0f32, side * 7.2);
     k.block([2.0 * half, 15.6, 1.0], [0.0, 0.0, 6.8], CONCRETE);
-    k.block([2.0 * half + 1.0, 16.4, 0.9], [0.0, 0.0, 7.8], [0.9, 0.92, 0.96]);
-    k.block([2.0 * half, 1.0, 7.4], [0.0, wall, -0.6], CONCRETE.map(|v| v * 0.85));
+    k.block(
+        [2.0 * half + 1.0, 16.4, 0.9],
+        [0.0, 0.0, 7.8],
+        [0.9, 0.92, 0.96],
+    );
+    k.block(
+        [2.0 * half, 1.0, 7.4],
+        [0.0, wall, -0.6],
+        CONCRETE.map(|v| v * 0.85),
+    );
     let mut x = -half;
     while x <= half {
         let z = f.ground(x, -wall).min(0.0) - 0.5;
@@ -309,30 +398,79 @@ fn snow_shed(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, s
     }
 }
 
-fn diner(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, side: f32, out: f32, h: u64) {
+fn diner(
+    f: &Frame,
+    k: &mut Kit,
+    g: &mut Kit,
+    lamps: &mut Vec<StreetLamp>,
+    side: f32,
+    out: f32,
+    h: u64,
+) {
     let y = side * out;
     let z = f.ground(0.0, y) - 0.4;
     let wall = [[0.85, 0.78, 0.62], [0.62, 0.8, 0.78], [0.85, 0.6, 0.6]][(h % 3) as usize];
     // The lot, between the road and the diner.
-    k.block([34.0, out - 6.0, 0.3], [0.0, side * (out * 0.5 + 2.0), z], [0.3, 0.3, 0.31]);
+    k.block(
+        [34.0, out - 6.0, 0.3],
+        [0.0, side * (out * 0.5 + 2.0), z],
+        [0.3, 0.3, 0.31],
+    );
     k.block([18.0, 8.0, 4.4], [0.0, y + side * 4.0, z], wall);
-    k.block([19.0, 9.0, 0.6], [0.0, y + side * 4.0, z + 4.4], [0.85, 0.85, 0.85]);
+    k.block(
+        [19.0, 9.0, 0.6],
+        [0.0, y + side * 4.0, z + 4.4],
+        [0.85, 0.85, 0.85],
+    );
     g.block([15.0, 0.2, 1.4], [0.0, y - side * 0.05, z + 1.4], WARM);
-    g.block([18.6, 0.2, 0.25], [0.0, y - side * 0.4, z + 4.5], [1.5, 0.35, 0.8]);
+    g.block(
+        [18.6, 0.2, 0.25],
+        [0.0, y - side * 0.4, z + 4.5],
+        [1.5, 0.35, 0.8],
+    );
     // The tall sign: a pole and a two-colour neon board.
     let sx = 13.0;
     k.block([0.5, 0.5, 13.0], [sx, y - side * 2.0, z], DARK);
-    k.block([6.0, 0.6, 3.0], [sx, y - side * 2.0, z + 12.0], [0.1, 0.1, 0.12]);
-    g.block([5.6, 0.7, 0.3], [sx, y - side * 2.0, z + 14.6], [0.4, 1.2, 1.5]);
-    g.block([5.6, 0.7, 0.3], [sx, y - side * 2.0, z + 12.1], [0.4, 1.2, 1.5]);
-    g.block([4.4, 0.7, 1.2], [sx, y - side * 2.0, z + 12.9], [1.5, 0.35, 0.8]);
+    k.block(
+        [6.0, 0.6, 3.0],
+        [sx, y - side * 2.0, z + 12.0],
+        [0.1, 0.1, 0.12],
+    );
+    g.block(
+        [5.6, 0.7, 0.3],
+        [sx, y - side * 2.0, z + 14.6],
+        [0.4, 1.2, 1.5],
+    );
+    g.block(
+        [5.6, 0.7, 0.3],
+        [sx, y - side * 2.0, z + 12.1],
+        [0.4, 1.2, 1.5],
+    );
+    g.block(
+        [4.4, 0.7, 1.2],
+        [sx, y - side * 2.0, z + 12.9],
+        [1.5, 0.35, 0.8],
+    );
     let cars = [Prop::CarSedan, Prop::CarHatch, Prop::CarWagon];
     for i in 0..3 {
         let x = -10.0 + i as f32 * 6.0;
-        k.prop(cars[((h >> (i * 4)) % 3) as usize], [x, y - side * 6.0, z + 0.3], std::f32::consts::FRAC_PI_2, 1.0);
+        k.prop(
+            cars[((h >> (i * 4)) % 3) as usize],
+            [x, y - side * 6.0, z + 0.3],
+            std::f32::consts::FRAC_PI_2,
+            1.0,
+        );
     }
-    lamps.push(f.lamp(Vec3::new(0.0, y - side * 3.0, 6.0), [1.0, 0.7, 0.5], LAMP_REACH * 1.8));
-    lamps.push(f.lamp(Vec3::new(sx, y - side * 2.0, 12.0), [1.0, 0.4, 0.8], LAMP_REACH * 1.5));
+    lamps.push(f.lamp(
+        Vec3::new(0.0, y - side * 3.0, 6.0),
+        [1.0, 0.7, 0.5],
+        LAMP_REACH * 1.8,
+    ));
+    lamps.push(f.lamp(
+        Vec3::new(sx, y - side * 2.0, 12.0),
+        [1.0, 0.4, 0.8],
+        LAMP_REACH * 1.5,
+    ));
 }
 
 fn turbines(f: &Frame, k: &mut Kit, g: &mut Kit, side: f32, out: f32, h: u64) {
@@ -349,8 +487,14 @@ fn turbines(f: &Frame, k: &mut Kit, g: &mut Kit, side: f32, out: f32, h: u64) {
         let spin = unit(h, i + 30) * std::f32::consts::TAU;
         for b in 0..3 {
             let a = spin + b as f32 * std::f32::consts::TAU / 3.0;
-            let mid = Vec3::new(x - 3.4, y, top) + Quat::from_rotation_x(a) * Vec3::new(0.0, 0.0, 13.0);
-            k.piece(Vec3::new(0.5, 1.6, 26.0), mid, Quat::from_rotation_x(a), WHITE);
+            let mid =
+                Vec3::new(x - 3.4, y, top) + Quat::from_rotation_x(a) * Vec3::new(0.0, 0.0, 13.0);
+            k.piece(
+                Vec3::new(0.5, 1.6, 26.0),
+                mid,
+                Quat::from_rotation_x(a),
+                WHITE,
+            );
         }
     }
 }
@@ -377,7 +521,11 @@ fn aqueduct(f: &Frame, k: &mut Kit) {
         k.block([3.2, 2.6, deck - z], [0.0, y, z], OLD);
         // The arch's shoulders, either side of the pier.
         for s in [-1.0f32, 1.0] {
-            k.block([3.2, 3.0, 2.2], [0.0, y + s * 2.6, deck - 3.0], OLD.map(|v| v * 0.95));
+            k.block(
+                [3.2, 3.0, 2.2],
+                [0.0, y + s * 2.6, deck - 3.0],
+                OLD.map(|v| v * 0.95),
+            );
         }
     }
     k.block([3.6, 300.0, 2.4], [0.0, 0.0, deck], OLD);
@@ -385,7 +533,11 @@ fn aqueduct(f: &Frame, k: &mut Kit) {
 }
 
 fn neon_gate(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, h: u64) {
-    let (a, b) = if h & 1 == 0 { ([1.5, 0.3, 0.9], [0.3, 1.1, 1.5]) } else { ([1.5, 0.8, 0.2], [0.8, 0.3, 1.5]) };
+    let (a, b) = if h & 1 == 0 {
+        ([1.5, 0.3, 0.9], [0.3, 1.1, 1.5])
+    } else {
+        ([1.5, 0.8, 0.2], [0.8, 0.3, 1.5])
+    };
     for y in [-8.5f32, 8.5] {
         let z = f.ground(0.0, y).min(0.0) - 0.5;
         k.block([1.4, 1.4, 11.0 - z], [0.0, y, z], DARK);
@@ -397,9 +549,17 @@ fn neon_gate(f: &Frame, k: &mut Kit, g: &mut Kit, lamps: &mut Vec<StreetLamp>, h
     g.block([0.7, 9.0, 0.3], [0.0, 0.0, 12.3], b);
     g.block([0.7, 9.0, 0.3], [0.0, 0.0, 14.0], b);
     for i in 0..6 {
-        g.block([0.7, 0.9, 0.9], [0.0, -3.75 + i as f32 * 1.5, 12.85], if i % 2 == 0 { a } else { b });
+        g.block(
+            [0.7, 0.9, 0.9],
+            [0.0, -3.75 + i as f32 * 1.5, 12.85],
+            if i % 2 == 0 { a } else { b },
+        );
     }
     for y in [-7.0f32, 7.0] {
-        lamps.push(f.lamp(Vec3::new(0.0, y, 9.0), [a[0] / 1.5, a[1] / 1.5, a[2] / 1.5], LAMP_REACH * 1.5));
+        lamps.push(f.lamp(
+            Vec3::new(0.0, y, 9.0),
+            [a[0] / 1.5, a[1] / 1.5, a[2] / 1.5],
+            LAMP_REACH * 1.5,
+        ));
     }
 }

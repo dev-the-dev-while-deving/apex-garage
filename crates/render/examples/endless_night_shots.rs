@@ -404,11 +404,79 @@ fn main() {
             }
         }
     }
+    // APEX_WORLD=postcards: one still of each kind of postcard place found across the island, from 70 m before it.
+    let mut aims: Vec<(&'static str, [f64; 2])> = Vec::new();
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "postcards") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (c, origin) = world
+            .road
+            .continent()
+            .map(|(c, o)| (c.cities.iter().map(|k| k.pos).collect::<Vec<_>>(), o))
+            .unwrap();
+        let mut probes: Vec<[f64; 2]> = c
+            .iter()
+            .map(|p| [p[0] - origin[0], p[1] - origin[1]])
+            .collect();
+        let (lo, hi) = probes
+            .iter()
+            .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            });
+        for i in 0..8 {
+            for j in 0..6 {
+                probes.push([
+                    lo[0] + (hi[0] - lo[0]) * i as f64 / 7.0,
+                    lo[1] + (hi[1] - lo[1]) * j as f64 / 5.0,
+                ]);
+            }
+        }
+        let mut seen: Vec<apex_spec::endless::Postcard> = Vec::new();
+        for q in probes {
+            world.road.aim(q[0], q[1]);
+            for card in world.road.postcards_near(q[0], q[1], 7000.0) {
+                if seen.contains(&card.kind) {
+                    continue;
+                }
+                seen.push(card.kind);
+                let name: &'static str = Box::leak(
+                    format!("pc-{}", card.kind.name().replace(' ', "-").to_lowercase())
+                        .into_boxed_str(),
+                );
+                aims.push((name, card.at.pos));
+                spots.push((name, card.at.s - 70.0));
+                let up = match card.kind {
+                    apex_spec::endless::Postcard::Lighthouse => 18.0,
+                    apex_spec::endless::Postcard::Turbines => 40.0,
+                    _ => 6.0,
+                };
+                let l = [-card.at.dir[1], card.at.dir[0]];
+                let t = [
+                    card.at.pos[0] + l[0] * card.side * card.out,
+                    card.at.pos[1] + l[1] * card.side * card.out,
+                ];
+                looks.push((
+                    name,
+                    Vec3::new(t[0] as f32, t[1] as f32, card.at.z as f32 + up),
+                ));
+            }
+        }
+        eprintln!("postcard kinds found: {seen:?}");
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 
     for (name, s) in spots {
-        let p = world.road.at(s).unwrap();
+        if let Some((_, q)) = aims.iter().find(|a| a.0 == name) {
+            world.road.aim(q[0], q[1]);
+        }
+        let Some(p) = world.road.at(s) else {
+            eprintln!("{name}: road not loaded at {s}");
+            continue;
+        };
         let fwd = Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0);
         let left = Vec3::new(-fwd.y, fwd.x, 0.0);
         let pos = Vec3::new(

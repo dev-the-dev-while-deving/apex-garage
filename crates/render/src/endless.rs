@@ -15,6 +15,9 @@ use crate::mesh::MeshData;
 use crate::props::Prop;
 use crate::scene::{DrawItem, MeshId};
 use crate::street::StreetLamp;
+
+/// A postcard place in view: its solid and glowing meshes, and its lamps.
+type Card = (MeshId, Option<MeshId>, Vec<StreetLamp>);
 use crate::Renderer;
 
 /// Side of a land tile, m.
@@ -1221,7 +1224,7 @@ pub struct EndlessScene {
     /// The wonders in view, by region: solid and glowing meshes.
     wonders: HashMap<(i64, i64), (MeshId, Option<MeshId>)>,
     /// The postcard places in view, by road and window: solid and glowing meshes, and their lamps.
-    postcards: HashMap<(i64, i64), (MeshId, Option<MeshId>, Vec<StreetLamp>)>,
+    postcards: HashMap<(i64, i64), Card>,
     /// Where the postcards were last looked for, and the road's version then.
     cards_at: ([f64; 2], u64),
     /// The road's [`Endless::version`] the chunks were built for, and the junction then waiting.

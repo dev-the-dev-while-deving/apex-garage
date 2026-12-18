@@ -100,7 +100,9 @@ impl Postcard {
             Biome::Marsh => &[Postcard::Turbines],
             Biome::Forest => &[Postcard::Canopy, Postcard::Gates],
             Biome::Ghat => &[Postcard::Gates],
-            Biome::Pass | Biome::Alpine | Biome::Tundra => &[Postcard::SnowShed, Postcard::Turbines],
+            Biome::Pass | Biome::Alpine | Biome::Tundra => {
+                &[Postcard::SnowShed, Postcard::Turbines]
+            }
             Biome::City => &[Postcard::NeonGate],
         }
     }
@@ -144,7 +146,9 @@ impl Endless {
                 if h % 100 >= CHANCE {
                     continue;
                 }
-                let s = n as f64 * SPACING + 300.0 + ((h >> 8) % 1000) as f64 / 1000.0 * (SPACING - 600.0);
+                let s = n as f64 * SPACING
+                    + 300.0
+                    + ((h >> 8) % 1000) as f64 / 1000.0 * (SPACING - 600.0);
                 if s < a.s + 150.0 || s > b.s - 150.0 {
                     continue;
                 }
@@ -161,9 +165,10 @@ impl Endless {
         found.sort_by_key(|s| s.key);
         let mut kept: Vec<Spot> = Vec::new();
         for s in found {
-            if kept.iter().all(|k| {
-                (k.at.pos[0] - s.at.pos[0]).hypot(k.at.pos[1] - s.at.pos[1]) > APART
-            }) {
+            if kept
+                .iter()
+                .all(|k| (k.at.pos[0] - s.at.pos[0]).hypot(k.at.pos[1] - s.at.pos[1]) > APART)
+            {
                 kept.push(s);
             }
         }
@@ -187,7 +192,13 @@ impl Endless {
                 }
                 if let Some(k) = (1..=20).find(|k| sea(at(side, 40.0 + *k as f64 * 20.0)) > 0.5) {
                     let out = (40.0 + k as f64 * 20.0 - 35.0).max(28.0);
-                    return Some(Spot { key: (id, n), kind: Postcard::Lighthouse, at: p, side, out });
+                    return Some(Spot {
+                        key: (id, n),
+                        kind: Postcard::Lighthouse,
+                        at: p,
+                        side,
+                        out,
+                    });
                 }
             }
         }
@@ -201,21 +212,30 @@ impl Endless {
             return None;
         }
         // Clear of other roads, so nothing stands over a junction.
-        if self.distance_to_road_except(own, p.pos[0], p.pos[1], 70.0).is_some() {
+        if self
+            .distance_to_road_except(own, p.pos[0], p.pos[1], 70.0)
+            .is_some()
+        {
             return None;
         }
         let side = if (h >> 20) & 1 == 0 { 1.0 } else { -1.0 };
         let out = match kind {
             Postcard::Lanterns => 40.0,
             Postcard::Diner => EDGE + 18.0,
-            Postcard::Turbines => 120.0,
+            Postcard::Turbines => 70.0,
             _ => 0.0,
         };
         // Anything beside the road must stand on land.
         if out > 0.0 && sea(at(side, out)) > 0.0 {
             return None;
         }
-        Some(Spot { key: (id, n), kind, at: p, side, out })
+        Some(Spot {
+            key: (id, n),
+            kind,
+            at: p,
+            side,
+            out,
+        })
     }
 }
 
@@ -233,7 +253,10 @@ mod tests {
         let mut probes = vec![start.pos];
         for k in 0..8 {
             let t = k as f64 * 0.8;
-            probes.push([start.pos[0] + 20_000.0 * t.cos() * (1.0 + k as f64 * 0.5), start.pos[1] + 15_000.0 * t.sin()]);
+            probes.push([
+                start.pos[0] + 20_000.0 * t.cos() * (1.0 + k as f64 * 0.5),
+                start.pos[1] + 15_000.0 * t.sin(),
+            ]);
         }
         for q in probes {
             e.aim(q[0], q[1]);
@@ -247,7 +270,9 @@ mod tests {
             }
             for (i, a) in near.iter().enumerate() {
                 for b in &near[i + 1..] {
-                    assert!((a.at.pos[0] - b.at.pos[0]).hypot(a.at.pos[1] - b.at.pos[1]) > APART - 1.0);
+                    assert!(
+                        (a.at.pos[0] - b.at.pos[0]).hypot(a.at.pos[1] - b.at.pos[1]) > APART - 1.0
+                    );
                 }
             }
         }
