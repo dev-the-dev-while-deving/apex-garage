@@ -37,6 +37,7 @@ import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, LOW_L, LIMP_THROTTLE } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
 import { runBoot } from './boot.ts';
+import { paintMap, placeLabels, readMarks, spanText, toMap, zoomStep, MAP_PX, SPANS, type MapSource, type View } from './world-map.ts';
 import { readRuns, drawMini, goalLine, MINI_PX, MINI_M, type Run, type LandGrid } from './minimap.ts';
 import { readWonders, landAreas, markFound, parseFound, wonderKey, FOUND_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
@@ -644,7 +645,9 @@ window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement && e.target.type === 'range' && k !== 'Escape') return;
   if (inInput) return;
   if (screen === 'pause' && (isOpen($('explorer')) || isOpen($('album')))) {
-    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB') { e.preventDefault(); closePausePanel(); }
+    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB' || k === 'KeyM') { e.preventDefault(); closePausePanel(); }
+    if (isOpen($('explorer')) && (k === 'Equal' || k === 'NumpadAdd')) zoomMap(-1);
+    if (isOpen($('explorer')) && (k === 'Minus' || k === 'NumpadSubtract')) zoomMap(1);
     return;
   }
   if (screen === 'hud' || screen === 'pause') {
@@ -665,9 +668,10 @@ window.addEventListener('keydown', (e) => {
       if (k === 'KeyV') cycleView();
       if (k === 'KeyR') resetCar();
 
-      if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
+      if (endlessSeed !== null && k === 'KeyM') { e.preventDefault(); openMapFromDrive(); return; }
+      if (MUSIC && endlessSeed !== null && k === 'Period') tapeDeck.press('next');
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
-      if (!MUSIC && endlessSeed !== null && k === 'KeyM') musicNext();
+      if (!MUSIC && endlessSeed !== null && k === 'Period') musicNext();
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
       if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
       if (endlessSeed !== null && k === 'KeyB') showAlbum(!isOpen($('album')));
@@ -1264,93 +1268,128 @@ function updateMinimap(x: number, y: number, goal: [number, number] | null, now:
   drawMini(ctx, miniImg, mapHeading, [x, y], miniGrid, miniRuns, goal);
 }
 
-/// The explorer map: the lands around the car, tonight's route and junctions, and the wonders (found ones by
-/// name, the rest as question marks).
+/// The world map (M, Tab or MAP in the pause menu): the continent in the pixel look, centred on the car until
+/// dragged, zoomable from the streets round the car out to the whole continent (world-map.ts). Wonders show as
+/// question marks (found ones by name) when zoomed in.
+const mapView: View = { cx: 0, cy: 0, span: SPANS[1] };
+let mapFollow = true;
+let mapPaint: { key: string; small: HTMLCanvasElement; labels: { x: number; y: number; text: string; big: boolean }[] } | null = null;
+const mapSource: MapSource = {
+  pixels: (x, y, span, n) => game!.world_map_pixels(x, y, span, n),
+  marks: (x, y, span) => readMarks(game!.world_map_marks(x, y, span), game!.world_map_names(x, y, span)),
+  roads: (x, y, r) => readRuns(game!.endless_roads_near(x, y, r, Math.max(8, r / 150))),
+};
 function drawExplorer(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx || !game || !lastCar || endlessSeed === null) return;
   const { width: w, height: h } = canvas;
-  const span = 9000;
-  const n = 90;
-  const [cx, cy] = lastCar;
-  const land = game.endless_land_map(cx, cy, span / n, n);
-  const px = w / n;
+  const [carX, carY] = lastCar;
+  if (mapFollow) {
+    // The widest view shows the whole continent, so it sits on the continent's middle.
+    const mid = mapView.span >= SPANS[SPANS.length - 1] ? game.world_map_middle() : [];
+    [mapView.cx, mapView.cy] = mid.length ? [mid[0], mid[1]] : [carX, carY];
+  }
+  const { cx, cy, span } = mapView;
+  // Repaint the pixel image only when the view moves (it is the slow part); the car and labels draw every time.
+  const key = `${Math.round(cx / (span / MAP_PX))},${Math.round(cy / (span / MAP_PX))},${span}`;
+  if (!mapPaint || mapPaint.key !== key) {
+    const { rgba, labels } = paintMap(mapSource, mapView);
+    const small = mapPaint?.small ?? document.createElement('canvas');
+    small.width = MAP_PX; small.height = MAP_PX;
+    small.getContext('2d')!.putImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, MAP_PX, MAP_PX), 0, 0);
+    mapPaint = { key, small, labels: placeLabels(labels, w) };
+  }
+  ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, w, h);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      ctx.fillStyle = REGION_COLOURS[land[j * n + i]] ?? '#333';
-      ctx.globalAlpha = 0.28;
-      // North (+y) is up.
-      ctx.fillRect(i * px, h - (j + 1) * px, px + 0.5, px + 0.5);
-    }
-  }
-  ctx.globalAlpha = 1;
-  // Name each area of land at its middle (big enough ones only).
-  ctx.font = '10px monospace';
+  ctx.drawImage(mapPaint.small, 0, 0, w, h);
   ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  for (const a of landAreas(land, n)) {
-    if (a.cells < 120) continue;
-    ctx.fillText(Game.biome_name(a.biome).toUpperCase(), (a.i + 0.5) * px, h - (a.j + 0.5) * px);
+  for (const l of mapPaint.labels) {
+    ctx.font = l.big ? 'bold 12px monospace' : '10px monospace';
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillText(l.text, l.x * w + 1, l.y * h - 6);
+    ctx.fillStyle = l.big ? '#ffd9a0' : 'rgba(255,255,255,0.8)';
+    ctx.fillText(l.text, l.x * w, l.y * h - 7);
   }
-  const at = (x: number, y: number): [number, number] => [w / 2 + ((x - cx) / span) * w, h / 2 - ((y - cy) / span) * h];
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  for (let i = 1; i < route.length; i++) {
-    const [ax, ay] = at(route[i - 1].x, route[i - 1].y);
-    const [bx, by] = at(route[i].x, route[i].y);
-    ctx.strokeStyle = REGION_COLOURS[route[i].biome] ?? '#ccc';
-    ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(bx, by);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 2;
-  for (const t of taken) {
-    const [x, y] = at(t.x, t.y);
-    ctx.beginPath();
-    ctx.arc(x, y, 6, 0, Math.PI * 2);
-    ctx.stroke();
-  }
+  const at = (x: number, y: number) => toMap(cx, cy, span, w, x, y);
   const world = worldCode(endlessSeed);
-  ctx.font = 'bold 15px monospace';
-  for (const wd of readWonders(game.endless_wonders(cx, cy, span * 0.75))) {
-    const [x, y] = at(wd.x, wd.y);
-    if (x < 0 || y < 0 || x > w || y > h) continue;
-    const got = found.places.includes(wonderKey(world, wd));
-    ctx.fillStyle = got ? '#ffd27a' : '#ffffff';
-    ctx.fillText(got ? '◆' : '?', x, y + 5);
-    if (got) {
-      ctx.font = '10px monospace';
-      ctx.fillText(Game.wonder_name(wd.kind).toUpperCase(), x, y + 18);
-      ctx.font = 'bold 15px monospace';
+  if (span <= 15000) {
+    ctx.font = 'bold 15px monospace';
+    for (const wd of readWonders(game.endless_wonders(carX, carY, span))) {
+      const [x, y] = at(wd.x, wd.y);
+      if (x < 0 || y < 0 || x > w || y > h) continue;
+      const got = found.places.includes(wonderKey(world, wd));
+      ctx.fillStyle = got ? '#ffd27a' : '#ffffff';
+      ctx.fillText(got ? '◆' : '?', x, y + 5);
     }
   }
-  // The car, pointing the way it is going.
+  // The car, pointing the way it is going (on the rim when it is off the map).
+  const [ax, ay] = at(carX, carY);
+  const [px, py] = [Math.min(w - 8, Math.max(8, ax)), Math.min(h - 8, Math.max(8, ay))];
   ctx.save();
-  ctx.translate(w / 2, h / 2);
+  ctx.translate(px, py);
   ctx.rotate(-mapHeading);
   ctx.fillStyle = '#ff8a4c';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(9, 0);
-  ctx.lineTo(-6, 5);
-  ctx.lineTo(-6, -5);
+  ctx.moveTo(10, 0);
+  ctx.lineTo(-7, 6);
+  ctx.lineTo(-7, -6);
   ctx.closePath();
+  ctx.stroke();
   ctx.fill();
   ctx.restore();
-  txt('map-count', `WONDERS ${found.kinds.length} OF ${KINDS} KINDS · ${found.places.filter((p) => p.startsWith(world + ':')).length} IN THIS WORLD`);
+  txt('map-count', `${spanText(span)} ACROSS · WONDERS ${found.places.filter((p) => p.startsWith(world + ':')).length} FOUND`);
+}
+
+function zoomMap(dir: number) {
+  mapView.span = zoomStep(mapView.span, dir);
+  drawExplorer($('explorer-map') as HTMLCanvasElement);
+}
+{
+  const canvas = $('explorer-map') as HTMLCanvasElement;
+  let drag: { x: number; y: number; cx: number; cy: number } | null = null;
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoomMap(e.deltaY > 0 ? 1 : -1); }, { passive: false });
+  canvas.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, cx: mapView.cx, cy: mapView.cy };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const r = canvas.getBoundingClientRect();
+    const k = mapView.span / r.width;
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 3) return;
+    mapFollow = false;
+    mapView.cx = drag.cx - (e.clientX - drag.x) * k;
+    mapView.cy = drag.cy + (e.clientY - drag.y) * k;
+    drawExplorer(canvas);
+  });
+  canvas.addEventListener('pointerup', () => { drag = null; });
+  $('map-in').onclick = () => zoomMap(-1);
+  $('map-out').onclick = () => zoomMap(1);
+  $('map-here').onclick = () => { mapFollow = true; drawExplorer(canvas); };
 }
 
 let explorerTimer = 0;
+/// Whether M opened the map from the drive and paused it (closing it then drives on).
+let mapPaused = false;
 function showExplorer(on: boolean) {
   const el = $('explorer');
   if (on) fadeShow(el); else fadeHide(el);
   clearInterval(explorerTimer);
   if (on) {
+    mapFollow = true;
     drawExplorer($('explorer-map') as HTMLCanvasElement);
     explorerTimer = window.setInterval(() => drawExplorer($('explorer-map') as HTMLCanvasElement), 1000);
   }
+}
+/// M while driving: pause and open the map. M again (or Esc) closes it and drives on.
+function openMapFromDrive() {
+  if (screen !== 'hud' || endlessSeed === null) return;
+  togglePause();
+  if ((screen as string) !== 'pause') return;
+  mapPaused = true;
+  pausePanel('explorer');
 }
 $('explorer-close').onclick = () => closePausePanel();
 
@@ -1366,6 +1405,10 @@ function pausePanel(which: 'explorer' | 'album') {
 function closePausePanel() {
   showExplorer(false);
   showAlbum(false);
+  if (mapPaused) {
+    mapPaused = false;
+    if (screen === 'pause') { togglePause(); return; }
+  }
   if (screen === 'pause') {
     fadeShow($('pause'));
     pushDialog($('pause'), $('pause').querySelector<HTMLElement>('.primary'));
@@ -1991,7 +2034,7 @@ function fillPause() {
 const KEYMAP: Record<string, [string, string][]> = {
   keyboard: [['THROTTLE', 'W / UP'], ['BRAKE', 'S / DOWN'], ['STEER', 'A D / LEFT RIGHT'], ['HANDBRAKE', 'SPACE'],
     ['SHIFT UP', 'E'], ['SHIFT DOWN', 'Q'], ['CLUTCH (HOLD)', 'C'], ['CAMERA', 'V'], ['BACK ON TRACK', 'R'],
-    ['NEXT SONG', 'M'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['MAP', 'TAB'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
+    ['NEXT SONG', '.'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['MAP', 'M'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
   gamepad: [['THROTTLE', 'RIGHT TRIGGER'], ['BRAKE', 'LEFT TRIGGER'], ['STEER', 'LEFT STICK'], ['HANDBRAKE', 'A'],
     ['SHIFT UP', 'RIGHT BUMPER'], ['SHIFT DOWN', 'LEFT BUMPER'], ['CLUTCH (HOLD)', 'X'], ['CAMERA', 'Y'],
     ['PAUSE', 'START']],

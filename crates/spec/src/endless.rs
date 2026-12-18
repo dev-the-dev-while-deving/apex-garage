@@ -754,7 +754,9 @@ pub struct Endless {
 }
 
 mod atlas;
+mod map;
 pub use atlas::{street_id, LOAD_CELL, LOAD_R};
+pub use map::{Mark, MarkKind};
 
 /// A town street: one drivable line of the grid either side of the road through a city.
 #[derive(Clone, Debug)]
@@ -2328,6 +2330,10 @@ impl Endless {
         let a = ((h >> 24) % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
         let r = 150.0 + ((h >> 40) % 400) as f64;
         let pos = [c[0] + a.cos() * r, c[1] + a.sin() * r];
+        // Never out at sea (open world).
+        if self.sea(pos[0], pos[1]) > 0.0 {
+            return None;
+        }
         let wonder = Wonder::of(self.biome(pos[0], pos[1]))?;
         (self.region_at(pos[0], pos[1]) == (i, j)).then_some(Discovery {
             region: (i, j),
