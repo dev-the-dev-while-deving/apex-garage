@@ -185,20 +185,23 @@ impl Session {
         // The page decides junctions (it sees the car first) and tells this copy, so both stay the same world.
         road.set_auto(false);
         road.ensure(ENDLESS_AHEAD);
-        let start = road.at(20.0).ok_or("no road")?;
+        Self::on_road(spec, road, seed, mode)
+    }
+
+    /// A session in the open world of `seed` (see [`Endless::world`]), starting out of its first city.
+    pub fn new_world(spec: Vehicle, seed: u64, mode: Mode) -> Result<Self, String> {
+        Self::on_road(spec, Endless::world(seed), seed, mode)
+    }
+
+    fn on_road(spec: Vehicle, road: Endless, seed: u64, mode: Mode) -> Result<Self, String> {
+        let (start, heading) = road.start().ok_or("no road")?;
         let road = Arc::new(RwLock::new(road));
         let mut world = World::new(
             Box::new(EndlessGround::new(road.clone())),
             Environment::default(),
         );
         let car = world
-            .add_spec(
-                &spec,
-                mode,
-                start.pos[0],
-                start.pos[1],
-                start.dir[1].atan2(start.dir[0]),
-            )
+            .add_spec(&spec, mode, start.pos[0], start.pos[1], heading)
             .map_err(|e| e.to_string())?;
         Ok(Self {
             world,
@@ -217,8 +220,8 @@ impl Session {
             ledger_before_reset: EnergyLedger::default(),
             endless: Some(EndlessRun {
                 road,
-                s: 20.0,
-                furthest: 20.0,
+                s: start.s,
+                furthest: start.s,
                 traffic: crate::traffic::Traffic::new(seed),
                 events: crate::events::Events::new(seed),
             }),
@@ -302,6 +305,20 @@ impl Session {
         let Some(run) = self.endless.as_mut() else {
             return;
         };
+        // The open world: load the roads round the car and drive the nearest (its distances are its own).
+        {
+            let mut r = run.road.write().unwrap_or_else(|e| e.into_inner());
+            if r.is_world() {
+                let before = r.main_id();
+                r.aim(p.x, p.y);
+                if r.main_id() != before {
+                    if let Some(s) = r.locate(p.x, p.y, 1e5) {
+                        run.s = s;
+                        run.furthest = s;
+                    }
+                }
+            }
+        }
         // Near the car's last place on the road, so a car between two legs of a hairpin flight stays on its own.
         let found = run
             .road

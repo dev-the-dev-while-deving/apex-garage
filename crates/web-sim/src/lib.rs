@@ -110,7 +110,7 @@ impl SimCore {
             vehicle
         };
         let spec = apex_spec::parse_vehicle(text).map_err(|e| JsError::new(&e.to_string()))?;
-        let session = Session::new_endless(spec, seed as u64, parse_mode(mode))
+        let session = Session::new_world(spec, seed as u64, parse_mode(mode))
             .map_err(|e| JsError::new(&e))?;
         let track = load_track("").map_err(|e| JsError::new(&e))?;
         Ok(SimCore {

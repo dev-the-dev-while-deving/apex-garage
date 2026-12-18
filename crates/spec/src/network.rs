@@ -39,6 +39,17 @@ pub struct Pt {
 pub struct Road {
     pub id: RoadId,
     pub pts: Vec<Pt>,
+    /// What each end (start, end) meets.
+    pub ends: [End; 2],
+}
+
+/// What one end of a road meets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    /// A place where roads meet: a city's or settlement's middle (m from the map's corner).
+    Node([f64; 2]),
+    /// A point `s` m along another road (a lane meeting a highway).
+    On(RoadId, f64),
 }
 
 /// How a kind of road is traced over its plan.
@@ -186,7 +197,8 @@ fn trace(id: RoadId, guide: &[[f64; 2]], st: &Style) -> Road {
             }
         })
         .collect();
-    Road { id, pts }
+    let ends = [End::Node(guide[0]), End::Node(end)];
+    Road { id, pts, ends }
 }
 
 fn dry(c: &Continent, p: [f64; 2]) -> bool {
@@ -298,26 +310,38 @@ pub fn highway(c: &Continent, k: usize) -> Road {
     )
 }
 
-/// The point of `road` nearest `p`, and how far it is.
-fn nearest_on(road: &Road, p: [f64; 2]) -> ([f64; 2], f64) {
+/// The sample of `road` nearest `p`, and how far it is.
+fn nearest_on(road: &Road, p: [f64; 2]) -> (Pt, f64) {
     road.pts
         .iter()
-        .map(|q| (q.pos, dist(q.pos, p)))
+        .map(|q| (*q, dist(q.pos, p)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .unwrap_or((p, f64::MAX))
+        .unwrap_or((road.pts[0], f64::MAX))
 }
 
-/// The lane of settlement `s`, joined exactly onto what it leads to (for a highway, the traced highway: give the
-/// highways near it in `highways`). `None` where the settlement has no lane.
+/// The lane of settlement `s`, joined exactly onto what it leads to (for a highway, the traced highway: give at
+/// least every highway within [`REACH`] + 2 cells of the settlement in `highways`). `None` where the settlement has no lane.
 pub fn lane(c: &Continent, s: &Settlement, highways: &[&Road]) -> Option<Road> {
     let l = region::lane(c, s)?;
     let mut path = l.path;
+    let mut on = None;
     if l.to == Join::Highway {
         let cell_mid = *path.last()?;
-        let (snap, d) = highways
+        // Only the highways through the cell the plan aims for, so the lane is the same whichever were given.
+        let cell = ((cell_mid[0] / CELL) as u16, (cell_mid[1] / CELL) as u16);
+        let (hw, snap, d) = highways
             .iter()
-            .map(|h| nearest_on(h, cell_mid))
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            .filter(|h| match h.id {
+                RoadId::Highway(k) => c.highways[k as usize].cells.contains(&cell),
+                RoadId::Lane(..) => false,
+            })
+            .map(|h| {
+                let (q, d) = nearest_on(h, cell_mid);
+                (h.id, q, d)
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))?;
+        on = Some(End::On(hw, snap.s));
+        let snap = snap.pos;
         // Drop the plan's last stretch towards the cell's middle and aim for the highway itself.
         let clear = (d + 250.0).max(500.0);
         while path.len() > 2 && dist(path[path.len() - 1], cell_mid) < clear {
@@ -330,12 +354,16 @@ pub fn lane(c: &Continent, s: &Settlement, highways: &[&Road]) -> Option<Road> {
         return None;
     }
     let seed = c.genome.seed ^ 0x1A4E ^ ((s.site.0 as u64) << 32 | s.site.1 as u32 as u64);
-    Some(trace_dry(
+    let mut road = trace_dry(
         c,
         RoadId::Lane(s.site.0, s.site.1),
         guide(&path, &LANE, seed),
         &LANE,
-    ))
+    );
+    if let Some(e) = on {
+        road.ends[1] = e;
+    }
+    Some(road)
 }
 
 /// Whether `road` comes within `r` m of `p`.
@@ -349,7 +377,7 @@ fn passes(road: &Road, p: [f64; 2], r: f64) -> bool {
 /// Every road that comes within `r` m of `p` (m from the map's corner): highways first, then lanes.
 pub fn roads_near(c: &Continent, p: [f64; 2], r: f64) -> Vec<Road> {
     // Highways that pass near, and those near enough that a lane in reach may join them.
-    let wide = r + REACH + CELL;
+    let wide = r + 2.0 * REACH + 2.0 * CELL;
     let mut highways: Vec<Road> = (0..c.highways.len())
         .filter(|&k| {
             c.highways[k]
@@ -377,6 +405,89 @@ pub fn roads_near(c: &Continent, p: [f64; 2], r: f64) -> Vec<Road> {
     ls.sort_by_key(|l| l.id);
     out.extend(ls);
     out
+}
+
+/// The roads of one continent, traced as they are first wanted and kept: highways whole, lanes by settlement.
+pub struct Network {
+    highways: HashMap<usize, Road>,
+    lanes: HashMap<(i32, i32), Option<Road>>,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Network {
+    pub fn new() -> Self {
+        Self {
+            highways: HashMap::new(),
+            lanes: HashMap::new(),
+        }
+    }
+
+    fn highway(&mut self, c: &Continent, k: usize) -> &Road {
+        self.highways.entry(k).or_insert_with(|| highway(c, k))
+    }
+
+    /// The ids of every road that comes within `r` m of `p` (m from the map's corner), highways first, as
+    /// [`roads_near`] finds them; [`Network::road`] then gives each.
+    pub fn near(&mut self, c: &Continent, p: [f64; 2], r: f64) -> Vec<RoadId> {
+        let wide = r + 2.0 * REACH + 2.0 * CELL;
+        let ks: Vec<usize> = (0..c.highways.len())
+            .filter(|&k| {
+                c.highways[k].cells.iter().any(|&(x, y)| {
+                    dist([(x as f64 + 0.5) * CELL, (y as f64 + 0.5) * CELL], p) < wide
+                })
+            })
+            .collect();
+        for &k in &ks {
+            self.highway(c, k);
+        }
+        let reach = r + REACH;
+        let ss = region::settlements_in(c, p[0] - reach, p[1] - reach, p[0] + reach, p[1] + reach);
+        let mut out: Vec<RoadId> = ks
+            .iter()
+            .filter(|k| passes(&self.highways[k], p, r))
+            .map(|&k| RoadId::Highway(k as u32))
+            .collect();
+        let mut lanes = Vec::new();
+        for s in ss {
+            if !self.lanes.contains_key(&s.site) {
+                let refs: Vec<&Road> = ks.iter().map(|k| &self.highways[k]).collect();
+                let l = lane(c, &s, &refs);
+                self.lanes.insert(s.site, l);
+            }
+            if let Some(l) = &self.lanes[&s.site] {
+                if passes(l, p, r) {
+                    lanes.push(l.id);
+                }
+            }
+        }
+        lanes.sort();
+        out.extend(lanes);
+        out
+    }
+
+    /// A road found by [`Network::near`].
+    pub fn road(&self, id: RoadId) -> Option<&Road> {
+        match id {
+            RoadId::Highway(k) => self.highways.get(&(k as usize)),
+            RoadId::Lane(i, j) => self.lanes.get(&(i, j))?.as_ref(),
+        }
+    }
+
+    /// Forget the lanes whose settlements lie more than `r` m from `p`, to keep memory flat on a long drive.
+    pub fn forget_far(&mut self, p: [f64; 2], r: f64) {
+        self.lanes.retain(|&(i, j), _| {
+            let (x, y) = (
+                (i as f64 + 0.5) * region::SITE,
+                (j as f64 + 0.5) * region::SITE,
+            );
+            dist([x, y], p) < r
+        });
+    }
 }
 
 /// Broken network rules for `roads`: samples a step apart, no corner tighter than the road's kind allows, no
