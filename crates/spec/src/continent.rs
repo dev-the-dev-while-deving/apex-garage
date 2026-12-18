@@ -712,7 +712,16 @@ fn astar(
             if !c.is_finite() {
                 continue;
             }
-            let nd = dist[i] + l * (costs[i] + c) * 0.5;
+            // Squeezing diagonally past a closed cell crosses the smooth coast there: only where there is no
+            // other way.
+            let squeeze = if l > 1.0
+                && (!costs[idx(j % N, i / N)].is_finite() || !costs[idx(i % N, j / N)].is_finite())
+            {
+                20.0
+            } else {
+                1.0
+            };
+            let nd = dist[i] + squeeze * l * (costs[i] + c) * 0.5;
             if nd < dist[j] {
                 if dist[j].is_infinite() {
                     touched.push(j);

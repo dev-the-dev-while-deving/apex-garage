@@ -1,7 +1,7 @@
 //! Seed farm: build many continents and check the world rules over all of them.
 //! `cargo run --release -p apex-spec --example seed_farm -- [seeds] [first]`
 use apex_spec::continent::{rule_breaks, Continent, Ground, CELL, N};
-use apex_spec::region;
+use apex_spec::{network, region};
 use std::time::Instant;
 
 fn main() {
@@ -19,6 +19,15 @@ fn main() {
             let r =
                 region::rule_breaks(&c, city.pos[0] - 25_000.0, city.pos[1] - 25_000.0, 50_000.0);
             breaks.extend(r.into_iter().map(|b| format!("near {}: {b}", city.name)));
+        }
+        // Drivable road rules within 10 km of the first city.
+        if let Some(city) = c.cities.first() {
+            let roads = network::roads_near(&c, city.pos, 10_000.0);
+            let r = network::rule_breaks(&c, &roads);
+            breaks.extend(
+                r.into_iter()
+                    .map(|b| format!("roads near {}: {b}", city.name)),
+            );
         }
         if !breaks.is_empty() {
             bad += 1;
