@@ -9,6 +9,7 @@ pub mod city;
 pub mod continent;
 pub mod endless;
 pub mod gore;
+pub mod island;
 mod model;
 pub mod network;
 pub mod puddles;

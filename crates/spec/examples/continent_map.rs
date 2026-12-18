@@ -1,15 +1,17 @@
 //! Draw a seed's continent as a pixel map (binary PPM on stdout).
-//! `cargo run --release -p apex-spec --example continent_map -- SEED > map.ppm`
+//! `cargo run --release -p apex-spec --example continent_map -- SEED|island > map.ppm`
 use apex_spec::continent::{Continent, Ground, N};
 use apex_spec::endless::Biome;
 use std::io::Write;
 
 fn main() {
-    let seed: u64 = std::env::args()
-        .nth(1)
-        .and_then(|a| a.parse().ok())
-        .unwrap_or(1);
-    let c = Continent::new(seed);
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    // `island`: the designed island instead of a seed's continent.
+    let c = if arg == "island" {
+        Continent::island()
+    } else {
+        Continent::new(arg.parse().unwrap_or(1))
+    };
     let mut px = vec![[0u8; 3]; N * N];
     for (i, out) in px.iter_mut().enumerate() {
         let (x, y) = (i % N, i / N);

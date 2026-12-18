@@ -372,10 +372,87 @@ fn main() {
             spots.push((name, if back { start.s - d } else { start.s + d }));
         }
     }
+    // APEX_WORLD=beach: the open world's shore instead, from the first stretches of road with the sea alongside,
+    // looking out over the beach.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "beach") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (start, _) = world.road.start().unwrap();
+        let mut last = f64::MIN;
+        for i in -3000..3000 {
+            let s = start.s + i as f64 * 2.0;
+            let Some(p) = world.road.at(s) else { continue };
+            if s - last < 1500.0 || world.road.sea(p.pos[0], p.pos[1]) > 0.0 {
+                continue;
+            }
+            let l = [-p.dir[1], p.dir[0]];
+            for side in [1.0, -1.0] {
+                let at = |d: f64| [p.pos[0] + l[0] * d * side, p.pos[1] + l[1] * d * side];
+                let (a, b) = (at(70.0), at(400.0));
+                if world.road.sea(a[0], a[1]) < 0.3 && world.road.sea(b[0], b[1]) > 0.7 {
+                    let name: &'static str =
+                        Box::leak(format!("beach-{}", spots.len()).into_boxed_str());
+                    spots.push((name, s));
+                    let t = at(200.0);
+                    looks.push((name, Vec3::new(t[0] as f32, t[1] as f32, -1.0)));
+                    last = s;
+                    break;
+                }
+            }
+            if spots.len() >= 4 {
+                break;
+            }
+        }
+    }
+    // APEX_WORLD=lands: the designed island's sharp lands (canyon, dunes, rice terraces, lava fields), each from
+    // the road nearest the land's middle.
+    let mut aims: Vec<(&str, [f64; 2])> = Vec::new();
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "lands") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let origin = world.road.continent().map(|c| c.1).unwrap();
+        for (name, x, y) in [
+            ("land-canyon", 146.0, 92.0),
+            ("land-dunes", 136.0, 128.0),
+            ("land-terraces", 190.0, 62.0),
+            ("land-volcanic", 198.0, 118.0),
+        ] {
+            let p = apex_spec::island::to_continent(x, y);
+            aims.push((name, [p[0] - origin[0], p[1] - origin[1]]));
+            spots.push((name, 0.0));
+        }
+    }
+    // APEX_AT=x,y (world m): one shot from the road nearest that point.
+    if let Ok(at) = std::env::var("APEX_AT") {
+        let v: Vec<f64> = at.split(',').filter_map(|t| t.parse().ok()).collect();
+        if v.len() == 2 {
+            world = EndlessScene::world(seed);
+            spots.clear();
+            aims.push(("at", [v[0], v[1]]));
+            spots.push(("at", 0.0));
+        }
+    }
     spots.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!("city at {city:?}, first tunnel {tunnel:?}, shooting {spots:?}");
 
-    for (name, s) in spots {
+    for (name, mut s) in spots {
+        if let Some((_, at)) = aims.iter().find(|a| a.0 == name) {
+            world.road.aim(at[0], at[1]);
+            let Some(found) = world.road.locate(at[0], at[1], 30_000.0) else {
+                eprintln!("{name}: no road near");
+                continue;
+            };
+            let pts = world.road.line().points();
+            let (lo, hi) = (pts.front().unwrap().s, pts.back().unwrap().s);
+            s = found.clamp(lo + 150.0, hi - 150.0);
+            if let Some(q) = world.road.at(s) {
+                eprintln!(
+                    "{name}: {:?} at {:?}",
+                    world.road.biome(q.pos[0], q.pos[1]),
+                    q.pos
+                );
+            }
+        }
         let p = world.road.at(s).unwrap();
         let fwd = Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0);
         let left = Vec3::new(-fwd.y, fwd.x, 0.0);
@@ -444,6 +521,10 @@ fn main() {
                             let e = at + flat * 0.6;
                             let ground = world.road.height(e.x as f64, e.y as f64) as f32;
                             Vec3::new(e.x, e.y, (ground + 2.0).max(t.z + 2.5))
+                        } else if name.starts_with("beach") {
+                            // Over the road's sea side, high enough to clear what stands by it.
+                            let flat = Vec3::new(t.x - at.x, t.y - at.y, 0.0).normalize();
+                            at + flat * 30.0 + Vec3::Z * 22.0
                         } else {
                             at - to * 25.0 + Vec3::Z * 12.0
                         },

@@ -114,11 +114,21 @@
     <span class="fork-side" id="fork-left"></span><span class="fork-mid" id="fork-dist"></span><span class="fork-side" id="fork-right"></span>
   </div>
   <div class="hud-wonder box" id="hud-wonder" role="status" hidden></div>
-  <div class="explorer box" id="explorer" hidden aria-label="Explorer map">
+  <div class="explorer box" id="explorer" hidden aria-label="World map">
     <span class="h2">MAP <span class="small" id="map-count"></span></span>
-    <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The lands around you, your route and the wonders"></canvas>
-    <span class="small">? marks a wonder not yet found: follow its beacon and pick the road that leads there.</span>
-    <button class="btn" id="explorer-close">CLOSE</button>
+    <canvas class="explorer-map" id="explorer-map" width="560" height="560" aria-label="The map of this world: lands, sea, rivers, highways, cities and towns, and where you are"></canvas>
+    <div class="map-pick" id="map-pick" hidden>
+      <span class="map-pick-name" id="map-pick-name"></span>
+      <button class="btn" id="map-route">SET ROUTE</button>
+      <button class="btn" id="map-travel">TRAVEL</button>
+    </div>
+    <div class="map-tools">
+      <button class="btn" id="map-out" aria-label="Zoom out">−</button>
+      <button class="btn" id="map-in" aria-label="Zoom in">+</button>
+      <button class="btn" id="map-here">YOU</button>
+      <button class="btn" id="explorer-close">CLOSE</button>
+    </div>
+    <span class="small">Scroll or + − to zoom, drag to look around, click a place to route or travel there.</span>
   </div>
   <div class="album box" id="album" hidden aria-label="Postcard album">
     <span class="h2">POSTCARDS <span class="small" id="album-count"></span></span>
@@ -384,7 +394,7 @@
           </div>
           <div class="row gap-12 dial"><label for="set-own-volume" class="w160">MUSIC VOLUME</label><input id="set-own-volume" type="range" min="0" max="1" step="0.05"></div>
           <label class="kv check"><span>PLAY BESIDE ANOTHER APP</span><input type="checkbox" id="set-beside"></label>
-          <p class="body muted-text">Songs you add stay in this browser and play shuffled on the night drive. The player at the top right of the drive shows what's playing and switches between your songs and the live stations; its list button (or L) shows the songs coming up, and clicking one plays it (M next song, N on or off). Spotify's rules don't allow its music inside games, so to drive to a Spotify playlist, play it in the Spotify app and tick PLAY BESIDE ANOTHER APP: the game then plays no music and keeps the engine quieter. A live station plays instead of your songs; MUSIC VOLUME sets both. Live radio streams independent artists from Audius, whose terms allow music in games, and credits each song on screen.</p>
+          <p class="body muted-text">Songs you add stay in this browser and play shuffled on the night drive. The player at the top right of the drive shows what's playing and switches between your songs and the live stations; its list button (or L) shows the songs coming up, and clicking one plays it (. next song, N on or off). Spotify's rules don't allow its music inside games, so to drive to a Spotify playlist, play it in the Spotify app and tick PLAY BESIDE ANOTHER APP: the game then plays no music and keeps the engine quieter. A live station plays instead of your songs; MUSIC VOLUME sets both. Live radio streams independent artists from Audius, whose terms allow music in games, and credits each song on screen.</p>
         </div>
       </section>
     </div>

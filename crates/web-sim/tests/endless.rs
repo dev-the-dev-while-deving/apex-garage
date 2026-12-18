@@ -396,3 +396,90 @@ fn rocks_on_the_road_stop_the_car_and_traffic_waits_for_cows() {
         lorry.speed
     );
 }
+
+/// Fast travel from the map: the car lands on a road at the far city, upright and still, and drives off there.
+#[test]
+fn fast_travel_lands_on_a_road_at_the_far_city() {
+    let spec = apex_spec::parse_vehicle(MX5).unwrap();
+    let mut s = Session::new_world(spec, 7, Mode::Fun).unwrap();
+    let (x, y) = {
+        let e = apex_spec::endless::Endless::world(7);
+        let (c, o) = e.continent().unwrap();
+        let far = c
+            .cities
+            .iter()
+            .max_by(|a, b| {
+                let d = |p: [f64; 2]| (p[0] - o[0]).hypot(p[1] - o[1]);
+                d(a.pos).total_cmp(&d(b.pos))
+            })
+            .unwrap();
+        (far.pos[0] - o[0], far.pos[1] - o[1])
+    };
+    assert!(
+        x.hypot(y) > 100_000.0,
+        "the far city is only {} m off",
+        x.hypot(y)
+    );
+    assert!(s.travel(x, y));
+    let p = s.world().vehicles()[0].body.pos;
+    assert!(
+        (p.x - x).hypot(p.y - y) < 5_000.0,
+        "landed {} m from the city",
+        (p.x - x).hypot(p.y - y)
+    );
+    let at = s.road_distance().unwrap();
+    let q = s.road_point(at).unwrap();
+    assert!(
+        (q.pos[0] - p.x).hypot(q.pos[1] - p.y) < 3.0,
+        "not on the road"
+    );
+    for _ in 0..600 {
+        let c = robot(&s);
+        s.set_controls(c);
+        s.step(1.0 / 120.0);
+    }
+    let v = &s.world().vehicles()[0];
+    assert!(v.forward_speed() > 5.0, "the car did not drive off");
+    assert!(v.up().z > 0.9, "the car is not upright");
+}
+
+/// Fast travel faces the car the long way along its road, never at a dead end just ahead (a city's roads end in
+/// its middle, so the nearest road point is often close to one end).
+#[test]
+fn fast_travel_faces_away_from_the_road_end() {
+    let spec = apex_spec::parse_vehicle(MX5).unwrap();
+    let mut s = Session::new_world(spec, 7, Mode::Fun).unwrap();
+    let mut places: Vec<(f64, f64)> = {
+        let e = apex_spec::endless::Endless::world(7);
+        let (c, o) = e.continent().unwrap();
+        c.cities
+            .iter()
+            .map(|t| (t.pos[0] - o[0], t.pos[1] - o[1]))
+            .collect()
+    };
+    // Where the browser game once put the car 80 m short of a dead end, facing it.
+    places.push((90_700.0, 29_015.0));
+    let mut checked = 0;
+    for (x, y) in places {
+        if !s.travel(x, y) {
+            continue;
+        }
+        let at = s.road_distance().unwrap();
+        let here = s.road_point(at).unwrap();
+        let f = s.world().vehicles()[0].forward();
+        let along = if f.x * here.dir[0] + f.y * here.dir[1] >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let room =
+            [(at + along * 150.0), (at - along * 150.0)].map(|s2| s.road_point(s2).is_some());
+        // Only a road under 300 m long may have less than 150 m ahead, and then it must have no more behind.
+        assert!(
+            room[0] || !room[1],
+            "at ({x:.0}, {y:.0}) the car faces a road end with the road going on behind it"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 8, "only {checked} places took the car");
+}

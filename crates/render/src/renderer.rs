@@ -2419,7 +2419,7 @@ mod cull_tests {
     fn incremental_suffix_updates_are_bit_identical_to_reference_lut() {
         let nightrun = StyleDials::preset("nightrun").unwrap();
         let base_len = nightrun.palette.len();
-        assert_eq!(base_len, 54);
+        assert_eq!(base_len, 78);
 
         let mut cache = PaletteLutCache::default();
         let mut expected = Vec::new();

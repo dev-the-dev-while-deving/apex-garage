@@ -37,6 +37,7 @@ import { notify, watchNetwork } from './notice.ts';
 import { Roadside, parsePlaces, albumKeys, stampLabel, Kind, LOW_L, LIMP_THROTTLE } from './roadside.ts';
 import { loadObject, loadArray, loadNumber, loadString, saveValue, createDeferredSaver } from './storage.ts';
 import { runBoot } from './boot.ts';
+import { paintMap, placeLabels, readMarks, spanText, toMap, fromMap, pickPlace, zoomStep, MAP_PX, SPANS, type MapSource, type View, type Place, type Label } from './world-map.ts';
 import { readRuns, drawMini, goalLine, MINI_PX, MINI_M, type Run, type LandGrid } from './minimap.ts';
 import { readWonders, landAreas, markFound, parseFound, wonderKey, FOUND_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
@@ -644,7 +645,9 @@ window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement && e.target.type === 'range' && k !== 'Escape') return;
   if (inInput) return;
   if (screen === 'pause' && (isOpen($('explorer')) || isOpen($('album')))) {
-    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB') { e.preventDefault(); closePausePanel(); }
+    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB' || k === 'KeyM') { e.preventDefault(); closePausePanel(); }
+    if (isOpen($('explorer')) && (k === 'Equal' || k === 'NumpadAdd')) zoomMap(-1);
+    if (isOpen($('explorer')) && (k === 'Minus' || k === 'NumpadSubtract')) zoomMap(1);
     return;
   }
   if (screen === 'hud' || screen === 'pause') {
@@ -665,9 +668,10 @@ window.addEventListener('keydown', (e) => {
       if (k === 'KeyV') cycleView();
       if (k === 'KeyR') resetCar();
 
-      if (MUSIC && endlessSeed !== null && k === 'KeyM') tapeDeck.press('next');
+      if (endlessSeed !== null && k === 'KeyM') { e.preventDefault(); openMapFromDrive(); return; }
+      if (MUSIC && endlessSeed !== null && k === 'Period') tapeDeck.press('next');
       if (MUSIC && endlessSeed !== null && k === 'KeyN') tapeDeck.press('toggle');
-      if (!MUSIC && endlessSeed !== null && k === 'KeyM') musicNext();
+      if (!MUSIC && endlessSeed !== null && k === 'Period') musicNext();
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
       if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
       if (endlessSeed !== null && k === 'KeyB') showAlbum(!isOpen($('album')));
@@ -834,7 +838,7 @@ let endlessTrail: number[] = [0];
 let endlessMilestone = 5000;
 /// The endless run's sky: the clock and the distance it was last moved at, the weather now and the weather it is
 /// rolling in over (since `changedAt`), and the water on the road sent to the physics.
-const journey = { hour: NIGHT_START, road: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0, tickAt: 0, chapter: '', dawnShown: false, driven: 0,
+const journey = { hour: NIGHT_START, road: 0, odo: 0, sky: 'clear' as Sky, was: 'clear' as Sky, changedAt: 0, wet: 0, lastAt: 0, tickAt: 0, chapter: '', dawnShown: false, driven: 0,
   /** Seconds of the run (not paused), the clock the weather drifts on; the rain and mist where the car is (eased);
    *  when the weather was last sampled and last announced. */
   t: 0, rain: 0, fog: 0, sampledAt: 0, toldAt: -1e9,
@@ -902,6 +906,7 @@ function startEndless() {
   finished = false;
   paused = false;
   racing = true;
+  waypoint = null;
   governor.reset();
   steer = 0;
   endlessRecordShown = endlessBest <= 0;
@@ -934,6 +939,7 @@ function startEndless() {
   journey.chapter = '';
   journey.dawnShown = false;
   journey.driven = 0;
+  journey.odo = 0;
   journey.t = 0;
   journey.rain = 0;
   journey.fog = 0;
@@ -1039,7 +1045,7 @@ function updateFlowHud() {
 
 function updateEndlessHud(s: Float32Array) {
   updateFlowHud();
-  const km = Math.max(0, s[S.road]) / 1000;
+  const km = journey.odo / 1000;
   txt('hud-lap', km.toFixed(km < 10 ? 2 : 1));
   const furthest = s[S.furthest];
   if (furthest > endlessBest) {
@@ -1050,9 +1056,11 @@ function updateEndlessHud(s: Float32Array) {
   const biome = game?.endless_biome() ?? -1;
   let flashed = true;
   // A new land, once the car is properly into it: driving along a border never flips the sky back and forth.
-  if (biome >= 0 && biome !== endlessBiome && s[S.road] - journey.landAt > LAND_SETTLE) {
+  // Measured on the trip odometer: distances along the road start again on each road of the open world (and
+  // after fast travel), so a land met on a new road would otherwise wait until that road passed the old mark.
+  if (biome >= 0 && biome !== endlessBiome && journey.odo - journey.landAt > LAND_SETTLE) {
     endlessBiome = biome;
-    journey.landAt = s[S.road];
+    journey.landAt = journey.odo;
     endlessTrail.push(biome);
     // Each land's own sky (clear or overcast); rain and mist are places of their own (Endless::weather_at).
     const sky = cloudOnly(skyFor(endlessSeed ?? 0, endlessTrail.length - 1, biome, conditions.weather));
@@ -1063,7 +1071,7 @@ function updateEndlessHud(s: Float32Array) {
     }
     journey.sky = sky;
     regionTitle(biome, news.replace(' · ', ''));
-  } else if (s[S.road] >= endlessMilestone) {
+  } else if (journey.odo >= endlessMilestone) {
     flash(`${endlessMilestone / 1000} KM · KEEP GOING`, 2000);
     endlessMilestone += 5000;
   } else {
@@ -1209,6 +1217,20 @@ function updateWonders(s: Float32Array) {
   const world = worldCode(endlessSeed);
   // The goal: the nearest wonder not yet found, named, with the minimap's pip on it. Reaching it finds it and the
   // next one becomes the goal.
+  // A waypoint set on the map comes first: the goal line and the minimap's pip point to it until it is reached.
+  if (waypoint) {
+    const d = Math.hypot(waypoint.x - x, waypoint.y - y);
+    if (d <= WAYPOINT_M) {
+      flash(`ARRIVED · ${waypoint.name}`, 4000);
+      waypoint = null;
+    } else {
+      const goalEl = $('hud-goal');
+      goalEl.hidden = guideRun !== null;
+      txt('hud-goal', goalLine(waypoint.name, d));
+      updateMinimap(x, y, [waypoint.x - x, waypoint.y - y], now);
+      return;
+    }
+  }
   const near = nearestGoal(wondersNear, world, x, y);
   if (near && near.d <= FOUND_M) {
     const { newKind } = markFound(found, world, near.w);
@@ -1264,93 +1286,208 @@ function updateMinimap(x: number, y: number, goal: [number, number] | null, now:
   drawMini(ctx, miniImg, mapHeading, [x, y], miniGrid, miniRuns, goal);
 }
 
-/// The explorer map: the lands around the car, tonight's route and junctions, and the wonders (found ones by
-/// name, the rest as question marks).
+/// The world map (M, Tab or MAP in the pause menu): the continent in the pixel look, centred on the car until
+/// dragged, zoomable from the streets round the car out to the whole continent (world-map.ts). Wonders show as
+/// question marks (found ones by name) when zoomed in.
+const mapView: View = { cx: 0, cy: 0, span: SPANS[1] };
+let mapFollow = true;
+let mapPaint: { key: string; small: HTMLCanvasElement; labels: Label[]; places: Place[] } | null = null;
+/// The place picked on the map (click), and the waypoint the goal line and minimap point to.
+let mapPick: Place | null = null;
+let waypoint: Place | null = null;
+/// How close counts as having reached the waypoint, m.
+const WAYPOINT_M = 150;
+const mapSource: MapSource = {
+  pixels: (x, y, span, n) => game!.world_map_pixels(x, y, span, n),
+  marks: (x, y, span) => readMarks(game!.world_map_marks(x, y, span), game!.world_map_names(x, y, span)),
+  roads: (x, y, r) => readRuns(game!.endless_roads_near(x, y, r, Math.max(8, r / 150))),
+};
 function drawExplorer(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx || !game || !lastCar || endlessSeed === null) return;
   const { width: w, height: h } = canvas;
-  const span = 9000;
-  const n = 90;
-  const [cx, cy] = lastCar;
-  const land = game.endless_land_map(cx, cy, span / n, n);
-  const px = w / n;
+  const [carX, carY] = lastCar;
+  if (mapFollow) {
+    // The widest view shows the whole continent, so it sits on the continent's middle.
+    const mid = mapView.span >= SPANS[SPANS.length - 1] ? game.world_map_middle() : [];
+    [mapView.cx, mapView.cy] = mid.length ? [mid[0], mid[1]] : [carX, carY];
+  }
+  const { cx, cy, span } = mapView;
+  // Repaint the pixel image only when the view moves (it is the slow part); the car and labels draw every time.
+  const key = `${Math.round(cx / (span / MAP_PX))},${Math.round(cy / (span / MAP_PX))},${span}`;
+  if (!mapPaint || mapPaint.key !== key) {
+    const { rgba, labels, places } = paintMap(mapSource, mapView);
+    const small = mapPaint?.small ?? document.createElement('canvas');
+    small.width = MAP_PX; small.height = MAP_PX;
+    small.getContext('2d')!.putImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, MAP_PX, MAP_PX), 0, 0);
+    mapPaint = { key, small, labels: placeLabels(labels, w), places };
+  }
+  ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, w, h);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      ctx.fillStyle = REGION_COLOURS[land[j * n + i]] ?? '#333';
-      ctx.globalAlpha = 0.28;
-      // North (+y) is up.
-      ctx.fillRect(i * px, h - (j + 1) * px, px + 0.5, px + 0.5);
-    }
-  }
-  ctx.globalAlpha = 1;
-  // Name each area of land at its middle (big enough ones only).
-  ctx.font = '10px monospace';
+  ctx.drawImage(mapPaint.small, 0, 0, w, h);
   ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  for (const a of landAreas(land, n)) {
-    if (a.cells < 120) continue;
-    ctx.fillText(Game.biome_name(a.biome).toUpperCase(), (a.i + 0.5) * px, h - (a.j + 0.5) * px);
+  for (const l of mapPaint.labels) {
+    ctx.font = l.big ? 'bold 12px monospace' : '10px monospace';
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillText(l.text, l.x * w + 1, l.y * h - 6);
+    ctx.fillStyle = l.big ? '#ffd9a0' : 'rgba(255,255,255,0.8)';
+    ctx.fillText(l.text, l.x * w, l.y * h - 7);
   }
-  const at = (x: number, y: number): [number, number] => [w / 2 + ((x - cx) / span) * w, h / 2 - ((y - cy) / span) * h];
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  for (let i = 1; i < route.length; i++) {
-    const [ax, ay] = at(route[i - 1].x, route[i - 1].y);
-    const [bx, by] = at(route[i].x, route[i].y);
-    ctx.strokeStyle = REGION_COLOURS[route[i].biome] ?? '#ccc';
-    ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(bx, by);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 2;
-  for (const t of taken) {
-    const [x, y] = at(t.x, t.y);
-    ctx.beginPath();
-    ctx.arc(x, y, 6, 0, Math.PI * 2);
-    ctx.stroke();
-  }
+  const at = (x: number, y: number) => toMap(cx, cy, span, w, x, y);
   const world = worldCode(endlessSeed);
-  ctx.font = 'bold 15px monospace';
-  for (const wd of readWonders(game.endless_wonders(cx, cy, span * 0.75))) {
-    const [x, y] = at(wd.x, wd.y);
-    if (x < 0 || y < 0 || x > w || y > h) continue;
-    const got = found.places.includes(wonderKey(world, wd));
-    ctx.fillStyle = got ? '#ffd27a' : '#ffffff';
-    ctx.fillText(got ? '◆' : '?', x, y + 5);
-    if (got) {
-      ctx.font = '10px monospace';
-      ctx.fillText(Game.wonder_name(wd.kind).toUpperCase(), x, y + 18);
-      ctx.font = 'bold 15px monospace';
+  if (span <= 15000) {
+    ctx.font = 'bold 15px monospace';
+    for (const wd of readWonders(game.endless_wonders(carX, carY, span))) {
+      const [x, y] = at(wd.x, wd.y);
+      if (x < 0 || y < 0 || x > w || y > h) continue;
+      const got = found.places.includes(wonderKey(world, wd));
+      ctx.fillStyle = got ? '#ffd27a' : '#ffffff';
+      ctx.fillText(got ? '◆' : '?', x, y + 5);
     }
   }
-  // The car, pointing the way it is going.
+  // The waypoint (a line straight to it from the car) and the picked place.
+  if (waypoint) {
+    const [wx, wy] = at(waypoint.x, waypoint.y);
+    const [ax0, ay0] = at(carX, carY);
+    ctx.strokeStyle = 'rgba(255,138,76,0.8)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath(); ctx.moveTo(ax0, ay0); ctx.lineTo(wx, wy); ctx.stroke();
+    ctx.setLineDash([]);
+    diamond(ctx, wx, wy, 8, '#ff8a4c');
+  }
+  if (mapPick) {
+    const [qx, qy] = at(mapPick.x, mapPick.y);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(Math.round(qx) - 9, Math.round(qy) - 9, 18, 18);
+  }
+  // The car, pointing the way it is going (on the rim when it is off the map).
+  const [ax, ay] = at(carX, carY);
+  const [px, py] = [Math.min(w - 8, Math.max(8, ax)), Math.min(h - 8, Math.max(8, ay))];
   ctx.save();
-  ctx.translate(w / 2, h / 2);
+  ctx.translate(px, py);
   ctx.rotate(-mapHeading);
   ctx.fillStyle = '#ff8a4c';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(9, 0);
-  ctx.lineTo(-6, 5);
-  ctx.lineTo(-6, -5);
+  ctx.moveTo(10, 0);
+  ctx.lineTo(-7, 6);
+  ctx.lineTo(-7, -6);
   ctx.closePath();
+  ctx.stroke();
   ctx.fill();
   ctx.restore();
-  txt('map-count', `WONDERS ${found.kinds.length} OF ${KINDS} KINDS · ${found.places.filter((p) => p.startsWith(world + ':')).length} IN THIS WORLD`);
+  txt('map-count', `${spanText(span)} ACROSS · WONDERS ${found.places.filter((p) => p.startsWith(world + ':')).length} FOUND`);
+}
+
+function diamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, fill: string) {
+  ctx.fillStyle = fill;
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fill();
+}
+
+/// Show the picked place under the map with what can be done there.
+function showPick() {
+  const bar = $('map-pick');
+  bar.hidden = !mapPick;
+  if (!mapPick || !lastCar) return;
+  const d = Math.hypot(mapPick.x - lastCar[0], mapPick.y - lastCar[1]);
+  txt('map-pick-name', `${mapPick.name} · ${mapPick.kind} · ${d < 1000 ? Math.round(d) + ' M' : (d / 1000).toFixed(d < 10000 ? 1 : 0) + ' KM'}`);
+  const same = waypoint && waypoint.x === mapPick.x && waypoint.y === mapPick.y;
+  txt('map-route', same ? 'CLEAR ROUTE' : 'SET ROUTE');
+  // Fast travel goes to places (they have roads); a pin is only for a route.
+  ($('map-travel') as HTMLButtonElement).hidden = mapPick.kind === 'SPOT';
+}
+
+/// Fast travel: the car moves to the road nearest the picked place, the map closes and the drive goes on there.
+function travelTo(p: Place) {
+  if (!worker) return;
+  worker.postMessage({ type: 'travel', x: p.x, y: p.y });
+  if (waypoint && waypoint.x === p.x && waypoint.y === p.y) waypoint = null;
+  mapPick = null;
+  // The land there shows (sky, title, sound) as soon as the car arrives.
+  journey.landAt = -1e9;
+  closePausePanel();
+  if (screen === 'pause') togglePause();
+  flash(`WELCOME TO ${p.name}`, 3000);
+}
+
+function zoomMap(dir: number) {
+  mapView.span = zoomStep(mapView.span, dir);
+  drawExplorer($('explorer-map') as HTMLCanvasElement);
+}
+{
+  const canvas = $('explorer-map') as HTMLCanvasElement;
+  let drag: { x: number; y: number; cx: number; cy: number } | null = null;
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoomMap(e.deltaY > 0 ? 1 : -1); }, { passive: false });
+  canvas.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, cx: mapView.cx, cy: mapView.cy };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const r = canvas.getBoundingClientRect();
+    const k = mapView.span / r.width;
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 3) return;
+    mapFollow = false;
+    mapView.cx = drag.cx - (e.clientX - drag.x) * k;
+    mapView.cy = drag.cy + (e.clientY - drag.y) * k;
+    drawExplorer(canvas);
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    const moved = drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) >= 3;
+    drag = null;
+    if (moved || !mapPaint) return;
+    // A click: pick the place under it (a name within 14 px), or else a pin on that spot.
+    const r = canvas.getBoundingClientRect();
+    const [x, y] = fromMap(mapView, r.width, e.clientX - r.left, e.clientY - r.top);
+    const reach = (14 / r.width) * mapView.span;
+    mapPick = pickPlace(mapPaint.places, x, y, reach) ?? { x, y, name: 'PIN', kind: 'SPOT' };
+    showPick();
+    drawExplorer(canvas);
+  });
+  $('map-route').onclick = () => {
+    if (!mapPick) return;
+    const same = waypoint && waypoint.x === mapPick.x && waypoint.y === mapPick.y;
+    waypoint = same ? null : mapPick;
+    showPick();
+    drawExplorer(canvas);
+  };
+  $('map-travel').onclick = () => { if (mapPick) travelTo(mapPick); };
+  $('map-in').onclick = () => zoomMap(-1);
+  $('map-out').onclick = () => zoomMap(1);
+  $('map-here').onclick = () => { mapFollow = true; drawExplorer(canvas); };
 }
 
 let explorerTimer = 0;
+/// Whether M opened the map from the drive and paused it (closing it then drives on).
+let mapPaused = false;
 function showExplorer(on: boolean) {
   const el = $('explorer');
   if (on) fadeShow(el); else fadeHide(el);
   clearInterval(explorerTimer);
   if (on) {
+    mapFollow = true;
+    mapPick = null;
+    showPick();
     drawExplorer($('explorer-map') as HTMLCanvasElement);
     explorerTimer = window.setInterval(() => drawExplorer($('explorer-map') as HTMLCanvasElement), 1000);
   }
+}
+/// M while driving: pause and open the map. M again (or Esc) closes it and drives on.
+function openMapFromDrive() {
+  if (screen !== 'hud' || endlessSeed === null) return;
+  togglePause();
+  if ((screen as string) !== 'pause') return;
+  mapPaused = true;
+  pausePanel('explorer');
 }
 $('explorer-close').onclick = () => closePausePanel();
 
@@ -1366,6 +1503,10 @@ function pausePanel(which: 'explorer' | 'album') {
 function closePausePanel() {
   showExplorer(false);
   showAlbum(false);
+  if (mapPaused) {
+    mapPaused = false;
+    if (screen === 'pause') { togglePause(); return; }
+  }
   if (screen === 'pause') {
     fadeShow($('pause'));
     pushDialog($('pause'), $('pause').querySelector<HTMLElement>('.primary'));
@@ -1531,6 +1672,8 @@ function updateJourney(s: Float32Array) {
   const step = journey.tickAt ? Math.min((now - journey.tickAt) / 1000, 0.1) : 0;
   journey.tickAt = now;
   journey.road = Math.max(0, s[S.road]);
+  // The trip's distance, m: in the open world each road keeps its own distances, so they don't add up to a trip.
+  if (!paused) journey.odo += (Math.abs(s[S.speed]) / 3.6) * step;
   if (!paused && Math.abs(s[S.speed]) > 10 && !nightDone(journey.hour)) {
     journey.hour = advanceNight(journey.hour, step);
     journey.driven += step;
@@ -1911,7 +2054,11 @@ function stopGuide() {
   $('hud-guide').hidden = true;
 }
 
+/// Messages over the middle of the drive are gone (Dev: keep the screen clear): what they said shows on the HUD's
+/// goal line, the map and the pause menu instead. Kept as a no-op so callers stay simple.
+const FLASH_OFF = true;
 function flash(text: string, ms: number) {
+  if (FLASH_OFF) return;
   if (isOpen(hudMessageEl) && hudMessageEl.textContent !== text) {
     // A new message over an old one: play its entrance again.
     hudMessageEl.classList.remove('again');
@@ -1978,7 +2125,7 @@ function updateHud(s: Float32Array, now: number) {
 function fillPause() {
   if (!state) return;
   const s = state;
-  $('p-lap').textContent = `${(Math.max(0, s[S.road]) / 1000).toFixed(2)} KM`;
+  $('p-lap').textContent = `${(journey.odo / 1000).toFixed(2)} KM`;
   $('p-best').textContent = `${(endlessBest / 1000).toFixed(1)} KM`;
   const top = settings.mph ? s[S.top] * 0.621371 : s[S.top];
   $('p-top').textContent = `${Math.round(top)} ${settings.mph ? 'MPH' : 'KM/H'}`;
@@ -1991,7 +2138,7 @@ function fillPause() {
 const KEYMAP: Record<string, [string, string][]> = {
   keyboard: [['THROTTLE', 'W / UP'], ['BRAKE', 'S / DOWN'], ['STEER', 'A D / LEFT RIGHT'], ['HANDBRAKE', 'SPACE'],
     ['SHIFT UP', 'E'], ['SHIFT DOWN', 'Q'], ['CLUTCH (HOLD)', 'C'], ['CAMERA', 'V'], ['BACK ON TRACK', 'R'],
-    ['NEXT SONG', 'M'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['MAP', 'TAB'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
+    ['NEXT SONG', '.'], ['MUSIC ON/OFF', 'N'], ['POSTCARDS', 'B'], ['MAP', 'M'], ['FILM CAMERA', 'F'], ['PAUSE', 'ESC']],
   gamepad: [['THROTTLE', 'RIGHT TRIGGER'], ['BRAKE', 'LEFT TRIGGER'], ['STEER', 'LEFT STICK'], ['HANDBRAKE', 'A'],
     ['SHIFT UP', 'RIGHT BUMPER'], ['SHIFT DOWN', 'LEFT BUMPER'], ['CLUTCH (HOLD)', 'X'], ['CAMERA', 'Y'],
     ['PAUSE', 'START']],
@@ -2763,6 +2910,8 @@ function aimRig() {
 if (new URLSearchParams(location.search).has('test')) {
   (window as unknown as { apexTest: object }).apexTest = {
     world: () => ({ ...worldStats }),
+    travel: (x: number, y: number) => travelTo({ x, y, name: 'TEST', kind: 'CITY' } as Place),
+    land: () => ({ road: state ? state[S.road] : 0, odo: journey.odo, shown: endlessBiome, now: game?.endless_biome() ?? -1, landAt: journey.landAt }),
     vehicle: () => vehicle,
     feel: () => {
       if (!state) return null;

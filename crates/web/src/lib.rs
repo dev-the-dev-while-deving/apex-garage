@@ -2435,6 +2435,59 @@ impl Game {
             .map_or(Vec::new(), |p| vec![p.pos[0] as f32, p.pos[1] as f32])
     }
 
+    /// The open world's map (M): the `span` m square round `(x, y)` as `n` by `n` RGB pixels, row by row from the
+    /// north-west. Empty off the open world.
+    pub fn world_map_pixels(&self, x: f32, y: f32, span: f32, n: u32) -> Vec<u8> {
+        self.world.endless.as_ref().map_or(Vec::new(), |e| {
+            e.road
+                .map_pixels(x as f64, y as f64, span as f64, n.min(400) as usize)
+        })
+    }
+
+    /// The middle of the open world's continent, `[x, y]` m (empty off the open world).
+    pub fn world_map_middle(&self) -> Vec<f32> {
+        self.world
+            .endless
+            .as_ref()
+            .and_then(|e| e.road.map_middle())
+            .map_or(Vec::new(), |p| vec![p[0] as f32, p[1] as f32])
+    }
+
+    /// The marks over the open world's map of the `span` m square round `(x, y)`, six numbers each: kind (0
+    /// highway, 1 river, 2 city, 3 town or village), from x, y, to x, y (m) and size. Their names, in the same
+    /// order, come from `world_map_names`.
+    pub fn world_map_marks(&self, x: f32, y: f32, span: f32) -> Vec<f32> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        e.road
+            .map_marks(x as f64, y as f64, span as f64)
+            .iter()
+            .flat_map(|m| {
+                [
+                    m.kind as u8 as f32,
+                    m.a[0] as f32,
+                    m.a[1] as f32,
+                    m.b[0] as f32,
+                    m.b[1] as f32,
+                    m.size as f32,
+                ]
+            })
+            .collect()
+    }
+
+    /// The names of `world_map_marks`' marks, in the same order (empty for roads and rivers).
+    pub fn world_map_names(&self, x: f32, y: f32, span: f32) -> Vec<String> {
+        let Some(e) = self.world.endless.as_ref() else {
+            return Vec::new();
+        };
+        e.road
+            .map_marks(x as f64, y as f64, span as f64)
+            .into_iter()
+            .map(|m| m.name)
+            .collect()
+    }
+
     /// Endless mode: the roads within `r` m of `(x, y)` for the minimap, as runs of `[x, y]` pairs (every
     /// `stride` m), each run starting with a `[kind, 0]` pair where kind is -1 for the road being driven and -2 for
     /// a leg of a junction or a town street. Empty off Endless mode.

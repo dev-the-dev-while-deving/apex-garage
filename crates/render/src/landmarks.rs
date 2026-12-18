@@ -11,6 +11,7 @@ use apex_spec::endless::{Biome, Endless, RoadPoint, EDGE, STEP};
 use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::MeshData;
+use crate::props::Prop;
 
 /// Shorthand for building a landmark in its own frame: x along the road, y away from it, z up, origin on the ground.
 pub(crate) struct Kit<'a> {
@@ -36,6 +37,17 @@ impl Kit<'_> {
                 v.color[2] * col[2],
             ];
         }
+    }
+
+    /// A baked prop standing at `at` (in the landmark's frame), turned by `spin`, scaled by `scale`.
+    pub fn prop(&mut self, prop: Prop, at: [f32; 3], spin: f32, scale: f32) {
+        self.add(
+            prop.mesh(),
+            Vec3::splat(scale),
+            Vec3::from(at),
+            spin,
+            [1.0; 3],
+        );
     }
 
     /// A box scaled by `scale`, centred at `at` and turned by `rot` (in the landmark's frame).
@@ -95,6 +107,8 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData, glow:
         return;
     }
     milestones(e, pts, m);
+    let tops = poles(e, pts, m);
+    crate::roadside::roadside(e, k, pts, &tops, m);
     let h = hash(e.seed() ^ 0x1A4D, k);
     let mid = pts[pts.len() / 2];
     let biome = e.biome(mid.pos[0], mid.pos[1]);
@@ -169,6 +183,46 @@ pub fn landmarks(e: &Endless, k: u64, pts: &[RoadPoint], m: &mut MeshData, glow:
 }
 
 /// Kilometre stones on the ghats: white, with a rounded yellow top, every kilometre on the left verge.
+/// Telegraph poles along country roads, one side, every 40 m or so; none in cities, on bridges or in cuttings.
+/// Returns each pole's place along the road, the top of it (where the wires hang) and the way across the road.
+fn poles(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) -> Vec<(f64, Vec3, Vec3)> {
+    const EVERY: f64 = 40.0;
+    let mut tops = Vec::new();
+    let tall = Prop::Pole.size().z - 0.5;
+    let side = if e.seed() & 8 == 0 { 1.0 } else { -1.0 };
+    for p in &pts[..pts.len() - 1] {
+        if (p.s / EVERY).fract() * EVERY >= STEP {
+            continue;
+        }
+        if e.biome(p.pos[0], p.pos[1]) == Biome::City {
+            continue;
+        }
+        let left = [-p.dir[1] * side, p.dir[0] * side];
+        let o = EDGE + 3.5;
+        let (x, y) = (p.pos[0] + left[0] * o, p.pos[1] + left[1] * o);
+        if e.water(x, y).is_some() || e.distance_to_road(x, y, EDGE + 1.5).is_some() {
+            continue;
+        }
+        let ground = e.height(x, y);
+        if (ground - p.z).abs() > 2.5 {
+            continue;
+        }
+        Prop::Pole.put(
+            m,
+            Vec3::new(x as f32, y as f32, ground as f32 - 0.2),
+            p.dir[1].atan2(p.dir[0]) as f32,
+            1.0,
+            [0.8; 3],
+        );
+        tops.push((
+            p.s,
+            Vec3::new(x as f32, y as f32, ground as f32 - 0.2 + tall),
+            Vec3::new(left[0] as f32, left[1] as f32, 0.0),
+        ));
+    }
+    tops
+}
+
 fn milestones(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
     for p in &pts[..pts.len() - 1] {
         let at_km = (p.s / 1000.0).fract() * 1000.0 < STEP * 0.5;
@@ -193,22 +247,20 @@ fn milestones(e: &Endless, pts: &[RoadPoint], m: &mut MeshData) {
 }
 
 fn barn(k: &mut Kit, pick: f32) {
-    let red = [0.66, 0.18, 0.14];
-    k.block([9.0, 6.0, 4.5], [0.0, 0.0, 0.0], red);
-    k.spire(4, [9.4, 6.4], 2.6, [0.0, 0.0, 4.5], DARK);
-    k.block([2.4, 0.2, 3.0], [0.0, -3.0, 0.0], WHITE);
-    // Hay bales or a silo.
-    if pick < 0.5 {
+    k.prop(Prop::Barn, [0.0, 1.0, 0.0], 0.0, 1.0);
+    // Hay bales, a grain silo or a wind pump beside it.
+    if pick < 0.35 {
         for i in 0..3 {
             k.block(
                 [1.4, 1.4, 1.2],
-                [-6.5 + i as f32 * 1.6, -2.0, 0.0],
+                [-8.0 + i as f32 * 1.6, -3.5, 0.0],
                 [0.86, 0.74, 0.38],
             );
         }
+    } else if pick < 0.75 {
+        k.prop(Prop::Silo, [9.5, 2.0, 0.0], pick * 9.0, 1.0);
     } else {
-        k.block([2.6, 2.6, 9.0], [6.5, 1.0, 0.0], [0.70, 0.72, 0.74]);
-        k.spire(8, [2.8, 2.8], 1.4, [6.5, 1.0, 9.0], [0.60, 0.62, 0.64]);
+        k.prop(Prop::Windmill, [9.5, 3.0, 0.0], pick * 9.0, 1.0);
     }
 }
 
@@ -221,12 +273,8 @@ fn cabin(k: &mut Kit) {
 }
 
 fn water_tower(k: &mut Kit) {
-    for (x, y) in [(-1.6, -1.6), (1.6, -1.6), (-1.6, 1.6), (1.6, 1.6)] {
-        k.block([0.35, 0.35, 9.0], [x, y, 0.0], [0.40, 0.36, 0.32]);
-    }
-    k.block([4.6, 4.6, 3.6], [0.0, 0.0, 9.0], [0.62, 0.46, 0.30]);
-    k.spire(8, [4.8, 4.8], 1.4, [0.0, 0.0, 12.6], [0.50, 0.38, 0.26]);
-    k.block([5.0, 4.0, 2.6], [-6.0, -1.0, 0.0], [0.80, 0.66, 0.48]);
+    k.prop(Prop::WaterTower, [0.0, 2.0, 0.0], 0.0, 1.2);
+    k.prop(Prop::WoodenHouse, [-7.0, 0.0, 0.0], 0.0, 1.0);
 }
 
 /// A bus abandoned in the sand, half buried and tilted, its paint sun-bleached.

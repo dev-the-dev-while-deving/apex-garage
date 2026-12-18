@@ -11,6 +11,7 @@ type In =
   | { type: 'pause'; paused: boolean }
   | { type: 'wetness'; value: number }
   | { type: 'reset' }
+  | { type: 'travel'; x: number; y: number }
   | { type: 'fork'; cell: number; right: boolean } // cell: the junction's id; right: its right-hand leg
   | { type: 'stop' }
   | { type: 'garage'; id: number; op: 'cars' | 'upgrades' | 'build' | 'perf'; a?: string; b?: string };
@@ -133,6 +134,10 @@ ctx.onmessage = async (e: MessageEvent<In>) => {
     case 'reset':
       core?.reset_to_track();
       if (paused) postState(performance.now());
+      break;
+    case 'travel':
+      core?.travel(m.x, m.y);
+      postState(performance.now());
       break;
     case 'garage':
       try {
