@@ -19,6 +19,8 @@ use crate::region::{self, Join, Settlement, REACH};
 pub enum RoadId {
     Highway(u32),
     Lane(i32, i32),
+    /// Street `n` of city `c`'s grid.
+    Street(u16, u16),
 }
 
 /// One sample of a road's centre line.
@@ -333,7 +335,7 @@ pub fn lane(c: &Continent, s: &Settlement, highways: &[&Road]) -> Option<Road> {
             .iter()
             .filter(|h| match h.id {
                 RoadId::Highway(k) => c.highways[k as usize].cells.contains(&cell),
-                RoadId::Lane(..) => false,
+                RoadId::Lane(..) | RoadId::Street(..) => false,
             })
             .map(|h| {
                 let (q, d) = nearest_on(h, cell_mid);
@@ -404,6 +406,138 @@ pub fn roads_near(c: &Continent, p: [f64; 2], r: f64) -> Vec<Road> {
     let mut ls: Vec<Road> = lanes.into_values().collect();
     ls.sort_by_key(|l| l.id);
     out.extend(ls);
+    for k in grid_cities(c, p, r) {
+        out.extend(streets(c, k).into_iter().filter(|g| passes(g, p, r)));
+    }
+    out
+}
+
+/// How far a city's street grid reaches from its middle (half the square's side), m: none for towns.
+pub fn grid_reach(size: u8) -> f64 {
+    match size {
+        0 | 1 => 0.0,
+        2 => 900.0,
+        _ => 1540.0,
+    }
+}
+
+/// Between a city grid's streets, m (an old town's blocks are smaller).
+pub fn grid_block(size: u8) -> f64 {
+    if size >= 3 {
+        220.0
+    } else {
+        160.0
+    }
+}
+
+/// The cities whose street grids may come within `r` m of `p`.
+fn grid_cities(c: &Continent, p: [f64; 2], r: f64) -> Vec<usize> {
+    (0..c.cities.len())
+        .filter(|&k| {
+            let reach = grid_reach(c.cities[k].size);
+            reach > 0.0 && dist(c.cities[k].pos, p) < r + reach * 1.5
+        })
+        .collect()
+}
+
+/// The bearing of city `k`'s grid: square to its first highway out, so the avenues run with the main road in.
+pub fn grid_axes(c: &Continent, k: usize) -> ([f64; 2], [f64; 2]) {
+    let city = &c.cities[k];
+    let out = c.highways.iter().find_map(|h| {
+        let cells: Vec<(u16, u16)> = if h.a == k {
+            h.cells.clone()
+        } else if h.b == k {
+            h.cells.iter().rev().copied().collect()
+        } else {
+            return None;
+        };
+        let q = cells.get(3.min(cells.len().saturating_sub(1)))?;
+        let to = [(q.0 as f64 + 0.5) * CELL, (q.1 as f64 + 0.5) * CELL];
+        let d = [to[0] - city.pos[0], to[1] - city.pos[1]];
+        let l = d[0].hypot(d[1]);
+        (l > 1.0).then(|| [d[0] / l, d[1] / l])
+    });
+    let u = out.unwrap_or([1.0, 0.0]);
+    (u, [-u[1], u[0]])
+}
+
+/// City `k`'s street grid: avenues one way and streets the other, a block apart over a square round its middle,
+/// each cut where it leaves dry land or would run alongside a highway (a street only crosses one), and each
+/// piece ending on the grid's edge streets or on what it was cut by. Towns have none.
+pub fn streets(c: &Continent, k: usize) -> Vec<Road> {
+    let city = &c.cities[k];
+    let reach = grid_reach(city.size);
+    if reach == 0.0 {
+        return Vec::new();
+    }
+    let block = grid_block(city.size);
+    let (u, v) = grid_axes(c, k);
+    let ways: Vec<Road> = c
+        .highways
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.a == k || h.b == k)
+        .map(|(i, _)| highway(c, i))
+        .collect();
+    // Beside a highway and running with it (a crossing is fine).
+    let alongside = |p: [f64; 2], d: [f64; 2]| {
+        ways.iter().any(|w| {
+            w.pts
+                .iter()
+                .step_by(4)
+                .any(|q| dist(q.pos, p) < 30.0 && (q.dir[0] * d[0] + q.dir[1] * d[1]).abs() > 0.8)
+        })
+    };
+    let m = (reach / block).floor() as i32;
+    let mut out = Vec::new();
+    for (axis, across) in [(u, v), (v, u)] {
+        for i in -m..=m {
+            let off = i as f64 * block;
+            let n = (2.0 * reach / STEP).round() as usize;
+            let at = |j: usize| {
+                let t = -reach + j as f64 * STEP;
+                [
+                    city.pos[0] + across[0] * off + axis[0] * t,
+                    city.pos[1] + across[1] * off + axis[1] * t,
+                ]
+            };
+            let ok: Vec<bool> = (0..=n)
+                .map(|j| {
+                    let p = at(j);
+                    matches!(c.ground_at(p[0], p[1]), Ground::Land(_)) && !alongside(p, axis)
+                })
+                .collect();
+            let mut j = 0;
+            while j <= n {
+                if !ok[j] {
+                    j += 1;
+                    continue;
+                }
+                let start = j;
+                while j <= n && ok[j] {
+                    j += 1;
+                }
+                let end = j - 1;
+                if ((end - start) as f64) * STEP < 120.0 {
+                    continue;
+                }
+                let pts: Vec<Pt> = (start..=end)
+                    .map(|q| Pt {
+                        pos: at(q),
+                        dir: axis,
+                        s: (q - start) as f64 * STEP,
+                        curvature: 0.0,
+                    })
+                    .collect();
+                let ends = [End::Node(pts[0].pos), End::Node(pts[pts.len() - 1].pos)];
+                out.push(Road {
+                    id: RoadId::Street(k as u16, out.len() as u16),
+                    pts,
+                    ends,
+                });
+            }
+        }
+    }
     out
 }
 
@@ -411,6 +545,7 @@ pub fn roads_near(c: &Continent, p: [f64; 2], r: f64) -> Vec<Road> {
 pub struct Network {
     highways: HashMap<usize, Road>,
     lanes: HashMap<(i32, i32), Option<Road>>,
+    streets: HashMap<usize, Vec<Road>>,
 }
 
 impl Default for Network {
@@ -424,6 +559,7 @@ impl Network {
         Self {
             highways: HashMap::new(),
             lanes: HashMap::new(),
+            streets: HashMap::new(),
         }
     }
 
@@ -467,6 +603,10 @@ impl Network {
         }
         lanes.sort();
         out.extend(lanes);
+        for k in grid_cities(c, p, r) {
+            let grid = self.streets.entry(k).or_insert_with(|| streets(c, k));
+            out.extend(grid.iter().filter(|g| passes(g, p, r)).map(|g| g.id));
+        }
         out
     }
 
@@ -475,6 +615,7 @@ impl Network {
         match id {
             RoadId::Highway(k) => self.highways.get(&(k as usize)),
             RoadId::Lane(i, j) => self.lanes.get(&(i, j))?.as_ref(),
+            RoadId::Street(k, n) => self.streets.get(&(k as usize))?.get(n as usize),
         }
     }
 
@@ -497,7 +638,7 @@ pub fn rule_breaks(c: &Continent, roads: &[Road]) -> Vec<String> {
     for road in roads {
         let st = match road.id {
             RoadId::Highway(_) => HIGHWAY,
-            RoadId::Lane(..) => LANE,
+            RoadId::Lane(..) | RoadId::Street(..) => LANE,
         };
         let name = format!("{:?}", road.id);
         if road.pts.len() < 2 {
@@ -542,7 +683,7 @@ pub fn rule_breaks(c: &Continent, roads: &[Road]) -> Vec<String> {
         // lanes only bridge.
         let most = match road.id {
             RoadId::Highway(_) => 8000.0,
-            RoadId::Lane(..) => 600.0,
+            RoadId::Lane(..) | RoadId::Street(..) => 600.0,
         };
         if worst > most {
             out.push(format!("{name} runs {worst:.0} m over water"));

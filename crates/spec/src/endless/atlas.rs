@@ -55,6 +55,7 @@ pub fn street_id(id: RoadId) -> i64 {
     match id {
         RoadId::Highway(k) => -(1 + k as i64),
         RoadId::Lane(i, j) => -(1_000_000 + i as i64 * 1000 + j as i64),
+        RoadId::Street(k, n) => -(100_000_000 + k as i64 * 10_000 + n as i64),
     }
 }
 
@@ -215,7 +216,7 @@ impl Endless {
         for id in ids {
             let line = match id {
                 RoadId::Highway(_) => self.profile(id, Some((at, LOAD_R + 3000.0))),
-                RoadId::Lane(..) => {
+                RoadId::Lane(..) | RoadId::Street(..) => {
                     let a = self.atlas.as_ref().unwrap();
                     match a.lanes.get(&id) {
                         Some(l) => l.clone(),
@@ -223,7 +224,7 @@ impl Endless {
                     }
                 }
             };
-            if let RoadId::Lane(..) = id {
+            if let RoadId::Lane(..) | RoadId::Street(..) = id {
                 self.atlas.as_mut().unwrap().lanes.insert(id, line.clone());
             }
             if !line.pts.is_empty() {
@@ -502,7 +503,10 @@ fn ease(road: &Road, fix: &[f64; 2], s: f64) -> f64 {
 }
 
 fn decode(id: i64) -> RoadId {
-    if id > -1_000_000 {
+    if id <= -100_000_000 {
+        let v = -id - 100_000_000;
+        RoadId::Street((v / 10_000) as u16, (v % 10_000) as u16)
+    } else if id > -1_000_000 {
         RoadId::Highway((-id - 1) as u32)
     } else {
         let v = -id - 1_000_000;
@@ -539,6 +543,42 @@ mod tests {
             n += 1;
         }
         assert!(n >= 3);
+    }
+
+    #[test]
+    fn city_streets_cross_the_other_roads_at_their_height() {
+        let e = Endless::world(1);
+        let lines: Vec<(i64, Vec<RoadPoint>)> = std::iter::once((0, e.line()))
+            .chain(e.streets().map(|s| (s.0, s.1)))
+            .map(|(id, l)| (id, l.points().iter().copied().collect()))
+            .collect();
+        let grid = lines
+            .iter()
+            .filter(|l| matches!(decode(l.0), RoadId::Street(..)))
+            .count();
+        assert!(grid >= 20, "{grid} city streets loaded");
+        let mut crossings = 0;
+        for a in 0..lines.len() {
+            for b in a + 1..lines.len() {
+                for q in lines[a].1.iter().step_by(3) {
+                    if q.pos[0].hypot(q.pos[1]) > 2500.0 {
+                        continue;
+                    }
+                    for r in lines[b].1.iter().step_by(3) {
+                        if (q.pos[0] - r.pos[0]).abs() < 3.0 && (q.pos[1] - r.pos[1]).abs() < 3.0 {
+                            assert!(
+                                (q.z - r.z).abs() < 0.4,
+                                "step {:.2} m at {:?}",
+                                q.z - r.z,
+                                q.pos
+                            );
+                            crossings += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(crossings > 100, "{crossings} crossings");
     }
 
     #[test]

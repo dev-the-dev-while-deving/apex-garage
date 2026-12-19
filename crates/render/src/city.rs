@@ -168,238 +168,240 @@ fn streets(
 
     // Buildings: the footprints come from `lots` (shared with the physics); the dressing is decided here.
     for lot in lots {
-        if lot.kind != LotKind::Building {
-            dress(lot, rng, put, props.as_deref_mut());
-            continue;
+        match lot.kind {
+            LotKind::Building => building(lot, rng, put, lamps),
+            LotKind::Tower => tower(lot, rng, put, lamps),
+            LotKind::House => house(lot, rng, put, lamps),
+            LotKind::Park => park(lot, rng, put, lamps, props.as_deref_mut()),
+            _ => dress(lot, rng, put, props.as_deref_mut()),
         }
-        {
-            let v2 = |a: [f64; 2]| Vec3::new(a[0] as f32, a[1] as f32, 0.0);
-            let (f, out) = (v2(lot.along), v2(lot.out));
-            let (width, depth, tall) = (lot.width as f32, lot.depth as f32, lot.tall as f32);
-            let (left, side) = (out, 1.0f32);
-            let yaw = f.y.atan2(f.x);
-            let front = lot.front as f32;
-            let centre = v2(lot.centre);
-            // Heights below are added to the road's own.
-            let ground = centre - out * (front + depth * 0.5);
-            let p = Vec3::new(ground.x, ground.y, lot.base as f32);
-            let shade = rng.range(0.06, 0.13);
-            let tint = [
-                shade,
-                shade * rng.range(0.95, 1.1),
-                shade * rng.range(1.05, 1.35),
-                1.0,
-            ];
-            put(
-                centre + Vec3::Z * (p.z + tall * 0.5 - 2.0),
-                Vec3::new(width, depth, tall + 4.0),
-                yaw,
-                tint,
-            );
-            // The road-facing wall and its windows: a grid, some lit warm, some cool, most dark.
-            let face = ground + left * side * (front - 0.06);
-            // Facade detail: a ledge at every floor, pilasters at the corners and a parapet on the roof.
-            let trim = [tint[0] * 1.9, tint[1] * 1.9, tint[2] * 1.9, 1.0];
-            let floors = ((tall - 4.0) / 3.6) as i32;
-            for row in 0..=floors.max(0) {
+    }
+}
+
+/// A block of flats or offices: lit windows on its street face, ledges and sills, roof clutter, and often a shop
+/// with an awning and a neon sign.
+fn building(lot: &Lot, rng: &mut Rng, put: &mut Put, lamps: &mut Vec<StreetLamp>) {
+    let v2 = |a: [f64; 2]| Vec3::new(a[0] as f32, a[1] as f32, 0.0);
+    let (f, out) = (v2(lot.along), v2(lot.out));
+    let (width, depth, tall) = (lot.width as f32, lot.depth as f32, lot.tall as f32);
+    let (left, side) = (out, 1.0f32);
+    let yaw = f.y.atan2(f.x);
+    let front = lot.front as f32;
+    let centre = v2(lot.centre);
+    // Heights below are added to the road's own.
+    let ground = centre - out * (front + depth * 0.5);
+    let p = Vec3::new(ground.x, ground.y, lot.base as f32);
+    let shade = rng.range(0.06, 0.13);
+    let tint = [
+        shade,
+        shade * rng.range(0.95, 1.1),
+        shade * rng.range(1.05, 1.35),
+        1.0,
+    ];
+    put(
+        centre + Vec3::Z * (p.z + tall * 0.5 - 2.0),
+        Vec3::new(width, depth, tall + 4.0),
+        yaw,
+        tint,
+    );
+    // The road-facing wall and its windows: a grid, some lit warm, some cool, most dark.
+    let face = ground + left * side * (front - 0.06);
+    // Facade detail: a ledge at every floor, pilasters at the corners and a parapet on the roof.
+    let trim = [tint[0] * 1.9, tint[1] * 1.9, tint[2] * 1.9, 1.0];
+    let floors = ((tall - 4.0) / 3.6) as i32;
+    for row in 0..=floors.max(0) {
+        put(
+            face + Vec3::Z * (p.z + 3.9 + row as f32 * 3.6) - left * side * 0.12,
+            Vec3::new(width, 0.3, 0.16),
+            yaw,
+            trim,
+        );
+    }
+    for end in [-0.5f32, 0.5] {
+        put(
+            face + f * (end * (width - 0.5)) + Vec3::Z * (p.z + tall * 0.5) - left * side * 0.15,
+            Vec3::new(0.5, 0.36, tall),
+            yaw,
+            trim,
+        );
+    }
+    put(
+        centre + Vec3::Z * (p.z + tall + 0.45),
+        Vec3::new(width + 0.3, depth + 0.3, 0.9),
+        yaw,
+        trim,
+    );
+    let warm = rng.next() < 0.6;
+    let lit_share = rng.range(0.15, 0.5);
+    let (cols, rows) = (((width - 2.0) / 3.0) as i32, ((tall - 4.0) / 3.6) as i32);
+    for row in 0..rows.max(0) {
+        for col in 0..cols.max(0) {
+            if rng.next() > lit_share {
+                continue;
+            }
+            let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
+            let up = 4.5 + row as f32 * 3.6;
+            let glow = rng.range(0.28, 0.8);
+            let c = if warm == (rng.next() < 0.8) {
+                [1.0 * glow, 0.78 * glow, 0.45 * glow]
+            } else {
+                [0.55 * glow, 0.8 * glow, 1.0 * glow]
+            };
+            // Two panes with a dark mullion between, so a window reads as a window, not a lit tile.
+            for pane in [-0.39f32, 0.39] {
                 put(
-                    face + Vec3::Z * (p.z + 3.9 + row as f32 * 3.6) - left * side * 0.12,
-                    Vec3::new(width, 0.3, 0.16),
+                    face + f * (along + pane) + Vec3::Z * (p.z + up),
+                    Vec3::new(0.66, 0.12, 1.5),
                     yaw,
-                    trim,
+                    [c[0], c[1], c[2], 0.0],
                 );
             }
-            for end in [-0.5f32, 0.5] {
-                put(
-                    face + f * (end * (width - 0.5)) + Vec3::Z * (p.z + tall * 0.5)
-                        - left * side * 0.15,
-                    Vec3::new(0.5, 0.36, tall),
-                    yaw,
-                    trim,
-                );
-            }
+        }
+    }
+    // Every window, lit or dark, gets a sill, so the facade has a rhythm even where nobody is home.
+    let toward = -left * side;
+    for row in 0..rows.clamp(0, 14) {
+        for col in 0..cols.max(0) {
+            let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
+            let up = 4.5 + row as f32 * 3.6;
             put(
-                centre + Vec3::Z * (p.z + tall + 0.45),
-                Vec3::new(width + 0.3, depth + 0.3, 0.9),
+                face + f * along + Vec3::Z * (p.z + up - 0.82) + toward * 0.1,
+                Vec3::new(1.7, 0.24, 0.1),
                 yaw,
                 trim,
             );
-            let warm = rng.next() < 0.6;
-            let lit_share = rng.range(0.15, 0.5);
-            let (cols, rows) = (((width - 2.0) / 3.0) as i32, ((tall - 4.0) / 3.6) as i32);
-            for row in 0..rows.max(0) {
-                for col in 0..cols.max(0) {
-                    if rng.next() > lit_share {
-                        continue;
-                    }
-                    let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
-                    let up = 4.5 + row as f32 * 3.6;
-                    let glow = rng.range(0.28, 0.8);
-                    let c = if warm == (rng.next() < 0.8) {
-                        [1.0 * glow, 0.78 * glow, 0.45 * glow]
-                    } else {
-                        [0.55 * glow, 0.8 * glow, 1.0 * glow]
-                    };
-                    // Two panes with a dark mullion between, so a window reads as a window, not a lit tile.
-                    for pane in [-0.39f32, 0.39] {
-                        put(
-                            face + f * (along + pane) + Vec3::Z * (p.z + up),
-                            Vec3::new(0.66, 0.12, 1.5),
-                            yaw,
-                            [c[0], c[1], c[2], 0.0],
-                        );
-                    }
-                }
-            }
-            // Every window, lit or dark, gets a sill, so the facade has a rhythm even where nobody is home.
-            let toward = -left * side;
-            for row in 0..rows.clamp(0, 14) {
-                for col in 0..cols.max(0) {
-                    let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
-                    let up = 4.5 + row as f32 * 3.6;
-                    put(
-                        face + f * along + Vec3::Z * (p.z + up - 0.82) + toward * 0.1,
-                        Vec3::new(1.7, 0.24, 0.1),
-                        yaw,
-                        trim,
-                    );
-                }
-            }
-            // Some blocks are flats: balconies with railings on alternate bays.
-            if rng.next() < 0.3 && cols > 1 {
-                for row in 0..rows.clamp(0, 12) {
-                    for col in (0..cols).step_by(2) {
-                        let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
-                        let up = 4.5 + row as f32 * 3.6 - 1.2;
-                        let at = face + f * along + Vec3::Z * (p.z + up) + toward * 0.6;
-                        put(at, Vec3::new(2.6, 1.2, 0.14), yaw, trim);
-                        put(
-                            at + toward * 0.55 + Vec3::Z * 0.55,
-                            Vec3::new(2.6, 0.06, 1.0),
-                            yaw,
-                            [tint[0] * 0.7, tint[1] * 0.7, tint[2] * 0.7, 1.0],
-                        );
-                    }
-                }
-            }
-            // Roof clutter: air-conditioning boxes, a water tank, a mast.
-            let roof = p.z + tall + 0.9;
-            for _ in 0..(2 + (rng.next() * 4.0) as i32) {
-                let at = centre
-                    + f * rng.range(-width * 0.35, width * 0.35)
-                    + left * rng.range(-depth * 0.3, depth * 0.3)
-                    + Vec3::Z * (roof + 0.4);
-                put(at, Vec3::new(1.3, 0.9, 0.8), yaw, trim);
-            }
-            if rng.next() < 0.5 {
-                let at = centre + f * rng.range(-width * 0.3, width * 0.3) + Vec3::Z * roof;
-                put(at + Vec3::Z * 1.0, Vec3::new(0.15, 0.15, 2.0), yaw, trim);
+        }
+    }
+    // Some blocks are flats: balconies with railings on alternate bays.
+    if rng.next() < 0.3 && cols > 1 {
+        for row in 0..rows.clamp(0, 12) {
+            for col in (0..cols).step_by(2) {
+                let along = -width * 0.5 + 2.0 + col as f32 * 3.0;
+                let up = 4.5 + row as f32 * 3.6 - 1.2;
+                let at = face + f * along + Vec3::Z * (p.z + up) + toward * 0.6;
+                put(at, Vec3::new(2.6, 1.2, 0.14), yaw, trim);
                 put(
-                    at + Vec3::Z * 2.6,
-                    Vec3::new(2.2, 2.2, 1.8),
+                    at + toward * 0.55 + Vec3::Z * 0.55,
+                    Vec3::new(2.6, 0.06, 1.0),
                     yaw,
-                    [tint[0] * 1.4, tint[1] * 1.3, tint[2] * 1.2, 1.0],
-                );
-            }
-            if rng.next() < 0.4 {
-                let at = centre + f * rng.range(-width * 0.3, width * 0.3) + Vec3::Z * (roof + 3.0);
-                put(at, Vec3::new(0.12, 0.12, 6.0), yaw, trim);
-            }
-            // Shopfront: a lit strip at street level, often with a neon sign above.
-            if rng.next() < 0.7 {
-                let neon = NEON[(rng.next() * NEON.len() as f32) as usize % NEON.len()];
-                // Shop windows: a row of lit panes at street level.
-                let panes = ((width - 2.0) / 3.2).max(1.0) as i32;
-                // Dimmer than the neon above, so the shop glows and the sign reads.
-                let shop = if rng.next() < 0.5 {
-                    [0.52, 0.43, 0.29]
-                } else {
-                    [0.33, 0.42, 0.49]
-                };
-                for k in 0..panes {
-                    let along =
-                        -width * 0.5 + 1.6 + (k as f32 + 0.5) * (width - 3.2) / panes as f32;
-                    put(
-                        face + f * along + Vec3::Z * (p.z + 1.7) - left * side * 0.05,
-                        Vec3::new((width - 3.2) / panes as f32 - 0.6, 0.1, 2.0),
-                        yaw,
-                        [shop[0], shop[1], shop[2], 0.0],
-                    );
-                }
-                // An awning over the shop, now and then.
-                if rng.next() < 0.5 {
-                    let col = AWNINGS[(rng.next() * AWNINGS.len() as f32) as usize % AWNINGS.len()];
-                    let at = face + toward * 1.0 + Vec3::Z * (p.z + 3.3);
-                    put(at, Vec3::new(width - 2.0, 2.0, 0.12), yaw, col);
-                    put(
-                        at + toward * 1.0 - Vec3::Z * 0.25,
-                        Vec3::new(width - 2.0, 0.06, 0.5),
-                        yaw,
-                        col,
-                    );
-                }
-                let sign_up = rng.range(4.5, 8.0);
-                let vertical = rng.next() < 0.45;
-                let (size, offset) = if vertical {
-                    (Vec3::new(0.5, 1.6, rng.range(4.0, 9.0)), left * side * -1.0)
-                } else {
-                    (
-                        Vec3::new(width * rng.range(0.4, 0.7), 0.25, 1.3),
-                        left * side * -0.2,
-                    )
-                };
-                let sign_at = face
-                    + offset
-                    + f * rng.range(-width * 0.3, width * 0.3)
-                    + Vec3::Z * (p.z + sign_up + size.z * 0.5);
-                // A dark board, with the sign's lettering and border in thin glowing tubes on it: shapes, not a
-                // lit block that blooms into a blob.
-                put(sign_at, size, yaw, [0.05, 0.05, 0.06, 1.0]);
-                let toward = -left * side;
-                if vertical {
-                    // Letters stacked down both faces, read from up and down the street.
-                    let u = toward;
-                    for face_n in [f, -f] {
-                        let front = sign_at + face_n * (size.x * 0.5 + 0.05);
-                        neon_frame(put, front, u, size.y, size.z, neon);
-                        let count = ((size.z - 0.6) / 1.25).max(1.0) as usize;
-                        let top = sign_at.z + size.z * 0.5 - 0.35;
-                        for g in 0..count {
-                            let origin =
-                                Vec3::new(front.x, front.y, top - (g as f32 + 1.0) * 1.25 + 0.1)
-                                    - u * 0.4;
-                            neon_glyph(put, rng, origin, u, 0.8, 1.0, neon);
-                        }
-                    }
-                } else {
-                    let front = sign_at + toward * (size.y * 0.5 + 0.05);
-                    neon_frame(put, front, f, size.x, size.z, neon);
-                    let gw = 0.62;
-                    let count = ((size.x - 0.5) / (gw + 0.28)).max(1.0) as usize;
-                    let span = count as f32 * (gw + 0.28) - 0.28;
-                    for g in 0..count {
-                        let origin =
-                            front + f * (-span * 0.5 + g as f32 * (gw + 0.28)) - Vec3::Z * 0.42;
-                        neon_glyph(put, rng, origin, f, gw, 0.84, neon);
-                    }
-                }
-                lamps.push(StreetLamp {
-                    foot: sign_at,
-                    head: sign_at,
-                    color: [neon[0] * 0.8, neon[1] * 0.8, neon[2] * 0.8],
-                    reach: 11.0,
-                });
-            }
-            // Rooftop beacon on the towers.
-            if tall > 40.0 {
-                put(
-                    centre + Vec3::Z * (p.z + tall + 0.5),
-                    Vec3::splat(0.9),
-                    yaw,
-                    [1.0, 0.15, 0.12, 0.0],
+                    [tint[0] * 0.7, tint[1] * 0.7, tint[2] * 0.7, 1.0],
                 );
             }
         }
+    }
+    // Roof clutter: air-conditioning boxes, a water tank, a mast.
+    let roof = p.z + tall + 0.9;
+    for _ in 0..(2 + (rng.next() * 4.0) as i32) {
+        let at = centre
+            + f * rng.range(-width * 0.35, width * 0.35)
+            + left * rng.range(-depth * 0.3, depth * 0.3)
+            + Vec3::Z * (roof + 0.4);
+        put(at, Vec3::new(1.3, 0.9, 0.8), yaw, trim);
+    }
+    if rng.next() < 0.5 {
+        let at = centre + f * rng.range(-width * 0.3, width * 0.3) + Vec3::Z * roof;
+        put(at + Vec3::Z * 1.0, Vec3::new(0.15, 0.15, 2.0), yaw, trim);
+        put(
+            at + Vec3::Z * 2.6,
+            Vec3::new(2.2, 2.2, 1.8),
+            yaw,
+            [tint[0] * 1.4, tint[1] * 1.3, tint[2] * 1.2, 1.0],
+        );
+    }
+    if rng.next() < 0.4 {
+        let at = centre + f * rng.range(-width * 0.3, width * 0.3) + Vec3::Z * (roof + 3.0);
+        put(at, Vec3::new(0.12, 0.12, 6.0), yaw, trim);
+    }
+    // Shopfront: a lit strip at street level, often with a neon sign above.
+    if rng.next() < 0.7 {
+        let neon = NEON[(rng.next() * NEON.len() as f32) as usize % NEON.len()];
+        // Shop windows: a row of lit panes at street level.
+        let panes = ((width - 2.0) / 3.2).max(1.0) as i32;
+        // Dimmer than the neon above, so the shop glows and the sign reads.
+        let shop = if rng.next() < 0.5 {
+            [0.52, 0.43, 0.29]
+        } else {
+            [0.33, 0.42, 0.49]
+        };
+        for k in 0..panes {
+            let along = -width * 0.5 + 1.6 + (k as f32 + 0.5) * (width - 3.2) / panes as f32;
+            put(
+                face + f * along + Vec3::Z * (p.z + 1.7) - left * side * 0.05,
+                Vec3::new((width - 3.2) / panes as f32 - 0.6, 0.1, 2.0),
+                yaw,
+                [shop[0], shop[1], shop[2], 0.0],
+            );
+        }
+        // An awning over the shop, now and then.
+        if rng.next() < 0.5 {
+            let col = AWNINGS[(rng.next() * AWNINGS.len() as f32) as usize % AWNINGS.len()];
+            let at = face + toward * 1.0 + Vec3::Z * (p.z + 3.3);
+            put(at, Vec3::new(width - 2.0, 2.0, 0.12), yaw, col);
+            put(
+                at + toward * 1.0 - Vec3::Z * 0.25,
+                Vec3::new(width - 2.0, 0.06, 0.5),
+                yaw,
+                col,
+            );
+        }
+        let sign_up = rng.range(4.5, 8.0);
+        let vertical = rng.next() < 0.45;
+        let (size, offset) = if vertical {
+            (Vec3::new(0.5, 1.6, rng.range(4.0, 9.0)), left * side * -1.0)
+        } else {
+            (
+                Vec3::new(width * rng.range(0.4, 0.7), 0.25, 1.3),
+                left * side * -0.2,
+            )
+        };
+        let sign_at = face
+            + offset
+            + f * rng.range(-width * 0.3, width * 0.3)
+            + Vec3::Z * (p.z + sign_up + size.z * 0.5);
+        // A dark board, with the sign's lettering and border in thin glowing tubes on it: shapes, not a
+        // lit block that blooms into a blob.
+        put(sign_at, size, yaw, [0.05, 0.05, 0.06, 1.0]);
+        let toward = -left * side;
+        if vertical {
+            // Letters stacked down both faces, read from up and down the street.
+            let u = toward;
+            for face_n in [f, -f] {
+                let front = sign_at + face_n * (size.x * 0.5 + 0.05);
+                neon_frame(put, front, u, size.y, size.z, neon);
+                let count = ((size.z - 0.6) / 1.25).max(1.0) as usize;
+                let top = sign_at.z + size.z * 0.5 - 0.35;
+                for g in 0..count {
+                    let origin =
+                        Vec3::new(front.x, front.y, top - (g as f32 + 1.0) * 1.25 + 0.1) - u * 0.4;
+                    neon_glyph(put, rng, origin, u, 0.8, 1.0, neon);
+                }
+            }
+        } else {
+            let front = sign_at + toward * (size.y * 0.5 + 0.05);
+            neon_frame(put, front, f, size.x, size.z, neon);
+            let gw = 0.62;
+            let count = ((size.x - 0.5) / (gw + 0.28)).max(1.0) as usize;
+            let span = count as f32 * (gw + 0.28) - 0.28;
+            for g in 0..count {
+                let origin = front + f * (-span * 0.5 + g as f32 * (gw + 0.28)) - Vec3::Z * 0.42;
+                neon_glyph(put, rng, origin, f, gw, 0.84, neon);
+            }
+        }
+        lamps.push(StreetLamp {
+            foot: sign_at,
+            head: sign_at,
+            color: [neon[0] * 0.8, neon[1] * 0.8, neon[2] * 0.8],
+            reach: 11.0,
+        });
+    }
+    // Rooftop beacon on the towers.
+    if tall > 40.0 {
+        put(
+            centre + Vec3::Z * (p.z + tall + 0.5),
+            Vec3::splat(0.9),
+            yaw,
+            [1.0, 0.15, 0.12, 0.0],
+        );
     }
 }
 
@@ -528,7 +530,333 @@ fn dress(lot: &Lot, rng: &mut Rng, put: &mut Put, props: Option<&mut Props>) {
                 [0.22, 0.22, 0.24, 1.0],
             );
         }
-        LotKind::Building => {}
+        LotKind::Building | LotKind::Tower | LotKind::House | LotKind::Park => {}
+    }
+}
+
+/// Lit floor bands on all four faces of a box `w` along `f` by `d` along `out`, from `z0` to `z1`: each floor a
+/// run of glowing glass broken where offices are dark, so a tower reads as lit floors at night.
+#[allow(clippy::too_many_arguments)]
+fn floor_bands(
+    put: &mut Put,
+    rng: &mut Rng,
+    c: Vec3,
+    f: Vec3,
+    out: Vec3,
+    w: f32,
+    d: f32,
+    z0: f32,
+    z1: f32,
+    lit: f32,
+    warm: bool,
+) {
+    let yaw = f.y.atan2(f.x);
+    let floors = ((z1 - z0) / 3.8) as i32;
+    for (axis, span, normal, depth) in [(f, w, out, d), (out, d, f, w)] {
+        let ayaw = axis.y.atan2(axis.x);
+        for face in [-1.0f32, 1.0] {
+            let at = c + normal * face * (depth * 0.5 + 0.06);
+            for k in 0..floors {
+                let up = z0 + 1.9 + k as f32 * 3.8;
+                // A floor is lit in runs: two to four stretches, some long, some short.
+                let mut t = -span * 0.5 + 0.8;
+                while t < span * 0.5 - 0.8 {
+                    let run = rng
+                        .range(1.5, (span * 0.3).clamp(2.0, 7.0))
+                        .min(span * 0.5 - 0.8 - t);
+                    if rng.next() < lit && run > 1.0 {
+                        let g = rng.range(0.35, 0.85);
+                        let col = if warm == (rng.next() < 0.75) {
+                            [1.0 * g, 0.8 * g, 0.5 * g, 0.0]
+                        } else {
+                            [0.55 * g, 0.82 * g, 1.0 * g, 0.0]
+                        };
+                        put(
+                            at + axis * (t + run * 0.5) + Vec3::Z * up,
+                            Vec3::new(run, 0.1, 1.5),
+                            ayaw,
+                            col,
+                        );
+                    }
+                    t += run + rng.range(0.6, 3.0);
+                }
+            }
+        }
+    }
+    let _ = yaw;
+}
+
+/// A downtown tower: the podium is a block like any other on the street (shops, signs), and above it a slimmer
+/// shaft of lit floors, set back, with a lit crown and a red beacon on top.
+fn tower(lot: &Lot, rng: &mut Rng, put: &mut Put, lamps: &mut Vec<StreetLamp>) {
+    let podium_h = rng.range(10.0, 18.0) as f64;
+    let podium = Lot {
+        kind: LotKind::Building,
+        tall: podium_h,
+        ..*lot
+    };
+    building(&podium, rng, put, lamps);
+    let v2 = |a: [f64; 2]| Vec3::new(a[0] as f32, a[1] as f32, 0.0);
+    let (f, out, c) = (v2(lot.along), v2(lot.out), v2(lot.centre));
+    let yaw = f.y.atan2(f.x);
+    let base = lot.base as f32 + podium_h as f32 + 0.9;
+    let top = lot.base as f32 + lot.tall as f32;
+    // The shaft stands back from the street, in one or two steps.
+    let (mut w, mut d) = (
+        lot.width as f32 * rng.range(0.55, 0.8),
+        lot.depth as f32 * rng.range(0.55, 0.8),
+    );
+    let mid = c + out * (lot.depth as f32 * 0.5 - d * 0.5 - 1.0) * rng.range(0.0, 1.0);
+    let shade = rng.range(0.05, 0.1);
+    let glass = [shade * 0.8, shade * 0.95, shade * 1.4, 1.0];
+    let warm = rng.next() < 0.45;
+    let lit = rng.range(0.3, 0.65);
+    let steps = if lot.tall > 120.0 && rng.next() < 0.6 {
+        2
+    } else {
+        1
+    };
+    let mut z = base;
+    for step in 0..steps {
+        let z1 = if step + 1 == steps {
+            top
+        } else {
+            z + (top - z) * rng.range(0.55, 0.7)
+        };
+        put(
+            mid + Vec3::Z * ((z + z1) * 0.5),
+            Vec3::new(w, d, z1 - z),
+            yaw,
+            glass,
+        );
+        // Corner fins catch the light from below.
+        let trim = [glass[0] * 2.0, glass[1] * 2.0, glass[2] * 1.8, 1.0];
+        for (a, b) in [(-0.5f32, -0.5f32), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+            put(
+                mid + f * (a * w) + out * (b * d) + Vec3::Z * ((z + z1) * 0.5),
+                Vec3::new(0.5, 0.5, z1 - z),
+                yaw,
+                trim,
+            );
+        }
+        floor_bands(put, rng, mid, f, out, w, d, z, z1, lit, warm);
+        // A setback terrace with a lit edge.
+        put(
+            mid + Vec3::Z * (z1 + 0.3),
+            Vec3::new(w + 0.4, d + 0.4, 0.6),
+            yaw,
+            trim,
+        );
+        z = z1 + 0.6;
+        w *= rng.range(0.6, 0.8);
+        d *= rng.range(0.6, 0.8);
+    }
+    // The crown: a glowing band round the top (each tower its own colour), a mast and a beacon.
+    let crown = if rng.next() < 0.5 {
+        [0.95, 0.95, 1.0]
+    } else {
+        NEON[(rng.next() * NEON.len() as f32) as usize % NEON.len()]
+    };
+    let (cw, cd) = (w / rng.range(0.6, 0.8), d / rng.range(0.6, 0.8));
+    for (axis, span, normal, depth) in [(f, cw, out, cd), (out, cd, f, cw)] {
+        for face in [-1.0f32, 1.0] {
+            put(
+                mid + normal * face * (depth * 0.5 + 0.08) + Vec3::Z * (top - 1.6),
+                Vec3::new(span, 0.12, 0.5),
+                axis.y.atan2(axis.x),
+                [crown[0] * 0.8, crown[1] * 0.8, crown[2] * 0.8, 0.0],
+            );
+        }
+    }
+    let mast = rng.range(6.0, 20.0);
+    put(
+        mid + Vec3::Z * (z + mast * 0.5),
+        Vec3::new(0.3, 0.3, mast),
+        yaw,
+        [0.12, 0.12, 0.14, 1.0],
+    );
+    put(
+        mid + Vec3::Z * (z + mast + 0.4),
+        Vec3::splat(1.0),
+        yaw,
+        [1.0, 0.15, 0.12, 0.0],
+    );
+}
+
+/// A low house at a city's edge or in its old town: plastered walls, a stepped pitched roof (pixel-art gables),
+/// warm windows, a lit door and now and then a little shop sign.
+fn house(lot: &Lot, rng: &mut Rng, put: &mut Put, lamps: &mut Vec<StreetLamp>) {
+    let v2 = |a: [f64; 2]| Vec3::new(a[0] as f32, a[1] as f32, 0.0);
+    let (f, out, c) = (v2(lot.along), v2(lot.out), v2(lot.centre));
+    let yaw = f.y.atan2(f.x);
+    let (w, d, tall, z) = (
+        lot.width as f32,
+        lot.depth as f32,
+        lot.tall as f32,
+        lot.base as f32,
+    );
+    // Plaster in muted night tones: ochre, rose, grey-blue, cream.
+    const WALLS: [[f32; 3]; 5] = [
+        [0.2, 0.16, 0.11],
+        [0.2, 0.12, 0.12],
+        [0.12, 0.14, 0.18],
+        [0.21, 0.19, 0.16],
+        [0.14, 0.13, 0.12],
+    ];
+    let wall = WALLS[(rng.next() * 5.0) as usize % 5];
+    put(
+        c + Vec3::Z * (z + tall * 0.5 - 2.0),
+        Vec3::new(w, d, tall + 4.0),
+        yaw,
+        [wall[0], wall[1], wall[2], 1.0],
+    );
+    // The roof: tiles stepping up to a ridge along the street, dark terracotta or slate.
+    let roof = if rng.next() < 0.6 {
+        [0.2, 0.08, 0.06, 1.0]
+    } else {
+        [0.08, 0.09, 0.11, 1.0]
+    };
+    let rise = (d * 0.35).min(5.0);
+    let steps = 4;
+    for k in 0..steps {
+        let t = k as f32 / steps as f32;
+        put(
+            c + Vec3::Z * (z + tall + rise * t + rise / steps as f32 * 0.5),
+            Vec3::new(w + 0.6, (d + 0.8) * (1.0 - t), rise / steps as f32),
+            yaw,
+            roof,
+        );
+    }
+    if rng.next() < 0.4 {
+        // A chimney.
+        put(
+            c + f * rng.range(-w * 0.3, w * 0.3) + out * (d * 0.15) + Vec3::Z * (z + tall + rise),
+            Vec3::new(0.8, 0.8, 2.0),
+            yaw,
+            [wall[0] * 0.8, wall[1] * 0.8, wall[2] * 0.8, 1.0],
+        );
+    }
+    // Windows on the street face, warm where someone is up; shutters on the rest.
+    let face = c - out * (d * 0.5 + 0.06);
+    let floors = (tall / 3.2) as i32;
+    let cols = ((w - 1.5) / 2.6).max(1.0) as i32;
+    for row in 0..floors {
+        for col in 0..cols {
+            let along = -w * 0.5 + (col as f32 + 0.5) * w / cols as f32;
+            let up = z + 1.9 + row as f32 * 3.2;
+            if row == 0 && col == cols / 2 {
+                // The door, lit.
+                put(
+                    face + f * along + Vec3::Z * (z + 1.1),
+                    Vec3::new(1.1, 0.1, 2.2),
+                    yaw,
+                    [0.55, 0.38, 0.2, 0.0],
+                );
+                continue;
+            }
+            let col4 = if rng.next() < 0.45 {
+                let g = rng.range(0.4, 0.8);
+                [1.0 * g, 0.72 * g, 0.4 * g, 0.0]
+            } else {
+                [wall[0] * 0.5, wall[1] * 0.5, wall[2] * 0.5, 1.0]
+            };
+            put(
+                face + f * along + Vec3::Z * up,
+                Vec3::new(1.0, 0.1, 1.4),
+                yaw,
+                col4,
+            );
+        }
+    }
+    // Now and then a corner shop: a small neon sign over the door and its glow on the street.
+    if rng.next() < 0.25 {
+        let neon = NEON[(rng.next() * NEON.len() as f32) as usize % NEON.len()];
+        let at = face - out * 0.2 + Vec3::Z * (z + 3.0);
+        put(
+            at,
+            Vec3::new(w * 0.6, 0.15, 0.7),
+            yaw,
+            [0.05, 0.05, 0.06, 1.0],
+        );
+        neon_frame(put, at - out * 0.1, f, w * 0.6, 0.7, neon);
+        lamps.push(StreetLamp {
+            foot: at,
+            head: at,
+            color: [neon[0] * 0.7, neon[1] * 0.7, neon[2] * 0.7],
+            reach: 9.0,
+        });
+    }
+}
+
+/// A little park: a lawn behind a low wall, trees, a bench and a lamp or two.
+fn park(
+    lot: &Lot,
+    rng: &mut Rng,
+    put: &mut Put,
+    lamps: &mut Vec<StreetLamp>,
+    props: Option<&mut Props>,
+) {
+    let v2 = |a: [f64; 2]| Vec3::new(a[0] as f32, a[1] as f32, 0.0);
+    let (f, out, c) = (v2(lot.along), v2(lot.out), v2(lot.centre));
+    let yaw = f.y.atan2(f.x);
+    let (w, d, z) = (lot.width as f32, lot.depth as f32, lot.base as f32);
+    put(
+        c + Vec3::Z * (z + 0.05),
+        Vec3::new(w, d, 0.3),
+        yaw,
+        [0.05, 0.1, 0.05, 1.0],
+    );
+    put(
+        c - out * (d * 0.5) + Vec3::Z * (z + 0.4),
+        Vec3::new(w, 0.4, 0.8),
+        yaw,
+        [0.2, 0.2, 0.21, 1.0],
+    );
+    if let Some(pr) = props {
+        let n = (w * d / 160.0) as i32;
+        for _ in 0..n.max(2) {
+            let at = c + f * rng.range(-w * 0.4, w * 0.4) + out * rng.range(-d * 0.3, d * 0.4);
+            let kind = if rng.next() < 0.7 {
+                Prop::Broadleaf
+            } else {
+                Prop::BroadleafLarge
+            };
+            pr.put(
+                kind,
+                at + Vec3::Z * z,
+                rng.range(0.0, std::f32::consts::TAU),
+                rng.range(0.8, 1.2),
+                [0.7, 0.85, 0.7],
+            );
+        }
+        pr.put(
+            Prop::Bench,
+            c - out * (d * 0.3) + Vec3::Z * z,
+            yaw,
+            1.0,
+            [1.0; 3],
+        );
+    }
+    for k in [-0.3f32, 0.3] {
+        let foot = c + f * (w * k) - out * (d * 0.2) + Vec3::Z * z;
+        lamps.push(StreetLamp {
+            foot,
+            head: foot + Vec3::Z * 4.0,
+            color: [1.0, 0.85, 0.6],
+            reach: 12.0,
+        });
+        put(
+            foot + Vec3::Z * 2.0,
+            Vec3::new(0.15, 0.15, 4.0),
+            yaw,
+            [0.1, 0.1, 0.11, 1.0],
+        );
+        put(
+            foot + Vec3::Z * 4.1,
+            Vec3::new(0.5, 0.5, 0.3),
+            yaw,
+            [1.0, 0.85, 0.6, 0.0],
+        );
     }
 }
 
@@ -834,7 +1162,11 @@ pub fn endless(
 
     // The harbour: gantry cranes standing over the quay with red beacons, and tall sodium masts.
     let mid = pts[pts.len() / 2];
-    if apex_spec::city::district(e, mid.s) == District::Harbour {
+    let harbour = apex_spec::city::zone(e, mid.pos[0], mid.pos[1]).map_or_else(
+        || apex_spec::city::district(e, mid.s) == District::Harbour,
+        |z| z == apex_spec::city::Zone::Harbour,
+    );
+    if harbour {
         for side in [-1.0f32, 1.0] {
             if rng.next() < 0.45 {
                 continue;
@@ -872,8 +1204,13 @@ pub fn endless(
         }
     }
 
-    // The skyline: a few tall dark towers well back from the road, dotted with lit floors.
+    // The skyline: a few tall dark towers well back from the road, dotted with lit floors (an open-world city's
+    // grid builds its own).
+    let grid = apex_spec::city::zone(e, mid.pos[0], mid.pos[1]).is_some();
     for side in [-1.0f32, 1.0] {
+        if grid {
+            break;
+        }
         for _ in 0..2 {
             if rng.next() < 0.35 {
                 continue;

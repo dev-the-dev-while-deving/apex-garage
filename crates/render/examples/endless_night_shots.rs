@@ -703,6 +703,12 @@ fn main() {
                     target: at + left * 55.0 + fwd * 8.0 - Vec3::Z * 3.0,
                     ..Camera::chase(at, fwd, 7.5, 2.4)
                 },
+                // Over the rooftops: for a city's streets and skyline.
+                "aerial" => Camera {
+                    eye: at - fwd * 150.0 + left * 70.0 + Vec3::Z * 110.0,
+                    target: at + fwd * 160.0,
+                    ..Camera::chase(at, fwd, 7.5, 2.4)
+                },
                 "high" => Camera {
                     eye: at - fwd * 40.0 + left * 10.0 + Vec3::Z * 30.0,
                     target: at + fwd * 40.0,
