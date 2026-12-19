@@ -103,6 +103,9 @@ pub struct Scene {
     pub range: [f32; 4],
     /// The orange glow a city casts up into the sky near the horizon, 0 none to 1 downtown.
     pub sky_glow: f32,
+    /// Valley mist: a layer of fog lying in the low ground, thickest at its floor. x = floor height (world m),
+    /// y = density at the floor (per m), z = how fast it thins going up (m), w unused. Density 0 draws none.
+    pub mist: [f32; 4],
     /// Where the wave square round the car sits (world x, y), when there is open water near; None steps no
     /// waves (see [`crate::waves`]).
     pub wave_centre: Option<[f32; 2]>,
@@ -126,6 +129,7 @@ impl Default for Scene {
             showroom: false,
             range: [0.0; 4],
             sky_glow: 0.0,
+            mist: [0.0; 4],
             wave_centre: None,
             wakes: Vec::new(),
         }

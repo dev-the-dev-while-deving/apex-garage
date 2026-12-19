@@ -404,9 +404,149 @@ fn main() {
             }
         }
     }
+    // APEX_WORLD=postcards: one still of each kind of postcard place found across the island, from 70 m before it.
+    let mut aims: Vec<(&'static str, [f64; 2])> = Vec::new();
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "postcards") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (c, origin) = world
+            .road
+            .continent()
+            .map(|(c, o)| (c.cities.iter().map(|k| k.pos).collect::<Vec<_>>(), o))
+            .unwrap();
+        let mut probes: Vec<[f64; 2]> = c
+            .iter()
+            .map(|p| [p[0] - origin[0], p[1] - origin[1]])
+            .collect();
+        let (lo, hi) = probes
+            .iter()
+            .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            });
+        for i in 0..8 {
+            for j in 0..6 {
+                probes.push([
+                    lo[0] + (hi[0] - lo[0]) * i as f64 / 7.0,
+                    lo[1] + (hi[1] - lo[1]) * j as f64 / 5.0,
+                ]);
+            }
+        }
+        let mut seen: Vec<apex_spec::endless::Postcard> = Vec::new();
+        for q in probes {
+            world.road.aim(q[0], q[1]);
+            for card in world.road.postcards_near(q[0], q[1], 7000.0) {
+                if seen.contains(&card.kind) {
+                    continue;
+                }
+                seen.push(card.kind);
+                let name: &'static str = Box::leak(
+                    format!("pc-{}", card.kind.name().replace(' ', "-").to_lowercase())
+                        .into_boxed_str(),
+                );
+                aims.push((name, card.at.pos));
+                spots.push((name, card.at.s - 70.0));
+                let up = match card.kind {
+                    apex_spec::endless::Postcard::Lighthouse => 18.0,
+                    apex_spec::endless::Postcard::Turbines => 40.0,
+                    _ => 6.0,
+                };
+                let l = [-card.at.dir[1], card.at.dir[0]];
+                let t = [
+                    card.at.pos[0] + l[0] * card.side * card.out,
+                    card.at.pos[1] + l[1] * card.side * card.out,
+                ];
+                looks.push((
+                    name,
+                    Vec3::new(t[0] as f32, t[1] as f32, card.at.z as f32 + up),
+                ));
+            }
+        }
+        eprintln!("postcard kinds found: {seen:?}");
+    }
+    // APEX_WORLD=life: one still of each kind of roadside scene, from 45 m before it.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "life") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (c, origin) = world
+            .road
+            .continent()
+            .map(|(c, o)| (c.cities.iter().map(|k| k.pos).collect::<Vec<_>>(), o))
+            .unwrap();
+        let mut seen: Vec<apex_spec::endless::Life> = Vec::new();
+        for p in c {
+            let q = [p[0] - origin[0], p[1] - origin[1]];
+            world.road.aim(q[0], q[1]);
+            for sc in world.road.roadlife_near(q[0], q[1], 6000.0) {
+                if seen.contains(&sc.kind) {
+                    continue;
+                }
+                seen.push(sc.kind);
+                let name: &'static str = Box::leak(
+                    format!("life-{:?}", sc.kind)
+                        .to_lowercase()
+                        .into_boxed_str(),
+                );
+                aims.push((name, sc.at.pos));
+                spots.push((name, sc.at.s - 18.0));
+                let l = [-sc.at.dir[1], sc.at.dir[0]];
+                let t = [
+                    sc.at.pos[0] + l[0] * sc.side * sc.out,
+                    sc.at.pos[1] + l[1] * sc.side * sc.out,
+                ];
+                let gz = world.road.height(t[0], t[1]) as f32;
+                looks.push((name, Vec3::new(t[0] as f32, t[1] as f32, gz + 1.5)));
+            }
+        }
+        eprintln!("life kinds found: {seen:?}");
+    }
+    // APEX_WORLD=great: the start and finish gates of the first few great roads found across the island.
+    if std::env::var("APEX_WORLD").is_ok_and(|v| v == "great") {
+        world = EndlessScene::world(seed);
+        spots.clear();
+        let (start, _) = world.road.start().unwrap();
+        let mut n = 0;
+        for k in 0..9 {
+            let t = k as f64 * 0.8;
+            let q = if k == 0 {
+                start.pos
+            } else {
+                [
+                    start.pos[0] + 20_000.0 * t.cos() * (1.0 + k as f64 * 0.5),
+                    start.pos[1] + 15_000.0 * t.sin(),
+                ]
+            };
+            world.road.aim(q[0], q[1]);
+            for g in world.road.great_roads_near(q[0], q[1], 8000.0) {
+                if n >= 4 {
+                    break;
+                }
+                for (end, p, s) in [
+                    ("start", g.start, g.s0 - 45.0),
+                    ("finish", g.end, g.s1 - 45.0),
+                ] {
+                    let name: &'static str = Box::leak(
+                        format!(
+                            "great-{n}-{end}-{}",
+                            g.name.replace([' ', '\''], "-").to_lowercase()
+                        )
+                        .into_boxed_str(),
+                    );
+                    aims.push((name, p.pos));
+                    spots.push((name, s));
+                    looks.push((
+                        name,
+                        Vec3::new(p.pos[0] as f32, p.pos[1] as f32, p.z as f32 + 5.0),
+                    ));
+                }
+                n += 1;
+            }
+        }
+    }
     // APEX_WORLD=lands: the designed island's sharp lands (canyon, dunes, rice terraces, lava fields), each from
     // the road nearest the land's middle.
-    let mut aims: Vec<(&str, [f64; 2])> = Vec::new();
     if std::env::var("APEX_WORLD").is_ok_and(|v| v == "lands") {
         world = EndlessScene::world(seed);
         spots.clear();
@@ -438,22 +578,28 @@ fn main() {
     for (name, mut s) in spots {
         if let Some((_, at)) = aims.iter().find(|a| a.0 == name) {
             world.road.aim(at[0], at[1]);
-            let Some(found) = world.road.locate(at[0], at[1], 30_000.0) else {
-                eprintln!("{name}: no road near");
-                continue;
-            };
-            let pts = world.road.line().points();
-            let (lo, hi) = (pts.front().unwrap().s, pts.back().unwrap().s);
-            s = found.clamp(lo + 150.0, hi - 150.0);
-            if let Some(q) = world.road.at(s) {
-                eprintln!(
-                    "{name}: {:?} at {:?}",
-                    world.road.biome(q.pos[0], q.pos[1]),
-                    q.pos
-                );
+            // A spot at 0 m means "the road nearest this point" (lands, APEX_AT); others keep their distance.
+            if s == 0.0 {
+                let Some(found) = world.road.locate(at[0], at[1], 30_000.0) else {
+                    eprintln!("{name}: no road near");
+                    continue;
+                };
+                let pts = world.road.line().points();
+                let (lo, hi) = (pts.front().unwrap().s, pts.back().unwrap().s);
+                s = found.clamp(lo + 150.0, hi - 150.0);
+                if let Some(q) = world.road.at(s) {
+                    eprintln!(
+                        "{name}: {:?} at {:?}",
+                        world.road.biome(q.pos[0], q.pos[1]),
+                        q.pos
+                    );
+                }
             }
         }
-        let p = world.road.at(s).unwrap();
+        let Some(p) = world.road.at(s) else {
+            eprintln!("{name}: road not loaded at {s}");
+            continue;
+        };
         let fwd = Vec3::new(p.dir[0] as f32, p.dir[1] as f32, 0.0);
         let left = Vec3::new(-fwd.y, fwd.x, 0.0);
         let pos = Vec3::new(
@@ -585,6 +731,11 @@ fn main() {
                 street_lights: street::nearest_lights(&lamps, camera.eye + fwd * 30.0, atmo.street),
                 range: world.range(),
                 sky_glow: world.sky_glow(),
+                mist: if std::env::var("APEX_MIST").is_ok_and(|v| v == "0") {
+                    [0.0; 4]
+                } else {
+                    world.mist(atmo.night, atmo.rain)
+                },
                 ..Default::default()
             }
         };

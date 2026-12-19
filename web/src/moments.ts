@@ -31,11 +31,11 @@ function rand(seed: number, a: number, b = 0): number {
 export function momentAt(seed: number, n: number, biome: number, sky: string): MomentKind | null {
   if (n < 1) return null;
   const r = rand(seed ^ 0x4d0e, n);
-  if (sky === 'rain') return r < 0.3 ? 'lightning' : null;
+  if (sky === 'rain') return r < 0.5 ? 'lightning' : null;
   if (sky !== 'clear') return null;
-  if (biome === CITY) return r < 0.18 ? 'fireworks' : null;
-  if (COLD.has(biome) && r < 0.3) return 'aurora';
-  return r > 0.9 ? 'meteors' : null;
+  if (biome === CITY) return r < 0.3 ? 'fireworks' : null;
+  if (COLD.has(biome) && r < 0.5) return 'aurora';
+  return r > 0.72 ? 'meteors' : null;
 }
 
 /// Draws the moment playing, if any, on its canvas.

@@ -15,6 +15,9 @@ use crate::mesh::MeshData;
 use crate::props::Prop;
 use crate::scene::{DrawItem, MeshId};
 use crate::street::StreetLamp;
+
+/// A postcard place in view: its solid and glowing meshes, and its lamps.
+type Card = (MeshId, Option<MeshId>, Vec<StreetLamp>);
 use crate::Renderer;
 
 /// Side of a land tile, m.
@@ -1250,6 +1253,14 @@ pub struct EndlessScene {
     spur_chunks: HashMap<(i64, u64), Chunk>,
     /// The wonders in view, by region: solid and glowing meshes.
     wonders: HashMap<(i64, i64), (MeshId, Option<MeshId>)>,
+    /// The postcard places in view, by road and window: solid and glowing meshes, and their lamps.
+    postcards: HashMap<(i64, i64), Card>,
+    /// The roadside scenes in view, the same way.
+    life: HashMap<(i64, i64), Card>,
+    /// The start and finish gates of the great roads in view, by street and window * 2 (+1 for a finish).
+    gates: HashMap<(i64, i64), Card>,
+    /// Where the postcards were last looked for, and the road's version then.
+    cards_at: ([f64; 2], u64),
     /// The road's [`Endless::version`] the chunks were built for, and the junction then waiting.
     version: u64,
     pending: Option<apex_spec::endless::Junction>,
@@ -1299,6 +1310,10 @@ impl EndlessScene {
             chunks: HashMap::new(),
             spur_chunks: HashMap::new(),
             wonders: HashMap::new(),
+            postcards: HashMap::new(),
+            life: HashMap::new(),
+            gates: HashMap::new(),
+            cards_at: ([f64::MAX; 2], 0),
             version: 0,
             pending: None,
             free: Vec::new(),
@@ -1707,6 +1722,94 @@ impl EndlessScene {
             self.wonders.insert(d.region, (m, g));
         }
 
+        // The postcard places in view (open world only).
+        let fresh = self.cards_at.1 != self.road.version()
+            || (self.cards_at.0[0] - cx).hypot(self.cards_at.0[1] - cy) > 60.0;
+        let cards = if fresh {
+            self.cards_at = ([cx, cy], self.road.version());
+            self.road.postcards_near(cx, cy, VIEW + 300.0)
+        } else {
+            Vec::new()
+        };
+        let gone: Vec<(i64, i64)> = self
+            .postcards
+            .keys()
+            .copied()
+            .filter(|key| fresh && !cards.iter().any(|c| c.key == *key))
+            .collect();
+        for key in gone {
+            if let Some((m, g, _)) = self.postcards.remove(&key) {
+                self.free.push(m);
+                self.free.extend(g);
+            }
+        }
+        for c in cards {
+            if self.postcards.contains_key(&c.key) {
+                continue;
+            }
+            let b = crate::postcards::postcard(&self.road, &c);
+            let m = self.upload(renderer, device, &b.lit);
+            let g = (!b.glow.vertices.is_empty()).then(|| self.upload(renderer, device, &b.glow));
+            self.postcards.insert(c.key, (m, g, b.lamps));
+        }
+        // Roadside life, near enough to matter.
+        if fresh {
+            let scenes = self.road.roadlife_near(cx, cy, VIEW);
+            let gone: Vec<(i64, i64)> = self
+                .life
+                .keys()
+                .copied()
+                .filter(|key| !scenes.iter().any(|c| c.key == *key))
+                .collect();
+            for key in gone {
+                if let Some((m, g, _)) = self.life.remove(&key) {
+                    self.free.push(m);
+                    self.free.extend(g);
+                }
+            }
+            for c in scenes {
+                if self.life.contains_key(&c.key) {
+                    continue;
+                }
+                let b = crate::roadlife::scene(&self.road, &c);
+                let m = self.upload(renderer, device, &b.lit);
+                let g =
+                    (!b.glow.vertices.is_empty()).then(|| self.upload(renderer, device, &b.glow));
+                self.life.insert(c.key, (m, g, b.lamps));
+            }
+        }
+
+        // The start and finish gates of the great roads in view.
+        if fresh {
+            let mut ends = Vec::new();
+            for g in self.road.great_roads_near(cx, cy, VIEW) {
+                ends.push(((g.key.0, g.key.1 * 2), g.start, false));
+                ends.push(((g.key.0, g.key.1 * 2 + 1), g.end, true));
+            }
+            let gone: Vec<(i64, i64)> = self
+                .gates
+                .keys()
+                .copied()
+                .filter(|key| !ends.iter().any(|e| e.0 == *key))
+                .collect();
+            for key in gone {
+                if let Some((m, g, _)) = self.gates.remove(&key) {
+                    self.free.push(m);
+                    self.free.extend(g);
+                }
+            }
+            for (key, p, finish) in ends {
+                if self.gates.contains_key(&key) {
+                    continue;
+                }
+                let b = crate::postcards::great_gate(&self.road, &p, finish);
+                let m = self.upload(renderer, device, &b.lit);
+                let g =
+                    (!b.glow.vertices.is_empty()).then(|| self.upload(renderer, device, &b.glow));
+                self.gates.insert(key, (m, g, b.lamps));
+            }
+        }
+
         // Land tiles within reach (mostly ahead), at the detail their distance from the car calls for.
         let lead = self
             .road
@@ -1819,6 +1922,21 @@ impl EndlessScene {
                     color: [1.0, 1.0, 1.0, ROAD_MATERIAL],
                 }),
         );
+        for (m, g, _) in self
+            .postcards
+            .values()
+            .chain(self.life.values())
+            .chain(self.gates.values())
+        {
+            out.push(item(*m));
+            if let Some(g) = g {
+                out.push(DrawItem {
+                    mesh: *g,
+                    model: Mat4::IDENTITY,
+                    color: [1.0, 1.0, 1.0, 0.0],
+                });
+            }
+        }
         for (m, g) in self.wonders.values() {
             out.push(item(*m));
             if let Some(g) = g {
@@ -1844,7 +1962,12 @@ impl EndlessScene {
 
     /// The streetlights, neon signs and tunnel lamps of the road built so far.
     pub fn lamps(&self) -> impl Iterator<Item = &StreetLamp> {
-        self.chunks.values().flat_map(|c| c.lamps.iter())
+        self.chunks
+            .values()
+            .flat_map(|c| c.lamps.iter())
+            .chain(self.postcards.values().flat_map(|p| p.2.iter()))
+            .chain(self.life.values().flat_map(|p| p.2.iter()))
+            .chain(self.gates.values().flat_map(|p| p.2.iter()))
     }
 
     /// Height of the ground, m.
@@ -1905,6 +2028,55 @@ impl EndlessScene {
             .filter(|(b, _)| *b == Biome::City)
             .map(|(_, w)| *w as f32)
             .sum()
+    }
+
+    /// Valley mist where the car is (see [`crate::scene::Scene::mist`]): it pools in low ground and over water,
+    /// in the lands that hold it, thickest in the hours round dawn (`night` 0 day to 1 full night) and lifting in
+    /// rain. None on flat land, where the car would only sit in it.
+    pub fn mist(&self, night: f32, rain: f32) -> [f32; 4] {
+        let Some(p) = self.road.at(self.s) else {
+            return [0.0; 4];
+        };
+        let (x, y) = (p.pos[0], p.pos[1]);
+        let mut lo = f64::MAX;
+        let mut hi = f64::MIN;
+        let mut wet = 0.0f64;
+        for k in 0..12 {
+            let a = k as f64 * std::f64::consts::TAU / 12.0;
+            for r in [250.0, 600.0] {
+                let (qx, qy) = (x + r * a.cos(), y + r * a.sin());
+                let h = self.road.height(qx, qy);
+                lo = lo.min(h);
+                hi = hi.max(h);
+                if self.road.water(qx, qy).is_some_and(|w| w >= h) {
+                    wet += 1.0 / 24.0;
+                }
+            }
+        }
+        let relief = ((hi - lo) as f32 - 12.0).clamp(0.0, 60.0) / 60.0;
+        let damp: f32 = self
+            .road
+            .biomes(x, y)
+            .iter()
+            .map(|(b, w)| {
+                *w as f32
+                    * match b {
+                        Biome::Marsh | Biome::Forest | Biome::Ghat => 1.0,
+                        Biome::Meadow | Biome::Vineyard | Biome::Alpine => 0.8,
+                        Biome::Pass | Biome::Tundra => 0.5,
+                        Biome::City | Biome::Volcanic => 0.25,
+                        _ => 0.0,
+                    }
+            })
+            .sum();
+        let pooled = relief.max(wet as f32 * 0.8);
+        // Strongest in the grey before dawn and the blue after dusk, faint at full night, none by day.
+        let hour = (night * 1.6).min(1.0) * (1.0 - 0.45 * ((night - 0.65) / 0.35).clamp(0.0, 1.0));
+        let density = 0.05 * damp * pooled.sqrt() * hour * (1.0 - rain).max(0.0);
+        if density < 1e-4 {
+            return [0.0; 4];
+        }
+        [lo as f32 + 8.0, density, 10.0 + 14.0 * relief, 0.0]
     }
 
     /// The far ranges where the car is, blended across biome borders.
