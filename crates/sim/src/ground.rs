@@ -205,8 +205,7 @@ impl Surface {
 /// Ground laid out from a track file: asphalt on the track, kerbs on the outside of corners, grass elsewhere,
 /// and the track's hills (see [`apex_spec::Terrain`]).
 pub struct TrackGround {
-    terrain: apex_spec::Terrain,
-    max_grade: f64,
+    terrain: std::sync::Arc<apex_spec::Terrain>,
 }
 
 /// Corners tighter than this radius (m) get kerbs.
@@ -214,23 +213,11 @@ pub const KERB_RADIUS: f64 = apex_spec::KERB_RADIUS;
 
 impl TrackGround {
     pub fn new(track: &apex_spec::Track) -> Self {
-        let terrain = apex_spec::Terrain::new(track);
-        let max_grade = if terrain.is_hilly() {
-            let pts = track.centreline(2.0);
-            let n = pts.len();
-            let mut g = 0.0f64;
-            for i in 0..n {
-                let (p, q) = (pts[i], pts[(i + 1) % n]);
-                let len = (q.pos[0] - p.pos[0]).hypot(q.pos[1] - p.pos[1]);
-                if len > 1e-6 {
-                    g = g.max((q.z - p.z).abs() / len);
-                }
-            }
-            g
-        } else {
-            0.0
-        };
-        Self { terrain, max_grade }
+        Self::from_terrain(std::sync::Arc::new(apex_spec::Terrain::new(track)))
+    }
+
+    pub fn from_terrain(terrain: std::sync::Arc<apex_spec::Terrain>) -> Self {
+        Self { terrain }
     }
 
     pub fn terrain(&self) -> &apex_spec::Terrain {
@@ -280,7 +267,7 @@ impl Ground for TrackGround {
     }
 
     fn max_on_road_grade(&self) -> Option<f64> {
-        Some(self.max_grade)
+        Some(self.terrain.max_grade())
     }
 
     fn wall(&self, x: f64, y: f64, z: f64) -> Option<(f64, DVec3)> {

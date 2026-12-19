@@ -13,9 +13,10 @@
 pub mod hub;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use apex_sim::Footprint;
-use apex_spec::Track;
+use apex_spec::{Terrain, Track};
 use apex_web_sim::{online::TICK, parse_mode, Session};
 use wasm_bindgen::prelude::*;
 
@@ -114,6 +115,7 @@ pub struct Lap {
 
 pub struct Referee {
     track: Track,
+    terrain: Arc<Terrain>,
     mode: String,
     laps: u32,
     racers: Vec<Racer>,
@@ -124,8 +126,11 @@ pub struct Referee {
 impl Referee {
     /// `track` is a track file (empty means the test loop); `mode` is "realistic", "fun" or "sandbox".
     pub fn new(track: &str, mode: &str, laps: u32) -> Result<Self, String> {
+        let track = apex_web_sim::load_track(track)?;
+        let terrain = Arc::new(Terrain::new(&track));
         Ok(Self {
-            track: apex_web_sim::load_track(track)?,
+            track,
+            terrain,
             mode: mode.to_string(),
             laps: laps.clamp(1, MAX_LAPS),
             racers: Vec::new(),
@@ -158,8 +163,13 @@ impl Referee {
             return Err(format!("this car has problems: {}", errors.join("; ")));
         }
         // Make sure the physics accepts it before the race, not at the start line.
-        let footprint =
-            Session::new(spec.clone(), &self.track, parse_mode(&self.mode))?.footprint();
+        let footprint = Session::with_terrain(
+            spec.clone(),
+            &self.track,
+            Arc::clone(&self.terrain),
+            parse_mode(&self.mode),
+        )?
+        .footprint();
         let car = spec.name.clone();
         self.racers.retain(|r| r.id != id);
         self.racers.push(Racer {
@@ -190,7 +200,12 @@ impl Referee {
     /// Put every player on the starting grid at tick 0, in the order they joined (see [`Referee::grid`]).
     pub fn start(&mut self) -> Result<(), String> {
         for (slot, r) in self.racers.iter_mut().enumerate() {
-            let mut s = Session::new(r.vehicle.clone(), &self.track, parse_mode(&self.mode))?;
+            let mut s = Session::with_terrain(
+                r.vehicle.clone(),
+                &self.track,
+                Arc::clone(&self.terrain),
+                parse_mode(&self.mode),
+            )?;
             s.grid_slot(slot);
             r.session = Some(s);
             r.tick = 0;
@@ -548,5 +563,76 @@ impl RunJudge {
                 serde_json::json!({ "done": true, "ok": false, "error": e }).to_string()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_serpentine_track(pairs: usize, len: f64, spacing: f64) -> String {
+        let mut pts = Vec::new();
+        let r = spacing * 0.5;
+        let segs = (len / 30.0).round().max(1.0) as usize;
+        for k in 0..pairs {
+            let y0 = (2 * k) as f64 * spacing;
+            let y1 = (2 * k + 1) as f64 * spacing;
+            for j in 0..=segs {
+                pts.push([len * (j as f64 / segs as f64), y0]);
+            }
+            pts.push([len + r, y0 + r]);
+            for j in (0..=segs).rev() {
+                pts.push([len * (j as f64 / segs as f64), y1]);
+            }
+            if k + 1 < pairs {
+                pts.push([-r, y1 + r]);
+            }
+        }
+        let x_ret = -spacing * 3.0;
+        let y_top = (2 * pairs - 1) as f64 * spacing;
+        pts.push([x_ret, y_top]);
+        let ret_segs = (y_top / 30.0).round().max(1.0) as usize;
+        for j in (1..ret_segs).rev() {
+            pts.push([x_ret, y_top * (j as f64 / ret_segs as f64)]);
+        }
+        pts.push([x_ret, 0.0]);
+        serde_json::json!({
+            "format": apex_spec::TRACK_FORMAT,
+            "id": "serpentine",
+            "name": "Serpentine",
+            "width_m": 4.0,
+            "kerb_width_m": 0.0,
+            "runoff_m": 60.0,
+            "control_points": pts,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn dense_serpentine_referee_join_and_start_reuse_shared_terrain() {
+        let json = build_serpentine_track(55, 240.0, 8.0);
+        let parsed = apex_spec::parse_track(&json).unwrap();
+        assert!(parsed.problems().is_empty(), "{:?}", parsed.problems());
+        assert!(parsed.length() > 25_000.0, "length {}", parsed.length());
+
+        let mut referee = Referee::new(&json, "fun", 3).unwrap();
+        let t = std::time::Instant::now();
+        referee.join(1, "p1", "").unwrap();
+        assert!(
+            t.elapsed().as_millis() < 500,
+            "Referee::join took {} ms",
+            t.elapsed().as_millis()
+        );
+        referee.join(2, "p2", "").unwrap();
+
+        let t_start = std::time::Instant::now();
+        referee.start().unwrap();
+        assert!(
+            t_start.elapsed().as_millis() < 500,
+            "Referee::start took {} ms",
+            t_start.elapsed().as_millis()
+        );
+        // Both sessions share the exact same Terrain allocation as the Referee.
+        assert_eq!(Arc::strong_count(&referee.terrain), 3);
     }
 }
