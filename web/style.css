@@ -183,7 +183,9 @@ body.cine .flow { opacity: 0; }
 .t-right { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; padding: 0 calc(20px + var(--sar)) calc(24px + var(--sab)) 0; pointer-events: none; }
 .t-shift { display: flex; gap: 10px; pointer-events: auto; }
 .t-pedals { display: flex; gap: 12px; pointer-events: auto; padding: 12px 0 0 12px; }
-.tbtn { width: 76px; height: 76px; display: flex; align-items: center; justify-content: center; background: rgba(14, 17, 22, 0.7); border: 4px solid var(--text); color: var(--text); font-size: 16px; }
+.tbtn { width: 76px; height: 76px; padding: 0; display: flex; align-items: center; justify-content: center; background: rgba(14, 17, 22, 0.7); border: 4px solid var(--text); color: var(--text); font-size: 16px; }
+.tbtn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.tbtn.go:focus-visible { outline-color: var(--text); }
 .t-pedal { width: 84px; height: 132px; align-items: flex-end; padding-bottom: 12px; }
 .t-sh { width: 60px; height: 52px; font-size: 22px; }
 .tbtn.go { border-color: var(--accent); color: var(--accent); }

@@ -139,16 +139,16 @@
   </div>
   <p class="fps" id="fps" hidden></p>
   <div class="touch" id="touch" hidden>
-    <div class="t-steer" data-mode="slide" aria-label="Steering: slide your thumb left or right">
+    <div class="t-steer" role="group" data-mode="slide" aria-label="Steering: slide your thumb left or right">
       <span class="t-hint">SLIDE TO STEER</span>
       <div class="t-ring" hidden><i class="t-knob"></i></div>
-      <button class="tbtn t-arrow" data-arrow="left" aria-label="Steer left" tabindex="-1">◀</button><button class="tbtn t-arrow" data-arrow="right" aria-label="Steer right" tabindex="-1">▶</button>
+      <button type="button" class="tbtn t-arrow" data-arrow="left" aria-label="Steer left">◀</button><button type="button" class="tbtn t-arrow" data-arrow="right" aria-label="Steer right">▶</button>
     </div>
     <div class="t-right">
-      <div class="t-shift"><button class="tbtn t-sh" data-shift="down" aria-label="Shift down" tabindex="-1" hidden>−</button><button class="tbtn t-sh" data-shift="up" aria-label="Shift up" tabindex="-1" hidden>+</button></div>
+      <div class="t-shift"><button type="button" class="tbtn t-sh" data-shift="down" aria-label="Shift down" hidden>−</button><button type="button" class="tbtn t-sh" data-shift="up" aria-label="Shift up" hidden>+</button></div>
       <div class="t-pedals">
-        <div class="tbtn t-pedal" data-pedal="brake" role="button" aria-label="Brake">BRK</div>
-        <div class="tbtn t-pedal go" data-pedal="gas" role="button" aria-label="Throttle">GAS</div>
+        <button type="button" class="tbtn t-pedal" data-pedal="brake">BRAKE</button>
+        <button type="button" class="tbtn t-pedal go" data-pedal="gas">GAS</button>
       </div>
     </div>
   </div>
