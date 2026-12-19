@@ -30,6 +30,53 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+/// Lightweight pre-WASM validation for incoming `join` messages so obviously doomed requests
+/// (malformed track JSON when opening a room, invalid vehicle/build shape) are rejected before
+/// running synchronous vehicle physics. Returns an error message, or `null` when structurally valid.
+export function validatePreJoin(m: unknown, isFirstPlayer: boolean): string | null {
+  if (!isPlainObject(m)) return 'invalid join message';
+
+  if (isFirstPlayer && m.track !== undefined && m.track !== null && m.track !== '') {
+    if (typeof m.track !== 'string') return 'invalid track';
+    const trimmed = m.track.trim();
+    if (trimmed.length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return 'invalid track';
+      }
+      if (!isPlainObject(parsed) || !Array.isArray(parsed.control_points) || parsed.control_points.length < 3) {
+        return 'invalid track';
+      }
+    }
+  }
+
+  if (typeof m.car === 'string' && isPlainObject(m.build)) {
+    if (m.car.trim().length === 0) return 'the build names no car';
+    if (m.parts !== undefined && m.parts !== null && !isPlainObject(m.parts)) {
+      return 'parts must be an object';
+    }
+    return null;
+  }
+
+  if (m.vehicle !== undefined && m.vehicle !== null && m.vehicle !== '') {
+    if (typeof m.vehicle !== 'string') return 'invalid vehicle';
+    const trimmed = m.vehicle.trim();
+    if (trimmed.length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return 'invalid vehicle';
+      }
+      if (!isPlainObject(parsed)) return 'invalid vehicle';
+    }
+  }
+
+  return null;
+}
+
 /// Resolve a joining player's vehicle strictly on the server, ignoring any client-supplied `m.custom`.
 ///
 /// - When `m` supplies a structured build descriptor (`{car, build, parts?}` where `car` is a string and
