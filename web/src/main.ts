@@ -42,6 +42,7 @@ import { GreatRuns, readGreatRoad, type Best } from './greatroads.ts';
 import { readRuns, drawMini, goalLine, MINI_PX, MINI_M, type Run, type LandGrid } from './minimap.ts';
 import { readWonders, landAreas, markFound, parseFound, wonderKey, FOUND_M, KINDS, type WonderAt } from './wonders.ts';
 import { deviceFor, guideDue, guideRows, guideUp, GUIDE_GOAL } from './guide.ts';
+import { ModalController } from './modal.ts';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -58,39 +59,34 @@ const all = <T extends Element = HTMLElement>(sel: string, root: ParentNode = do
   Array.from(root.querySelectorAll(sel)) as T[];
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
-// ---------- Modal dialog focus trap & restoration ----------
+// ---------- Shared modal dialog controller ----------
 
-const FOCUSABLE = 'button:not([disabled]):not([hidden]), a[href], input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])';
-const dialogStack: { el: HTMLElement; opener: HTMLElement | null }[] = [];
-
-function visibleFocusables(root: HTMLElement): HTMLElement[] {
-  return all<HTMLElement>(FOCUSABLE, root).filter((el) => !el.closest('[hidden]') && el.offsetParent !== null);
-}
-
-function pushDialog(el: HTMLElement, focusEl?: HTMLElement | null) {
-  const existing = dialogStack.findIndex((d) => d.el === el);
-  if (existing >= 0) {
-    const [entry] = dialogStack.splice(existing, 1);
-    dialogStack.push(entry);
-  } else {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialogStack.push({ el, opener });
-  }
-  if (!isTouch) {
-    const target = (focusEl && !focusEl.closest('[hidden]') && !(focusEl as HTMLButtonElement).disabled ? focusEl : null)
-      ?? visibleFocusables(el)[0];
-    target?.focus({ preventScroll: true });
-  }
-}
-
-function popDialog(el: HTMLElement, restoreFocus = true) {
-  const idx = dialogStack.findIndex((d) => d.el === el);
-  if (idx < 0) return;
-  const [removed] = dialogStack.splice(idx, 1);
-  if (restoreFocus && !isTouch && removed.opener && removed.opener.isConnected && !removed.opener.closest('[hidden]')) {
-    removed.opener.focus({ preventScroll: true });
-  }
-}
+const isTouch = matchMedia('(pointer: coarse)').matches;
+const modals = new ModalController({ isTouch });
+modals.register($<HTMLDialogElement>('pause'), {
+  onCancel: () => togglePause(),
+  fallbackFocus: () => $('pause-btn'),
+});
+modals.register($<HTMLDialogElement>('dawn'), {
+  onCancel: () => keepDriving(),
+  fallbackFocus: () => $('pause-btn'),
+});
+modals.register($<HTMLDialogElement>('garage'), {
+  onCancel: () => show('dawn'),
+});
+modals.register($<HTMLDialogElement>('explorer'), {
+  onCancel: () => closePausePanel(),
+  initialFocus: () => $('explorer-close'),
+});
+modals.register($<HTMLDialogElement>('album'), {
+  onCancel: () => closePausePanel(),
+  initialFocus: () => $('album-close'),
+});
+modals.register($<HTMLDialogElement>('photo-card'), {
+  onCancel: () => closePhotoCard(),
+  initialFocus: () => $('photo-save'),
+  fallbackFocus: () => $('photo-take'),
+});
 
 // ---------- Settings ----------
 
@@ -175,7 +171,6 @@ const hudForkEl = $('hud-fork');
 const forkLeftEl = $('fork-left');
 const forkRightEl = $('fork-right');
 
-const isTouch = matchMedia('(pointer: coarse)').matches;
 const settings: Settings = loadObject('apex.settings', { mph: false, fps: false, touch: isTouch, touchSteer: 'slide' as TouchSteer, steer: 1, view: 0, mode: 'fun', sound: true, volume: 0.8, 
   curves: DEFAULT_CURVES, wheel: null, ffbInvert: false, shake: 0.6, fovKick: 0.6, effects: 2, hdr: true, quality: 'auto' as Quality, music: 0.4, traffic: 1, ownVolume: 0.7, beside: false, radio: '', audius: '', lists: [] });
 if (typeof settings.traffic !== 'number') settings.traffic = 1;
@@ -296,7 +291,8 @@ const ESCAPE_TO: Record<string, string> = { controls: 'title' };
 /// Whether the player asked their system for less motion: transitions then cut (almost) straight away.
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 /// Screens that fade out rather than vanish (each fades in by itself, see style.css's screen-in), and how long, ms.
-const FADES_OUT = new Set(['loading', 'pause', 'controls', 'photo', 'dawn', 'garage']);
+const FADES_OUT = new Set(['loading', 'controls', 'photo']);
+const MODAL_SCREENS = new Set(['pause', 'dawn', 'garage']);
 const FADE_MS = 220;
 /// Hide a screen or panel, fading it out first where it has an exit (its `.out` class) and motion is wanted.
 function fadeHide(el: HTMLElement, fade = true) {
@@ -320,18 +316,23 @@ function fadeShow(el: HTMLElement) {
 
 function show(name: string) {
   const prev = screen;
-  if (prev === 'pause' && name !== 'pause') popDialog($('pause'), false);
   screen = name;
   if (name === 'controls') void ensureOwnMusicLoaded();
   updateMenuAudio();
   for (const id of screens) {
-    const on = id === name || ((name === 'pause' || name === 'dawn' || name === 'garage') && id === 'hud');
-    if (on) fadeShow($(id));
-    else fadeHide($(id), FADES_OUT.has(id));
+    const on = id === name || (MODAL_SCREENS.has(name) && id === 'hud');
+    const el = $(id);
+    if (MODAL_SCREENS.has(id)) {
+      if (!on) modals.close(el as HTMLDialogElement, name === 'hud' && prev === id);
+    } else if (on) {
+      fadeShow(el);
+    } else {
+      fadeHide(el, FADES_OUT.has(id));
+    }
   }
   // Focus the screen's main action (QUICK RACE, START, DRIVE...), else its first button.
   const first = $(name).querySelector<HTMLElement>('.primary:not([disabled]):not([hidden])') ?? $(name).querySelector<HTMLElement>('button:not([disabled])');
-  if (name === 'pause') pushDialog($('pause'), first);
+  if (MODAL_SCREENS.has(name)) modals.open($(name) as HTMLDialogElement, first);
   else if (name !== 'hud' && first && !isTouch) first.focus({ preventScroll: true });
 }
 
@@ -627,35 +628,33 @@ const isDriving = () => screen === 'hud' && racing && !paused;
 window.addEventListener('keydown', (e) => {
   if (e.defaultPrevented) return;
   const k = e.code;
-  // Trap Tab inside the topmost open modal dialog (#pause).
-  if (k === 'Tab' && dialogStack.length) {
-    while (dialogStack.length && dialogStack[dialogStack.length - 1].el.hidden) dialogStack.pop();
-    const top = dialogStack[dialogStack.length - 1];
-    if (top) {
-      const items = visibleFocusables(top.el);
-      if (items.length) {
-        const i = items.indexOf(document.activeElement as HTMLElement);
-        e.preventDefault();
-        if (i < 0) items[e.shiftKey ? items.length - 1 : 0].focus();
-        else items[(i + (e.shiftKey ? items.length - 1 : 1)) % items.length].focus();
-        return;
-      }
+  const topModal = modals.top();
+  // While any native modal <dialog> is open, let the browser handle Tab cycling and Escape (`cancel` event).
+  if (topModal) {
+    if (k === 'KeyP' && topModal === $('pause')) { e.preventDefault(); togglePause(); }
+    else if (
+      (k === 'KeyP' || k === 'KeyB' || k === 'KeyM') &&
+      (topModal === $('explorer') || topModal === $('album')) &&
+      (screen === 'pause' || (k === 'KeyB' && topModal === $('album')) || (k === 'KeyM' && topModal === $('explorer')))
+    ) {
+      e.preventDefault();
+      closePausePanel();
+    } else if (topModal === $('explorer') && (k === 'Equal' || k === 'NumpadAdd')) {
+      e.preventDefault();
+      zoomMap(-1);
+    } else if (topModal === $('explorer') && (k === 'Minus' || k === 'NumpadSubtract')) {
+      e.preventDefault();
+      zoomMap(1);
     }
-  }
-  const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-  if (e.target instanceof HTMLInputElement && e.target.type === 'range' && k !== 'Escape') return;
-  if (inInput) return;
-  if (screen === 'pause' && (isOpen($('explorer')) || isOpen($('album')))) {
-    if (k === 'Escape' || k === 'KeyP' || k === 'Tab' || k === 'KeyB' || k === 'KeyM') { e.preventDefault(); closePausePanel(); }
-    if (isOpen($('explorer')) && (k === 'Equal' || k === 'NumpadAdd')) zoomMap(-1);
-    if (isOpen($('explorer')) && (k === 'Minus' || k === 'NumpadSubtract')) zoomMap(1);
     return;
   }
-  if (screen === 'hud' || screen === 'pause') {
+  const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+  if (inInput && k !== 'Escape') return;
+  if (screen === 'hud') {
     if (k === 'Escape' || k === 'KeyP') { e.preventDefault(); togglePause(); return; }
   }
   if (screen === 'photo') {
-    if (k === 'Escape') { e.preventDefault(); if ($('photo-card').hidden) leavePhoto(); else $('photo-card').hidden = true; return; }
+    if (k === 'Escape') { e.preventDefault(); leavePhoto(); return; }
     const turn: Record<string, [number, number, number]> = { ArrowLeft: [0.08, 0, 1], ArrowRight: [-0.08, 0, 1], ArrowUp: [0, 0.06, 1], ArrowDown: [0, -0.06, 1], Equal: [0, 0, 0.9], Minus: [0, 0, 1.1] };
     const t = turn[k];
     if (t) { e.preventDefault(); photoTurn(t[0], t[1], t[2]); }
@@ -675,8 +674,8 @@ window.addEventListener('keydown', (e) => {
       if (!MUSIC && endlessSeed !== null && k === 'Period') musicNext();
       if (!MUSIC && endlessSeed !== null && k === 'KeyN') musicToggle();
       if (!MUSIC && endlessSeed !== null && k === 'KeyL') player.toggleList();
-      if (endlessSeed !== null && k === 'KeyB') showAlbum(!isOpen($('album')));
-      if (endlessSeed !== null && k === 'Tab') { e.preventDefault(); showExplorer(!isOpen($('explorer'))); }
+      if (endlessSeed !== null && k === 'KeyB') showAlbum(!modals.isOpen($<HTMLDialogElement>('album')));
+      if (endlessSeed !== null && k === 'Tab' && !modals.hasOpen()) { e.preventDefault(); showExplorer(!modals.isOpen($<HTMLDialogElement>('explorer'))); }
       if (endlessSeed !== null && k === 'KeyF') toggleCinema();
     }
     if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
@@ -1013,7 +1012,8 @@ function regionTitle(biome: number, news: string) {
 function leaveEndless() {
   if (endlessSeed === null) return;
   endlessSeed = null;
-  showAlbum(false);
+  showExplorer(false, false);
+  showAlbum(false, false);
   tapeDeck.eject();
   $('hud-player').hidden = true;
   player.toggleList(false);
@@ -1496,9 +1496,8 @@ function zoomMap(dir: number) {
 let explorerTimer = 0;
 /// Whether M opened the map from the drive and paused it (closing it then drives on).
 let mapPaused = false;
-function showExplorer(on: boolean) {
-  const el = $('explorer');
-  if (on) fadeShow(el); else fadeHide(el);
+function showExplorer(on: boolean, restoreFocus = true) {
+  const el = $<HTMLDialogElement>('explorer');
   clearInterval(explorerTimer);
   if (on) {
     mapFollow = true;
@@ -1506,6 +1505,9 @@ function showExplorer(on: boolean) {
     showPick();
     drawExplorer($('explorer-map') as HTMLCanvasElement);
     explorerTimer = window.setInterval(() => drawExplorer($('explorer-map') as HTMLCanvasElement), 1000);
+    modals.open(el, $('explorer-close'));
+  } else {
+    modals.close(el, restoreFocus);
   }
 }
 /// M while driving: pause and open the map. M again (or Esc) closes it and drives on.
@@ -1522,21 +1524,22 @@ $('explorer-close').onclick = () => closePausePanel();
 /// so touch and gamepad players reach them too.
 function pausePanel(which: 'explorer' | 'album') {
   if (screen !== 'pause' || endlessSeed === null) return;
-  fadeHide($('pause'));
+  modals.close($<HTMLDialogElement>('pause'), false);
   if (which === 'explorer') showExplorer(true); else showAlbum(true);
-  $(`${which}-close`).focus({ preventScroll: true });
 }
 /// Close the map or postcards; from the pause menu, the menu comes back.
 function closePausePanel() {
-  showExplorer(false);
-  showAlbum(false);
-  if (mapPaused) {
-    mapPaused = false;
-    if (screen === 'pause') { togglePause(); return; }
+  const resumingFromMap = mapPaused && screen === 'pause';
+  mapPaused = false;
+  const returningToPause = screen === 'pause' && !resumingFromMap;
+  showExplorer(false, !returningToPause);
+  showAlbum(false, !returningToPause);
+  if (resumingFromMap) {
+    togglePause();
+    return;
   }
-  if (screen === 'pause') {
-    fadeShow($('pause'));
-    pushDialog($('pause'), $('pause').querySelector<HTMLElement>('.primary'));
+  if (returningToPause) {
+    modals.open($<HTMLDialogElement>('pause'), $('pause').querySelector<HTMLElement>('.primary'));
   }
 }
 
@@ -1675,10 +1678,9 @@ function updateRoadside(s: Float32Array, flashed: boolean) {
 }
 
 /// The postcard album (B on the endless road, and from the setup card).
-function showAlbum(on: boolean) {
-  const el = $('album');
-  if (!on) { fadeHide(el); return; }
-  fadeShow(el);
+function showAlbum(on: boolean, restoreFocus = true) {
+  const el = $<HTMLDialogElement>('album');
+  if (!on) { modals.close(el, restoreFocus); return; }
   const keys = albumKeys();
   const extra = [...postcards].filter((k) => !keys.includes(k));
   $('album-count').textContent = `${keys.filter((k) => postcards.has(k)).length} OF ${keys.length}`;
@@ -1686,6 +1688,7 @@ function showAlbum(on: boolean) {
     const got = postcards.has(k);
     return `<div class="postcard${got ? ' got' : ''}">${got ? '' : '? '}${stampLabel(k)}</div>`;
   }).join('');
+  modals.open(el, $('album-close'));
 }
 $('album-close').onclick = () => closePausePanel();
 
@@ -2395,7 +2398,7 @@ function showAudiusLists() {
     : `@${settings.audius.toUpperCase()} HAS NO PUBLIC PLAYLISTS YET`;
 }
 $('audius-load').onclick = () => void connectAudius();
-$<HTMLInputElement>('audius-name').onkeydown = (e) => { if (e.key === 'Enter') void connectAudius(); e.stopPropagation(); };
+$<HTMLInputElement>('audius-name').onkeydown = (e) => { if (e.key === 'Enter') void connectAudius(); if (e.key !== 'Escape') e.stopPropagation(); };
 $('audius-forget').onclick = () => {
   settings.audius = '';
   settings.lists = [];
@@ -2853,20 +2856,23 @@ function photoTurn(dyaw: number, dpitch: number, zoom: number) {
   game?.set_camera_rig(4, 0, photoCam.yaw, photoCam.pitch, photoCam.dist);
 }
 
+function closePhotoCard(restoreFocus = true) {
+  modals.close($<HTMLDialogElement>('photo-card'), restoreFocus);
+}
+
 /// From the pause menu: hide the HUD and hand the camera to the player, behind and to the left of the car.
 function enterPhoto() {
   if (!paused || !game) return;
   const heading = state ? Math.atan2(2 * (state[6] * state[5] + state[3] * state[4]), 1 - 2 * (state[4] ** 2 + state[5] ** 2)) : 0;
   Object.assign(photoCam, { yaw: heading + Math.PI + 0.55, pitch: 0.22, dist: 8.5 });
   if (cinema.on) toggleCinema(false);
-  $('photo-card').hidden = true;
-  popDialog($('pause'), false);
+  closePhotoCard(false);
   show('photo');
   photoTurn(0, 0, 1);
 }
 
 function leavePhoto() {
-  $('photo-card').hidden = true;
+  closePhotoCard(false);
   aimRig();
   show('pause');
 }
@@ -2915,7 +2921,7 @@ function showCard(shot: string) {
       const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
       share.hidden = !(nav.canShare && nav.canShare({ files: [file] }));
       share.onclick = () => void navigator.share({ files: [file], title: 'Night Run' }).catch(() => {});
-      $('photo-card').hidden = false;
+      if (screen === 'photo') modals.open($<HTMLDialogElement>('photo-card'), $('photo-save'));
     }, 'image/png');
   };
   img.src = shot;
@@ -2923,9 +2929,9 @@ function showCard(shot: string) {
 
 $('photo-take').onclick = () => { photoShot = true; };
 $('photo-back').onclick = () => leavePhoto();
-$('photo-close').onclick = () => { $('photo-card').hidden = true; };
+$('photo-close').onclick = () => closePhotoCard();
 // Drag to turn round the car, wheel or pinch to zoom (photo.ts).
-photoGestures($('photo'), () => screen === 'photo' && $('photo-card').hidden, photoTurn);
+photoGestures($('photo'), () => screen === 'photo' && !modals.isOpen($<HTMLDialogElement>('photo-card')), photoTurn);
 
 /// The camera back on the car (after the roadside stops swing it round).
 function aimRig() {
