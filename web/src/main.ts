@@ -2293,22 +2293,30 @@ function ensureOwnMusicLoaded(): Promise<void> {
 }
 function showOwnCount() {
   const n = ownMusic.tracks.length;
-  txt('own-count', n ? `${n} SONG${n > 1 ? 'S' : ''}` : 'NO SONGS');
+  const label = n ? `${n} SONG${n > 1 ? 'S' : ''}` : 'NO SONGS';
+  const el = $('own-count');
+  if (el.textContent !== label) el.textContent = label;
+}
+function showOwnError(message: string) {
+  const el = $('own-error');
+  if (el.textContent !== message) el.textContent = message;
 }
 /// Whether your own music should play on this drive.
 function ownMusicOn(): boolean {
   return settings.sound && !settings.beside && ownMusic.tracks.length > 0;
 }
+$('own-add').onclick = () => $<HTMLInputElement>('own-files').click();
 $<HTMLInputElement>('own-files').onchange = async (e) => {
   const input = e.target as HTMLInputElement;
   if (!input.files?.length) return;
   try {
     await ensureOwnMusicLoaded();
     const n = await ownMusic.add(input.files);
-    if (!n) flash('NO MUSIC FILES IN THAT PICK', 2500);
+    if (!n) showOwnError('NO MUSIC FILES IN THAT PICK');
+    else showOwnError('');
   } catch (err) {
     console.warn('could not keep your music:', err);
-    flash('COULD NOT KEEP THOSE FILES IN THIS BROWSER', 3000);
+    showOwnError('COULD NOT KEEP THOSE FILES IN THIS BROWSER');
   }
   input.value = '';
   showOwnCount();
@@ -2316,6 +2324,7 @@ $<HTMLInputElement>('own-files').onchange = async (e) => {
 $('own-clear').onclick = async () => {
   await ensureOwnMusicLoaded();
   await ownMusic.clear();
+  showOwnError('');
   showOwnCount();
 };
 $<HTMLInputElement>('set-own-volume').oninput = (e) => {
