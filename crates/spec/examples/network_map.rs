@@ -1,5 +1,6 @@
 //! Draw the drivable roads within 12 km of a seed's first city over its land (binary PPM on stdout).
 //! `cargo run --release -p apex-spec --example network_map -- SEED > roads.ppm`
+//! `-- island CITY PX`: the designed island instead, round its city number CITY, PX m a pixel.
 use apex_spec::continent::{Continent, Ground};
 use apex_spec::endless::Biome;
 use apex_spec::network::{roads_near, rule_breaks, RoadId};
@@ -7,15 +8,31 @@ use apex_spec::region::home;
 use std::io::Write;
 
 const W: usize = 800;
-const PX: f64 = 30.0;
 
 fn main() {
     let seed: u64 = std::env::args()
         .nth(1)
         .and_then(|a| a.parse().ok())
         .unwrap_or(1);
-    let c = Continent::new(seed);
-    let h = home(&c);
+    let args: Vec<String> = std::env::args().collect();
+    let island = args.get(1).is_some_and(|a| a == "island");
+    let c = if island {
+        Continent::island()
+    } else {
+        Continent::new(seed)
+    };
+    let h = if island {
+        c.cities[args.get(2).and_then(|a| a.parse().ok()).unwrap_or(0)].pos
+    } else {
+        home(&c)
+    };
+    let px_m: f64 = args
+        .get(3)
+        .filter(|_| island)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(30.0);
+    #[allow(non_snake_case)]
+    let PX = px_m;
     let t = std::time::Instant::now();
     let roads = roads_near(&c, h, W as f64 * PX * 0.5 * 1.42);
     eprintln!(
@@ -61,6 +78,7 @@ fn main() {
         let (col, w) = match r.id {
             RoadId::Highway(_) => ([255, 170, 70], 1),
             RoadId::Lane(..) => ([225, 210, 170], 0),
+            RoadId::Street(..) => ([200, 120, 255], 0),
         };
         for p in r.pts.iter().step_by(4) {
             put(p.pos, col, w);

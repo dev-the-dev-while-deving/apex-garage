@@ -305,6 +305,37 @@ impl Continent {
                 cities.push(c);
             }
         }
+        // Every land gets a place of its own, so a road reaches it (out on an island too): on its driest, flattest
+        // ground near its middle, where the plan put no town.
+        for (name, lx, ly, _) in &LANDS[3..] {
+            let near = |c: &City| {
+                let p = to_continent(*lx, *ly);
+                (c.pos[0] - p[0]).hypot(c.pos[1] - p[1]) < 12_000.0
+            };
+            if cities.iter().any(near) {
+                continue;
+            }
+            let mut best: Option<(f64, City)> = None;
+            for dy in -6..=6 {
+                for dx in -6..=6 {
+                    let (x, y) = (lx + 2.0 * dx as f64, ly + 2.0 * dy as f64);
+                    let Some(c) = place(name.to_string(), x, y, 1) else {
+                        continue;
+                    };
+                    let i = c.cell.1 * N + c.cell.0;
+                    if code[i] as usize >= LANDS.len() || LANDS[code[i] as usize].0 != *name {
+                        continue;
+                    }
+                    let cost = (dx * dx + dy * dy) as f64 + height[i] as f64 / 150.0;
+                    if best.as_ref().is_none_or(|b| cost < b.0) {
+                        best = Some((cost, c));
+                    }
+                }
+            }
+            if let Some((_, c)) = best {
+                cities.push(c);
+            }
+        }
         Continent::finish(
             g,
             height,
@@ -368,8 +399,26 @@ mod tests {
             "{} highways",
             c.highways.len()
         );
+        let roads: Vec<_> = (0..c.highways.len())
+            .map(|k| crate::network::highway(&c, k))
+            .collect();
+        assert_eq!(
+            crate::network::rule_breaks(&c, &roads),
+            Vec::<String>::new()
+        );
         for (name, x, y, kind) in LANDS {
             let p = to_continent(x, y);
+            // Every land, islands too, has a place within reach, and a highway to that place.
+            let place = c
+                .cities
+                .iter()
+                .position(|k| (k.pos[0] - p[0]).hypot(k.pos[1] - p[1]) < 16_000.0);
+            let place = place.unwrap_or_else(|| panic!("no place in {name}"));
+            assert!(
+                c.highways.iter().any(|h| h.a == place || h.b == place),
+                "{name}: no highway to {}",
+                c.cities[place].name
+            );
             if let Ground::Land(b) = c.ground_at(p[0], p[1]) {
                 if kind == Kind::Canyon {
                     assert_eq!(b, Biome::Canyon, "{name}");

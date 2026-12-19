@@ -81,6 +81,15 @@ pub fn tunnels(e: &Endless, a: f64, b: f64) -> Vec<(f64, f64)> {
         if unit(h, 0) > chance(biome) {
             continue;
         }
+        // An open-world city's streets cross at grade: a city tunnel there would bury the streets across it.
+        if biome == Biome::City
+            && [0.0, 0.5, 1.0].iter().any(|t| {
+                e.at(start + len * t)
+                    .is_some_and(|q| crate::city::zone(e, q.pos[0], q.pos[1]).is_some())
+            })
+        {
+            continue;
+        }
         if biome != Biome::City
             && ![0.25, 0.5, 0.75]
                 .iter()

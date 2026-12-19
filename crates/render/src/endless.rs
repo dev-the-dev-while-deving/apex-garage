@@ -1949,6 +1949,10 @@ impl EndlessScene {
         }
         for c in self.chunks.values() {
             out.push(item(c.mesh));
+        }
+        // Every road's lights: the main road's and the other roads' alike (in the open world every street but the
+        // one the car is on is drawn as a side road).
+        for c in self.chunks.values().chain(self.spur_chunks.values()) {
             if let Some(g) = c.glow {
                 // Unlit, so the lights glow and bloom.
                 out.push(DrawItem {
@@ -1964,6 +1968,7 @@ impl EndlessScene {
     pub fn lamps(&self) -> impl Iterator<Item = &StreetLamp> {
         self.chunks
             .values()
+            .chain(self.spur_chunks.values())
             .flat_map(|c| c.lamps.iter())
             .chain(self.postcards.values().flat_map(|p| p.2.iter()))
             .chain(self.life.values().flat_map(|p| p.2.iter()))

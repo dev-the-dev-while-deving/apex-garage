@@ -21,6 +21,72 @@ pub enum LotKind {
     Shed,
     /// A concrete pillar holding up an overpass.
     Pillar,
+    /// A downtown tower: a podium on the street with a slimmer shaft rising from it (the podium is the
+    /// footprint; the shaft stands inside it).
+    Tower,
+    /// A low building of two to four floors under a pitched roof, at a city's edge or in its old town.
+    House,
+    /// A little park: grass, trees and lamps, nothing to hit.
+    Park,
+}
+
+/// Which part of an open-world city a point lies in, from its middle outwards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// The middle of a big city: towers.
+    Core,
+    /// Around the middle: blocks of six to twelve floors, shoulder to shoulder.
+    Mid,
+    /// Out towards the edge: low shops and houses, small parks.
+    Edge,
+    /// An old town (a smaller city): narrow houses wall to wall, low, with now and then a square.
+    Old,
+    /// By the sea: the port.
+    Harbour,
+}
+
+/// The zone of an open-world city at `(x, y)` (world m), or `None` outside the open world's cities.
+pub fn zone(e: &Endless, x: f64, y: f64) -> Option<Zone> {
+    let (c, o) = e.continent()?;
+    let (k, d) = c
+        .cities
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| k.size >= 2)
+        .map(|(i, k)| (i, (k.pos[0] - o[0] - x).hypot(k.pos[1] - o[1] - y)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let city = &c.cities[k];
+    let reach = crate::network::grid_reach(city.size).max(1.0);
+    let r = d / reach;
+    // The port: the sea close by, off the very middle.
+    if r > 0.2
+        && [
+            (0.0, 0.0),
+            (250.0, 0.0),
+            (-250.0, 0.0),
+            (0.0, 250.0),
+            (0.0, -250.0),
+        ]
+        .iter()
+        .any(|&(dx, dy)| e.sea(x + dx, y + dy) > 0.5)
+    {
+        return Some(Zone::Harbour);
+    }
+    // A little wobble so the zones' edges are not circles.
+    let wob = 0.08 * crate::endless::noise2(e.seed() ^ 0x20E, x / 400.0, y / 400.0);
+    Some(if city.size < 3 {
+        if r + wob < 0.8 {
+            Zone::Old
+        } else {
+            Zone::Edge
+        }
+    } else if r + wob < 0.3 {
+        Zone::Core
+    } else if r + wob < 0.7 {
+        Zone::Mid
+    } else {
+        Zone::Edge
+    })
 }
 
 /// The two kinds of city street.
@@ -88,7 +154,7 @@ impl Lot {
     /// How far a point at height `z` is inside this building, m, and the horizontal unit direction back out
     /// through the nearest wall.
     pub fn inside(&self, x: f64, y: f64, z: f64) -> Option<(f64, [f64; 2])> {
-        if z > self.base + self.tall || z < self.base - 4.0 {
+        if self.kind == LotKind::Park || z > self.base + self.tall || z < self.base - 4.0 {
             return None;
         }
         let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
@@ -172,6 +238,124 @@ pub fn lots(points: &[[f64; 5]], step: f64, half_width: f64, seed: u64, clear: &
             }
             out.push(Lot {
                 kind: LotKind::Building,
+                centre: c,
+                along: f,
+                out: o,
+                width,
+                depth,
+                tall,
+                base: p[2],
+                index: i,
+                side,
+                front,
+            });
+        }
+    }
+    out
+}
+
+/// The buildings along a road in an open-world city (see [`lots`]), each sized for its [`Zone`]: towers on podiums
+/// downtown, blocks shoulder to shoulder around them, low houses and small parks towards the edge, narrow houses
+/// wall to wall in an old town. Harbour stretches are left to [`harbour_lots`].
+pub fn zoned_lots(
+    points: &[[f64; 5]],
+    step: f64,
+    half_width: f64,
+    seed: u64,
+    clear: &Clear,
+    zone: &dyn Fn([f64; 2]) -> Zone,
+) -> Vec<Lot> {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let n = points.len();
+    let mut out: Vec<Lot> = Vec::new();
+    if n == 0 {
+        return out;
+    }
+    let front = half_width + PAVE + 0.5;
+    let total = n as f64 * step;
+    for side in [-1.0f64, 1.0] {
+        let mut s = rng.range(0.0, 4.0);
+        while s < total {
+            let i0 = ((s / step) as usize).min(n - 1);
+            let z = zone([points[i0][0], points[i0][1]]);
+            if z == Zone::Harbour {
+                s += 20.0;
+                continue;
+            }
+            let park = z == Zone::Edge && rng.next() < 0.12;
+            let (kind, width, depth, tall, gap) = if park {
+                (LotKind::Park, rng.range(30.0, 60.0), 34.0, 0.0, 1.0)
+            } else {
+                match z {
+                    Zone::Core => {
+                        if rng.next() < 0.7 {
+                            (
+                                LotKind::Tower,
+                                rng.range(26.0, 40.0),
+                                rng.range(26.0, 36.0),
+                                rng.range(70.0, 190.0),
+                                rng.range(2.0, 8.0),
+                            )
+                        } else {
+                            (
+                                LotKind::Building,
+                                rng.range(16.0, 28.0),
+                                rng.range(18.0, 28.0),
+                                rng.range(30.0, 60.0),
+                                rng.range(0.0, 2.0),
+                            )
+                        }
+                    }
+                    Zone::Mid => (
+                        LotKind::Building,
+                        rng.range(14.0, 30.0),
+                        rng.range(16.0, 26.0),
+                        rng.range(20.0, 44.0),
+                        rng.range(0.0, 1.5),
+                    ),
+                    Zone::Old => (
+                        LotKind::House,
+                        rng.range(7.0, 12.0),
+                        rng.range(10.0, 16.0),
+                        rng.range(8.0, 15.0),
+                        0.0,
+                    ),
+                    _ => (
+                        if rng.next() < 0.55 {
+                            LotKind::House
+                        } else {
+                            LotKind::Building
+                        },
+                        rng.range(10.0, 20.0),
+                        rng.range(10.0, 18.0),
+                        rng.range(6.0, 13.0),
+                        rng.range(2.0, 8.0),
+                    ),
+                }
+            };
+            let i = (((s + width * 0.5) / step) as usize).min(n - 1);
+            s += width + gap;
+            if s > total {
+                break;
+            }
+            let p = points[i];
+            let len = p[3].hypot(p[4]).max(1e-9);
+            let f = [p[3] / len, p[4] / len];
+            let o = [-f[1] * side, f[0] * side];
+            let c = [
+                p[0] + o[0] * (front + depth * 0.5),
+                p[1] + o[1] * (front + depth * 0.5),
+            ];
+            let r = width.max(depth) * 0.5;
+            let crowded = out.iter().any(|l| {
+                let lr = l.width.max(l.depth) * 0.5;
+                (l.centre[0] - c[0]).hypot(l.centre[1] - c[1]) < (lr + r) * 0.8
+            });
+            if crowded || !clear(c, f, o, width, depth, i) {
+                continue;
+            }
+            out.push(Lot {
+                kind,
                 centre: c,
                 along: f,
                 out: o,
@@ -311,9 +495,16 @@ pub fn endless_lots(e: &Endless, k: u64, pts: &[RoadPoint]) -> Vec<Lot> {
             })
     };
     let seed = hash(e.seed() ^ 0xB10C, k);
-    let mut out = match district(e, mid.s) {
-        District::Downtown => lots(&points, STEP, ROAD_WIDTH / 2.0, seed, &clear),
-        District::Harbour => harbour_lots(&points, STEP, ROAD_WIDTH / 2.0, seed, &clear),
+    let here = zone(e, mid.pos[0], mid.pos[1]);
+    let mut out = match here {
+        Some(Zone::Harbour) => harbour_lots(&points, STEP, ROAD_WIDTH / 2.0, seed, &clear),
+        Some(_) => zoned_lots(&points, STEP, ROAD_WIDTH / 2.0, seed, &clear, &|p| {
+            zone(e, p[0], p[1]).unwrap_or(Zone::Edge)
+        }),
+        None => match district(e, mid.s) {
+            District::Downtown => lots(&points, STEP, ROAD_WIDTH / 2.0, seed, &clear),
+            District::Harbour => harbour_lots(&points, STEP, ROAD_WIDTH / 2.0, seed, &clear),
+        },
     };
     if knotted {
         out.extend(knot_pillars(&mid));
@@ -342,7 +533,9 @@ pub fn knot_site(e: &Endless, k: u64, pts: &[RoadPoint]) -> Option<RoadPoint> {
         return None;
     }
     let mid = pts[pts.len() / 2];
+    // An open-world city's streets cross at grade; its blocks leave no room for a knot's decks.
     (e.biome(mid.pos[0], mid.pos[1]) == Biome::City
+        && zone(e, mid.pos[0], mid.pos[1]).is_none()
         && mid.curvature.abs() < 1.0 / 300.0
         && !inside(&busy(e, pts), mid.s, KNOT_CLEAR))
     .then_some(mid)
