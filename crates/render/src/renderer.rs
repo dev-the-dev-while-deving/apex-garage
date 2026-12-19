@@ -18,8 +18,6 @@
 //! Only features that also work on WebGL2 are used (no compute, no storage buffers), so the same renderer runs on
 //! WebGPU and the WebGL2 fallback.
 
-use std::sync::OnceLock;
-
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
@@ -42,9 +40,6 @@ const SHADOW_RADIUS: f32 = 58.0;
 const LUT_DIM: u32 = 32;
 const LUT_WIDTH: u32 = LUT_DIM * LUT_DIM;
 const LUT_HEIGHT: u32 = LUT_DIM;
-const LUT_VOXELS: usize = (LUT_DIM * LUT_DIM * LUT_DIM) as usize;
-/// Maximum dynamic palette entries appended after the static base palette (12 `EXTRA_PALETTE` + 3 sky colours).
-const MAX_DYNAMIC_SUFFIX: usize = 15;
 
 /// Maximum headlights (player + extra_lamps) and brake bounce glows supported per frame.
 const MAX_LAMPS: usize = 6;
@@ -157,6 +152,14 @@ struct UpUniform {
     info: [f32; 4],
     /// x = how far past white the brightest lights go on an HDR display (0 = SDR), yzw unused.
     hdr: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LutUniform {
+    info: [f32; 4],
+    lab: [[f32; 4]; MAX_PALETTE],
+    srgb: [[f32; 4]; MAX_PALETTE],
 }
 
 #[repr(C)]
@@ -351,213 +354,26 @@ fn linear_rgb_to_oklab(r: f32, g: f32, b: f32) -> [f32; 3] {
     ]
 }
 
-/// Precomputed OKLab coordinates for all 32^3 LUT lattice points in `g * LUT_WIDTH + b * LUT_DIM + r` order.
-fn voxel_oklab_table() -> &'static [[f32; 3]] {
-    static TABLE: OnceLock<Vec<[f32; 3]>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut lin = [0.0f32; LUT_DIM as usize];
-        for (i, slot) in lin.iter_mut().enumerate() {
-            *slot = srgb_to_linear(i as f32 / (LUT_DIM - 1) as f32);
-        }
-        let mut voxels = Vec::with_capacity(LUT_VOXELS);
-        for &gl in &lin {
-            for &bl in &lin {
-                for &rl in &lin {
-                    voxels.push(linear_rgb_to_oklab(rl, gl, bl));
-                }
-            }
-        }
-        voxels
-    })
-}
-
-fn palette_to_oklab(palette: &[[f32; 3]]) -> Vec<([f32; 3], [u8; 4])> {
-    palette
-        .iter()
-        .map(|&c| {
-            let lab = linear_rgb_to_oklab(
-                srgb_to_linear(c[0]),
-                srgb_to_linear(c[1]),
-                srgb_to_linear(c[2]),
-            );
-            let rgba = [
-                (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                255,
-            ];
-            (lab, rgba)
-        })
-        .collect()
-}
-
-fn build_base_lut(
-    pal: &[([f32; 3], [u8; 4])],
-    best_d: &mut Vec<f32>,
-    best_rgba: &mut Vec<[u8; 4]>,
-) {
-    if pal.is_empty() {
-        return;
+fn build_lut_uniform(palette: impl IntoIterator<Item = [f32; 3]>) -> (LutUniform, usize) {
+    let mut u = LutUniform::zeroed();
+    let mut count = 0usize;
+    for c in palette.into_iter().take(MAX_PALETTE) {
+        let lab = linear_rgb_to_oklab(
+            srgb_to_linear(c[0]),
+            srgb_to_linear(c[1]),
+            srgb_to_linear(c[2]),
+        );
+        u.lab[count] = [lab[0], lab[1], lab[2], 0.0];
+        u.srgb[count] = [
+            c[0].clamp(0.0, 1.0),
+            c[1].clamp(0.0, 1.0),
+            c[2].clamp(0.0, 1.0),
+            1.0,
+        ];
+        count += 1;
     }
-    let voxels = voxel_oklab_table();
-    best_d.resize(LUT_VOXELS, f32::MAX);
-    best_rgba.resize(LUT_VOXELS, pal[0].1);
-    for (i, &lab) in voxels.iter().enumerate() {
-        let mut d_min = f32::MAX;
-        let mut rgba_min = pal[0].1;
-        for &(plab, rgba) in pal {
-            let dl = lab[0] - plab[0];
-            let da = lab[1] - plab[1];
-            let db = lab[2] - plab[2];
-            let d = dl * dl + da * da + db * db;
-            if d < d_min {
-                d_min = d;
-                rgba_min = rgba;
-            }
-        }
-        best_d[i] = d_min;
-        best_rgba[i] = rgba_min;
-    }
-}
-
-fn apply_suffix_lut(
-    suffix: &[([f32; 3], [u8; 4])],
-    base_d: &[f32],
-    base_rgba: &[[u8; 4]],
-    out: &mut Vec<u8>,
-) {
-    out.resize(LUT_VOXELS * 4, 255);
-    if suffix.is_empty() {
-        out.copy_from_slice(bytemuck::cast_slice(base_rgba));
-        return;
-    }
-    let voxels = voxel_oklab_table();
-    for (i, &lab) in voxels.iter().enumerate() {
-        let mut d_min = base_d[i];
-        let mut rgba_min = base_rgba[i];
-        for &(plab, rgba) in suffix {
-            let dl = lab[0] - plab[0];
-            let da = lab[1] - plab[1];
-            let db = lab[2] - plab[2];
-            let d = dl * dl + da * da + db * db;
-            if d < d_min {
-                d_min = d;
-                rgba_min = rgba;
-            }
-        }
-        let idx = i * 4;
-        out[idx..idx + 4].copy_from_slice(&rgba_min);
-    }
-}
-
-#[derive(Default)]
-struct PaletteLutCache {
-    cached_palette: Vec<String>,
-    cached_palette_count: usize,
-    base_palette: Vec<[f32; 3]>,
-    base_best_d: Vec<f32>,
-    base_best_rgba: Vec<[u8; 4]>,
-    lut_buf: Vec<u8>,
-}
-
-impl PaletteLutCache {
-    fn update_rgb(&mut self, rgb: &[[f32; 3]]) -> bool {
-        if rgb.is_empty() {
-            return false;
-        }
-        let base_len = self.base_palette.len();
-        let suffix_matches = base_len > 0
-            && rgb.len() >= base_len
-            && rgb.len() - base_len <= MAX_DYNAMIC_SUFFIX
-            && rgb[..base_len] == self.base_palette[..];
-        if suffix_matches {
-            let suffix = palette_to_oklab(&rgb[base_len..]);
-            apply_suffix_lut(
-                &suffix,
-                &self.base_best_d,
-                &self.base_best_rgba,
-                &mut self.lut_buf,
-            );
-            return true;
-        }
-
-        let common = self
-            .base_palette
-            .iter()
-            .zip(rgb.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
-        if common > 0 && rgb.len() - common <= MAX_DYNAMIC_SUFFIX {
-            self.base_palette.clear();
-            self.base_palette.extend_from_slice(&rgb[..common]);
-            let base_pal = palette_to_oklab(&self.base_palette);
-            build_base_lut(&base_pal, &mut self.base_best_d, &mut self.base_best_rgba);
-            let suffix = palette_to_oklab(&rgb[common..]);
-            apply_suffix_lut(
-                &suffix,
-                &self.base_best_d,
-                &self.base_best_rgba,
-                &mut self.lut_buf,
-            );
-        } else {
-            self.base_palette.clear();
-            self.base_palette.extend_from_slice(rgb);
-            let base_pal = palette_to_oklab(&self.base_palette);
-            build_base_lut(&base_pal, &mut self.base_best_d, &mut self.base_best_rgba);
-            apply_suffix_lut(
-                &[],
-                &self.base_best_d,
-                &self.base_best_rgba,
-                &mut self.lut_buf,
-            );
-        }
-        true
-    }
-
-    fn ensure(&mut self, palette: &[String]) -> (usize, bool) {
-        if palette.is_empty() {
-            return (0, false);
-        }
-        if self.cached_palette.as_slice() == palette {
-            return (self.cached_palette_count, false);
-        }
-        let rgb: Vec<[f32; 3]> = palette
-            .iter()
-            .filter_map(|h| parse_hex(h))
-            .take(MAX_PALETTE)
-            .collect();
-        self.cached_palette.clear();
-        self.cached_palette.extend_from_slice(palette);
-        self.cached_palette_count = rgb.len();
-        let updated = self.update_rgb(&rgb);
-        (self.cached_palette_count, updated)
-    }
-}
-
-#[cfg(test)]
-fn build_oklab_lut(palette: &[[f32; 3]], out: &mut Vec<u8>) {
-    let pal = palette_to_oklab(palette);
-    if pal.is_empty() {
-        return;
-    }
-    let voxels = voxel_oklab_table();
-    out.resize(LUT_VOXELS * 4, 255);
-    for (i, &lab) in voxels.iter().enumerate() {
-        let mut best_d = f32::MAX;
-        let mut best_rgba = pal[0].1;
-        for &(plab, rgba) in &pal {
-            let dl = lab[0] - plab[0];
-            let da = lab[1] - plab[1];
-            let db = lab[2] - plab[2];
-            let d = dl * dl + da * da + db * db;
-            if d < best_d {
-                best_d = d;
-                best_rgba = rgba;
-            }
-        }
-        let idx = i * 4;
-        out[idx..idx + 4].copy_from_slice(&best_rgba);
-    }
+    u.info[0] = count as f32;
+    (u, count)
 }
 
 struct Targets {
@@ -618,6 +434,7 @@ pub struct Renderer {
     scene_pipeline: wgpu::RenderPipeline,
     bloom_extract_pipeline: wgpu::RenderPipeline,
     bloom_blur_pipeline: wgpu::RenderPipeline,
+    lut_bake_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
     up_pipeline: wgpu::RenderPipeline,
     bloom_extract_layout: wgpu::BindGroupLayout,
@@ -635,9 +452,14 @@ pub struct Renderer {
     bloom_sampler: wgpu::Sampler,
     post_uniform: wgpu::Buffer,
     up_uniform: wgpu::Buffer,
+    lut_uniform: wgpu::Buffer,
+    lut_bake_bind: wgpu::BindGroup,
+    #[cfg(test)]
     lut_texture: wgpu::Texture,
     lut_view: wgpu::TextureView,
-    lut_cache: PaletteLutCache,
+    cached_palette: Vec<String>,
+    cached_palette_count: usize,
+    lut_dirty: bool,
     meshes: Vec<Option<GpuMesh>>,
     free_meshes: Vec<u32>,
     instances: wgpu::Buffer,
@@ -770,6 +592,10 @@ impl Renderer {
             label: Some("bloom"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bloom.wgsl").into()),
         });
+        let lut_bake_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lut bake"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/lut_bake.wgsl").into()),
+        });
         let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
@@ -813,6 +639,18 @@ impl Renderer {
             ..Default::default()
         });
 
+        let lut_usage = {
+            let base =
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
+            #[cfg(test)]
+            {
+                base | wgpu::TextureUsages::COPY_SRC
+            }
+            #[cfg(not(test))]
+            {
+                base
+            }
+        };
         let lut_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("palette oklab lut"),
             size: wgpu::Extent3d {
@@ -824,7 +662,7 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: LOW_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: lut_usage,
             view_formats: &[],
         });
         let lut_view = lut_texture.create_view(&Default::default());
@@ -870,6 +708,10 @@ impl Renderer {
                 texture_entry(4, true),
                 sampler_entry(5),
             ],
+        });
+        let lut_bake_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("lut bake"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
         });
         let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post"),
@@ -952,6 +794,15 @@ impl Renderer {
         let bloom_v2_uniform = mk_uniform("bloom v2", std::mem::size_of::<BlurUniform>());
         let post_uniform = mk_uniform("post", std::mem::size_of::<PostUniform>());
         let up_uniform = mk_uniform("upscale", std::mem::size_of::<UpUniform>());
+        let lut_uniform = mk_uniform("lut bake", std::mem::size_of::<LutUniform>());
+        let lut_bake_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("lut bake"),
+            layout: &lut_bake_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: lut_uniform.as_entire_binding(),
+            }],
+        });
 
         let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
         let instance_attrs = wgpu::vertex_attr_array![
@@ -1120,6 +971,13 @@ impl Renderer {
             &exposure_layout,
             scene_format,
         );
+        let lut_bake_pipeline = fullscreen(
+            "lut bake",
+            &lut_bake_shader,
+            "fs",
+            &lut_bake_layout,
+            LOW_FORMAT,
+        );
         let post_pipeline = fullscreen("post", &post_shader, "fs", &post_layout, LOW_FORMAT);
         let up_pipeline = fullscreen("upscale", &up_shader, "fs", &up_layout, output_format);
 
@@ -1153,6 +1011,7 @@ impl Renderer {
             scene_pipeline,
             bloom_extract_pipeline,
             bloom_blur_pipeline,
+            lut_bake_pipeline,
             post_pipeline,
             up_pipeline,
             bloom_extract_layout,
@@ -1171,9 +1030,14 @@ impl Renderer {
             bloom_sampler,
             post_uniform,
             up_uniform,
+            lut_uniform,
+            lut_bake_bind,
+            #[cfg(test)]
             lut_texture,
             lut_view,
-            lut_cache: PaletteLutCache::default(),
+            cached_palette: Vec::new(),
+            cached_palette_count: 0,
+            lut_dirty: false,
             meshes: Vec::new(),
             free_meshes: Vec::new(),
             instances,
@@ -1324,29 +1188,22 @@ impl Renderer {
     }
 
     fn ensure_palette_lut(&mut self, queue: &wgpu::Queue, palette: &[String]) -> usize {
-        let (count, updated) = self.lut_cache.ensure(palette);
-        if updated {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.lut_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &self.lut_cache.lut_buf,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(LUT_WIDTH * 4),
-                    rows_per_image: Some(LUT_HEIGHT),
-                },
-                wgpu::Extent3d {
-                    width: LUT_WIDTH,
-                    height: LUT_HEIGHT,
-                    depth_or_array_layers: 1,
-                },
-            );
+        if palette.is_empty() {
+            return 0;
         }
-        count
+        if self.cached_palette.as_slice() != palette {
+            let (lut_u, count) = build_lut_uniform(palette.iter().filter_map(|h| parse_hex(h)));
+            self.cached_palette.clear();
+            self.cached_palette.extend_from_slice(palette);
+            self.cached_palette_count = count;
+            if count > 0 {
+                queue.write_buffer(&self.lut_uniform, 0, bytemuck::bytes_of(&lut_u));
+                self.lut_dirty = true;
+            } else {
+                self.lut_dirty = false;
+            }
+        }
+        self.cached_palette_count
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32, pixel_size: u32) {
@@ -2211,7 +2068,20 @@ impl Renderer {
             &targets.exposure_bind[k],
         );
 
-        // Pass 3 & 4: pixel pass (sky, clouds, outlines, bloom, grade, OKLab LUT) + upscale.
+        // Optional LUT bake pass: rebuilds the 32^3 OKLab LUT on the GPU only when the palette changed.
+        let baked_lut = self.lut_dirty && palette_count > 0;
+        if baked_lut {
+            fullscreen_pass(
+                &mut encoder,
+                "lut bake",
+                &self.lut_view,
+                &self.lut_bake_pipeline,
+                &self.lut_bake_bind,
+            );
+            self.lut_dirty = false;
+        }
+
+        // Pass 4 & 5: pixel pass (sky, clouds, outlines, bloom, grade, OKLab LUT) + upscale.
         fullscreen_pass(
             &mut encoder,
             "pixel pass",
@@ -2237,7 +2107,8 @@ impl Renderer {
             pixel_shift,
             draw_calls: self.shadow_ranges_scratch.len() as u32
                 + self.ranges_scratch.len() as u32
-                + 8,
+                + 8
+                + u32::from(baked_lut),
             instances: self.data_scratch.len() as u32,
         }
     }
@@ -2338,36 +2209,10 @@ mod cull_tests {
         assert!(ndc.z > 0.2 && ndc.z < 0.8, "ndc.z {}", ndc.z);
     }
 
-    #[test]
-    fn oklab_lut_maps_palette_entries_to_themselves() {
-        let pal = [
-            [0.05, 0.08, 0.14],
-            [0.85, 0.20, 0.18],
-            [0.20, 0.65, 0.30],
-            [0.95, 0.95, 0.90],
-        ];
-        let mut buf = Vec::new();
-        build_oklab_lut(&pal, &mut buf);
-        assert_eq!(buf.len(), (LUT_WIDTH * LUT_HEIGHT * 4) as usize);
-        for c in pal {
-            let ri = (c[0] * 31.0).round() as usize;
-            let gi = (c[1] * 31.0).round() as usize;
-            let bi = (c[2] * 31.0).round() as usize;
-            let idx = (gi * LUT_WIDTH as usize + bi * LUT_DIM as usize + ri) * 4;
-            let got = &buf[idx..idx + 3];
-            let exp = [
-                (c[0] * 255.0).round() as u8,
-                (c[1] * 255.0).round() as u8,
-                (c[2] * 255.0).round() as u8,
-            ];
-            assert_eq!(got, exp);
-        }
-    }
-
-    /// Reference implementation matching the original uncached `build_oklab_lut`.
-    fn build_oklab_lut_reference(palette: &[[f32; 3]], out: &mut Vec<u8>) {
+    fn reference_cpu_oklab_lut(palette: &[[f32; 3]]) -> Vec<u8> {
         let pal: Vec<([f32; 3], [u8; 4])> = palette
             .iter()
+            .take(MAX_PALETTE)
             .map(|&c| {
                 let lab = linear_rgb_to_oklab(
                     srgb_to_linear(c[0]),
@@ -2383,14 +2228,14 @@ mod cull_tests {
                 (lab, rgba)
             })
             .collect();
+        let mut out = vec![255u8; (LUT_WIDTH * LUT_HEIGHT * 4) as usize];
         if pal.is_empty() {
-            return;
+            return out;
         }
         let mut lin = [0.0f32; LUT_DIM as usize];
         for (i, slot) in lin.iter_mut().enumerate() {
             *slot = srgb_to_linear(i as f32 / (LUT_DIM - 1) as f32);
         }
-        out.resize((LUT_WIDTH * LUT_HEIGHT * 4) as usize, 255);
         for g in 0..LUT_DIM as usize {
             let gl = lin[g];
             let row_offset = g * LUT_WIDTH as usize;
@@ -2416,156 +2261,235 @@ mod cull_tests {
                 }
             }
         }
+        out
     }
 
-    #[test]
-    fn incremental_suffix_updates_are_bit_identical_to_reference_lut() {
-        let nightrun = StyleDials::preset("nightrun").unwrap();
-        let base_len = nightrun.palette.len();
-        assert_eq!(base_len, 78);
-
-        let mut cache = PaletteLutCache::default();
-        let mut expected = Vec::new();
-
-        // Start with the static base palette.
-        let (count, updated) = cache.ensure(&nightrun.palette);
-        assert_eq!(count, base_len);
-        assert!(updated);
-        assert_eq!(cache.base_palette.len(), base_len);
-        build_oklab_lut_reference(&nightrun.palette_rgb(), &mut expected);
-        assert_eq!(cache.lut_buf, expected);
-
-        // Append 15 unquantized dynamic colors across several steps and verify bit-exactness.
-        for step in 0..4 {
-            let mut pal = nightrun.palette.clone();
-            for i in 0..MAX_DYNAMIC_SUFFIX {
-                let r = ((step * 37 + i * 13) % 256) as u8;
-                let g = ((step * 53 + i * 19) % 256) as u8;
-                let b = ((step * 71 + i * 29) % 256) as u8;
-                pal.push(format!("#{r:02x}{g:02x}{b:02x}"));
-            }
-            let (count, updated) = cache.ensure(&pal);
-            assert_eq!(count, base_len + MAX_DYNAMIC_SUFFIX);
-            assert!(updated);
-            // Base prefix must stay cached at 54 entries without invalidation.
-            assert_eq!(cache.base_palette.len(), base_len);
-
-            let rgb: Vec<[f32; 3]> = pal.iter().filter_map(|h| parse_hex(h)).collect();
-            build_oklab_lut_reference(&rgb, &mut expected);
-            assert_eq!(cache.lut_buf, expected, "mismatch on dynamic step {step}");
+    fn readback_lut(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+    ) -> Vec<u8> {
+        let row = LUT_WIDTH * 4;
+        let padded =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lut readback"),
+            size: (padded * LUT_HEIGHT) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(LUT_HEIGHT),
+                },
+            },
+            wgpu::Extent3d {
+                width: LUT_WIDTH,
+                height: LUT_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+        );
+        let idx = queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map lut readback"));
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(idx),
+                timeout: None,
+            })
+            .expect("poll lut readback");
+        let data = slice.get_mapped_range().expect("mapped lut readback");
+        let mut out = Vec::with_capacity((row * LUT_HEIGHT) as usize);
+        for y in 0..LUT_HEIGHT {
+            let start = (y * padded) as usize;
+            out.extend_from_slice(&data[start..start + row as usize]);
         }
-
-        // Return to the base palette (empty suffix) and confirm exact match.
-        let (count, updated) = cache.ensure(&nightrun.palette);
-        assert_eq!(count, base_len);
-        assert!(updated);
-        assert_eq!(cache.base_palette.len(), base_len);
-        build_oklab_lut_reference(&nightrun.palette_rgb(), &mut expected);
-        assert_eq!(cache.lut_buf, expected);
+        drop(data);
+        buffer.unmap();
+        out
     }
 
     #[test]
-    fn switching_presets_or_shrinking_palette_invalidates_base_cache() {
+    fn lut_uniform_size_is_4112_bytes() {
+        assert_eq!(std::mem::size_of::<LutUniform>(), 4112);
+    }
+
+    #[test]
+    fn gpu_lut_bake_matches_cpu_reference() {
+        let Some(mut gpu) = crate::headless::Headless::new() else {
+            eprintln!("no GPU adapter: skipping");
+            return;
+        };
+
         let nightrun = StyleDials::preset("nightrun").unwrap();
         let arcade = StyleDials::preset("arcade").unwrap();
-        let mut cache = PaletteLutCache::default();
-        let mut expected = Vec::new();
-
-        // Warm cache on nightrun + dynamic suffix (first frame starts with 69, second frame shrinks base to 54).
-        let mut nr_a = nightrun.palette.clone();
-        let mut nr_b = nightrun.palette.clone();
-        for i in 0..MAX_DYNAMIC_SUFFIX {
-            nr_a.push(format!("#{:02x}2040", (i * 10) as u8));
-            nr_b.push(format!("#{:02x}3050", (i * 10 + 5) as u8));
-        }
-        assert!(cache.ensure(&nr_a).1);
-        assert!(cache.ensure(&nr_b).1);
-        assert_eq!(cache.base_palette.len(), nightrun.palette.len());
-
-        // Switch to arcade preset: base_palette must invalidate and match arcade exactly.
-        let (count, updated) = cache.ensure(&arcade.palette);
-        assert_eq!(count, arcade.palette.len());
-        assert!(updated);
-        assert_eq!(cache.base_palette.len(), arcade.palette.len());
-        build_oklab_lut_reference(&arcade.palette_rgb(), &mut expected);
-        assert_eq!(cache.lut_buf, expected);
-
-        // Shrink to a small custom palette: base_palette must invalidate cleanly.
-        let custom: Vec<String> = ["#101820", "#405060", "#d08040", "#f8f4e8"]
-            .into_iter()
-            .map(String::from)
+        let nightrun_dusk = crate::atmosphere::apply(
+            &nightrun,
+            &crate::atmosphere::Conditions {
+                clock: Some(19.5),
+                weather: crate::atmosphere::Weather::Rain,
+                ..Default::default()
+            },
+        );
+        let synthetic_128: Vec<String> = (0..MAX_PALETTE)
+            .map(|i| match i {
+                0 => "#ffffff".to_string(),
+                1 => "#000000".to_string(),
+                _ => {
+                    let r = ((i * 53 + 17) % 256) as u8;
+                    let g = ((i * 97 + 43) % 256) as u8;
+                    let b = ((i * 193 + 89) % 256) as u8;
+                    format!("#{r:02x}{g:02x}{b:02x}")
+                }
+            })
             .collect();
-        let (count, updated) = cache.ensure(&custom);
-        assert_eq!(count, 4);
-        assert!(updated);
-        assert_eq!(cache.base_palette.len(), 4);
-        let custom_rgb: Vec<[f32; 3]> = custom.iter().filter_map(|h| parse_hex(h)).collect();
-        build_oklab_lut_reference(&custom_rgb, &mut expected);
-        assert_eq!(cache.lut_buf, expected);
+
+        let cases: [(&str, Vec<String>); 4] = [
+            ("nightrun", nightrun.palette.clone()),
+            ("nightrun_dusk", nightrun_dusk.0.palette.clone()),
+            ("arcade", arcade.palette.clone()),
+            ("synthetic_128", synthetic_128),
+        ];
+
+        let scene = Scene::default();
+        for (name, palette) in cases {
+            let style = StyleDials {
+                palette: palette.clone(),
+                ..StyleDials::default()
+            };
+            let _ = gpu.render(16, 16, &scene, &style);
+            let gpu_lut = readback_lut(&gpu.device, &gpu.queue, &gpu.renderer.lut_texture);
+            let rgb: Vec<[f32; 3]> = palette
+                .iter()
+                .filter_map(|h| parse_hex(h))
+                .take(MAX_PALETTE)
+                .collect();
+            let cpu_lut = reference_cpu_oklab_lut(&rgb);
+            assert_eq!(gpu_lut.len(), cpu_lut.len());
+
+            let pal_labs: Vec<([f32; 3], [u8; 3])> = rgb
+                .iter()
+                .map(|&c| {
+                    (
+                        linear_rgb_to_oklab(
+                            srgb_to_linear(c[0]),
+                            srgb_to_linear(c[1]),
+                            srgb_to_linear(c[2]),
+                        ),
+                        [
+                            (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        ],
+                    )
+                })
+                .collect();
+
+            // Every palette entry must map to itself in the baked LUT.
+            for &c in &rgb {
+                let ri = (c[0] * 31.0).round() as usize;
+                let gi = (c[1] * 31.0).round() as usize;
+                let bi = (c[2] * 31.0).round() as usize;
+                let idx = (gi * LUT_WIDTH as usize + bi * LUT_DIM as usize + ri) * 4;
+                let exp = [
+                    (c[0] * 255.0).round() as u8,
+                    (c[1] * 255.0).round() as u8,
+                    (c[2] * 255.0).round() as u8,
+                ];
+                let got = &gpu_lut[idx..idx + 3];
+                let cpu_got = &cpu_lut[idx..idx + 3];
+                // Only require self-map when the CPU reference itself maps the quantized voxel to this entry
+                // (two very close palette entries could share a 5-bit voxel).
+                if cpu_got == exp {
+                    assert_eq!(
+                        got, exp,
+                        "{name}: palette entry {exp:?} did not map to itself"
+                    );
+                }
+            }
+
+            let mut tie_diffs = 0usize;
+            for g in 0..LUT_DIM as usize {
+                for b in 0..LUT_DIM as usize {
+                    for r in 0..LUT_DIM as usize {
+                        let idx = (g * LUT_WIDTH as usize + b * LUT_DIM as usize + r) * 4;
+                        let gpx = &gpu_lut[idx..idx + 4];
+                        let cpx = &cpu_lut[idx..idx + 4];
+                        assert_eq!(gpx[3], 255, "{name}: alpha must be 255");
+                        if gpx != cpx {
+                            let lab = linear_rgb_to_oklab(
+                                srgb_to_linear(r as f32 / 31.0),
+                                srgb_to_linear(g as f32 / 31.0),
+                                srgb_to_linear(b as f32 / 31.0),
+                            );
+                            let dist = |px: &[u8]| -> f32 {
+                                pal_labs
+                                    .iter()
+                                    .filter(|(_, p)| p == &px[..3])
+                                    .map(|(pl, _)| {
+                                        let dl = lab[0] - pl[0];
+                                        let da = lab[1] - pl[1];
+                                        let db = lab[2] - pl[2];
+                                        dl * dl + da * da + db * db
+                                    })
+                                    .fold(f32::MAX, f32::min)
+                            };
+                            let dg = dist(gpx);
+                            let dc = dist(cpx);
+                            assert!(
+                                (dg - dc).abs() < 1e-5,
+                                "{name} voxel ({r},{g},{b}): gpu={gpx:?} (d={dg}) vs cpu={cpx:?} (d={dc})"
+                            );
+                            tie_diffs += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                tie_diffs <= 64,
+                "{name}: unexpectedly many tie-breaking diffs ({tie_diffs})"
+            );
+        }
     }
 
     #[test]
-    fn static_frames_reuse_cached_palette_count_without_rebuilding() {
-        let mut cache = PaletteLutCache::default();
-        let mut pal = StyleDials::preset("arcade").unwrap().palette;
-        pal.push("not-a-valid-hex".to_string());
-        let expected_valid = pal.len() - 1;
+    fn render_skips_lut_bake_on_unchanged_palette() {
+        let Some(mut gpu) = crate::headless::Headless::new() else {
+            eprintln!("no GPU adapter: skipping");
+            return;
+        };
+        let scene = Scene::default();
+        let style_a = StyleDials::preset("nightrun").unwrap();
+        let style_b = StyleDials::preset("arcade").unwrap();
 
-        let (c1, u1) = cache.ensure(&pal);
-        assert_eq!((c1, u1), (expected_valid, true));
+        let (px1, info1) = gpu.render(64, 36, &scene, &style_a);
+        assert!(!gpu.renderer.lut_dirty);
+        assert_eq!(gpu.renderer.cached_palette_count, style_a.palette.len());
 
-        // Identical slice hits cached_palette equality fast path without re-parsing or rebuilding.
-        let (c2, u2) = cache.ensure(&pal);
-        assert_eq!((c2, u2), (expected_valid, false));
-        assert_eq!(cache.cached_palette_count, expected_valid);
+        // Second frame with identical palette skips the LUT bake pass.
+        let (px2, info2) = gpu.render(64, 36, &scene, &style_a);
+        assert!(!gpu.renderer.lut_dirty);
+        assert_eq!(info2.draw_calls + 1, info1.draw_calls);
+        assert_eq!(px1, px2);
 
-        // Empty palette returns 0 without invalidating the cached LUT.
-        assert_eq!(cache.ensure(&[]), (0, false));
-        assert_eq!(cache.ensure(&pal), (expected_valid, false));
-    }
+        // Changing the palette triggers a bake pass again, then the next static frame skips it.
+        let (_, info3) = gpu.render(64, 36, &scene, &style_b);
+        assert!(!gpu.renderer.lut_dirty);
+        assert_eq!(gpu.renderer.cached_palette_count, style_b.palette.len());
+        assert_eq!(info3.draw_calls, info1.draw_calls);
 
-    #[test]
-    #[ignore = "benchmark"]
-    fn bench_incremental_oklab_lut_speedup() {
-        use std::time::Instant;
-
-        let nightrun = StyleDials::preset("nightrun").unwrap();
-        let mut pal_a = nightrun.palette_rgb();
-        let mut pal_b = nightrun.palette_rgb();
-        for i in 0..MAX_DYNAMIC_SUFFIX {
-            pal_a.push([0.05 + i as f32 * 0.04, 0.1 + i as f32 * 0.03, 0.2]);
-            pal_b.push([0.07 + i as f32 * 0.04, 0.12 + i as f32 * 0.03, 0.25]);
-        }
-
-        let mut ref_out = Vec::new();
-        let mut base_times = Vec::new();
-        for _ in 0..25 {
-            let t0 = Instant::now();
-            build_oklab_lut_reference(&pal_b, &mut ref_out);
-            base_times.push(t0.elapsed().as_secs_f64() * 1000.0);
-        }
-        base_times.sort_by(|a, b| a.total_cmp(b));
-        let base_med = base_times[base_times.len() / 2];
-
-        let mut cache = PaletteLutCache::default();
-        // Prime base_palette (54 entries).
-        cache.update_rgb(&nightrun.palette_rgb());
-        let mut inc_times = Vec::new();
-        for k in 0..50 {
-            let p = if k % 2 == 0 { &pal_a } else { &pal_b };
-            let t0 = Instant::now();
-            cache.update_rgb(p);
-            inc_times.push(t0.elapsed().as_secs_f64() * 1000.0);
-        }
-        inc_times.sort_by(|a, b| a.total_cmp(b));
-        let inc_med = inc_times[inc_times.len() / 2];
-        let speedup = base_med / inc_med;
-        println!(
-            "OKLab LUT nightrun (54+15): baseline={base_med:.3} ms, incremental={inc_med:.3} ms, speedup={speedup:.2}x"
-        );
-        assert!(
-            speedup >= 5.0,
-            "expected >= 5x speedup, got {speedup:.2}x (baseline={base_med:.3} ms, inc={inc_med:.3} ms)"
-        );
+        let (_, info4) = gpu.render(64, 36, &scene, &style_b);
+        assert_eq!(info4.draw_calls + 1, info3.draw_calls);
     }
 }
