@@ -214,3 +214,54 @@ fn rebuild_vehicle_marks_carried_parts_custom_and_enforces_limits() {
     }))
     .is_err());
 }
+
+#[test]
+fn oversized_torque_curves_are_rejected_across_hub_entrypoints() {
+    let make_curve = |n: usize| -> serde_json::Value {
+        let pts: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let rpm = 800.0 + (i as f64) * (6700.0 / (n.saturating_sub(1).max(1) as f64));
+                [rpm, 200.0]
+            })
+            .collect();
+        json!({ "points": pts, "est": "synthetic curve" })
+    };
+
+    // 4000-point vehicle with displacement_l omitted is rejected by vehicle_class.
+    let mut car: serde_json::Value = serde_json::from_str(apex_web_sim::MX5).unwrap();
+    for c in car["components"].as_array_mut().unwrap() {
+        if c.get("type").and_then(|t| t.as_str()) == Some("engine") {
+            c.as_object_mut().unwrap().remove("displacement_l");
+            c["torque_curve"] = make_curve(4000);
+        }
+    }
+    let err = vehicle_class(&car.to_string()).unwrap_err();
+    assert!(err.contains("torque_curve"), "{err}");
+
+    // 3500-point custom engine part with displacement_l omitted is rejected by check_build and rebuild_vehicle.
+    let mut part: serde_json::Value =
+        serde_json::from_str(include_str!("../../../parts/engine-v6-3500.json")).unwrap();
+    part["id"] = json!("my-huge-v6");
+    part["component"]
+        .as_object_mut()
+        .unwrap()
+        .remove("displacement_l");
+    part["component"]["torque_curve"] = make_curve(3500);
+    let hub_payload = json!({
+        "car": MX5,
+        "build": { "engine": "my-huge-v6" },
+        "parts": { "my-huge-v6": part.to_string() }
+    });
+    assert!(check_build(&hub_payload).is_err());
+    assert!(rebuild_vehicle(&hub_payload).is_err());
+
+    // A realistic custom engine at the 256-point limit still validates and classifies cleanly.
+    part["component"]["torque_curve"] = make_curve(apex_spec::MAX_TORQUE_CURVE_POINTS);
+    let ok_payload = json!({
+        "car": MX5,
+        "build": { "engine": "my-huge-v6" },
+        "parts": { "my-huge-v6": part.to_string() }
+    });
+    assert!(check_build(&ok_payload).is_ok());
+    assert!(rebuild_vehicle(&ok_payload).is_ok());
+}

@@ -8,6 +8,12 @@ use std::collections::{HashMap, HashSet};
 use crate::model::*;
 use crate::{FORMAT, PART_FORMAT};
 
+/// Hard upper bound on `torque_curve.points` length to keep validation and physics lookups bounded.
+pub const MAX_TORQUE_CURVE_POINTS: usize = 256;
+
+/// Hard upper bound on `gear_ratios.v` length while preserving the road-car warning above 12 gears.
+pub const MAX_GEARS: usize = 24;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     Warning,
@@ -226,6 +232,14 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             let pts = &torque_curve.points;
             if pts.len() < 2 {
                 c.err(&path, "needs at least two [rpm, Nm] points");
+            } else if pts.len() > MAX_TORQUE_CURVE_POINTS {
+                c.err(
+                    &path,
+                    format!(
+                        "has {} points; at most {MAX_TORQUE_CURVE_POINTS} are allowed",
+                        pts.len()
+                    ),
+                );
             } else {
                 if pts.windows(2).any(|w| w[1][0] <= w[0][0]) {
                     c.err(&path, "rpm values must strictly increase");
@@ -268,14 +282,21 @@ fn check_component(c: &mut Ctx, base: &str, comp: &Component) {
             let g = &gear_ratios.v;
             if g.is_empty() {
                 c.err(&path, "needs at least one forward gear");
+            } else if g.len() > MAX_GEARS {
+                c.err(
+                    &path,
+                    format!("has {} gears; at most {MAX_GEARS} are allowed", g.len()),
+                );
             } else if g.len() > 12 {
                 c.warn(&path, format!("{} gears is unusual", g.len()));
             }
-            if g.iter().any(|r| !r.is_finite() || *r <= 0.0) {
-                c.err(&path, "ratios must be positive");
-            }
-            if g.windows(2).any(|w| w[1] >= w[0]) {
-                c.err(&path, "ratios must decrease from first gear up");
+            if g.len() <= MAX_GEARS {
+                if g.iter().any(|r| !r.is_finite() || *r <= 0.0) {
+                    c.err(&path, "ratios must be positive");
+                }
+                if g.windows(2).any(|w| w[1] >= w[0]) {
+                    c.err(&path, "ratios must decrease from first gear up");
+                }
             }
             c.num(p("reverse_ratio"), reverse_ratio, (0.1, 20.0), (2.5, 5.5));
             c.num(p("efficiency"), efficiency, (0.3, 1.0), (0.85, 0.99));

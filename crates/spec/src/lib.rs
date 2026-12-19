@@ -26,7 +26,8 @@ pub use terrain::{Patch, Terrain, Verge, KERB_RADIUS, SPREAD};
 pub use track::*;
 pub use upgrade::{parse_upgrade, validate_upgrade, Change, Look, Upgrade, UPGRADE_FORMAT};
 pub use validate::{
-    ranges_markdown, validate_part, validate_vehicle, Issue, Range, Report, Severity,
+    ranges_markdown, validate_part, validate_vehicle, Issue, Range, Report, Severity, MAX_GEARS,
+    MAX_TORQUE_CURVE_POINTS,
 };
 
 /// Version tag every vehicle file must carry.
