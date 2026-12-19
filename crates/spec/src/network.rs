@@ -538,9 +538,10 @@ pub fn rule_breaks(c: &Continent, roads: &[Road]) -> Vec<String> {
                 worst = worst.max(run);
             }
         }
-        // Highways may cross a strait on a causeway where the land gives them no other way; lanes only bridge.
+        // Highways may cross a strait on a causeway (out to an island, up to 8 km) where the land gives them no other way;
+        // lanes only bridge.
         let most = match road.id {
-            RoadId::Highway(_) => 3000.0,
+            RoadId::Highway(_) => 8000.0,
             RoadId::Lane(..) => 600.0,
         };
         if worst > most {

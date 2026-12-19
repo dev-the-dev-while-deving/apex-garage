@@ -520,7 +520,15 @@ impl Continent {
             let (dx, dy) = (a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]);
             (dx * dx + dy * dy).sqrt()
         };
-        let cmass = |c: &City| mass[idx(c.cell.0, c.cell.1)];
+        // A designed world is one country: its islands join the mainland over causeways, so all its cities link up.
+        let cross = design.is_some();
+        let cmass = |c: &City| {
+            if cross {
+                1
+            } else {
+                mass[idx(c.cell.0, c.cell.1)]
+            }
+        };
         let mut inside = vec![false; cities.len()];
         for start in 0..cities.len() {
             if inside[start] {
@@ -549,7 +557,11 @@ impl Continent {
         }
         for a in 0..cities.len() {
             let mut near: Vec<(f64, usize)> = (0..cities.len())
-                .filter(|&b| b != a && cmass(&cities[b]) == cmass(&cities[a]))
+                // Loops stay on their own land: one causeway out to an island is enough.
+                .filter(|&b| {
+                    let real = |c: &City| mass[idx(c.cell.0, c.cell.1)];
+                    b != a && real(&cities[b]) == real(&cities[a])
+                })
                 .map(|b| (d(&cities[a], &cities[b]), b))
                 .filter(|&(l, _)| l < 180_000.0)
                 .collect();
@@ -569,6 +581,8 @@ impl Continent {
                     let bridge = if flow[i] > RIVER_FLOW { 3.0 } else { 0.0 };
                     1.0 + (slope(i) as f32 * 30.0).powi(2) + bridge
                 }
+                // Shallow sea: a causeway, dear enough that the planner takes the shortest crossing it can.
+                Ground::Sea if cross && height[i] > -260.0 => 40.0,
                 _ => f32::INFINITY,
             }
         };
